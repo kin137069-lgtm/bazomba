@@ -362,14 +362,14 @@ char *__cdecl Sys_GetClipboardData()
         hClipboardData = GetClipboardData(1u);
         if ( hClipboardData )
         {
-            cliptext = (char *)GlobalLock(hClipboardData);
+            cliptext = (char *)GlobalLock((HGLOBAL)hClipboardData);
             if ( cliptext )
             {
-                v0 = GlobalSize(hClipboardData);
+                v0 = GlobalSize((HGLOBAL)hClipboardData);
                 data = (char *)Z_Malloc(v0 + 1, "Sys_GetClipboardData", 11);
-                v1 = GlobalSize(hClipboardData);
+                v1 = GlobalSize((HGLOBAL)hClipboardData);
                 I_strncpyz(data, cliptext, v1);
-                GlobalUnlock(hClipboardData);
+                GlobalUnlock((HGLOBAL)hClipboardData);
                 strtok(data, "\n\r\b");
             }
         }
@@ -733,8 +733,8 @@ void __cdecl Sys_NormalExit()
 char g_ExceptionStr[32768];
 int __cdecl PrivateUnhandledExceptionFilter(_EXCEPTION_POINTERS *ExceptionInfo)
 {
-#ifdef KISAK_NX
-    // x86 CONTEXT register dump; never installed on Switch.
+#if defined(KISAK_NX) || defined(KISAK_IOS)
+    // x86 CONTEXT register dump; never installed on Switch / iOS.
     (void)ExceptionInfo;
     return 1; // EXCEPTION_EXECUTE_HANDLER
 #elif defined(_WIN64)
