@@ -6,8 +6,8 @@
 // __RADWIN__/__RADNT__ unlock the D3D9 texture path, tex_draw, and the
 // BinkOpenDirectSound declaration that r_cinematic.cpp uses. The Bink DLL
 // itself is replaced by src/nx/nx_bink.cpp on Switch.
-#ifndef NX_COMPAT_BINKTEXTURES_H
-#define NX_COMPAT_BINKTEXTURES_H
+#ifndef IOS_COMPAT_BINKTEXTURES_H
+#define IOS_COMPAT_BINKTEXTURES_H
 
 #ifndef __RADLINUX__
 #define __RADLINUX__
@@ -32,4 +32,4 @@
 
 #include_next <binklib/binktextures.h>
 
-#endif // NX_COMPAT_BINKTEXTURES_H
+#endif // IOS_COMPAT_BINKTEXTURES_H

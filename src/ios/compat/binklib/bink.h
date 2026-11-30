@@ -1,7 +1,7 @@
 // bink.h (compat shadow) -- same platform priming as binktextures.h for any
 // TU that includes bink.h directly.
-#ifndef NX_COMPAT_BINK_H
-#define NX_COMPAT_BINK_H
+#ifndef IOS_COMPAT_BINK_H
+#define IOS_COMPAT_BINK_H
 
 #ifndef __RADLINUX__
 #define __RADLINUX__
@@ -24,4 +24,4 @@
 
 #include_next <binklib/bink.h>
 
-#endif // NX_COMPAT_BINK_H
+#endif // IOS_COMPAT_BINK_H
