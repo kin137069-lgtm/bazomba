@@ -29,7 +29,11 @@
 #include "unzip.h"
 //#include "com_fileaccess.h"
 #include <universal/com_fileaccess.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#else
 #include <malloc.h>
+#endif
 #include <string.h>
 #ifdef KISAK_64BIT
 #include <mutex>

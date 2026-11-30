@@ -1,7 +1,11 @@
 #include "cscr_yacc.h"
 
 #include <cstdlib>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#else
 #include <malloc.h>
+#endif
 #include "cscr_parsetree.h"
 #include "cscr_compiler.h"
 #include "cscr_stringlist.h"
