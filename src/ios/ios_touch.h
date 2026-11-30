@@ -39,6 +39,13 @@ void IOS_TouchUp(int touchId, float x, float y);
 // or lifted — i.e. aim stops when the finger stops.
 int IOS_PollMouseDelta(float *dx, float *dy);
 
+// FIRE button: hold-to-fire. While held, the gun keeps firing; the
+// finger holding FIRE does not block the other fingers — move stick and
+// drag-look keep working at the same time (multi-touch). Release stops
+// firing. Set by the FIRE button view (ios_main.mm), read by XInput.
+void IOS_SetFire(int held);
+int IOS_FireHeld(void);
+
 // Touch settings, persisted in NSUserDefaults (BO1TouchLayoutV1).
 float IOS_TouchSensitivity(void);   // 0.25 - 3.0, default 1.0
 void IOS_SetTouchSensitivity(float v);

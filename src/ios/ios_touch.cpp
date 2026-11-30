@@ -15,6 +15,10 @@
 
 static float s_sensitivity = 1.0f;
 static int s_editMode = 0;
+static int s_fireHeld = 0;
+
+extern "C" void IOS_SetFire(int held) { s_fireHeld = held ? 1 : 0; }
+extern "C" int IOS_FireHeld(void) { return s_fireHeld; }
 
 // Accumulated look deltas (pixels, sensitivity already applied).
 static float s_lookDx = 0.0f, s_lookDy = 0.0f;

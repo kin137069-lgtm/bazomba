@@ -61,6 +61,52 @@ extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
 }
 @end
 
+// FIRE button: hold-to-fire, multi-touch.
+// A separate view sitting on top of the game view, bottom-right, big
+// enough for a thumb. Its touches are its own — they never reach
+// BO1View, so a finger holding FIRE never becomes a move stick or a
+// look drag, and the move / look fingers keep working while FIRE is
+// held. Hold = firing (right trigger, ios_xinput.cpp), lift = stop.
+@interface BO1FireButton : UIView
+@end
+@implementation BO1FireButton
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.multipleTouchEnabled = YES;
+        self.backgroundColor = [[UIColor redColor] colorWithAlphaComponent:0.35];
+        self.layer.cornerRadius = frame.size.width / 2;
+        self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.6].CGColor;
+        self.layer.borderWidth = 2;
+        UILabel *label = [[UILabel alloc] initWithFrame:self.bounds];
+        label.text = @"FIRE";
+        label.textAlignment = NSTextAlignmentCenter;
+        label.textColor = [UIColor whiteColor];
+        label.font = [UIFont boldSystemFontOfSize:18];
+        [self addSubview:label];
+    }
+    return self;
+}
+- (void)setHeld:(BOOL)held {
+    self.backgroundColor = held
+        ? [[UIColor redColor] colorWithAlphaComponent:0.75]
+        : [[UIColor redColor] colorWithAlphaComponent:0.35];
+    IOS_SetFire(held ? 1 : 0);
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)touches; (void)event;
+    [self setHeld:YES];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)touches; (void)event;
+    [self setHeld:NO];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)touches; (void)event;
+    [self setHeld:NO];
+}
+@end
+
 @interface BO1AppDelegate : UIResponder <UIApplicationDelegate>
 @property (strong, nonatomic) UIWindow *window;
 @end
@@ -79,7 +125,17 @@ extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.window.rootViewController = [[UIViewController alloc] init];
-    self.window.rootViewController.view = [[BO1View alloc] initWithFrame:self.window.bounds];
+    UIView *root = [[UIView alloc] initWithFrame:self.window.bounds];
+    root.multipleTouchEnabled = YES;
+    BO1View *gameView = [[BO1View alloc] initWithFrame:root.bounds];
+    [root addSubview:gameView];
+    // FIRE, bottom-right, 88pt — reachable while the left thumb is on the
+    // move stick and the right thumb is dragging to look.
+    CGRect screen = self.window.bounds;
+    BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:CGRectMake(
+        screen.size.width - 108, screen.size.height - 188, 88, 88)];
+    [root addSubview:fire];
+    self.window.rootViewController.view = root;
     [self.window makeKeyAndVisible];
 
     // 2 GB RAM preset. Shadows ON low is the user's explicit override.

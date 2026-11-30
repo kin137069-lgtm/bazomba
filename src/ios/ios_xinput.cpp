@@ -50,7 +50,11 @@ extern "C" DWORD XInputGetState(DWORD /*userIndex*/, XINPUT_STATE *state) {
     state->dwPacketNumber = 0;
     state->Gamepad.wButtons = s_touchButtons;
     state->Gamepad.bLeftTrigger = 0;
-    state->Gamepad.bRightTrigger = 0;
+    // FIRE: hold-to-fire — right trigger fully pulled while the FIRE
+    // button is held, released the moment the finger lifts. The FIRE
+    // finger is a separate touch, so move + drag-look keep working
+    // while firing.
+    state->Gamepad.bRightTrigger = IOS_FireHeld() ? 255 : 0;
     state->Gamepad.sThumbLX = (SHORT)(mx * 32767.0f);
     state->Gamepad.sThumbLY = (SHORT)(my * 32767.0f);
     state->Gamepad.sThumbRX = 0;
