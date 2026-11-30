@@ -167,4 +167,6 @@ set_target_properties(${BIN_NAME} PROPERTIES
     # iOS jetsams a foreground app at ~2.4 GB even with it; without it,
     # lower. The workflow signs the .app with this entitlement placeholder.
     XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ios/BO1.entitlements"
+    XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED "NO"
+    XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY ""
 )

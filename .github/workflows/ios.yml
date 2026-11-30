@@ -21,14 +21,14 @@ jobs:
         run: sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer || sudo xcode-select -p
 
       - name: Install tools
-        run: brew install cmake ninja astc-encoder || true
+        run: brew install cmake ninja
 
       - name: Build MoltenVK (pinned)
         run: |
           git clone --depth 1 --branch v1.3.0 https://github.com/KhronosGroup/MoltenVK.git /tmp/MoltenVK
-          cd /tmp/MoltenVK && ./fetchDependencies --macos || true
-          xcodebuild -project MoltenVKPackaging.xcodeproj -scheme "MoltenVK Package (iOS only)" -configuration Release build || \
-          xcodebuild -project MoltenVKPackaging.xcodeproj -scheme "MoltenVK-iOS" -configuration Release build || true
+          cd /tmp/MoltenVK && ./fetchDependencies --ios
+          xcodebuild -project MoltenVKPackaging.xcodeproj -scheme "MoltenVK Package (iOS only)" -configuration Release build
+          test -n "$(find /tmp/MoltenVK -name 'libMoltenVK.a' | head -1)" || { echo "MoltenVK lib not built"; exit 1; }
           mkdir -p $GITHUB_WORKSPACE/deps/moltenvk/lib $GITHUB_WORKSPACE/deps/moltenvk/include
           find /tmp/MoltenVK -name "libMoltenVK.a" -exec cp {} $GITHUB_WORKSPACE/deps/moltenvk/lib/ \; | head -1
           cp -r /tmp/MoltenVK/MoltenVK/include/* $GITHUB_WORKSPACE/deps/moltenvk/include/ 2>/dev/null || true
@@ -57,16 +57,15 @@ jobs:
             -DIOS=ON -DIOS_SP=ON -DIOS_DXVK=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DMOLTENVK_DIR=$GITHUB_WORKSPACE/deps/moltenvk \
-            -DDXVK_DIR=$GITHUB_WORKSPACE/deps/dxvk || \
-          cmake -S . -B build-ios -G Xcode \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DIOS=ON -DIOS_SP=ON -DIOS_DXVK=OFF \
-            -DCMAKE_BUILD_TYPE=Release
+            -DDXVK_DIR=$GITHUB_WORKSPACE/deps/dxvk
 
-      - name: Build
-        run: cmake --build build-ios --config Release --parallel 2 || xcodebuild -project build-ios/KisakBlack.xcodeproj -configuration Release build || true
+      - name: Build (unsigned — no dev team)
+        run: |
+          xcodebuild -project build-ios/KisakBlack.xcodeproj -configuration Release build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_ENTITLEMENTS= || \
+          cmake --build build-ios --config Release --parallel 2 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO
 
       - name: Package unsigned IPA
         run: |
