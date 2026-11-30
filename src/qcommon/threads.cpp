@@ -280,8 +280,11 @@ void __cdecl SetThreadName(unsigned int dwThreadID, const char *szThreadName)
     if ( dwThreadID == 0xFFFFFFFF || dwThreadID == GetCurrentThreadId() )
         PROF_THREADNAME(szThreadName);
 
-#ifndef KISAK_NX
+#if !defined(KISAK_NX) && !defined(KISAK_IOS)
     // LWSS: this try/except needs to be here, otherwise it wont run without a debugger :D
+    // iOS: SEH __try/__except is not supported by Clang on arm64 iOS, and the
+    // debugger thread-naming exception is Windows-only anyway (PROF_THREADNAME
+    // above handles naming on the current thread).
     __try {
         RaiseException(0x406D1388, 0, sizeof(info) / sizeof(ULONG_PTR), (ULONG_PTR *)&info);
     }
