@@ -1310,7 +1310,7 @@ unsigned int __cdecl NET_TCPIPSocket(char *net_interface, int port, int type)
         if ( net_interface && *net_interface && I_stricmp(net_interface, "localhost") )
             Sys_StringToSockaddr(net_interface, (sockaddr *)&address);
         else
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
             address.sin_addr.s_addr = 0;
 #else
             address.sin_addr.S_un.S_addr = 0;
@@ -1359,7 +1359,7 @@ int __cdecl NET_Select(unsigned int socket)
     fd_set writefds; // [esp+110h] [ebp-110h] BYREF
     timeval time; // [esp+218h] [ebp-8h] BYREF
 
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
     FD_ZERO(&readfds);
     FD_SET((int)socket, &readfds);
     FD_ZERO(&writefds);

@@ -135,4 +135,18 @@ int nxws_fdisset(SOCKET s, fd_set *set);
 // winsock's u_long is 32-bit; only used as the ioctlsocket arg in this
 // codebase, and nxws_ioctlsocket reads just 32 bits through the void*.
 
+#if defined(__APPLE__) && defined(__cplusplus)
+// Win32 recvfrom takes int* for the address length; BSD/Darwin takes
+// socklen_t* (unsigned int*). win_net.cpp passes int*, which has no
+// conversion. This overload forwards to the real recvfrom.
+static inline ssize_t recvfrom(int s, void *buf, size_t len, int flags,
+                               struct sockaddr *from, int *fromlen)
+{
+    socklen_t sl = fromlen ? (socklen_t)*fromlen : 0;
+    ssize_t ret = ::recvfrom(s, buf, len, flags, from, fromlen ? &sl : nullptr);
+    if (fromlen) *fromlen = (int)sl;
+    return ret;
+}
+#endif
+
 #endif // NX_COMPAT_WINSOCK_H
