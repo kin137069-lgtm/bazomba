@@ -66,7 +66,7 @@ jobs:
           xcodebuild -project build-ios/KisakBlack.xcodeproj -configuration Release build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_ENTITLEMENTS= || \
-          cmake --build build-ios --config Release --parallel 2 \
+          cmake --build build-ios --config Release --parallel 2 -- \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO
 
       - name: Package unsigned IPA

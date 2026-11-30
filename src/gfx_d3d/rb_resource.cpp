@@ -176,7 +176,9 @@ void __cdecl RB_Resource_Callback(void (__cdecl *callback)())
         __debugbreak();
     }
     action->action = ACTION_CALLBACK;
-    action->resource = callback;
+    // iOS/Clang: implicit void* <- function-pointer conversion is an error;
+    // store explicitly (round-trips: consumer casts back at ACTION_CALLBACK).
+    action->resource = reinterpret_cast<void *>(callback);
     RB_Resource_Unlock();
 }
 
@@ -192,7 +194,9 @@ void __cdecl RB_Resource_CallbackParam(void (__cdecl *callback)(void *), void *d
         __debugbreak();
     }
     action->action = ACTION_CALLBACKPARAM;
-    action->resource = callback;
+    // iOS/Clang: implicit void* <- function-pointer conversion is an error;
+    // store explicitly (round-trips: consumer casts back at ACTION_CALLBACKPARAM).
+    action->resource = reinterpret_cast<void *>(callback);
     action->data = data;
     RB_Resource_Unlock();
 }
