@@ -3,11 +3,9 @@
 #include "r_dpvs_static.h"
 #include <universal/com_convexhull.h>
 #include "r_pretess.h"
-#ifdef KISAK_NX
 #include <algorithm>
 using std::min;
 using std::max;
-#endif
 
 
 const float g_shadowFrustumBound[5][2] =
