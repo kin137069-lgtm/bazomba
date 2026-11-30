@@ -1509,7 +1509,7 @@ int __cdecl Sys_ReadDebugSocketData(char *buffer, int len, int blocking)
             {
                 __debugbreak();
             }
-            read = recvfrom(ip_debugSocket[0], buffer, len, 0, 0, 0);
+            read = recvfrom(ip_debugSocket[0], buffer, len, 0, (sockaddr *)0, (socklen_t *)0);
             if ( read )
                 break;
 block:
@@ -1679,7 +1679,7 @@ void __cdecl Sys_DebugSend(int channel, const char *buf, int len, const char *na
                 {
                     __debugbreak();
                 }
-                read = recvfrom(ip_debugSocket[1], (char *)&debugReadBytesRemote, 4, 0, 0, 0);
+                read = recvfrom(ip_debugSocket[1], (char *)&debugReadBytesRemote, 4, 0, (sockaddr *)0, (socklen_t *)0);
                 if ( read == -1 )
                     break;
                 g_debugReadBytesRemote = debugReadBytesRemote;
