@@ -76,9 +76,13 @@ target_compile_definitions(${BIN_NAME} PUBLIC
     BO1_IOS_PIPELINE_CAP=300
 )
 
-target_include_directories(${BIN_NAME} BEFORE PUBLIC "${IOS_DIR}/compat")
-target_include_directories(${BIN_NAME} BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/nx/compat")
-target_include_directories(${BIN_NAME} BEFORE PUBLIC "${SRC_DIR}/compat")
+# One BEFORE call: separate BEFORE calls reverse the order, so nx/compat
+# used to win over ios/compat and its <malloc.h> (nonexistent on Apple)
+# was picked up. ios/compat must come first.
+target_include_directories(${BIN_NAME} BEFORE PUBLIC
+    "${IOS_DIR}/compat"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nx/compat"
+    "${SRC_DIR}/compat")
 target_include_directories(${BIN_NAME} PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
