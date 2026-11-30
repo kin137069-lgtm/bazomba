@@ -1,6 +1,7 @@
 #pragma once
 #include <universal/assertive.h>
 #include <cstring>
+#include <new> // placement new used in PhysFreeList::add (Clang needs it explicitly)
 
 #include <Windows.h> // interlockedxchg
 #include <cmath>
