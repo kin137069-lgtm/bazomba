@@ -1,0 +1,170 @@
+# ======================================================================
+# iOS (iPhone / iPad, ARM64) build configuration — bazomba, first cut.
+#
+# Entered from the top-level CMakeLists.txt when IOS is set
+# (configured with an iOS toolchain, e.g. ios.toolchain.cmake, or
+# -DCMAKE_SYSTEM_NAME=iOS). Mirrors cmake/switch.cmake: the KisakBlack
+# target already exists with the full Windows source list; here we swap
+# platform sources and apply Apple-Clang / AArch64 options.
+#
+# Scope: SINGLE-PLAYER ONLY (Campaign + Zombies, KISAK_SP). No
+# Multiplayer executable. 2 GB RAM target, iPhone 11 Pro (A13, 4 GB):
+#   960x540, r_picmip 2, ASTC 6x6 textures transcoded at build time,
+#   shadows ON low, AA off, aniso 2x, post off, shader precache OFF,
+#   on-demand pipelines only, live-pipeline cap 300 (LRU), DXVK shader
+#   cache on disk (Library/Caches), audio streamed, 30 fps cap.
+# Storage may be 12-18 GB; RAM is the budget that matters.
+# ======================================================================
+
+set(CMAKE_C_USE_RESPONSE_FILE_FOR_OBJECTS 1)
+set(CMAKE_CXX_USE_RESPONSE_FILE_FOR_OBJECTS 1)
+set(CMAKE_C_USE_RESPONSE_FILE_FOR_LIBRARIES 0)
+set(CMAKE_CXX_USE_RESPONSE_FILE_FOR_LIBRARIES 0)
+
+set(IOS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/ios")
+option(IOS_SP "Build the single-player / Zombies executable (KISAK_SP)" ON)
+option(IOS_DXVK "Use DXVK D3D9 -> Vulkan -> static MoltenVK -> Metal" ON)
+
+file(GLOB IOS_SOURCES CONFIGURE_DEPENDS
+    "${IOS_DIR}/*.cpp"
+    "${IOS_DIR}/*.mm"
+    "${IOS_DIR}/*.c"
+    "${IOS_DIR}/*.h"
+)
+
+get_target_property(KB_SOURCES ${BIN_NAME} SOURCES)
+
+# Sources that must not build on iOS (replaced by src/ios/ equivalents).
+set(IOS_EXCLUDED_SOURCES
+    ${TRACY_FILES}
+    "${SRC_DIR}/win32/win_mini_dumper.cpp"
+    "${SRC_DIR}/win32/win_splash.cpp"
+    "${SRC_DIR}/win32/win_syscon.cpp"
+    "${SRC_DIR}/win32/win_voice.cpp"
+    "${SRC_DIR}/win32/win_input.cpp"
+    "${SRC_DIR}/win32/win_wndproc.cpp"
+    "${SRC_DIR}/win32/win_gamepad.cpp"
+    "${SRC_DIR}/win32/win_steam.cpp"
+    "${SRC_DIR}/sound/snd_driver_xaudio2.cpp"
+    "${SRC_DIR}/sound/snd_driver_xaudio2_dsp.cpp"
+    "${SRC_DIR}/groupvoice/play_dsound.cpp"
+    "${SRC_DIR}/groupvoice/record_dsound.cpp"
+    "${SRC_DIR}/vpx/vpx.cpp"
+)
+list(REMOVE_ITEM KB_SOURCES ${IOS_EXCLUDED_SOURCES})
+list(APPEND KB_SOURCES ${IOS_SOURCES})
+set_target_properties(${BIN_NAME} PROPERTIES SOURCES "${KB_SOURCES}")
+
+# 64-bit asset layout, zone loader and SDK stand-ins, shared with Switch.
+set(OPENBLOPS_SSE_EMULATION ON)
+include("${CMAKE_CURRENT_LIST_DIR}/engine64.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/bink-ffmpeg.cmake")
+target_compile_definitions(${BIN_NAME} PUBLIC KISAK_FFMPEG_STATIC_DECODERS)
+
+target_compile_definitions(${BIN_NAME} PUBLIC
+    KISAK_SP
+    KISAK_IOS
+    $<$<BOOL:${IOS_DXVK}>:IOS_DXVK>
+    OPENBLOPS_OFFLINE_MENUS
+    _CRT_SECURE_NO_WARNINGS
+    $<$<CONFIG:Debug>:_DEBUG>
+    $<$<CONFIG:Release>:NDEBUG>
+    # 2 GB RAM preset, applied at startup by ios_main (cmdline dvars).
+    # Shadows ON low is the user's explicit override; the cost (~50-120 MB)
+    # is paid for by 540p + ASTC 6x6 + picmip 2 + pipeline cap 300.
+    BO1_IOS_RAM_TARGET_MB=2048
+    BO1_IOS_PIPELINE_CAP=300
+)
+
+target_include_directories(${BIN_NAME} BEFORE PUBLIC "${IOS_DIR}/compat")
+target_include_directories(${BIN_NAME} PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/libs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/libs/libtomcrypt-1.17/src/headers"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/libs/libtommath-1.0"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/libs/libvpx-1.5.0/include"
+)
+
+# Apple Clang: MSVC-isms, signed char, no strict aliasing, wrapping overflow.
+set(IOS_COMMON_FLAGS
+    -fsigned-char
+    -fno-strict-aliasing
+    -fwrapv
+    -fms-extensions
+    -ffunction-sections
+    -fdata-sections
+    -fobjc-arc
+)
+target_compile_options(${BIN_NAME} PRIVATE ${IOS_COMMON_FLAGS})
+
+# LP64 warning policy, same shape as Switch: sanitised sources build with
+# warnings on; everything else builds -w -fpermissive for now. The list
+# grows as files graduate; removing a file from it is a regression.
+set(IOS_SANITIZED_SOURCES ${IOS_SOURCES}
+    "${SRC_DIR}/database/db_kbz.cpp"
+    "${SRC_DIR}/database/db_kbz_storage.cpp"
+    "${SRC_DIR}/compat/compat_d3dx9.cpp"
+    "${SRC_DIR}/compat/compat_sdk.cpp"
+)
+list(FILTER IOS_SANITIZED_SOURCES INCLUDE REGEX "\.(c|cpp|mm)$")
+get_target_property(IOS_UNSANITIZED_SOURCES ${BIN_NAME} SOURCES)
+list(REMOVE_ITEM IOS_UNSANITIZED_SOURCES ${IOS_SANITIZED_SOURCES})
+set_source_files_properties(${IOS_UNSANITIZED_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "-w;-fpermissive;-Wno-narrowing")
+set(IOS_SANITIZED_C_SOURCES ${IOS_SANITIZED_SOURCES})
+list(FILTER IOS_SANITIZED_C_SOURCES INCLUDE REGEX "\.c$")
+if(IOS_SANITIZED_C_SOURCES)
+    set_source_files_properties(${IOS_SANITIZED_C_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "-Werror=pointer-to-int-cast;-Werror=int-to-pointer-cast")
+endif()
+
+# Renderer: DXVK d3d9 -> Vulkan -> static MoltenVK -> Metal.
+# MOLTENVK_DIR points at a built MoltenVK (libMoltenVK.a + headers);
+# DXVK_DIR points at a built DXVK d3d9 (libdxvk_d3d9.a + headers).
+# The GitHub workflow builds both from pinned sources and passes them in.
+set(MOLTENVK_DIR "" CACHE PATH "Built MoltenVK directory (lib + include)")
+set(DXVK_DIR "" CACHE PATH "Built DXVK d3d9 directory (lib + include)")
+if(IOS_DXVK)
+    if(NOT MOLTENVK_DIR OR NOT DXVK_DIR)
+        message(WARNING "IOS_DXVK=ON but MOLTENVK_DIR/DXVK_DIR not set; "
+            "configure will fail at link time without them. "
+            "Pass -DMOLTENVK_DIR=... -DDXVK_DIR=... (see .github/workflows/ios.yml)")
+    endif()
+    target_include_directories(${BIN_NAME} PRIVATE
+        "${MOLTENVK_DIR}/include" "${DXVK_DIR}/include")
+    target_link_libraries(${BIN_NAME} PRIVATE
+        "${MOLTENVK_DIR}/lib/libMoltenVK.a"
+        "${DXVK_DIR}/lib/libdxvk_d3d9.a")
+endif()
+
+# iOS system frameworks.
+target_link_libraries(${BIN_NAME} PRIVATE
+    "-framework UIKit"
+    "-framework Foundation"
+    "-framework Metal"
+    "-framework MetalKit"
+    "-framework QuartzCore"
+    "-framework CoreAudio"
+    "-framework AudioToolbox"
+    "-framework AVFoundation"
+    "-framework GameController"
+    "-framework CoreGraphics"
+    "-framework CoreHaptics"
+)
+
+# iOS app bundle settings.
+set_target_properties(${BIN_NAME} PROPERTIES
+    MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_GUI_IDENTIFIER "com.bazomba.bo1"
+    MACOSX_BUNDLE_BUNDLE_NAME "BO1"
+    MACOSX_BUNDLE_BUNDLE_VERSION "1.0.0"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0.0"
+    XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "17.0"
+    XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+    XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
+    # Increased Memory Limit entitlement is REQUIRED, not optional:
+    # iOS jetsams a foreground app at ~2.4 GB even with it; without it,
+    # lower. The workflow signs the .app with this entitlement placeholder.
+    XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ios/BO1.entitlements"
+)
