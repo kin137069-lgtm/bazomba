@@ -171,6 +171,89 @@ static inline long long _InterlockedExchangeAdd64(volatile long long *p, long lo
 #endif // !__APPLE__ (Clang builtins provide these on Apple)
 #endif // __cplusplus
 
+#ifdef __APPLE__
+// Apple Clang provides _rotl/_rotr/_BitScan*/_Interlocked* as builtins, but
+// only the int spellings — the unsigned-int / long overloads the engine
+// uses (tl_thread.h) do not exist. Define ios_* helpers and map the MSVC
+// names to them with macros, so call sites keep working unchanged.
+static inline unsigned int ios_rotl(unsigned int v, int s) { return (v << (s & 31)) | (v >> ((32 - s) & 31)); }
+static inline unsigned int ios_rotr(unsigned int v, int s) { return (v >> (s & 31)) | (v << ((32 - s) & 31)); }
+static inline unsigned char ios_BitScanReverse(unsigned int *index, unsigned int mask)
+{
+    if (mask == 0) return 0;
+    *index = 31u - (unsigned int)__builtin_clz(mask);
+    return 1;
+}
+static inline unsigned char ios_BitScanForward(unsigned int *index, unsigned int mask)
+{
+    if (mask == 0) return 0;
+    *index = (unsigned int)__builtin_ctz(mask);
+    return 1;
+}
+#ifdef __cplusplus
+static inline unsigned char ios_BitScanReverse(unsigned long *index, unsigned long mask)
+{
+    if ((unsigned int)mask == 0) return 0;
+    *index = 31ul - (unsigned long)__builtin_clz((unsigned int)mask);
+    return 1;
+}
+static inline unsigned char ios_BitScanForward(unsigned long *index, unsigned long mask)
+{
+    if ((unsigned int)mask == 0) return 0;
+    *index = (unsigned long)__builtin_ctz((unsigned int)mask);
+    return 1;
+}
+static inline int ios_InterlockedIncrement(volatile int *p)  { return __atomic_add_fetch(p, 1, __ATOMIC_SEQ_CST); }
+static inline int ios_InterlockedDecrement(volatile int *p)  { return __atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST); }
+static inline int ios_InterlockedExchange(volatile int *p, int v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
+static inline int ios_InterlockedExchangeAdd(volatile int *p, int v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
+static inline int ios_InterlockedCompareExchange(volatile int *p, int exchange, int comparand)
+{
+    int expected = comparand;
+    __atomic_compare_exchange_n(p, &expected, exchange, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}
+static inline int ios_InterlockedIncrement(volatile unsigned int *p) { return (int)__atomic_add_fetch(p, 1u, __ATOMIC_SEQ_CST); }
+static inline int ios_InterlockedDecrement(volatile unsigned int *p) { return (int)__atomic_sub_fetch(p, 1u, __ATOMIC_SEQ_CST); }
+static inline int ios_InterlockedExchange(volatile unsigned int *p, unsigned int v) { return (int)__atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
+static inline int ios_InterlockedExchangeAdd(volatile unsigned int *p, unsigned int v) { return (int)__atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
+static inline int ios_InterlockedCompareExchange(volatile unsigned int *p, unsigned int exchange, unsigned int comparand)
+{
+    unsigned int expected = comparand;
+    __atomic_compare_exchange_n(p, &expected, exchange, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return (int)expected;
+}
+static inline int ios_InterlockedIncrement(volatile long *p)  { return ios_InterlockedIncrement((volatile int *)p); }
+static inline int ios_InterlockedDecrement(volatile long *p)  { return ios_InterlockedDecrement((volatile int *)p); }
+static inline int ios_InterlockedExchange(volatile long *p, long v) { return ios_InterlockedExchange((volatile int *)p, (int)v); }
+static inline int ios_InterlockedExchangeAdd(volatile long *p, long v) { return ios_InterlockedExchangeAdd((volatile int *)p, (int)v); }
+static inline int ios_InterlockedCompareExchange(volatile long *p, long exchange, long comparand)
+{
+    return ios_InterlockedCompareExchange((volatile int *)p, (int)exchange, (int)comparand);
+}
+static inline long long ios_InterlockedCompareExchange64(volatile long long *p, long long exchange, long long comparand)
+{
+    long long expected = comparand;
+    __atomic_compare_exchange_n(p, &expected, exchange, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}
+static inline long long ios_InterlockedExchange64(volatile long long *p, long long v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
+static inline long long ios_InterlockedExchangeAdd64(volatile long long *p, long long v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
+#define _rotl ios_rotl
+#define _rotr ios_rotr
+#define _BitScanReverse ios_BitScanReverse
+#define _BitScanForward ios_BitScanForward
+#define _InterlockedIncrement ios_InterlockedIncrement
+#define _InterlockedDecrement ios_InterlockedDecrement
+#define _InterlockedExchange ios_InterlockedExchange
+#define _InterlockedExchangeAdd ios_InterlockedExchangeAdd
+#define _InterlockedCompareExchange ios_InterlockedCompareExchange
+#define _InterlockedCompareExchange64 ios_InterlockedCompareExchange64
+#define _InterlockedExchange64 ios_InterlockedExchange64
+#define _InterlockedExchangeAdd64 ios_InterlockedExchangeAdd64
+#endif // __cplusplus
+#endif // __APPLE__
+
 static inline uint64_t __rdtsc(void)
 {
     uint64_t cnt;
