@@ -1111,8 +1111,8 @@ void XModelReadSurface(
             uint16_t b = surface->triIndices[i + 1];
             uint16_t c = surface->triIndices[i + 2];
 
-            uint16_t lo = min(a, min(b, c));
-            uint16_t hi = max(a, max(b, c));
+            uint16_t lo = std::min(a, std::min(b, c));
+            uint16_t hi = std::max(a, std::max(b, c));
             uint16_t mid = a ^ b ^ c ^ lo ^ hi;
 
             uint64_t key =
