@@ -98,8 +98,8 @@ struct orientation_t // sizeof=0x30
     float axis[3][3];                                     // XREF: CG_Laser_Add(centity_s *,DObj *,cpose_t *,float const * const,LaserOwnerEnum)+50/o
 };
 
-#ifdef KISAK_NX
-// newlib declares long random(void); rename the game version everywhere.
+#if defined(KISAK_NX) || defined(KISAK_IOS)
+// newlib/libc declares long random(void); rename the game version everywhere.
 #define random kb_random
 #endif
 double __cdecl random();

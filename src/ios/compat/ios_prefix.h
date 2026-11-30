@@ -90,11 +90,15 @@
 #define _byteswap_ulong(x)  __builtin_bswap32((uint32_t)(x))
 #define _byteswap_uint64(x) __builtin_bswap64((uint64_t)(x))
 
-#ifndef _rotl
+#if !defined(__APPLE__) && !defined(_rotl)
 static inline unsigned int _rotl(unsigned int v, int s) { return (v << (s & 31)) | (v >> ((32 - s) & 31)); }
 static inline unsigned int _rotr(unsigned int v, int s) { return (v >> (s & 31)) | (v << ((32 - s) & 31)); }
 #endif
+#if defined(__APPLE__)
+// Apple Clang already provides _rotl/_rotr as builtins; do not redefine them.
+#endif
 
+#ifndef __APPLE__
 static inline unsigned char _BitScanReverse(unsigned int *index, unsigned int mask)
 {
     if (mask == 0) return 0;
@@ -164,6 +168,7 @@ static inline long long _InterlockedCompareExchange64(volatile long long *p, lon
 }
 static inline long long _InterlockedExchange64(volatile long long *p, long long v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
 static inline long long _InterlockedExchangeAdd64(volatile long long *p, long long v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
+#endif // !__APPLE__ (Clang builtins provide these on Apple)
 #endif // __cplusplus
 
 static inline uint64_t __rdtsc(void)
