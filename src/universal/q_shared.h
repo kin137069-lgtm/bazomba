@@ -101,6 +101,19 @@ static ID_INLINE int BigLong(int l) { return LongSwap(l); }
 
 #endif // KISAK_NX
 
+//======================= iOS DEFINES ======================================
+#ifdef KISAK_IOS
+
+// ARM64 is little-endian, so Little* are identity (same empty-macro trick
+// as WIN32/NX). Big* are not defined here; add them if a file needs them.
+#define LittleShort
+#define LittleLong
+#define LittleFloat
+
+#define	PATH_SEP '/'
+
+#endif // KISAK_IOS
+
 
 #define MAX_LOCAL_CENTITIES 0x600
 
