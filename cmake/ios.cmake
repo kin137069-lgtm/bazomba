@@ -77,6 +77,8 @@ target_compile_definitions(${BIN_NAME} PUBLIC
 )
 
 target_include_directories(${BIN_NAME} BEFORE PUBLIC "${IOS_DIR}/compat")
+target_include_directories(${BIN_NAME} BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/nx/compat")
+target_include_directories(${BIN_NAME} BEFORE PUBLIC "${SRC_DIR}/compat")
 target_include_directories(${BIN_NAME} PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -95,6 +97,7 @@ set(IOS_COMMON_FLAGS
     -ffunction-sections
     -fdata-sections
     -fobjc-arc
+    "SHELL:-include \"${IOS_DIR}/compat/ios_prefix.h\""
 )
 target_compile_options(${BIN_NAME} PRIVATE ${IOS_COMMON_FLAGS})
 
