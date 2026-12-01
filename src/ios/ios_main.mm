@@ -16,10 +16,17 @@
 
 extern "C" int WinMain(void *hInstance, void *hPrevInstance, char *lpCmdLine, int nCmdShow);
 extern "C" void IOS_SetButtons(unsigned short buttons);
+extern "C" void NX_DxvkConfigure(const char *executable);
 
 // Game directory, for the engine's file layer.
 static char s_gameDir[1024];
 extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
+
+// The game view's CAMetalLayer: the MoltenVK surface target for DXVK.
+// Retained here so the renderer can fetch it (src/ios/dxvk/ios_horizon.cpp).
+@class BO1View;
+static BO1View *s_gameView;
+extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (void *)s_gameView.layer : NULL; }
 
 @interface BO1View : UIView
 @end
@@ -128,6 +135,7 @@ extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
     UIView *root = [[UIView alloc] initWithFrame:self.window.bounds];
     root.multipleTouchEnabled = YES;
     BO1View *gameView = [[BO1View alloc] initWithFrame:root.bounds];
+    s_gameView = gameView;
     [root addSubview:gameView];
     // FIRE, bottom-right, 88pt — reachable while the left thumb is on the
     // move stick and the right thumb is dragging to look.
@@ -150,6 +158,10 @@ extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
         "+set name \"player\"");
     printf("bazomba iOS starting (dir: %s)\n", s_gameDir);
     printf("command line: %s\n", cmdline);
+
+    // DXVK (D3D9 -> Vulkan/MoltenVK -> Metal) shader/state caches live in
+    // Library/Caches; configure before the game starts.
+    NX_DxvkConfigure([[[NSBundle mainBundle] executablePath] UTF8String]);
 
     // WinMain never returns (infinite Com_Frame loop), on a background
     // thread so UIKit keeps pumping touch / lifecycle events.

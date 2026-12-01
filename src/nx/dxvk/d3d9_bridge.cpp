@@ -1,4 +1,23 @@
+#if defined(__SWITCH__)
 #include <switch.h>
+#elif defined(__APPLE__)
+// iOS: Win32 shims + Metal surface glue (src/ios/dxvk/ios_horizon.h).
+#include "ios_horizon.h"
+#include <cstdint>
+#include <pthread.h>
+#include <string>
+#include <time.h>
+// libnx tick helpers, for the present-rate log: monotonic nanoseconds.
+static inline uint64_t armGetSystemTick() {
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
+}
+static inline uint64_t armGetSystemTickFreq() { return 1000000000ull; }
+static inline void threadExit() { pthread_exit(nullptr); }
+// Game directory (Documents/BO1, src/ios/ios_main.mm).
+extern "C" const char *IOS_GetGameDir(void);
+#endif
 #include <d3d9.h>
 #include <atomic>
 #include <cstdio>
@@ -207,7 +226,11 @@ ULONG IUnknown9Like::Release() {
 }
 
 IDirect3D9* Direct3DCreate9(UINT sdkVersion) {
+#if defined(__APPLE__)
+    std::printf("[ios-dxvk] %s, native ARM64, MoltenVK, VK_EXT_metal_surface\n", NX_RENDERER_LABEL);
+#else
     std::printf("[nx-dxvk] %s, native ARM64, NVK " NX_MESA_VERSION ", VK_NN_vi_surface\n", NX_RENDERER_LABEL);
+#endif
     ::IDirect3D9* native=nullptr;
     try { native=::Direct3DCreate9(sdkVersion); }
     catch (const std::exception& error) {
@@ -238,6 +261,7 @@ extern "C" bool NX_D3D_IsTexture(const void* pointer) {
 
 extern "C" void NX_DxvkConfigure(const char* executable) {
     NX_DxvkInitThreadAffinity();
+#if defined(__SWITCH__)
     mkdir(NX_GAME_DIR "/shadercache", 0777);
     mkdir(NX_GAME_DIR "/shadercache/" NX_RENDERER_CACHE, 0777);
     mkdir(NX_GAME_DIR "/shadercache/nvk-" NX_MESA_VERSION, 0777);
@@ -258,6 +282,31 @@ extern "C" void NX_DxvkConfigure(const char* executable) {
             , 0);
     std::printf("[nx-dxvk] SD logging active; config %s; persistent shader caches enabled\n",
         NX_GAME_DIR "/" NX_RENDERER_CONFIG);
+#elif defined(__APPLE__)
+    // Shader cache lives in Library/Caches (disk, not RAM) -- precache OFF,
+    // on-demand pipelines only, live-pipeline cap 300 (cmake/ios.cmake).
+    setenv("IOS_DXVK_EXE_PATH", executable ? executable : "", 1);
+    const char* home = getenv("HOME");
+    std::string cacheDir = home ? std::string(home) + "/Library/Caches/BO1" : std::string("BO1");
+    std::string dxvkDir = cacheDir + "/shadercache/" NX_RENDERER_CACHE;
+    mkdir(cacheDir.c_str(), 0777);
+    mkdir((cacheDir + "/shadercache").c_str(), 0777);
+    mkdir(dxvkDir.c_str(), 0777);
+    setenv("DXVK_LOG_PATH", "none", 1);
+    setenv("DXVK_SHADER_CACHE_PATH", dxvkDir.c_str(), 1);
+    setenv("DXVK_STATE_CACHE_PATH", dxvkDir.c_str(), 1);
+    std::string configPath = std::string(IOS_GetGameDir()) + "/" NX_RENDERER_CONFIG;
+    setenv("DXVK_CONFIG_FILE", configPath.c_str(), 1);
+    // Defaults for installations without a config file.
+    struct stat configStat {};
+    if (stat(configPath.c_str(), &configStat) != 0)
+        setenv("DXVK_CONFIG", "dxvk.numCompilerThreads=2;d3d9.maxFrameLatency=1;d3d9.textureMemory=128"
+            ";dxvk.numShaderCompilerThreads=2;dxvk.shaderCompilationMethod=async;d3d9.deviceLocalConstantBuffers=False"
+            ";d3d9.floatEmulation=False;d3d9.strictPow=False"
+            , 0);
+    std::printf("[ios-dxvk] config %s; persistent shader caches enabled\n",
+        configPath.c_str());
+#endif
 }
 
 void NxProf_GpuBegin(int scope) {

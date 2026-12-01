@@ -1,0 +1,102 @@
+// ios_horizon.cpp -- DXVK window-system integration for iOS.
+// Mirrors src/nx/dxvk/sarek_horizon.cpp: same dxvk::wsi interface, backed by
+// the UIKit view (960x540 render target, CAMetalLayer) and MoltenVK's
+// VK_EXT_metal_surface instead of Horizon's VI surface.
+#include "ios_horizon.h"
+#include "util/util_shared_res.h"
+#include "wsi/wsi_platform.h"
+#include <vulkan/vulkan.h>
+#include <iterator>
+
+extern "C" VkResult IOS_SarekCreateSurface(VkInstance instance, VkSurfaceKHR *surface) {
+    auto create = reinterpret_cast<PFN_vkCreateMetalSurfaceEXT>(
+        vkGetInstanceProcAddr(instance, "vkCreateMetalSurfaceEXT"));
+    if (!create) return VK_ERROR_EXTENSION_NOT_PRESENT;
+    void *layer = IOS_MetalLayer();
+    if (!layer) return VK_ERROR_INITIALIZATION_FAILED;
+    VkMetalSurfaceCreateInfoEXT info{ VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT };
+    info.pLayer = layer;
+    return create(instance, &info, nullptr, surface);
+}
+
+extern "C" Result NX_DxvkSetSyncInterval(uint32_t) {
+    // VSync is fixed by the CAMetalLayer / MoltenVK present mode (FIFO).
+    return 0;
+}
+
+namespace dxvk {
+HANDLE openKmtHandle(HANDLE) { return INVALID_HANDLE_VALUE; }
+bool setSharedMetadata(HANDLE,void*,uint32_t) { return false; }
+bool getSharedMetadata(HANDLE,void*,uint32_t,uint32_t*) { return false; }
+}
+
+namespace dxvk::wsi {
+void init() {}
+void quit() {}
+
+HMONITOR getDefaultMonitor() { return reinterpret_cast<HMONITOR>(1); }
+HMONITOR enumMonitors(uint32_t index) { return index == 0 ? getDefaultMonitor() : nullptr; }
+
+bool getDisplayName(HMONITOR monitor, WCHAR (&name)[32])
+{
+    if (!monitor)
+        return false;
+    std::wcscpy(name, L"iPhone");
+    return true;
+}
+
+bool getDesktopCoordinates(HMONITOR monitor, RECT *rect)
+{
+    return monitor && GetWindowRect(nullptr, rect);
+}
+
+void getWindowSize(HWND, uint32_t *width, uint32_t *height)
+{
+    int w = 960, h = 540;
+    IOS_DisplayRenderSize(&w, &h);
+    if (width) *width = uint32_t(w);
+    if (height) *height = uint32_t(h);
+}
+
+// The render target's own mode comes last.
+static const WsiMode s_displayModes[] = {
+    {1280, 720, {60, 1}, 32, false},
+    {960, 540, {60, 1}, 32, false},
+};
+
+bool getDisplayMode(HMONITOR monitor, uint32_t index, WsiMode *mode)
+{
+    if (!monitor || index >= std::size(s_displayModes))
+        return false;
+    *mode = s_displayModes[index];
+    return true;
+}
+
+bool getCurrentDisplayMode(HMONITOR monitor, WsiMode *mode)
+{
+    if (!getDisplayMode(monitor, std::size(s_displayModes) - 1, mode))
+        return false;
+    getWindowSize(nullptr, &mode->width, &mode->height);
+    return true;
+}
+
+// UIKit owns the display mode and the window. D3D9 renders at its
+// configured back-buffer size and the Vulkan swap chain handles scaling.
+void resizeWindow(HWND, DxvkWindowState *, uint32_t, uint32_t) {}
+void saveWindowState(HWND, DxvkWindowState *, bool) {}
+void restoreWindowState(HWND, DxvkWindowState *, bool) {}
+bool setWindowMode(HMONITOR monitor, HWND, DxvkWindowState *, const WsiMode &) { return monitor != nullptr; }
+bool enterFullscreenMode(HMONITOR monitor, HWND window, DxvkWindowState *, bool) { return monitor && isWindow(window); }
+bool leaveFullscreenMode(HWND window, DxvkWindowState *) { return isWindow(window); }
+bool restoreDisplayMode() { return true; }
+HMONITOR getWindowMonitor(HWND window) { return isWindow(window) ? getDefaultMonitor() : nullptr; }
+bool isWindow(HWND window) { return IsWindow(window); }
+bool isMinimized(HWND) { return false; }
+bool isOccluded(HWND) { return false; }
+void updateFullscreenWindow(HMONITOR, HWND, bool) {}
+
+VkResult createSurface(HWND, PFN_vkGetInstanceProcAddr, VkInstance instance, VkSurfaceKHR *surface)
+{
+    return IOS_SarekCreateSurface(instance, surface);
+}
+}

@@ -148,23 +148,33 @@ if(IOS_SANITIZED_C_SOURCES)
         COMPILE_OPTIONS "-Werror=pointer-to-int-cast;-Werror=int-to-pointer-cast")
 endif()
 
-# Renderer: DXVK d3d9 -> Vulkan -> static MoltenVK -> Metal.
-# MOLTENVK_DIR points at a built MoltenVK (libMoltenVK.a + headers);
-# DXVK_DIR points at a built DXVK d3d9 (libdxvk_d3d9.a + headers).
-# The GitHub workflow builds both from pinned sources and passes them in.
+# Renderer: DXVK Sarek d3d9 -> Vulkan -> static MoltenVK -> Metal.
+# There is no prebuilt libdxvk_d3d9.a for iOS: DXVK Sarek is built from
+# source like on Switch (cmake/dxvk-sarek-ios.cmake), from the pinned
+# Sarek checkout plus DXVK's portable COM headers. The GitHub workflow
+# fetches both and passes them in as IOS_DXVK_SAREK_DIR /
+# IOS_DXVK_NATIVE_DIR (see .github/workflows/ios.yml).
 set(MOLTENVK_DIR "" CACHE PATH "Built MoltenVK directory (lib + include)")
-set(DXVK_DIR "" CACHE PATH "Built DXVK d3d9 directory (lib + include)")
+set(IOS_DXVK_SAREK_DIR "" CACHE PATH "DXVK Sarek 1.14.1 source (with submodules)")
+set(IOS_DXVK_NATIVE_DIR "" CACHE PATH "DXVK checkout for portable COM headers (include/native)")
 if(IOS_DXVK)
-    if(NOT MOLTENVK_DIR OR NOT DXVK_DIR)
-        message(WARNING "IOS_DXVK=ON but MOLTENVK_DIR/DXVK_DIR not set; "
-            "configure will fail at link time without them. "
-            "Pass -DMOLTENVK_DIR=... -DDXVK_DIR=... (see .github/workflows/ios.yml)")
+    if(NOT MOLTENVK_DIR OR NOT EXISTS "${MOLTENVK_DIR}/lib/libMoltenVK.a")
+        message(FATAL_ERROR "MoltenVK not found in MOLTENVK_DIR='${MOLTENVK_DIR}' — "
+            "build it first (see .github/workflows/ios.yml 'Build MoltenVK (pinned)')")
     endif()
-    target_include_directories(${BIN_NAME} PRIVATE
-        "${MOLTENVK_DIR}/include" "${DXVK_DIR}/include")
+    if(NOT IOS_DXVK_SAREK_DIR OR NOT EXISTS "${IOS_DXVK_SAREK_DIR}/src/dxvk/dxvk_instance.cpp")
+        message(FATAL_ERROR "DXVK Sarek sources not found in IOS_DXVK_SAREK_DIR='${IOS_DXVK_SAREK_DIR}' — "
+            "clone pythonlover02/dxvk-sarek v1.14.1 with --recurse-submodules (see .github/workflows/ios.yml)")
+    endif()
+    if(NOT IOS_DXVK_NATIVE_DIR OR NOT EXISTS "${IOS_DXVK_NATIVE_DIR}/include/native/directx/d3d9.h")
+        message(FATAL_ERROR "DXVK native headers not found in IOS_DXVK_NATIVE_DIR='${IOS_DXVK_NATIVE_DIR}' — "
+            "clone doitsujin/dxvk at b1a1c99ab52b687cf950d62c88bc2fa316b41663 with --recurse-submodules (see .github/workflows/ios.yml)")
+    endif()
+    include("${CMAKE_CURRENT_LIST_DIR}/dxvk-sarek-ios.cmake")
+    target_include_directories(${BIN_NAME} PRIVATE "${MOLTENVK_DIR}/include")
     target_link_libraries(${BIN_NAME} PRIVATE
-        "${MOLTENVK_DIR}/lib/libMoltenVK.a"
-        "${DXVK_DIR}/lib/libdxvk_d3d9.a")
+        ios_d3d9_bridge
+        "${MOLTENVK_DIR}/lib/libMoltenVK.a")
 endif()
 
 # zstd decompresses .kbz zones; only its decoder is built.

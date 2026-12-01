@@ -23,7 +23,7 @@ jobs:
         run: sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer || sudo xcode-select -p
 
       - name: Install tools
-        run: brew install cmake ninja
+        run: brew install cmake ninja glslang
 
       - name: Build MoltenVK (pinned)
         run: |
@@ -35,11 +35,19 @@ jobs:
           find /tmp/MoltenVK -name "libMoltenVK.a" -exec cp {} $GITHUB_WORKSPACE/deps/moltenvk/lib/ \; | head -1
           cp -r /tmp/MoltenVK/MoltenVK/include/* $GITHUB_WORKSPACE/deps/moltenvk/include/ 2>/dev/null || true
 
-      - name: Build DXVK d3d9 (pinned)
+      # DXVK Sarek is built from source by cmake/dxvk-sarek-ios.cmake (like
+      # the Switch build): Sarek 1.14.1 with its Vulkan/SPIRV submodules, plus
+      # a DXVK checkout at the pinned commit for the portable COM headers
+      # (include/native). The patch script runs at configure time.
+      - name: Fetch DXVK Sarek (pinned) + native headers
         run: |
-          git clone --depth 1 --branch v2.5.3 https://github.com/doitsujin/dxvk.git /tmp/dxvk
-          echo "DXVK source fetched; native iOS d3d9 build is wired in cmake/ios.cmake via DXVK_DIR"
-          mkdir -p $GITHUB_WORKSPACE/deps/dxvk/lib $GITHUB_WORKSPACE/deps/dxvk/include
+          git clone --depth 1 --branch v1.14.1 --recurse-submodules https://github.com/pythonlover02/dxvk-sarek.git $GITHUB_WORKSPACE/deps/dxvk-sarek-1.14.1
+          git clone --recurse-submodules https://github.com/doitsujin/dxvk.git $GITHUB_WORKSPACE/deps/dxvk
+          git -C $GITHUB_WORKSPACE/deps/dxvk checkout b1a1c99ab52b687cf950d62c88bc2fa316b41663
+          git -C $GITHUB_WORKSPACE/deps/dxvk submodule update --init --recursive --depth 1
+          test -f $GITHUB_WORKSPACE/deps/dxvk-sarek-1.14.1/include/vulkan/include/vulkan/vulkan.h || { echo "Vulkan submodule missing"; exit 1; }
+          test -f $GITHUB_WORKSPACE/deps/dxvk-sarek-1.14.1/include/spirv/include/spirv/unified1/spirv.h || { echo "SPIRV-Headers submodule missing"; exit 1; }
+          test -f $GITHUB_WORKSPACE/deps/dxvk/include/native/directx/d3d9.h || { echo "DXVK native headers missing"; exit 1; }
 
       - name: Fetch zstd (pinned)
         run: |
@@ -89,7 +97,8 @@ jobs:
             -DIOS=ON -DIOS_SP=ON -DIOS_DXVK=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DMOLTENVK_DIR=$GITHUB_WORKSPACE/deps/moltenvk \
-            -DDXVK_DIR=$GITHUB_WORKSPACE/deps/dxvk \
+            -DIOS_DXVK_SAREK_DIR=$GITHUB_WORKSPACE/deps/dxvk-sarek-1.14.1 \
+            -DIOS_DXVK_NATIVE_DIR=$GITHUB_WORKSPACE/deps/dxvk \
             -DOPENBLOPS_FFMPEG_DIR=$GITHUB_WORKSPACE/deps/ffmpeg \
             -DOPENBLOPS_ZSTD_DIR=$GITHUB_WORKSPACE/deps/zstd
 

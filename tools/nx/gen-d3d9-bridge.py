@@ -5,6 +5,10 @@ import sys
 
 header = Path(sys.argv[1]).read_text()
 out = Path(sys.argv[2])
+# Platform for the device-window accessor in CreateDevice/Reset: 'switch'
+# (nwindowGetDefault) or 'ios' (IOS_GameWindow, the UIKit window handle).
+platform = sys.argv[3] if len(sys.argv) > 3 else 'switch'
+window_handle = 'nwindowGetDefault()' if platform == 'switch' else 'IOS_GameWindow()'
 structs = set(re.findall(r'}\s*(D3D\w+)\s*[,;]', header))
 enums = set(re.findall(r'typedef enum .*?}\s*(\w+);', header, re.S))
 classes = re.findall(r'class (\w+)(?:\s*:\s*public \w+)?\s*\{(.*?)\};', header, re.S)
@@ -72,12 +76,13 @@ for cls, body in classes:
             else:
                 assert base in {'UINT','DWORD','BOOL','INT','HWND','HANDLE','RECT','POINT','float','void','D3DCOLOR'}, param
                 native_args += [name]
-        # The device presents to the NWindow. A reset naming the game's window
-        # would make DXVK create a second presenter, which the WSI refuses.
+        # The device presents to the platform window. A reset naming the
+        # game's window would make DXVK create a second presenter, which
+        # the WSI refuses.
         if method in ('CreateDevice', 'Reset'):
-            pre += ['if (pp) { pp->hDeviceWindow = reinterpret_cast<HWND>(nwindowGetDefault()); pp->Windowed = TRUE; }']
+            pre += [f'if (pp) {{ pp->hDeviceWindow = reinterpret_cast<HWND>({window_handle}); pp->Windowed = TRUE; }}']
         if method == 'CreateDevice':
-            pre += ['focusWindow = reinterpret_cast<HWND>(nwindowGetDefault());',
+            pre += [f'focusWindow = reinterpret_cast<HWND>({window_handle});',
                     '// Game streaming and rendering touch resources on different threads.',
                     'behaviorFlags |= D3DCREATE_MULTITHREADED;']
         if method == 'Reset':
