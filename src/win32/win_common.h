@@ -93,6 +93,11 @@ void __cdecl Sys_Mkdir(const char *path);
 char *__cdecl Sys_Cwd();
 const char *__cdecl Sys_DefaultCDPath();
 char *__cdecl Sys_DefaultInstallPath();
+#ifdef KISAK_IOS
+// iOS only: point Sys_DefaultInstallPath() at the game data folder
+// (Documents/BO1) instead of the .app bundle. Called from ios_main.mm.
+void __cdecl Sys_SetInstallPath(const char *path);
+#endif
 HunkUser **__cdecl Sys_ListFiles(char *directory, char *extension, char *filter, int *numfiles, int wantsubs);
 void __cdecl Sys_ListFilteredFiles(
                 HunkUser *user,

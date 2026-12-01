@@ -28,8 +28,29 @@ const char *__cdecl Sys_DefaultCDPath()
     return "";
 }
 
+#ifdef KISAK_IOS
+// iOS install-path override, set by the platform layer (ios_main.mm) to
+// the game data folder (Documents/BO1). The stock implementation below
+// returns the executable's directory, which on iOS is the .app bundle —
+// zone files, .kbz files and localized assets do not live there, so
+// DB_BuildOSPath / Sys_KbzInstallDir would look in the bundle and fail
+// with "Could not find zone". The override makes them look in BO1.
+static char g_iosInstallPath[512];
+
+void __cdecl Sys_SetInstallPath(const char *path)
+{
+    if ( !path || !path[0] )
+        return;
+    I_strncpyz(g_iosInstallPath, path, sizeof(g_iosInstallPath));
+}
+#endif
+
 char *__cdecl Sys_DefaultInstallPath()
 {
+#ifdef KISAK_IOS
+    if ( g_iosInstallPath[0] )
+        return g_iosInstallPath;
+#endif
 #ifndef KISAK_SP
     char *v0; // eax
 #endif

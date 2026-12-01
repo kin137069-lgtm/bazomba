@@ -14,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <win32/win_common.h>
 #include "ios_touch.h"
 
 // WinMain is defined in src/win32/win_main.cpp with C++ linkage
@@ -181,6 +182,13 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         printf("bazomba iOS: chdir(%s) failed: %s\n", s_gameDir, strerror(errno));
     else
         printf("bazomba iOS: working directory is now %s\n", s_gameDir);
+
+    // Zone files (.ff) and .kbz files base their paths on
+    // Sys_DefaultInstallPath(), which returns the .app bundle on iOS —
+    // point it at the game folder too, so DB_BuildOSPath looks in
+    // Documents/BO1/zone/ instead of the bundle.
+    Sys_SetInstallPath(s_gameDir);
+    printf("bazomba iOS: install path is now %s\n", s_gameDir);
 
     // WinMain never returns (infinite Com_Frame loop), on a background
     // thread so UIKit keeps pumping touch / lifecycle events.
