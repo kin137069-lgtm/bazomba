@@ -1122,6 +1122,33 @@ LONG RegCloseKey(HKEY key);
 // src/nx/nx_main.cpp.
 int WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow);
 
+// ----- CaptureStackBackTrace ----------------------------------------------
+// Win32 stack capture used by the assert diagnostics (assertive.cpp). iOS has
+// no such API; execinfo.h's backtrace() is the equivalent. FramesToSkip counts
+// the caller's frames, so skip one extra for backtrace() itself.
+#if defined(KISAK_IOS) || defined(__APPLE__)
+#include <execinfo.h>
+static inline USHORT CaptureStackBackTrace(ULONG FramesToSkip, ULONG FramesToCapture, PVOID *BackTrace, PULONG BackTraceHash)
+{
+    void *frames[64];
+    ULONG want = FramesToCapture;
+    ULONG skip = FramesToSkip + 1;
+    ULONG kept = 0;
+    int count;
+    ULONG i;
+    if (want > 64) want = 64;
+    count = backtrace(frames, (int)(want + skip));
+    if (count > (int)skip)
+    {
+        kept = (ULONG)count - skip;
+        for (i = 0; i < kept; ++i)
+            BackTrace[i] = frames[skip + i];
+    }
+    if (BackTraceHash) *BackTraceHash = 0;
+    return (USHORT)kept;
+}
+#endif
+
 // windows.h without WIN32_LEAN_AND_MEAN drags in winsock on real Windows and
 // win_net.cpp relies on that.
 #include "winsock.h"

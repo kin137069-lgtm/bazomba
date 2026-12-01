@@ -8,7 +8,7 @@
 #include "bg_mantle.h"
 #include "bg_perks.h"
 #include <universal/com_math_anglevectors.h>
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
 #include <algorithm>
 using std::min;
 using std::max;
