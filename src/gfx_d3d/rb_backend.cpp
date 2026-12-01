@@ -5397,11 +5397,7 @@ void __cdecl RB_UpdateDynamicBuffers(GfxBackEndData *backendData)
     *backendData->dynamicBufferCurrentFrame = 0;
 }
 
-#ifdef KISAK_NX
 static const void *data; // an unrelated global `data` also exists in r_water_sim.cpp
-#else
-const void *data;
-#endif
 #ifdef KISAK_NX
 #ifdef NX_DXVK
 extern "C" void NX_DxvkServiceRenderThread(void);

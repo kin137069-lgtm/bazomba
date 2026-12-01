@@ -2,12 +2,11 @@
 #include <universal/com_workercmds.h>
 #include "r_dpvs_entity.h"
 #include "r_scene.h"
-#ifdef KISAK_NX
 // This file carries a duplicate of r_dpvs.cpp's R_CullSphereDpvs. The header
 // declares it extern, which overrides the `static` here on GCC; rename the
-// local copy (and this file's calls to it).
+// local copy (and this file's calls to it). Unconditional: the KISAK_NX-only
+// guard left the iOS build with a duplicate symbol at link time.
 #define R_CullSphereDpvs R_CullSphereDpvs_sceneent_local
-#endif
 
 #if 0
 void    R_AddCellSceneEntSurfacesInFrustumCmd(GfxWorldDpvsPlanes *data)
