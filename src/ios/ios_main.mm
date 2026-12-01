@@ -12,6 +12,8 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+#include <errno.h>
 #include "ios_touch.h"
 
 // WinMain is defined in src/win32/win_main.cpp with C++ linkage
@@ -169,6 +171,16 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     // DXVK (D3D9 -> Vulkan/MoltenVK -> Metal) shader/state caches live in
     // Library/Caches; configure before the game starts.
     NX_DxvkConfigure([[[NSBundle mainBundle] executablePath] UTF8String]);
+
+    // The engine defaults fs_basepath to the working directory (Sys_Cwd),
+    // and FS_InitFilesystem runs before any +set on the command line is
+    // executed — so +set fs_basepath would be too late. Mirror the Switch
+    // port (chdir(NX_GAME_DIR)): move the process into the game folder so
+    // the engine finds main/, zone/ and fileSysCheck.cfg there.
+    if (chdir(s_gameDir) != 0)
+        printf("bazomba iOS: chdir(%s) failed: %s\n", s_gameDir, strerror(errno));
+    else
+        printf("bazomba iOS: working directory is now %s\n", s_gameDir);
 
     // WinMain never returns (infinite Com_Frame loop), on a background
     // thread so UIKit keeps pumping touch / lifecycle events.
