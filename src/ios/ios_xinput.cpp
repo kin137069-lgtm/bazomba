@@ -227,3 +227,30 @@ bool __cdecl GPad_IsButtonPressed(int portIndex, GamePadButton button)
     }
     return down && !lastDown;
 }
+
+// GamePadStick values, copied from client/cl_gamepad.h (same pattern as
+// GamePadButton above). Declared double in win32/win_gamepad.h.
+enum GamePadStick : __int32
+{
+    GPAD_INVALID = 0x0,
+    GPAD_LX      = 0x40000000,
+    GPAD_LY      = 0x40000001,
+    GPAD_RX      = 0x40000002,
+    GPAD_RY      = 0x40000003,
+};
+
+double __cdecl GPad_GetStick(int portIndex, GamePadStick stick)
+{
+    if (portIndex != 0) return 0.0;
+    // Left stick is the touch move stick; the right stick is drag-look
+    // (IOS_PollMouseDelta), so it reads 0 here by design.
+    float mx = 0, my = 0;
+    IOS_MoveStick(&mx, &my);
+    switch (stick) {
+    case GPAD_LX: return mx;
+    case GPAD_LY: return my;
+    case GPAD_RX:
+    case GPAD_RY:
+    default: return 0.0;
+    }
+}

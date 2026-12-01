@@ -19,12 +19,14 @@
 #include <io.h>
 #include <direct.h>
 #include <winsock.h>
+#include <ShlObj.h>
 
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdarg.h>
@@ -35,6 +37,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <time.h>
@@ -103,7 +106,7 @@ void SetLastError(DWORD err) { s_lastError = err; }
 // ===========================================================================
 // handles
 // ===========================================================================
-enum IosHandleKind { IOS_H_EVENT, IOS_H_MUTEX, IOS_H_THREAD, IOS_H_FILE, IOS_H_FIND };
+enum IosHandleKind { IOS_H_EVENT, IOS_H_MUTEX, IOS_H_THREAD, IOS_H_FILE, IOS_H_FIND, IOS_H_SEMAPHORE };
 
 struct IosEvent {
     pthread_mutex_t m;
@@ -131,6 +134,12 @@ struct IosFind {
     char dirPath[1024];
 };
 
+struct IosSemaphore {
+    pthread_mutex_t m;
+    pthread_cond_t c;
+    LONG count;
+};
+
 struct IosHandle {
     IosHandleKind kind;
     union {
@@ -139,6 +148,7 @@ struct IosHandle {
         IosThread thread;
         int fd;
         IosFind find;
+        IosSemaphore sem;
     } u;
 };
 
@@ -215,6 +225,32 @@ BOOL ReleaseMutex(HANDLE handle)
     IosHandle *h = (IosHandle *)handle;
     if (!h || h->kind != IOS_H_MUTEX) return FALSE;
     return pthread_mutex_unlock(&h->u.mutex) == 0;
+}
+
+// ===========================================================================
+// semaphores (counting, over pthread condvar; mirrors src/nx/nx_wincompat.cpp)
+// The AVI writer thread blocks on one via WaitForSingleObject.
+// ===========================================================================
+HANDLE CreateSemaphoreA(LPSECURITY_ATTRIBUTES, LONG initial, LONG, LPCSTR)
+{
+    IosHandle *h = ios_alloc_handle(IOS_H_SEMAPHORE);
+    if (!h) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    pthread_mutex_init(&h->u.sem.m, NULL);
+    pthread_cond_init(&h->u.sem.c, NULL);
+    h->u.sem.count = initial;
+    return (HANDLE)h;
+}
+
+BOOL ReleaseSemaphore(HANDLE handle, LONG count, LPLONG prev)
+{
+    IosHandle *h = (IosHandle *)handle;
+    if (!h || h->kind != IOS_H_SEMAPHORE) return FALSE;
+    pthread_mutex_lock(&h->u.sem.m);
+    if (prev) *prev = h->u.sem.count;
+    h->u.sem.count += count;
+    pthread_cond_broadcast(&h->u.sem.c);
+    pthread_mutex_unlock(&h->u.sem.m);
+    return TRUE;
 }
 
 // ===========================================================================
@@ -348,6 +384,56 @@ DWORD GetCurrentThreadId(void)
 
 DWORD GetCurrentProcessId(void) { return (DWORD)getpid(); }
 
+HANDLE GetCurrentThread(void) { return (HANDLE)(intptr_t)-2; } // Win32 pseudo-handle
+HANDLE GetCurrentProcess(void) { return (HANDLE)(intptr_t)-1; } // Win32 pseudo-handle
+
+// All online cores, as a Win32 affinity mask.
+static DWORD_PTR ios_cpu_mask(void)
+{
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu < 1) ncpu = 1;
+    if (ncpu >= 64) return ~(DWORD_PTR)0;
+    return ((DWORD_PTR)1 << ncpu) - 1;
+}
+
+BOOL DuplicateHandle(HANDLE, HANDLE src, HANDLE, LPHANDLE dst, DWORD, BOOL, DWORD)
+{
+    if (!dst) return FALSE;
+    if (src == (HANDLE)(intptr_t)-2) {
+        // Sys_InitMainThread duplicates the current (main) thread handle.
+        // Give it a real thread record for the main thread (never joined:
+        // CloseHandle on it only destroys its mutex/cond).
+        IosHandle *h = ios_alloc_handle(IOS_H_THREAD);
+        if (!h) return FALSE;
+        h->u.thread.th = pthread_self();
+        h->u.thread.threadId = GetCurrentThreadId();
+        h->u.thread.started = TRUE;
+        h->u.thread.done = FALSE;
+        h->u.thread.exitCode = STILL_ACTIVE;
+        h->u.thread.joined = TRUE;
+        pthread_mutex_init(&h->u.thread.m, NULL);
+        pthread_cond_init(&h->u.thread.c, NULL);
+        *dst = (HANDLE)h;
+        return TRUE;
+    }
+    *dst = src;
+    return TRUE;
+}
+
+DWORD_PTR SetThreadAffinityMask(HANDLE, DWORD_PTR)
+{
+    // No thread-affinity control on iOS; report the full mask as the
+    // "previous" mask so Win_UnlockThreadAffinity restores all cores.
+    return ios_cpu_mask();
+}
+
+BOOL GetProcessAffinityMask(HANDLE, DWORD_PTR *processMask, DWORD_PTR *systemMask)
+{
+    if (processMask) *processMask = ios_cpu_mask();
+    if (systemMask) *systemMask = ios_cpu_mask();
+    return TRUE;
+}
+
 BOOL GetExitCodeThread(HANDLE handle, LPDWORD exitCode)
 {
     IosHandle *h = (IosHandle *)handle;
@@ -434,6 +520,30 @@ DWORD WaitForSingleObject(HANDLE handle, DWORD ms)
         pthread_mutex_unlock(&h->u.thread.m);
         return rc;
     }
+    if (h->kind == IOS_H_SEMAPHORE) {
+        // Counting semaphore: a successful wait consumes one count.
+        pthread_mutex_lock(&h->u.sem.m);
+        DWORD rc = WAIT_OBJECT_0;
+        if (ms == INFINITE) {
+            while (h->u.sem.count <= 0)
+                pthread_cond_wait(&h->u.sem.c, &h->u.sem.m);
+        } else {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += ms / 1000;
+            ts.tv_nsec += (ms % 1000) * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+            while (h->u.sem.count <= 0) {
+                if (pthread_cond_timedwait(&h->u.sem.c, &h->u.sem.m, &ts) == ETIMEDOUT) {
+                    rc = WAIT_TIMEOUT;
+                    break;
+                }
+            }
+        }
+        if (rc == WAIT_OBJECT_0) h->u.sem.count--;
+        pthread_mutex_unlock(&h->u.sem.m);
+        return rc;
+    }
     return WAIT_OBJECT_0;
 }
 
@@ -467,6 +577,10 @@ BOOL CloseHandle(HANDLE handle)
         break;
     case IOS_H_FIND:
         if (h->u.find.dir) closedir(h->u.find.dir);
+        break;
+    case IOS_H_SEMAPHORE:
+        pthread_mutex_destroy(&h->u.sem.m);
+        pthread_cond_destroy(&h->u.sem.c);
         break;
     }
     free(h);
@@ -969,4 +1083,236 @@ extern "C" int nxws_WSAGetLastError(void)
 extern "C" int nxws_closesocket(SOCKET s)
 {
     return close((int)s);
+}
+
+// ===========================================================================
+// remaining kernel32 bits (link run 46591905205): tick count, performance
+// counter frequency, error mode, exception filter, system/memory info,
+// process heap, file positioning/reads. Signatures match
+// src/ios/compat/windows.h, mirroring src/nx/nx_wincompat.cpp.
+// ===========================================================================
+DWORD GetTickCount(void) { return timeGetTime(); }
+
+ULONGLONG GetTickCount64(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (ULONGLONG)ts.tv_sec * 1000ull + (ULONGLONG)ts.tv_nsec / 1000000ull;
+}
+
+UINT SetErrorMode(UINT) { return 0; }
+
+LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER)
+{
+    return NULL; // no Win32 unhandled-exception filter on iOS
+}
+
+BOOL QueryPerformanceFrequency(LARGE_INTEGER *freq)
+{
+    if (!freq) return FALSE;
+    // QueryPerformanceCounter reports CLOCK_MONOTONIC nanoseconds.
+    freq->QuadPart = 1000000000LL;
+    return TRUE;
+}
+
+void GetSystemInfo(LPSYSTEM_INFO info)
+{
+    if (!info) return;
+    memset(info, 0, sizeof(*info));
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu < 1) ncpu = 1;
+    if (ncpu > 64) ncpu = 64;
+    info->dwPageSize = (DWORD)getpagesize();
+    info->dwNumberOfProcessors = (DWORD)ncpu;
+    info->dwActiveProcessorMask = ios_cpu_mask();
+    info->dwAllocationGranularity = 0x4000; // iOS arm64 page size
+    info->wProcessorLevel = 8; // ARMv8
+}
+
+void GlobalMemoryStatus(LPMEMORYSTATUS status)
+{
+    if (!status) return;
+    uint64_t total = 0, avail = 0;
+    size_t len = sizeof(total);
+    if (sysctlbyname("hw.memsize", &total, &len, NULL, 0) != 0)
+        total = 4ull * 1024 * 1024 * 1024;
+    vm_statistics64_data_t vmstat;
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64,
+                          (host_info64_t)&vmstat, &count) == KERN_SUCCESS) {
+        vm_size_t page = 0;
+        host_page_size(mach_host_self(), &page);
+        avail = (uint64_t)(vmstat.free_count + vmstat.inactive_count) * page;
+    } else {
+        avail = total / 2;
+    }
+    status->dwLength = sizeof(*status);
+    status->dwMemoryLoad = total ? (DWORD)(100 - avail * 100 / total) : 0;
+    status->dwTotalPhys = (SIZE_T)total;
+    status->dwAvailPhys = (SIZE_T)avail;
+    status->dwTotalPageFile = (SIZE_T)total;
+    status->dwAvailPageFile = (SIZE_T)avail;
+    status->dwTotalVirtual = (SIZE_T)total;
+    status->dwAvailVirtual = (SIZE_T)avail;
+}
+
+static int s_iosDummyHeap;
+HANDLE GetProcessHeap(void) { return (HANDLE)&s_iosDummyHeap; }
+
+LPVOID HeapAlloc(HANDLE, DWORD flags, SIZE_T size)
+{
+    return (flags & HEAP_ZERO_MEMORY) ? calloc(1, size) : malloc(size);
+}
+
+BOOL HeapFree(HANDLE, DWORD, LPVOID mem) { free(mem); return TRUE; }
+
+BOOL FreeLibrary(HMODULE) { return TRUE; }
+
+DWORD SetFilePointer(HANDLE handle, LONG dist, PLONG distHigh, DWORD method)
+{
+    IosHandle *h = (IosHandle *)handle;
+    if (!h || h->kind != IOS_H_FILE) return INVALID_SET_FILE_POINTER;
+    int whence = method == FILE_BEGIN ? SEEK_SET : method == FILE_CURRENT ? SEEK_CUR : SEEK_END;
+    int64_t offset = distHigh ? (int64_t)(((uint64_t)(uint32_t)*distHigh << 32) | (uint32_t)dist)
+                              : (int64_t)dist;
+    off_t r = lseek(h->u.fd, (off_t)offset, whence);
+    if (r < 0) return INVALID_SET_FILE_POINTER;
+    if (distHigh) *distHigh = (LONG)((uint64_t)r >> 32);
+    return (DWORD)r;
+}
+
+BOOL ReadFile(HANDLE handle, LPVOID buf, DWORD toRead, LPDWORD readOut, LPOVERLAPPED ov)
+{
+    IosHandle *h = (IosHandle *)handle;
+    if (!h || h->kind != IOS_H_FILE) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    ssize_t n;
+    if (ov) {
+        // Positional read with Windows end-of-file semantics: reading at or
+        // past EOF is success with zero bytes, not an error.
+        off_t offset = (off_t)(((uint64_t)ov->OffsetHigh << 32) | ov->Offset);
+        struct stat st;
+        if (fstat(h->u.fd, &st) != 0) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
+        if (offset >= st.st_size) {
+            n = 0;
+        } else {
+            off_t remain = st.st_size - offset;
+            if ((off_t)toRead > remain) toRead = (DWORD)remain;
+            n = pread(h->u.fd, buf, toRead, offset);
+        }
+        if (n >= 0) {
+            ov->Internal = 0;
+            ov->InternalHigh = (ULONG_PTR)n;
+            if (ov->hEvent) SetEvent(ov->hEvent);
+        }
+    } else {
+        n = read(h->u.fd, buf, toRead);
+    }
+    if (n < 0) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
+    if (readOut) *readOut = (DWORD)n;
+    return TRUE;
+}
+
+DWORD GetFileSize(HANDLE handle, LPDWORD sizeHigh)
+{
+    IosHandle *h = (IosHandle *)handle;
+    if (!h || h->kind != IOS_H_FILE) return INVALID_FILE_SIZE;
+    struct stat st;
+    if (fstat(h->u.fd, &st) != 0) return INVALID_FILE_SIZE;
+    if (sizeHigh) *sizeHigh = (DWORD)((uint64_t)st.st_size >> 32);
+    return (DWORD)st.st_size;
+}
+
+// ===========================================================================
+// ShlObj: user folders live under the app sandbox ($HOME/Documents).
+// ===========================================================================
+HRESULT SHGetFolderPathA(HWND, int, HANDLE, DWORD, LPSTR path)
+{
+    const char *home = getenv("HOME");
+    if (!home) home = "";
+    snprintf(path, MAX_PATH, "%s/Documents", home);
+    mkdir(path, 0777);
+    return S_OK;
+}
+
+// ===========================================================================
+// nxws_* socket compat, continued (link run 46591905205).
+// winsock.h macro-renames select/setsockopt/ioctlsocket/getsockopt/
+// closesocket to these wrappers in game TUs, so the native calls below
+// need the macros undone first or they would recurse into themselves.
+// ===========================================================================
+#undef select
+#undef setsockopt
+#undef getsockopt
+#undef ioctlsocket
+#undef closesocket
+
+static int ios_nxws_fail(void)
+{
+    s_lastError = ios_map_wsa_errno(errno);
+    return -1;
+}
+
+extern "C" int nxws_WSAStartup(unsigned short, WSADATA *data)
+{
+    if (data) memset(data, 0, sizeof(*data));
+    return 0; // no explicit socket init needed on iOS
+}
+
+extern "C" int nxws_ioctlsocket(SOCKET s, long cmd, void *argp)
+{
+    if ((unsigned int)cmd == 0x8004667eu) { // winsock FIONBIO
+        int enable = argp && *(unsigned int *)argp != 0;
+        int flags = fcntl(s, F_GETFL, 0);
+        if (flags < 0) return ios_nxws_fail();
+        flags = enable ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+        if (fcntl(s, F_SETFL, flags) < 0) return ios_nxws_fail();
+        return 0;
+    }
+    s_lastError = 10022; // WSAEINVAL
+    return -1;
+}
+
+static int ios_nxws_xlat_opt(int level, int optname, int *nlevel, int *nopt)
+{
+    if (level == 0xFFFF) { // winsock SOL_SOCKET
+        *nlevel = SOL_SOCKET;
+        switch (optname) {
+        case 0x0020: *nopt = SO_BROADCAST; return 0;
+        case 0x0004: *nopt = SO_REUSEADDR; return 0;
+        case 0x1001: *nopt = SO_SNDBUF; return 0;
+        case 0x1002: *nopt = SO_RCVBUF; return 0;
+        default: return -1;
+        }
+    }
+    *nlevel = level;
+    *nopt = optname;
+    return 0;
+}
+
+extern "C" int nxws_setsockopt(SOCKET s, int level, int optname, const void *optval, int optlen)
+{
+    int nlevel, nopt;
+    if (ios_nxws_xlat_opt(level, optname, &nlevel, &nopt) != 0)
+        return 0; // ignore unknown winsock options
+    int r = setsockopt(s, nlevel, nopt, optval, (socklen_t)optlen);
+    return r < 0 ? ios_nxws_fail() : r;
+}
+
+extern "C" int nxws_fdisset(SOCKET s, fd_set *set)
+{
+    return (s >= 0 && s < FD_SETSIZE) ? FD_ISSET(s, set) : 0;
+}
+
+// winsock select ignores nfds (win_net passes 0); compute it here.
+extern "C" int nxws_select(int, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struct timeval *timeout)
+{
+    int maxFd = -1;
+    for (int fd = 0; fd < FD_SETSIZE; ++fd) {
+        if ((readfds && FD_ISSET(fd, readfds)) ||
+            (writefds && FD_ISSET(fd, writefds)) ||
+            (exceptfds && FD_ISSET(fd, exceptfds)))
+            maxFd = fd;
+    }
+    int r = select(maxFd + 1, readfds, writefds, exceptfds, timeout);
+    return r < 0 ? ios_nxws_fail() : r;
 }

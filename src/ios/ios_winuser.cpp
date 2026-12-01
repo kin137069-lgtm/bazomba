@@ -11,6 +11,7 @@
 // The rest of kernel32 (threads, events, TLS, files) is a separate
 // port; see the BO1 watch notes if the link reports them missing.
 #include <windows.h>
+#include "win32/win_wndproc.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,10 @@ static int s_classCount;
 static HWND s_activeWindow;
 static int s_cursorShow = 1;
 static POINT s_cursorPos = { 480, 270 };
+
+// The engine's window state (win32/win_wndproc.cpp is excluded on iOS);
+// WinMain and the input layer read g_wv.hWnd / g_wv.activeApp.
+WinVars_t g_wv = {};
 
 static IosWindow *iosWnd(HWND w)
 {
@@ -426,3 +431,42 @@ BOOL SetPriorityClass(HANDLE, DWORD) { return TRUE; }
 DWORD SetThreadExecutionState(DWORD) { return 0; }
 BOOL LookupPrivilegeValueA(LPCSTR, LPCSTR, PLUID) { return FALSE; }
 BOOL AdjustTokenPrivileges(HANDLE, BOOL, PTOKEN_PRIVILEGES, DWORD, PTOKEN_PRIVILEGES, PDWORD) { return FALSE; }
+
+// ===========================================================================
+// wndproc (win32/win_wndproc.cpp is excluded on iOS): the registered class
+// proc WinMain hands to RegisterClassA. Only the bookkeeping the engine
+// reads back matters on iOS — g_wv.hWnd and g_wv.activeApp — plus the
+// lifecycle replay in CreateWindowExA above. No dvar registration,
+// reflection-probe or fullscreen handling: there is no window to move and
+// no system hotkeys to block.
+// ===========================================================================
+LRESULT __stdcall MainWndProc(HWND__ *hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    switch (uMsg) {
+    case WM_CREATE: // 1
+        g_wv.hWnd = hWnd;
+        return 0;
+    case WM_DESTROY: // 2
+        g_wv.hWnd = NULL;
+        return 0;
+    case WM_ACTIVATE: // 6
+        g_wv.activeApp = (LOWORD(wParam) != WA_INACTIVE);
+        g_wv.isMinimized = (HIWORD(wParam) != 0);
+        return 0;
+    case WM_SETFOCUS: // 7
+        g_wv.activeApp = 1;
+        return 0;
+    case WM_KILLFOCUS: // 8
+        g_wv.activeApp = 0;
+        return 0;
+    default:
+        return DefWindowProcA(hWnd, uMsg, wParam, lParam);
+    }
+}
+
+void __cdecl Sys_SetBlockSystemHotkeys(int) {}
+
+void __cdecl Sys_UpdateHotkeyBlock()
+{
+    // No system hotkeys exist to block on iOS.
+}

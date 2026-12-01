@@ -36,6 +36,10 @@ extern "C" void IN_DeactivateWin32Mouse(void) {}
 // gamepads while active. IN_Init is called from WinMain via Sys_Init, and
 // it brings the gamepads up (GPad_InitAll registers the gpad_* dvars the
 // engine reads directly).
+//
+// NOTE: these are defined with C++ linkage on purpose — win_input.h
+// declares them __cdecl (C++), so an extern "C" definition here leaves
+// the engine's references undefined (link run 46591905205).
 int in_appactive = 1;
 
 extern "C" bool IN_IsForegroundWindow(void) { return true; }
@@ -49,13 +53,13 @@ extern "C" void IN_Startup(void)
     IN_StartupMouse();
     IN_StartupGamepads();
 }
-extern "C" void IN_Init(void) { IN_Startup(); }
+void IN_Init(void) { IN_Startup(); }
 
-extern "C" void IN_Shutdown(void) { IN_DeactivateMouse(); }
+void IN_Shutdown(void) { IN_DeactivateMouse(); }
 
-extern "C" void IN_SetCursorPos(unsigned int /*x*/, unsigned int /*y*/) {}
+void IN_SetCursorPos(unsigned int /*x*/, unsigned int /*y*/) {}
 
-extern "C" void IN_Frame(void)
+void IN_Frame(void)
 {
     if (in_appactive && IN_IsForegroundWindow()) {
         IN_MouseMove();

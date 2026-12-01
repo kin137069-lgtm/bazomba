@@ -2,7 +2,7 @@
 #include "ios_display.h"
 
 void IOS_DisplayInit(void) {}
-void IOS_DisplayRenderSize(int *width, int *height) {
+extern "C" void IOS_DisplayRenderSize(int *width, int *height) {
     if (width) *width = 960;
     if (height) *height = 540;
 }

@@ -120,6 +120,11 @@ void __cdecl SD_UnpauseVoice(int) {}
 void __cdecl SD_UpdateVoice(unsigned int) {}
 int __cdecl SD_StartAlias(SndStartAliasInfo *, unsigned int) { return -1; }
 
+// No XAudio2 on iOS: SND_Init takes the silent path, and WinMain's
+// "start with no sounds" check takes the no-sound branch.
+char __cdecl SD_Init() { return 0; }
+bool __cdecl SD_Xaudio2CanInit() { return false; }
+
 // ===========================================================================
 // win_steam.cpp replacement (no Steam on iOS)
 // ===========================================================================
@@ -148,5 +153,111 @@ uint64_t Sys_BinkTimeUs()
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000;
 }
+
+// ===========================================================================
+// ddraw (video-memory probe; only reachable through LoadLibrary, which
+// returns NULL on iOS, so the code paths are dead at runtime — this only
+// needs to link). Mirrors src/nx/nx_platform_stubs.cpp.
+// ===========================================================================
+#include "compat/ddraw.h"
+
+const GUID IID_IDirectDraw7 = { 0x15e65ec0, 0x3b9c, 0x11d2, { 0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b } };
+
+HRESULT IDirectDraw7::SetCooperativeLevel(HWND, DWORD) { return DD_OK; }
+HRESULT IDirectDraw7::GetAvailableVidMem(LPDDSCAPS2, LPDWORD total, LPDWORD free_)
+{
+    if (total) *total = 256 * 1024 * 1024;
+    if (free_) *free_ = 256 * 1024 * 1024;
+    return DD_OK;
+}
+ULONG IDirectDraw7::AddRef() { return 1; }
+ULONG IDirectDraw7::Release() { return 0; }
+
+HRESULT DirectDrawCreateEx(GUID *, LPVOID *dd, REFIID, void *)
+{
+    if (dd) *dd = NULL;
+    return E_FAIL;
+}
+
+// ===========================================================================
+// dsound (cinematic audio + voice transport; always fails cleanly)
+// ===========================================================================
+#include "compat/dsound.h"
+
+HRESULT DirectSoundCreate8(const GUID *, LPDIRECTSOUND8 *ds, void *)
+{
+    if (ds) *ds = NULL;
+    return DSERR_GENERIC;
+}
+
+HRESULT DirectSoundCaptureCreate(const GUID *, LPDIRECTSOUNDCAPTURE *dsc, void *)
+{
+    if (dsc) *dsc = NULL;
+    return DSERR_GENERIC;
+}
+
+HRESULT IDirectSound8::SetCooperativeLevel(HWND, DWORD) { return DS_OK; }
+HRESULT IDirectSound8::CreateSoundBuffer(LPCDSBUFFERDESC, LPDIRECTSOUNDBUFFER *buffer, void *)
+{
+    if (buffer) *buffer = NULL;
+    return DSERR_GENERIC;
+}
+ULONG IDirectSound8::AddRef() { return 1; }
+ULONG IDirectSound8::Release() { return 0; }
+
+HRESULT IDirectSoundBuffer::Lock(DWORD, DWORD, LPVOID *p1, LPDWORD n1, LPVOID *p2, LPDWORD n2, DWORD)
+{
+    if (p1) *p1 = NULL;
+    if (n1) *n1 = 0;
+    if (p2) *p2 = NULL;
+    if (n2) *n2 = 0;
+    return DSERR_GENERIC;
+}
+HRESULT IDirectSoundBuffer::Unlock(LPVOID, DWORD, LPVOID, DWORD) { return DS_OK; }
+HRESULT IDirectSoundBuffer::Play(DWORD, DWORD, DWORD) { return DSERR_GENERIC; }
+HRESULT IDirectSoundBuffer::Stop() { return DS_OK; }
+HRESULT IDirectSoundBuffer::GetCurrentPosition(LPDWORD play, LPDWORD write)
+{
+    if (play) *play = 0;
+    if (write) *write = 0;
+    return DSERR_GENERIC;
+}
+HRESULT IDirectSoundBuffer::SetFrequency(DWORD) { return DS_OK; }
+HRESULT IDirectSoundBuffer::GetStatus(LPDWORD status)
+{
+    if (status) *status = 0;
+    return DS_OK;
+}
+HRESULT IDirectSoundBuffer::SetVolume(LONG) { return DS_OK; }
+ULONG IDirectSoundBuffer::AddRef() { return 1; }
+ULONG IDirectSoundBuffer::Release() { return 0; }
+
+HRESULT IDirectSoundCapture::CreateCaptureBuffer(LPCDSCBUFFERDESC, LPDIRECTSOUNDCAPTUREBUFFER *buffer, void *)
+{
+    if (buffer) *buffer = NULL;
+    return DSERR_GENERIC;
+}
+ULONG IDirectSoundCapture::AddRef() { return 1; }
+ULONG IDirectSoundCapture::Release() { return 0; }
+
+HRESULT IDirectSoundCaptureBuffer::Start(DWORD) { return DSERR_GENERIC; }
+HRESULT IDirectSoundCaptureBuffer::Stop() { return DS_OK; }
+HRESULT IDirectSoundCaptureBuffer::Lock(DWORD, DWORD, LPVOID *p1, LPDWORD n1, LPVOID *p2, LPDWORD n2, DWORD)
+{
+    if (p1) *p1 = NULL;
+    if (n1) *n1 = 0;
+    if (p2) *p2 = NULL;
+    if (n2) *n2 = 0;
+    return DSERR_GENERIC;
+}
+HRESULT IDirectSoundCaptureBuffer::Unlock(LPVOID, DWORD, LPVOID, DWORD) { return DS_OK; }
+HRESULT IDirectSoundCaptureBuffer::GetCurrentPosition(LPDWORD cap, LPDWORD rd)
+{
+    if (cap) *cap = 0;
+    if (rd) *rd = 0;
+    return DSERR_GENERIC;
+}
+ULONG IDirectSoundCaptureBuffer::AddRef() { return 1; }
+ULONG IDirectSoundCaptureBuffer::Release() { return 0; }
 
 } // extern "C++"
