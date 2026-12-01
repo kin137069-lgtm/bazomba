@@ -30,7 +30,7 @@ extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
 @interface BO1View : UIView
 @end
 static BO1View *s_gameView;
-extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (void *)s_gameView.layer : NULL; }
+extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_gameView.layer : NULL; }
 
 @implementation BO1View
 + (Class)layerClass { return [CAMetalLayer class]; }
