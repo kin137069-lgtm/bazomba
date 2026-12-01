@@ -90,6 +90,16 @@ replace('src/dxvk/dxvk_pipemanager.cpp',
         && m_stateCache->isCompilingShaders();''',
     '''    return (m_stateCache != nullptr && m_stateCache->isCompilingShaders())
         || (m_async != nullptr && m_async->isCompilingShaders());''')
+# Sarek's dxvk_fence.cpp uses DxvkFenceCreateInfo::sharedHandle unguarded,
+# but dxvk_fence.h / dxvk_memory.h only declare the HANDLE member under
+# _WIN32, so the iOS build failed (run 46579191684, dxvk_fence.cpp:48/53:
+# "no member named 'sharedHandle'"). Same treatment as the Switch script:
+# declare the member on Apple too. The Win32 import branch never runs on
+# iOS (callers leave sharedHandle == INVALID_HANDLE_VALUE), and the
+# VkImportSemaphoreWin32HandleKHR entry point already exists in DXVK's
+# device function table, so this is header-only.
+for path in ('src/dxvk/dxvk_fence.h', 'src/dxvk/dxvk_memory.h'):
+    replace(path, '#ifdef _WIN32', '#if defined(_WIN32) || defined(__APPLE__)')
 # Apple takes the POSIX branch of these two headers; only the thread
 # priority needs the same treatment as on Horizon (SCHED_IDLE is Linux-only).
 replace('src/util/util_env.cpp', 'namespace dxvk::env {',
