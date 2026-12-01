@@ -9,7 +9,7 @@
 //   - setsockopt/getsockopt (winsock numeric SOL_SOCKET=0xFFFF, SO_* values)
 //   - select (win_net passes nfds=0, winsock-legal but BSD-broken)
 // The few sites that poke winsock fd_set internals (fd_count/fd_array) or
-// use in_addr's S_un union spelling are patched under KISAK_NX.
+// use in_addr's S_un union spelling are patched under KISAK_NX/KISAK_IOS.
 #ifndef NX_COMPAT_WINSOCK_H
 #define NX_COMPAT_WINSOCK_H
 

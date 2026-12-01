@@ -53,7 +53,7 @@ char __cdecl Monkey_InitCommunication(const char *server)
             memset(&zookeeper.sin_port, 0, 14);
             zookeeper.sin_family = 2;
             zookeeper.sin_port = htons(7000);
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
             zookeeper.sin_addr.s_addr = addr;
 #else
             zookeeper.sin_addr.S_un.S_addr = addr;
@@ -177,7 +177,7 @@ bool __cdecl Monkey_SocketHasData()
 
     if ( !g_MonkeyConnected )
         return 0;
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
     FD_ZERO(&errorfds);
     FD_ZERO(&readfds);
     FD_SET(g_MonkeySock, &readfds);
