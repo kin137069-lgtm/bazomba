@@ -46,8 +46,11 @@ void __cdecl RB_Resource_DoCreateTexture(
                 int flags,
                 _D3DFORMAT imageFormat);
 r_resource_action *__cdecl RB_Resource_AllocEntry();
-#ifdef KISAK_NX
-typedef IUnknown9Like RbD3DUnknown; // null-D3D9 objects have no COM IUnknown
+#if defined(KISAK_NX) || defined(KISAK_IOS)
+typedef IUnknown9Like RbD3DUnknown; // iOS D3D9 interfaces also derive from
+// IUnknown9Like (src/ios/compat/d3d9.h), not from COM IUnknown, so the
+// release queue must take the same base as on Switch; the ACTION_RELEASE
+// consumer already casts back to IDirect3DResource9*.
 #else
 typedef IUnknown RbD3DUnknown;
 #endif
