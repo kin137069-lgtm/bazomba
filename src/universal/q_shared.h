@@ -104,6 +104,11 @@ static ID_INLINE int BigLong(int l) { return LongSwap(l); }
 //======================= iOS DEFINES ======================================
 #ifdef KISAK_IOS
 
+// angle indexes
+#define	PITCH			0		// up / down
+#define	YAW				1		// left / right
+#define	ROLL			2		// fall over
+
 // ARM64 is little-endian, so Little* are identity (same empty-macro trick
 // as WIN32/NX). Big* are not defined here; add them if a file needs them.
 #define LittleShort
