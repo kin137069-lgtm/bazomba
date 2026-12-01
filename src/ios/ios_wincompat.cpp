@@ -70,6 +70,88 @@ static void ios_norm_path(const char *in, char *out, size_t outSize)
     out[j] = 0;
 }
 
+// Case-insensitive path resolution. The engine asks for lowercase names
+// (zone/english, zone/common) while the shipped data uses zone/English,
+// zone/Common — and the phone's filesystem treats those as different
+// folders, so every localized zone load failed. If the path exists as-is
+// this is a no-op (one stat); otherwise walk it component by component
+// and match each real directory entry case-insensitively, so the first
+// working spelling wins. Only the spelling changes — the file opened is
+// the one on disk.
+static void ios_resolve_case_insensitive(char *path, size_t size)
+{
+    struct stat st;
+    if (stat(path, &st) == 0)
+        return;
+
+    char resolved[1024];
+    size_t rlen = 0;
+    const char *p = path;
+    if (p[0] == '/') {
+        resolved[0] = '/';
+        resolved[1] = 0;
+        rlen = 1;
+        ++p;
+    } else {
+        resolved[0] = '.';
+        resolved[1] = 0;
+        rlen = 1;
+    }
+
+    while (*p) {
+        const char *slash = strchr(p, '/');
+        size_t clen = slash ? (size_t)(slash - p) : strlen(p);
+        if (clen == 0) {
+            p = slash ? slash + 1 : p + clen;
+            continue;
+        }
+        char comp[256];
+        if (clen >= sizeof(comp))
+            return; // component too long: leave the path as-is
+        memcpy(comp, p, clen);
+        comp[clen] = 0;
+
+        char trial[1024];
+        const char *sep = (rlen > 0 && resolved[rlen - 1] == '/') ? "" : "/";
+        if (rlen + strlen(sep) + clen + 1 > sizeof(trial))
+            return;
+        snprintf(trial, sizeof(trial), "%s%s%s", resolved, sep, comp);
+        if (stat(trial, &st) == 0) {
+            strncpy(resolved, trial, sizeof(resolved) - 1);
+            resolved[sizeof(resolved) - 1] = 0;
+            rlen = strlen(resolved);
+        } else {
+            // case-insensitive scan of the parent directory
+            DIR *d = opendir(resolved);
+            if (!d)
+                return;
+            bool found = false;
+            struct dirent *ent;
+            while ((ent = readdir(d)) != NULL) {
+                if (strcasecmp(ent->d_name, comp) == 0) {
+                    if (rlen + strlen(sep) + strlen(ent->d_name) + 1 > sizeof(resolved)) {
+                        closedir(d);
+                        return;
+                    }
+                    snprintf(trial, sizeof(trial), "%s%s%s", resolved, sep, ent->d_name);
+                    strncpy(resolved, trial, sizeof(resolved) - 1);
+                    resolved[sizeof(resolved) - 1] = 0;
+                    rlen = strlen(resolved);
+                    found = true;
+                    break;
+                }
+            }
+            closedir(d);
+            if (!found)
+                return; // no match anywhere: leave the path as-is
+        }
+        p = slash ? slash + 1 : p + clen;
+    }
+
+    strncpy(path, resolved, size - 1);
+    path[size - 1] = 0;
+}
+
 // Case-insensitive '*'/'?' wildcard match (Windows FindFirstFile semantics).
 static bool ios_wild_match(const char *pattern, const char *name)
 {
@@ -716,6 +798,7 @@ HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTES,
 {
     char path[1024];
     ios_norm_path(name, path, sizeof(path));
+    ios_resolve_case_insensitive(path, sizeof(path));
     int flags = 0;
     if ((access & GENERIC_READ) && (access & GENERIC_WRITE)) flags = O_RDWR;
     else if (access & GENERIC_WRITE) flags = O_WRONLY;
@@ -766,6 +849,7 @@ DWORD GetFileAttributesA(LPCSTR name)
 {
     char path[1024];
     ios_norm_path(name, path, sizeof(path));
+    ios_resolve_case_insensitive(path, sizeof(path));
     struct stat st;
     if (stat(path, &st) != 0) return INVALID_FILE_ATTRIBUTES;
     DWORD attrs = 0;
@@ -842,6 +926,7 @@ HANDLE FindFirstFileA(LPCSTR pattern, LPWIN32_FIND_DATAA data)
     } else {
         strncpy(patPart, norm, sizeof(patPart) - 1);
     }
+    ios_resolve_case_insensitive(dirPart, sizeof(dirPart));
     DIR *dir = opendir(dirPart);
     if (!dir) { s_lastError = ERROR_PATH_NOT_FOUND; return INVALID_HANDLE_VALUE; }
     IosHandle *h = ios_alloc_handle(IOS_H_FIND);
@@ -1009,6 +1094,7 @@ extern "C" intptr_t nx_findfirst64i32(const char *pattern, struct _finddata64i32
     } else {
         strncpy(patPart, norm, sizeof(patPart) - 1);
     }
+    ios_resolve_case_insensitive(dirPart, sizeof(dirPart));
     DIR *dir = opendir(dirPart);
     if (!dir) return -1;
     IosNxFind *f = (IosNxFind *)calloc(1, sizeof(IosNxFind));
