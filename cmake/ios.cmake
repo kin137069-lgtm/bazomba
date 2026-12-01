@@ -66,6 +66,10 @@ target_compile_definitions(${BIN_NAME} PUBLIC
     KISAK_IOS
     $<$<BOOL:${IOS_DXVK}>:IOS_DXVK>
     OPENBLOPS_OFFLINE_MENUS
+    # No Steam on iOS: skip Steam auth (CL_CDKeyValidate returns true and
+    # the Steam ticket paths in client_mp compile out) instead of hitting
+    # the "#error Steam Auth for Arch" fallback in cl_main_pc_mp.cpp.
+    OPENBLOPS_NO_STEAM_AUTH
     _CRT_SECURE_NO_WARNINGS
     $<$<CONFIG:Debug>:_DEBUG>
     $<$<CONFIG:Release>:NDEBUG>
