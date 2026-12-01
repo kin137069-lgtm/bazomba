@@ -145,6 +145,22 @@ if(IOS_DXVK)
         "${DXVK_DIR}/lib/libdxvk_d3d9.a")
 endif()
 
+# zstd decompresses .kbz zones; only its decoder is built.
+# Mirrors cmake/windows.cmake. The GitHub workflow clones the pinned
+# zstd source into deps/zstd and passes -DOPENBLOPS_ZSTD_DIR=... .
+set(OPENBLOPS_ZSTD_DIR "${CMAKE_SOURCE_DIR}/build-nx/deps/zstd"
+    CACHE PATH "zstd source tree (https://github.com/facebook/zstd, v1.5.7)")
+file(GLOB OPENBLOPS_ZSTD_SOURCES
+    "${OPENBLOPS_ZSTD_DIR}/lib/common/*.c"
+    "${OPENBLOPS_ZSTD_DIR}/lib/decompress/*.c")
+if(NOT OPENBLOPS_ZSTD_SOURCES)
+    message(FATAL_ERROR "zstd sources not found in OPENBLOPS_ZSTD_DIR='${OPENBLOPS_ZSTD_DIR}'")
+endif()
+add_library(openblops_zstd STATIC ${OPENBLOPS_ZSTD_SOURCES})
+target_include_directories(openblops_zstd PUBLIC "${OPENBLOPS_ZSTD_DIR}/lib")
+target_compile_definitions(openblops_zstd PRIVATE ZSTD_DISABLE_ASM)
+target_link_libraries(${BIN_NAME} PRIVATE openblops_zstd)
+
 # iOS system frameworks.
 target_link_libraries(${BIN_NAME} PRIVATE
     "-framework UIKit"

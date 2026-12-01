@@ -41,6 +41,10 @@ jobs:
           echo "DXVK source fetched; native iOS d3d9 build is wired in cmake/ios.cmake via DXVK_DIR"
           mkdir -p $GITHUB_WORKSPACE/deps/dxvk/lib $GITHUB_WORKSPACE/deps/dxvk/include
 
+      - name: Fetch zstd (pinned)
+        run: |
+          git clone --depth 1 --branch v1.5.7 https://github.com/facebook/zstd.git $GITHUB_WORKSPACE/deps/zstd
+
       - name: Fetch game data (optional, private repo)
         env:
           GAME_DATA_TOKEN: ${{ secrets.GAME_DATA_TOKEN }}
@@ -59,7 +63,8 @@ jobs:
             -DIOS=ON -DIOS_SP=ON -DIOS_DXVK=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DMOLTENVK_DIR=$GITHUB_WORKSPACE/deps/moltenvk \
-            -DDXVK_DIR=$GITHUB_WORKSPACE/deps/dxvk
+            -DDXVK_DIR=$GITHUB_WORKSPACE/deps/dxvk \
+            -DOPENBLOPS_ZSTD_DIR=$GITHUB_WORKSPACE/deps/zstd
 
       - name: Build (unsigned — no dev team)
         run: |
