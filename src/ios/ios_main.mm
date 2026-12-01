@@ -14,7 +14,12 @@
 #include <string.h>
 #include "ios_touch.h"
 
-extern "C" int WinMain(void *hInstance, void *hPrevInstance, char *lpCmdLine, int nCmdShow);
+// WinMain is defined in src/win32/win_main.cpp with C++ linkage
+// (int __stdcall WinMain(HINSTANCE__ *, HINSTANCE__ *, char *, int);
+// __stdcall is empty under ios_prefix.h). Declare it the same way here —
+// an extern "C" declaration would mangle to _WinMain and never match.
+struct HINSTANCE__;
+int WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *lpCmdLine, int nCmdShow);
 extern "C" void IOS_SetButtons(unsigned short buttons);
 extern "C" void NX_DxvkConfigure(const char *executable);
 
@@ -168,7 +173,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     // WinMain never returns (infinite Com_Frame loop), on a background
     // thread so UIKit keeps pumping touch / lifecycle events.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-        WinMain((void *)1, NULL, cmdline, 1);
+        WinMain((HINSTANCE__ *)1, NULL, cmdline, 1);
     });
     return YES;
 }

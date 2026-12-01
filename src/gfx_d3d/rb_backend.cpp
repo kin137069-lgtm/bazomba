@@ -4882,7 +4882,8 @@ void RB_SwapBuffers()
         else
         {
             hr = dx.windows[dx.targetWindowIndex].swapChain->Present(0, 0, 0, 0, presentFlags);
-#ifdef NX_DXVK
+#if defined(NX_DXVK) && !defined(KISAK_IOS)
+            // SaltyNX is a Switch Atmosphere sysmodule; iOS has none.
             if (hr == D3D_OK)
                 NX_SaltyNXFrame(vidConfig.sceneWidth, vidConfig.sceneHeight);
 #endif

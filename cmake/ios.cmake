@@ -82,6 +82,13 @@ target_link_libraries(${BIN_NAME} PRIVATE
 target_compile_definitions(${BIN_NAME} PUBLIC
     KISAK_SP
     KISAK_IOS
+    # NX_DXVK (not just IOS_DXVK): the D3D9 facade header (src/ios/compat/
+    # d3d9.h) puts the IDirect3D* classes in namespace kisak_d3d9 only when
+    # NX_DXVK is defined, and the DXVK bridge defines the methods there.
+    # Without it the engine references global ::IDirect3DDevice9::CreateTexture
+    # etc. and the link fails with ~120 undefined D3D9 symbols. Mirrors
+    # cmake/switch.cmake, which defines NX_DXVK for the engine target.
+    $<$<BOOL:${IOS_DXVK}>:NX_DXVK>
     $<$<BOOL:${IOS_DXVK}>:IOS_DXVK>
     OPENBLOPS_OFFLINE_MENUS
     # No Steam on iOS: skip Steam auth (CL_CDKeyValidate returns true and
@@ -206,6 +213,9 @@ target_link_libraries(${BIN_NAME} PRIVATE
     "-framework GameController"
     "-framework CoreGraphics"
     "-framework CoreHaptics"
+    # MoltenVK's MVKImage::useIOSurface calls IOSurfaceCreate /
+    # IOSurfaceGetWidth / kIOSurface* — the framework must be linked.
+    "-framework IOSurface"
 )
 
 # iOS app bundle settings.

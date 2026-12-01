@@ -181,7 +181,7 @@ struct broad_phase_terrain_query_callback // sizeof=0x4
     //{
     //    void (__thiscall *query)(broad_phase_terrain_query_callback *this, const broad_phase_environment_query_input *, broad_phase_environement_query_results *);
     //};
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
     virtual void query(const broad_phase_environment_query_input *, broad_phase_environement_query_results *) {}
 #else
     virtual void query(const broad_phase_environment_query_input *, broad_phase_environement_query_results *);

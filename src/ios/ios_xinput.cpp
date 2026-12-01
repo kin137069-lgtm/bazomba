@@ -6,6 +6,7 @@
 // look is drag-look via IOS_PollMouseDelta (ios_input.cpp), so a still
 // finger never keeps the aim moving.
 #include "ios_touch.h"
+#include <universal/dvar.h>
 
 // Minimal XInput shape, matching src/nx/compat/XInput.h (no Win32 headers
 // on iOS). Keep the field layout the engine expects.
@@ -70,3 +71,159 @@ extern "C" DWORD XInputGetCapabilities(DWORD /*userIndex*/, DWORD /*flags*/, XIN
     return 0;
 }
 extern "C" void XInputEnable(int /*enable*/) {}
+
+// ===========================================================================
+// Gamepad dvars + GPad_* layer (win32/win_gamepad.cpp is excluded on iOS).
+// The touch XInput state above IS the gamepad: the move stick and the
+// on-screen buttons feed XInputGetState, and this layer mirrors the
+// Windows GPad state machine over it (digitals / analog triggers, with
+// last-frame values for edge detection). State is refreshed once per
+// frame from IN_GamepadsMove (ios_input.cpp), exactly like GPad_UpdateAll
+// on Windows/Switch. Only port 0 exists (GPAD_PORT_COUNT == 1).
+// ===========================================================================
+
+// GamePadButton values, copied from client/cl_gamepad.h. The low 16 bits
+// are the XInput wButtons bits, so the touch button mask maps directly.
+enum GamePadButton : __int32
+{
+    GPAD_NONE    = 0x0,
+    GPAD_UP      = 0x10000001,
+    GPAD_DOWN    = 0x10000002,
+    GPAD_LEFT    = 0x10000004,
+    GPAD_RIGHT   = 0x10000008,
+    GPAD_START   = 0x10000010,
+    GPAD_BACK    = 0x10000020,
+    GPAD_L3      = 0x10000040,
+    GPAD_R3      = 0x10000080,
+    GPAD_A       = 0x10001000,
+    GPAD_B       = 0x10002000,
+    GPAD_X       = 0x10004000,
+    GPAD_Y       = 0x10008000,
+    GPAD_L_SHLDR = 0x10000100,
+    GPAD_R_SHLDR = 0x10000200,
+    GPAD_L_TRIG  = 0x20000000,
+    GPAD_R_TRIG  = 0x20000001,
+};
+
+const dvar_t *gpad_debug;
+const dvar_t *gpad_button_lstick_deflect_max;
+const dvar_t *gpad_button_rstick_deflect_max;
+const dvar_t *gpad_button_deadzone;
+const dvar_t *gpad_stick_deadzone_min;
+const dvar_t *gpad_stick_deadzone_max;
+const dvar_t *gpad_stick_pressed;
+const dvar_t *gpad_stick_pressed_hysteresis;
+const dvar_t *gpad_rumble;
+const dvar_t *gpad_menu_scroll_delay_first;
+const dvar_t *gpad_menu_scroll_delay_rest;
+const dvar_t *gpad_buttonsConfig;
+const dvar_t *gpad_sticksConfig;
+const dvar_t *gpad_enabled;
+const dvar_t *gpad_present;
+
+struct IosGamePadState {
+    bool enabled;
+    unsigned short digitals;
+    unsigned short lastDigitals;
+    float analogs[2];
+    float lastAnalogs[2];
+};
+static IosGamePadState s_pad = {};
+
+// Polled once per frame from IN_GamepadsMove.
+extern "C" void IOS_GPadUpdate(void)
+{
+    XINPUT_STATE state;
+    if (XInputGetState(0, &state) != 0) {
+        s_pad.enabled = false;
+        return;
+    }
+    s_pad.enabled = true;
+    s_pad.lastDigitals = s_pad.digitals;
+    s_pad.digitals = state.Gamepad.wButtons;
+    s_pad.lastAnalogs[0] = s_pad.analogs[0];
+    s_pad.lastAnalogs[1] = s_pad.analogs[1];
+    s_pad.analogs[0] = state.Gamepad.bLeftTrigger / 255.0f;
+    s_pad.analogs[1] = state.Gamepad.bRightTrigger / 255.0f;
+}
+
+void GPad_InitAll()
+{
+    gpad_debug = _Dvar_RegisterInt("gpad_debug", 0, 0x80000000, 0x7FFFFFFF, 0, "coder use only");
+    gpad_button_lstick_deflect_max = _Dvar_RegisterFloat(
+        "gpad_button_lstick_deflect_max", 1.0, 0.0, 1.0, 0,
+        "Game pad maximum pad stick pressed value");
+    gpad_button_rstick_deflect_max = _Dvar_RegisterFloat(
+        "gpad_button_rstick_deflect_max", 1.0, 0.0, 1.0, 0,
+        "Game pad maximum pad stick pressed value");
+    gpad_button_deadzone = _Dvar_RegisterFloat(
+        "gpad_button_deadzone", 0.13, 0.0, 1.0, 0x80u, "Game pad button deadzone threshhold");
+    gpad_stick_deadzone_min = _Dvar_RegisterFloat(
+        "gpad_stick_deadzone_min", 0.2, 0.0, 1.0, 0x80u, "Game pad minimum stick deadzone");
+    gpad_stick_deadzone_max = _Dvar_RegisterFloat(
+        "gpad_stick_deadzone_max", 0.0099999998, 0.0, 1.0, 0x80u, "Game pad maximum stick deadzone");
+    gpad_stick_pressed = _Dvar_RegisterFloat(
+        "gpad_stick_pressed", 0.40000001, 0.0, 1.0, 0x80u, "Game pad stick pressed threshhold");
+    gpad_stick_pressed_hysteresis = _Dvar_RegisterFloat(
+        "gpad_stick_pressed_hysteresis", 0.1, 0.0, 1.0, 0x80u,
+        "Game pad stick pressed no-change-zone around gpad_stick_pressed to prevent bouncing");
+    gpad_rumble = _Dvar_RegisterBool("gpad_rumble", 1, 1u, "Enable game pad rumble");
+    gpad_menu_scroll_delay_first = _Dvar_RegisterInt(
+        "gpad_menu_scroll_delay_first", 420, 0, 1000, 1u,
+        "Menu scroll key-repeat delay, for the first repeat, in milliseconds");
+    gpad_menu_scroll_delay_rest = _Dvar_RegisterInt(
+        "gpad_menu_scroll_delay_rest", 210, 0, 1000, 1u,
+        "Menu scroll key-repeat delay, for repeats after the first, in milliseconds");
+    gpad_buttonsConfig = _Dvar_RegisterString(
+        "gpad_buttonsConfig", "buttons_default", 1u, "Game pad button configuration");
+    gpad_sticksConfig = _Dvar_RegisterString(
+        "gpad_sticksConfig", "thumbstick_default", 1u, "Game pad stick configuration");
+    // Always on: touch IS the gamepad on iOS (same as the Switch build).
+    gpad_enabled = _Dvar_RegisterBool("gpad_enabled", 1, 1u, "Game pad enabled");
+    Dvar_SetBool((dvar_s *)gpad_enabled, 1);
+    gpad_present = _Dvar_RegisterBool("gpad_present", 0, 0x40u, "Game pad present");
+    XINPUT_VIBRATION rumble = {};
+    XInputSetState(0, &rumble);
+}
+
+bool __cdecl GPad_IsActive(int portIndex)
+{
+    if (portIndex != 0) return false;
+    return s_pad.enabled;
+}
+
+double __cdecl GPad_GetButton(int portIndex, GamePadButton button)
+{
+    if (portIndex != 0) return 0.0;
+    if ((button & 0x10000000) != 0) {
+        if ((button & 0xEFFFFFFF & s_pad.digitals) != 0) return 1.0;
+        return 0.0;
+    }
+    if ((button & 0x20000000) != 0)
+        return s_pad.analogs[button & 0xDFFFFFFF];
+    return 0.0;
+}
+
+bool __cdecl GPad_IsButtonPressed(int portIndex, GamePadButton button)
+{
+    bool down = false;
+    bool lastDown = false;
+    if (portIndex != 0) return false;
+    if ((button & 0x10000000) != 0) {
+        unsigned int but = (unsigned int)button & 0xEFFFFFFF;
+        if ((button & 0xF) != 0 && (but & s_pad.digitals) != 0 &&
+            (s_pad.digitals & 0xF) != (button & 0xF)) {
+            down = false;
+            lastDown = false;
+        } else {
+            down = (but & s_pad.digitals) != 0;
+            lastDown = (((button & 0xF) == 0 || (but & s_pad.lastDigitals) == 0 ||
+                         (s_pad.lastDigitals & 0xF) == (button & 0xF)) &&
+                        (but & s_pad.lastDigitals) != 0);
+        }
+    } else if ((button & 0x20000000) != 0) {
+        down = s_pad.analogs[button & 0xDFFFFFFF] > 0.0f;
+        lastDown = s_pad.lastAnalogs[button & 0xDFFFFFFF] > 0.0f;
+    }
+    return down && !lastDown;
+}

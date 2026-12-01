@@ -23,7 +23,42 @@ extern "C" void IN_MouseMove(void) {
     (void)dx; (void)dy;
 }
 
+extern "C" void IOS_GPadUpdate(void);
+extern "C" void IN_GamepadsMove(void) { IOS_GPadUpdate(); }
 extern "C" void IN_ActivateMouse(int /*force*/) {}
 extern "C" void IN_DeactivateMouse(void) {}
 extern "C" void IN_DeactivateWin32Mouse(void) {}
-extern "C" void IN_GamepadsMove(void) {}
+
+// win32/win_input.cpp replacements (that file is excluded on iOS).
+// The app is always the foreground window on iOS; there is no system
+// cursor, so IN_SetCursorPos is a no-op. IN_Frame mirrors the Switch
+// branch of the Windows original: poll the touch mouse deltas and the
+// gamepads while active. IN_Init is called from WinMain via Sys_Init, and
+// it brings the gamepads up (GPad_InitAll registers the gpad_* dvars the
+// engine reads directly).
+int in_appactive = 1;
+
+extern "C" bool IN_IsForegroundWindow(void) { return true; }
+
+void GPad_InitAll();
+
+extern "C" void IN_StartupGamepads(void) { GPad_InitAll(); }
+extern "C" void IN_StartupMouse(void) {}
+extern "C" void IN_Startup(void)
+{
+    IN_StartupMouse();
+    IN_StartupGamepads();
+}
+extern "C" void IN_Init(void) { IN_Startup(); }
+
+extern "C" void IN_Shutdown(void) { IN_DeactivateMouse(); }
+
+extern "C" void IN_SetCursorPos(unsigned int /*x*/, unsigned int /*y*/) {}
+
+extern "C" void IN_Frame(void)
+{
+    if (in_appactive && IN_IsForegroundWindow()) {
+        IN_MouseMove();
+        IN_GamepadsMove();
+    }
+}

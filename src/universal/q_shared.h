@@ -110,8 +110,15 @@ static ID_INLINE int BigLong(int l) { return LongSwap(l); }
 #define	ROLL			2		// fall over
 
 // ARM64 is little-endian, so Little* are identity (same empty-macro trick
-// as WIN32/NX). Big* are not defined here; add them if a file needs them.
+// as WIN32/NX). BigShort is a static inline like on WIN32/NX: the extern
+// declaration later in this header is the same pattern those builds use.
+#define ID_INLINE inline
+int __cdecl ShortSwap(__int16 l);
+int __cdecl LongSwap(int l);
+
+static ID_INLINE short BigShort(short l) { return (short)ShortSwap(l); }
 #define LittleShort
+static ID_INLINE int BigLong(int l) { return LongSwap(l); }
 #define LittleLong
 #define LittleFloat
 
