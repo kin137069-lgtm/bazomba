@@ -20,7 +20,7 @@
 #include "com_memory.h"
 #include "q_parse.h"
 #include <qcommon/dvar_cmds.h>
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
 #include <algorithm>
 using std::min;
 using std::max;
