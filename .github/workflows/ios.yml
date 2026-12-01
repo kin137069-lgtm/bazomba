@@ -45,6 +45,32 @@ jobs:
         run: |
           git clone --depth 1 --branch v1.5.7 https://github.com/facebook/zstd.git $GITHUB_WORKSPACE/deps/zstd
 
+      - name: Build FFmpeg (pinned, Bink only)
+        run: |
+          git clone --depth 1 --branch n7.1.1 https://github.com/FFmpeg/FFmpeg.git /tmp/ffmpeg
+          cd /tmp/ffmpeg
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          ./configure \
+            --target-os=darwin --arch=arm64 \
+            --enable-cross-compile \
+            --sysroot="$SDK" \
+            --cc="xcrun -sdk iphoneos clang" \
+            --extra-cflags="-arch arm64 -mios-version-min=17.0" \
+            --extra-ldflags="-arch arm64 -mios-version-min=17.0" \
+            --prefix="$GITHUB_WORKSPACE/deps/ffmpeg" \
+            --disable-programs --disable-doc --disable-everything \
+            --enable-avcodec --enable-avutil --enable-swresample \
+            --enable-decoder=bink,binkaudio_dct,binkaudio_rdft \
+            --disable-iconv --disable-bzlib --disable-lzma --disable-zlib \
+            --disable-audiotoolbox --disable-videotoolbox --disable-securetransport \
+            --disable-avformat --disable-avfilter --disable-avdevice \
+            --disable-swscale --disable-network \
+            --enable-static --disable-shared
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          test -f "$GITHUB_WORKSPACE/deps/ffmpeg/include/libavcodec/avcodec.h" || { echo "FFmpeg headers not installed"; exit 1; }
+          test -f "$GITHUB_WORKSPACE/deps/ffmpeg/lib/libavcodec.a" || { echo "libavcodec.a not built"; exit 1; }
+
       - name: Fetch game data (optional, private repo)
         env:
           GAME_DATA_TOKEN: ${{ secrets.GAME_DATA_TOKEN }}
@@ -64,6 +90,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DMOLTENVK_DIR=$GITHUB_WORKSPACE/deps/moltenvk \
             -DDXVK_DIR=$GITHUB_WORKSPACE/deps/dxvk \
+            -DOPENBLOPS_FFMPEG_DIR=$GITHUB_WORKSPACE/deps/ffmpeg \
             -DOPENBLOPS_ZSTD_DIR=$GITHUB_WORKSPACE/deps/zstd
 
       - name: Build (unsigned — no dev team)

@@ -61,6 +61,24 @@ include("${CMAKE_CURRENT_LIST_DIR}/engine64.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/bink-ffmpeg.cmake")
 target_compile_definitions(${BIN_NAME} PUBLIC KISAK_FFMPEG_STATIC_DECODERS)
 
+# FFmpeg supplies the Bink video/audio decoders and audio resampling
+# (libavcodec / libswresample / libavutil) used by bink_ffmpeg.cpp.
+# Unlike Switch (portlibs) and Windows (vendored SDK), iOS has no
+# prebuilt FFmpeg: the GitHub workflow builds a minimal static FFmpeg
+# for arm64-iphoneos from pinned source into deps/ffmpeg and passes
+# -DOPENBLOPS_FFMPEG_DIR=... . Only the Bink decoders are enabled.
+set(OPENBLOPS_FFMPEG_DIR "${CMAKE_SOURCE_DIR}/deps/ffmpeg"
+    CACHE PATH "FFmpeg SDK directory for iOS (include + lib/*.a)")
+if(NOT EXISTS "${OPENBLOPS_FFMPEG_DIR}/include/libavcodec/avcodec.h")
+    message(FATAL_ERROR "FFmpeg not found in OPENBLOPS_FFMPEG_DIR='${OPENBLOPS_FFMPEG_DIR}' — "
+        "build it first (see .github/workflows/ios.yml 'Build FFmpeg (pinned, Bink only)')")
+endif()
+target_include_directories(${BIN_NAME} PRIVATE "${OPENBLOPS_FFMPEG_DIR}/include")
+target_link_libraries(${BIN_NAME} PRIVATE
+    "${OPENBLOPS_FFMPEG_DIR}/lib/libavcodec.a"
+    "${OPENBLOPS_FFMPEG_DIR}/lib/libswresample.a"
+    "${OPENBLOPS_FFMPEG_DIR}/lib/libavutil.a")
+
 target_compile_definitions(${BIN_NAME} PUBLIC
     KISAK_SP
     KISAK_IOS
