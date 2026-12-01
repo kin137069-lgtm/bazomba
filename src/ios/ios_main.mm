@@ -24,12 +24,14 @@ extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
 
 // The game view's CAMetalLayer: the MoltenVK surface target for DXVK.
 // Retained here so the renderer can fetch it (src/ios/dxvk/ios_horizon.cpp).
+// NOTE: @interface must precede IOS_MetalLayer — with only a @class
+// forward declaration the compiler cannot see UIView's 'layer' property.
 @class BO1View;
+@interface BO1View : UIView
+@end
 static BO1View *s_gameView;
 extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (void *)s_gameView.layer : NULL; }
 
-@interface BO1View : UIView
-@end
 @implementation BO1View
 + (Class)layerClass { return [CAMetalLayer class]; }
 - (instancetype)initWithFrame:(CGRect)frame {
