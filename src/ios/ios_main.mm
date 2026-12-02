@@ -141,11 +141,19 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     // Log to Documents/kisakblack.log.
     NSString *logPath = [[docs firstObject] stringByAppendingPathComponent:@"kisakblack.log"];
     freopen([logPath UTF8String], "w", stdout);
-    freopen([logPath UTF8String], "a", stderr);
+    // DIAG: stderr used to be freopen'd to this same file in append mode, so
+    // every Com_Printf line landed TWICE (once via stdout, once via stderr)
+    // and the log looked like init ran twice. Point stderr at stdout's own
+    // open file description instead — one shared offset, each line once.
+    dup2(STDOUT_FILENO, STDERR_FILENO);
     // DIAG: stdout to a file is fully buffered by default, so the log's tail
     // can sit in memory for minutes and look like the engine stopped. Make
     // it unbuffered — every line hits disk the moment it is printed.
     setvbuf(stdout, NULL, _IONBF, 0);
+    // DIAG: build stamp — every log now names the build that wrote it, so a
+    // log can never again leave us guessing which IPA produced it.
+    printf("bazomba diag: build diag-rinthw\n");
+    fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
     // plus fatal-signal and uncaught-exception handlers.

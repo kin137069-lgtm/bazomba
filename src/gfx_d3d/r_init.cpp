@@ -1385,9 +1385,25 @@ char __cdecl R_InitHardware(const GfxWindowParms *wndParms)
 
     if ( !R_CreateDevice(wndParms) )
         return 0;
+#ifdef KISAK_IOS
+    // DIAG: device created — the swap chain exists at this point.
+    printf("[ios-diag] device created\n");
+    fflush(stdout);
+#endif
     if ( useFastFile->current.enabled )
         DB_LoadGraphicsAssetsForPC();
+#ifdef KISAK_IOS
+    // DIAG: graphics assets done — code_post_gfx zone loaded, first GPU
+    // texture/material creation from the game files.
+    printf("[ios-diag] gfx assets done\n");
+    fflush(stdout);
+#endif
     R_UpdateGpuSyncType();
+#ifdef KISAK_IOS
+    // DIAG: gpu sync done.
+    printf("[ios-diag] gpu sync done\n");
+    fflush(stdout);
+#endif
     dx.gpuCount = 1;
 #ifdef KISAK_MULTI_GPU
     if ( r_multiGpu->current.enabled )
@@ -1433,11 +1449,22 @@ char __cdecl R_InitHardware(const GfxWindowParms *wndParms)
     failed = R_CreateForInitOrReset() == 0;
     if ( failed )
         return 0;
+#ifdef KISAK_IOS
+    // DIAG: device reset done — past R_CreateForInitOrReset.
+    printf("[ios-diag] device reset done\n");
+    fflush(stdout);
+#endif
     Com_Printf(8, "Setting initial state...\n");
     RB_SetInitialState();
     R_InitGamma();
     R_InitScene();
     R_InitSystems();
+#ifdef KISAK_IOS
+    // DIAG: systems done — images, materials, fonts, light defs up;
+    // rg.registered is set, the render thread hands back to the main thread.
+    printf("[ios-diag] systems done\n");
+    fflush(stdout);
+#endif
     //BLOPS_NULLSUB();
     R_FinishAttachingToWindow(wndParms);
     return 1;
