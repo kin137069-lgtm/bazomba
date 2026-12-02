@@ -1064,6 +1064,24 @@ struct IosNxFind {
     char dirPath[1024];
 };
 
+// The engine stores find handles in plain `int` variables (win_common.cpp:
+// `int hFile = _findfirst64i32(...)`), which truncates a real 64-bit pointer
+// on LP64 — the next _findnext call then dereferences the chopped address
+// and segfaults (fault 0x3f83600 on device). Mirror the Switch port
+// (nx_wincompat.cpp): hand out small table indices instead, so the handle
+// always survives a round trip through an int.
+#define IOS_MAX_FINDS 32
+static IosNxFind *s_findSlots[IOS_MAX_FINDS];
+static std::mutex s_findMutex;
+
+static IosNxFind *ios_find_from_slot(intptr_t handle)
+{
+    if (handle < 0 || handle >= IOS_MAX_FINDS)
+        return NULL;
+    std::lock_guard<std::mutex> lock(s_findMutex);
+    return s_findSlots[handle];
+}
+
 static BOOL ios_nx_find_step(IosNxFind *f, struct _finddata64i32_t *data)
 {
     struct dirent *ent;
@@ -1114,20 +1132,37 @@ extern "C" intptr_t nx_findfirst64i32(const char *pattern, struct _finddata64i32
         free(f);
         return -1;
     }
-    return (intptr_t)f;
+    std::lock_guard<std::mutex> lock(s_findMutex);
+    int slot = -1;
+    for (int i = 0; i < IOS_MAX_FINDS; ++i) {
+        if (!s_findSlots[i]) {
+            s_findSlots[i] = f;
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        closedir(dir);
+        free(f);
+        return -1;
+    }
+    return (intptr_t)slot;
 }
 
 extern "C" int nx_findnext64i32(intptr_t handle, struct _finddata64i32_t *data)
 {
-    IosNxFind *f = (IosNxFind *)handle;
+    IosNxFind *f = ios_find_from_slot(handle);
     if (!f || !data) return -1;
     return ios_nx_find_step(f, data) ? 0 : -1;
 }
 
 extern "C" int nx_findclose(intptr_t handle)
 {
-    IosNxFind *f = (IosNxFind *)handle;
+    if (handle < 0 || handle >= IOS_MAX_FINDS) return -1;
+    std::lock_guard<std::mutex> lock(s_findMutex);
+    IosNxFind *f = s_findSlots[handle];
     if (!f) return -1;
+    s_findSlots[handle] = NULL;
     closedir(f->dir);
     free(f);
     return 0;
