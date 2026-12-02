@@ -14,6 +14,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <win32/win_common.h>
 #include "ios_touch.h"
 
@@ -189,6 +191,48 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     // Documents/BO1/zone/ instead of the bundle.
     Sys_SetInstallPath(s_gameDir);
     printf("bazomba iOS: install path is now %s\n", s_gameDir);
+
+    // DIAGNOSTIC (casefix-diag-1): the zone file still isn't found on-device
+    // even though the case-insensitive fix is in and the file exists on the
+    // phone. Print exactly what the app sees so the next log settles it:
+    // which folders/files exist, and what is actually inside zone/.
+    printf("bazomba diag: build casefix-diag-1\n");
+    {
+        struct stat st;
+        const char *paths[] = {
+            "", "/zone", "/zone/English", "/zone/english",
+            "/zone/Common", "/zone/common",
+            "/zone/English/en_code_pre_gfx.ff",
+            "/zone/english/en_code_pre_gfx.ff",
+            "/main/fileSysCheck.cfg", "/kbz",
+        };
+        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+            char buf[1200];
+            snprintf(buf, sizeof(buf), "%s%s", s_gameDir, paths[i]);
+            if (stat(buf, &st) == 0)
+                printf("bazomba diag: stat %s -> exists (%lld bytes%s)\n",
+                       buf, (long long)st.st_size, S_ISDIR(st.st_mode) ? ", dir" : "");
+            else
+                printf("bazomba diag: stat %s -> MISSING (%s)\n", buf, strerror(errno));
+        }
+        for (int which = 0; which < 2; ++which) {
+            char dirbuf[1200];
+            snprintf(dirbuf, sizeof(dirbuf), "%s/zone%s", s_gameDir, which == 0 ? "" : "/English");
+            DIR *d = opendir(dirbuf);
+            if (!d) {
+                printf("bazomba diag: opendir %s -> FAILED (%s)\n", dirbuf, strerror(errno));
+                continue;
+            }
+            printf("bazomba diag: entries in %s:\n", dirbuf);
+            struct dirent *ent;
+            int n = 0;
+            while ((ent = readdir(d)) != NULL && n < 12) {
+                printf("bazomba diag:   [%s]\n", ent->d_name);
+                ++n;
+            }
+            closedir(d);
+        }
+    }
 
     // WinMain never returns (infinite Com_Frame loop), on a background
     // thread so UIKit keeps pumping touch / lifecycle events.

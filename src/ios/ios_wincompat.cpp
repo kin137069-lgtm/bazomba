@@ -812,6 +812,11 @@ HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTES,
     }
     int fd = open(path, flags, 0666);
     if (fd < 0) {
+        // DIAGNOSTIC (casefix-diag-1): 'path' is already the resolved
+        // spelling — if it still shows lowercase 'english' the resolver
+        // found nothing; if it shows 'English' + ENOENT the file itself
+        // is missing; any other errno is a permissions/sandbox failure.
+        printf("[ios-diag] CreateFileA FAILED: '%s' errno=%d (%s)\n", path, errno, strerror(errno));
         s_lastError = (errno == ENOENT) ? ERROR_FILE_NOT_FOUND : ERROR_ACCESS_DENIED;
         return INVALID_HANDLE_VALUE;
     }
