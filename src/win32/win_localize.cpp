@@ -52,10 +52,11 @@ int Win_InitLocalization()
     localization.language = language_buffer;
     sizea = FS_FileRead(language_buffer, size, fp);
     FS_FileClose(fp);
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
     // Opened with "rt": on Windows the CRT strips CR in text mode. newlib
-    // has no text mode, so strip them here -- otherwise the language parses
-    // as "english\r" and every zone\<lang>\*.ff path misses.
+    // (Switch) and iOS have no text mode, so strip them here -- otherwise
+    // the language parses as "english\r" and every zone\<lang>\*.ff path
+    // misses.
     {
         int rd = 0, wr = 0;
         for (; rd < sizea; ++rd)
