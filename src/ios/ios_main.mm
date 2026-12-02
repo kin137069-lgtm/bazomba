@@ -142,6 +142,10 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     NSString *logPath = [[docs firstObject] stringByAppendingPathComponent:@"kisakblack.log"];
     freopen([logPath UTF8String], "w", stdout);
     freopen([logPath UTF8String], "a", stderr);
+    // DIAG: stdout to a file is fully buffered by default, so the log's tail
+    // can sit in memory for minutes and look like the engine stopped. Make
+    // it unbuffered — every line hits disk the moment it is printed.
+    setvbuf(stdout, NULL, _IONBF, 0);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
     // plus fatal-signal and uncaught-exception handlers.

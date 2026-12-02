@@ -1122,6 +1122,13 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
             // audit the MP callers.
 #endif
             Com_Init(sys_cmdline);
+#ifdef KISAK_IOS
+            // DIAG: Com_Init returned — init (incl. the frontend/menu zone
+            // load after R_Init) fully completed. If this line never appears,
+            // the engine is stuck inside Com_Init, after the renderer started.
+            printf("[ios-diag] Com_Init returned, entering main loop\n");
+            fflush(stdout);
+#endif
 #ifdef KISAK_NX
         #ifdef KISAK_SP
     NX_LoadBoostSet(NxLoadPhase::Boot, false);
@@ -1153,6 +1160,18 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
 
                 // run the game
                 Com_Frame();
+#ifdef KISAK_IOS
+                // DIAG: frame-loop heartbeat — proves Com_Frame() returns and
+                // the loop keeps running. Every 60 frames (~2 s at 30 fps).
+                {
+                    static int s_iosFrameCount = 0;
+                    if ((++s_iosFrameCount % 60) == 0)
+                    {
+                        printf("[ios-diag] heartbeat frame %d\n", s_iosFrameCount);
+                        fflush(stdout);
+                    }
+                }
+#endif
 
 #ifdef KISAK_SP
                 // SP retail divergence (Ghidra 0x0050a730 WinMain, RESOLVED bootchain3 slice,
