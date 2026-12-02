@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ios_crash_reporter.h"
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -817,6 +818,7 @@ HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTES,
         // found nothing; if it shows 'English' + ENOENT the file itself
         // is missing; any other errno is a permissions/sandbox failure.
         printf("[ios-diag] CreateFileA FAILED: '%s' errno=%d (%s)\n", path, errno, strerror(errno));
+        IOS_CrashLog("CreateFileA FAILED: '%s' errno=%d (%s)", path, errno, strerror(errno));
         s_lastError = (errno == ENOENT) ? ERROR_FILE_NOT_FOUND : ERROR_ACCESS_DENIED;
         return INVALID_HANDLE_VALUE;
     }

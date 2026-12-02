@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <win32/win_common.h>
 #include "ios_touch.h"
+#include "ios_crash_reporter.h"
 
 // WinMain is defined in src/win32/win_main.cpp with C++ linkage
 // (int __stdcall WinMain(HINSTANCE__ *, HINSTANCE__ *, char *, int);
@@ -141,6 +142,10 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     NSString *logPath = [[docs firstObject] stringByAppendingPathComponent:@"kisakblack.log"];
     freopen([logPath UTF8String], "w", stdout);
     freopen([logPath UTF8String], "a", stderr);
+
+    // Advanced error/crash reporter: persistent Documents/crash-report.log
+    // plus fatal-signal and uncaught-exception handlers.
+    IOS_InstallCrashReporter(s_gameDir);
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.window.rootViewController = [[UIViewController alloc] init];
