@@ -1054,6 +1054,19 @@ SIZE_T VirtualQuery(LPCVOID address, PMEMORY_BASIC_INFORMATION buf, SIZE_T)
 LPVOID GlobalLock(HGLOBAL mem) { return mem; }
 BOOL GlobalUnlock(HGLOBAL) { return TRUE; }
 
+// Every plain fopen in the engine goes through FileWrapper_Open, which the
+// Switch port fixes with a -Wl,--wrap=fopen linker redirect
+// (nx_wincompat.cpp). Apple's linker has no --wrap, so the iOS port
+// normalizes at the choke point instead: backslashes -> '/', then
+// case-insensitive resolution — the same two steps CreateFileA does — so
+// Windows-style paths (FS_BuildOSPath + FS_ReplaceSeparators emit '\')
+// actually open on iOS's case-sensitive filesystem.
+extern "C" void ios_normalize_open_path(const char *in, char *out, size_t outSize)
+{
+    ios_norm_path(in, out, outSize);
+    ios_resolve_case_insensitive(out, outSize);
+}
+
 // ===========================================================================
 // nx_* file compat (src/ios/compat/{io,direct}.h): _findfirst64i32 etc.
 // are macro-renamed to these in game TUs.

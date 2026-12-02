@@ -4,6 +4,13 @@
 #include "assertive.h"
 #include "q_shared.h"
 
+#ifdef KISAK_IOS
+// iOS path normalizer (src/ios/ios_wincompat.cpp): backslashes -> '/' +
+// case-insensitive resolution. Declared here so FileWrapper_Open can use it
+// without a new header; defined in the iOS compat layer.
+extern "C" void ios_normalize_open_path(const char *in, char *out, size_t outSize);
+#endif
+
 unsigned int __cdecl FS_FileRead(void *ptr, unsigned int len, FILE *stream)
 {
     unsigned int read_size; // [esp+0h] [ebp-4h]
@@ -27,7 +34,16 @@ FILE *__cdecl FileWrapper_Open(const char *ospath, const char *mode)
     FILE *file; // [esp+0h] [ebp-4h]
 
     *_errno() = 0;
+#ifdef KISAK_IOS
+    // Without this, every FS_FileOpen* call on a FS_BuildOSPath path fails:
+    // FS_ReplaceSeparators emits backslashes, and fopen treats '\' as a
+    // filename character, not a separator, on iOS.
+    char normPath[1024];
+    ios_normalize_open_path(ospath, normPath, sizeof(normPath));
+    file = fopen(normPath, mode);
+#else
     file = fopen(ospath, mode);
+#endif
     if ( file != (FILE *)-1 )
         return file;
     v3 = _errno();

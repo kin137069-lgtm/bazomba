@@ -2345,6 +2345,8 @@ iwd_t *__cdecl FS_LoadFakeIwdFile(char *fakeiwdfile, const char *basename)
     buf = 0;
     f = FS_FileOpenReadBinary(fakeiwdfile);
     iwd = 0;
+    if (!f)
+        return 0;
     len = FS_FileGetFileSize(f);
     if ( len >= 8 )
     {
