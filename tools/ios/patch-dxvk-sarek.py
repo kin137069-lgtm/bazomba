@@ -4,7 +4,7 @@ Mirrors tools/nx/patch-dxvk-sarek.py (Switch/Horizon): the portable fixes
 (wstring paths, pipeline-manager lifetime, async-compiler counters, cursor /
 GetDC stubs, swapchain window handling) are identical; the platform pieces
 differ: Metal WSI instead of Horizon WSI, MoltenVK's vkGetInstanceProcAddr
-instead of NVK's loaderless entry point, std::mutex instead of the libnx
+instead of NVK's loaderless entry point, std::recursive_mutex instead of the libnx
 RMutex, and no Mesa/NVK driver hints.
 """
 from pathlib import Path
@@ -167,11 +167,16 @@ if '    if (m_sCursor.Bitmap != nullptr)' in text:
     replace(str(file.relative_to(source)),text[start:end],'')
 replace('src/dxvk/dxvk_pipemanager.cpp', '          DxvkShaderCompileMethod::Dyasync));',
     '          DxvkShaderCompileMethod::Async));')
-# The recursive spinlock becomes a plain mutex on iOS (no libnx RMutex).
+# The recursive spinlock becomes a recursive mutex on iOS (no libnx RMutex).
+# It MUST stay recursive: D3D9 takes this lock re-entrantly on one thread
+# (e.g. SetRenderTarget -> FlushImplicit -> Flush locks again). A plain
+# std::mutex deadlocks the render thread at the first SetRenderTarget(0),
+# right after the swap chain is created (black screen, no crash).
 replace('src/util/sync/sync_recursive.h',
     '''    std::atomic<uint32_t> m_owner   = { 0u };
     uint32_t              m_counter = { 0u };''',
-    '''    std::mutex m_mutex;''')
+    '''    std::recursive_mutex m_mutex;''')
+replace('src/util/sync/sync_recursive.h', '#include <atomic>', '#include <atomic>\n#include <mutex>')
 replace('src/util/sync/sync_recursive.cpp', '#include "sync_spinlock.h"', '#include <mutex>')
 replace('src/util/sync/sync_recursive.cpp',
     '    spin(2000, [this] { return try_lock(); });',
