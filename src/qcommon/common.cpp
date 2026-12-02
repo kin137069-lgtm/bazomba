@@ -1943,6 +1943,11 @@ void __cdecl Com_Init(char *commandLine)
         {
             CL_InitRenderer();
         }
+#ifdef KISAK_IOS
+        // DIAG: second renderer done (Com_Init's conditional CL_InitRenderer).
+        printf("[ios-diag] second renderer done\n");
+        fflush(stdout);
+#endif
 
         R_BeginRemoteScreenUpdate();
         CL_StartHunkUsers();
@@ -2426,14 +2431,31 @@ void __cdecl Com_Init_Try_Block_Function(char *commandLine)
         // this source exactly. Confirmed MATCH, not a divergence -- no KISAK_SP-specific code
         // needed here.
         CL_InitRenderer();
+#ifdef KISAK_IOS
+        // DIAG: renderer done — if this line is missing, the hang is inside
+        // CL_InitRenderer / R_Init itself, after the swap chain.
+        printf("[ios-diag] renderer done\n");
+        fflush(stdout);
+#endif
         Expression_Init();
         //KISAK_NULLSUB();
         iassert(!cls.soundStarted);
         cls.soundStarted = 1;
         SND_Init();
+#ifdef KISAK_IOS
+        // DIAG: sound done — SND_Init on iOS runs on WinMain's background
+        // thread; audio-session setup is a classic hang there.
+        printf("[ios-diag] sound done\n");
+        fflush(stdout);
+#endif
         CG_SndGameReset();
         Voice_Init();
         R_Cinematic_Init();
+#ifdef KISAK_IOS
+        // DIAG: voice + cinematics done.
+        printf("[ios-diag] voice/cine done\n");
+        fflush(stdout);
+#endif
     }
 #else
     R_InitWorkerThreads();
@@ -2505,6 +2527,12 @@ void __cdecl Com_Init_Try_Block_Function(char *commandLine)
     //      screen never tears down. SV_RunFrame never runs either, so no GSC executes -- which
     //      is also why the expected briefing->main menu transition never arrives.
     SV_InitServerThread();
+#ifdef KISAK_IOS
+    // DIAG: server thread done — its absence is documented to hang SP on
+    // the loading screen (SV_WaitServer spins forever).
+    printf("[ios-diag] server thread done\n");
+    fflush(stdout);
+#endif
 #ifndef KISAK_SP
     // Demo_InitFileHandlerSystem remains confirmed absent in SP: the two source call slots
     // after SV_InitServerThread hold unrelated dvar registrations instead ("ui_skipMainLockout"
@@ -2537,6 +2565,11 @@ void __cdecl Com_Init_Try_Block_Function(char *commandLine)
     }
 
     R_EndRemoteScreenUpdate(0);
+#ifdef KISAK_IOS
+    // DIAG: try-block done — Com_Init_Try_Block_Function fully completed.
+    printf("[ios-diag] try-block done\n");
+    fflush(stdout);
+#endif
     com_fullyInitialized = 1;
     Com_Printf(16, "--- Common Initialization Complete ---\n");
     Com_DvarDump(6, 0);
