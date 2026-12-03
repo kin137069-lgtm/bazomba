@@ -405,6 +405,19 @@ void __cdecl R_SetD3DPresentParameters(_D3DPRESENT_PARAMETERS_ *d3dpp, const Gfx
 
 void __cdecl R_SetupAntiAliasing(const GfxWindowParms *wndParms)
 {
+#ifdef KISAK_IOS
+    // iOS/MoltenVK: no MSAA, ever. The preset is AA off, but autoconfigure
+    // sets r_aaSamples 4 because DXVK reports the GPU as a Radeon RX 6700
+    // XT ("Radeon X*" preset), so the dvar cannot be trusted here. With
+    // MSAA on, the scene target, depth stencil and backbuffer are all
+    // multisample, and the first render pass using one aborts inside
+    // Metal: a multisample texture cannot be viewed as a 2D array
+    // (MTLTextureType2DMultisample vs MTLTextureType2DArray). 4x MSAA
+    // would also cost fill-rate and RAM the A13 cannot spare.
+    dx.multiSampleType = D3DMULTISAMPLE_NONE;
+    dx.multiSampleQuality = 0;
+    return;
+#endif
     _D3DMULTISAMPLE_TYPE multiSampleCount; // [esp+0h] [ebp-Ch]
     DWORD qualityLevels; // [esp+8h] [ebp-4h] BYREF
 

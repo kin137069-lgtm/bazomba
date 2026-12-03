@@ -152,7 +152,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     setvbuf(stdout, NULL, _IONBF, 0);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build querypool-8192\n");
+    printf("bazomba diag: build aa-off\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -181,7 +181,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         "allowdupe nodump "
         "+set r_mode 960x540 +set r_picmip 2 "
         "+set r_shadows 1 +set r_shadowMapSize 512 "
-        "+set r_aa 0 +set r_aniso 2 +set r_postfx 0 "
+        "+set r_aaSamples 1 +set r_aniso 2 +set r_postfx 0 "
         "+set r_shaderPrecache 0 +set bo1_vk_async 1 "
         "+set com_maxfps 30 +set r_vsync 1 "
         "+set name \"player\"");
