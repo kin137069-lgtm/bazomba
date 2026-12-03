@@ -131,6 +131,23 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 @interface BO1AppDelegate : UIResponder <UIApplicationDelegate>
 @property (strong, nonatomic) UIWindow *window;
 @end
+
+// Landscape-only root view controller: the game renders 960x540 landscape,
+// and a portrait window crops the picture (the menu buttons sit off-screen
+// to the right). The window is built with landscape bounds below, so the
+// Metal drawable is landscape from the first frame.
+@interface BO1RootViewController : UIViewController
+@end
+@implementation BO1RootViewController
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskLandscape;
+}
+- (BOOL)shouldAutorotate { return YES; }
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
+    return UIInterfaceOrientationLandscapeRight;
+}
+@end
+
 @implementation BO1AppDelegate
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)application; (void)launchOptions;
@@ -153,8 +170,12 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     // plus fatal-signal and uncaught-exception handlers.
     IOS_InstallCrashReporter(s_gameDir);
 
-    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    self.window.rootViewController = [[UIViewController alloc] init];
+    CGRect screenBounds = [UIScreen mainScreen].bounds;
+    CGRect landscapeFrame = CGRectMake(0, 0,
+                                       MAX(screenBounds.size.width, screenBounds.size.height),
+                                       MIN(screenBounds.size.width, screenBounds.size.height));
+    self.window = [[UIWindow alloc] initWithFrame:landscapeFrame];
+    self.window.rootViewController = [[BO1RootViewController alloc] init];
     UIView *root = [[UIView alloc] initWithFrame:self.window.bounds];
     root.multipleTouchEnabled = YES;
     BO1View *gameView = [[BO1View alloc] initWithFrame:root.bounds];
