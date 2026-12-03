@@ -19,6 +19,7 @@
 #include <win32/win_common.h>
 #include "ios_touch.h"
 #include "ios_crash_reporter.h"
+#include "ios_log.h"
 
 // WinMain is defined in src/win32/win_main.cpp with C++ linkage
 // (int __stdcall WinMain(HINSTANCE__ *, HINSTANCE__ *, char *, int);
@@ -138,21 +139,14 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     [[NSFileManager defaultManager] createDirectoryAtPath:gameDir withIntermediateDirectories:YES attributes:nil error:nil];
     strncpy(s_gameDir, [gameDir UTF8String], sizeof(s_gameDir) - 1);
 
-    // Log to Documents/kisakblack.log.
+    // Log to Documents/kisakblack.log via the capped writer (ios_log):
+    // repeats collapse to a count and the file rotates at 10 MB, so the
+    // log can never again grow to 50+ MB — and no distinct line is lost.
     NSString *logPath = [[docs firstObject] stringByAppendingPathComponent:@"kisakblack.log"];
-    freopen([logPath UTF8String], "w", stdout);
-    // DIAG: stderr used to be freopen'd to this same file in append mode, so
-    // every Com_Printf line landed TWICE (once via stdout, once via stderr)
-    // and the log looked like init ran twice. Point stderr at stdout's own
-    // open file description instead — one shared offset, each line once.
-    dup2(STDOUT_FILENO, STDERR_FILENO);
-    // DIAG: stdout to a file is fully buffered by default, so the log's tail
-    // can sit in memory for minutes and look like the engine stopped. Make
-    // it unbuffered — every line hits disk the moment it is printed.
-    setvbuf(stdout, NULL, _IONBF, 0);
+    IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build aa-off\n");
+    printf("bazomba diag: build logcap-10mb\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
