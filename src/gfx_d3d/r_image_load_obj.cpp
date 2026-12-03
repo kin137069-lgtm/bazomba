@@ -11,6 +11,19 @@
 #include "r_outdoor.h"
 #include "r_dvars.h"
 
+#ifdef KISAK_IOS
+// BC decoder (src/ios/ios_bc_decode.cpp). Declared here rather than
+// included, same as the other iOS helpers used from engine code.
+extern "C" void ios_decode_bc(const unsigned char *src, unsigned int width, unsigned int height,
+                              int format, unsigned char *dst);
+enum
+{
+    IOS_BC1 = 0, // DXT1
+    IOS_BC2 = 1, // DXT3
+    IOS_BC3 = 2  // DXT5
+};
+#endif
+
 const BuiltinImageConstructorTable constructorTable[12] =
 {
   { "$white", &Image_LoadWhite },
@@ -510,13 +523,43 @@ void __cdecl Image_LoadDxtc(
     {
         __debugbreak();
     }
-    Image_SetupFromFile(image, fileHeader, format);
+    _D3DFORMAT uploadFormat = format;
+#ifdef KISAK_IOS
+    // A13/MoltenVK has no BC texture support: DXVK refuses every DXT1/3/5
+    // texture (CreateTexture 0x8876017C). .IWI image files reach the GPU
+    // through this function, not through Load_Texture, so the
+    // zone-embedded decode does not cover them: decode the blocks to
+    // RGBA8 here and hand DXVK D3DFMT_A8R8G8B8 instead. The pixels are
+    // identical, the texture just costs 4x the video memory of DXT5
+    // (8x of DXT1). The A16B16G16R16F case below is not BC and keeps the
+    // old path.
+    const bool decodeBC = (format == D3DFMT_DXT1 || format == D3DFMT_DXT3 || format == D3DFMT_DXT5);
+    int bcFormat = (format == D3DFMT_DXT1) ? IOS_BC1
+                 : (format == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
+    unsigned __int8 *rgbaTemp = 0;
+    int rgbaTempSize = 0;
+    if ( decodeBC )
+        uploadFormat = D3DFMT_A8R8G8B8;
+#endif
+    Image_SetupFromFile(image, fileHeader, uploadFormat);
     if ( image->mapType == 5 )
         faceCount = 6;
     else
         faceCount = 1;
     mipCount = Image_CountMipmapsForFile(fileHeader);
     picmip = image->picmip.platform[!useFastFile->current.enabled];
+#ifdef KISAK_IOS
+    if ( decodeBC )
+    {
+        // Largest level in the loop below is mipLevel == picmip.
+        unsigned int maxW = (unsigned int)fileHeader->dimensions[0] >> picmip;
+        unsigned int maxH = (unsigned int)fileHeader->dimensions[1] >> picmip;
+        if ( maxW < 1 ) maxW = 1;
+        if ( maxH < 1 ) maxH = 1;
+        rgbaTempSize = (int)(maxW * maxH * 4);
+        rgbaTemp = Image_AllocTempMemory(rgbaTempSize);
+    }
+#endif
     for ( mipLevel = mipCount - 1; mipLevel >= picmip; --mipLevel )
     {
         if ( (int)((unsigned int)fileHeader->dimensions[0] >> mipLevel) > 1 )
@@ -530,10 +573,22 @@ void __cdecl Image_LoadDxtc(
         for ( faceIndex = 0; faceIndex < faceCount; ++faceIndex )
         {
             face = (_D3DCUBEMAP_FACES)Image_CubemapFace(faceIndex);
-            Image_UploadData(image, format, face, mipLevel - picmip, data);
+#ifdef KISAK_IOS
+            if ( decodeBC )
+            {
+                ios_decode_bc(data, v6, v5, bcFormat, rgbaTemp);
+                Image_UploadData(image, uploadFormat, face, mipLevel - picmip, rgbaTemp);
+            }
+            else
+#endif
+                Image_UploadData(image, format, face, mipLevel - picmip, data);
             data += bytesPerBlock * ((int)(v5 + 3) >> 2) * ((int)(v6 + 3) >> 2);
         }
     }
+#ifdef KISAK_IOS
+    if ( rgbaTemp )
+        Image_FreeTempMemory(rgbaTemp, rgbaTempSize);
+#endif
 }
 
 char __cdecl Image_LoadToBuffer(GfxImage *image, bool loadHighmip, unsigned __int8 **imageBuffer, int *bufferSize)
