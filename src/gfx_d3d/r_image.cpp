@@ -19,6 +19,19 @@
 #include "rb_state.h"
 #include <qcommon/common.h>
 
+#ifdef KISAK_IOS
+// BC decoder (src/ios/ios_bc_decode.cpp). Declared here rather than
+// included, same as the other iOS helpers used from engine code.
+extern "C" void ios_decode_bc(const unsigned char *src, unsigned int width, unsigned int height,
+                              int format, unsigned char *dst);
+enum
+{
+    IOS_BC1 = 0, // DXT1
+    IOS_BC2 = 1, // DXT3
+    IOS_BC3 = 2  // DXT5
+};
+#endif
+
 const char *g_imageProgNames[] =
 {
   "$shadowmap_sun",
@@ -820,9 +833,62 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
                     data += Image_GetCardMemoryAmountForMipLevel(imageFormat, v4, v3, v2);
                 }
             }
-            imageBuffer = (unsigned __int8 *)Z_VirtualAlloc(data - loadDef->data, "Image_AllocTempMemory", 20);
-            memcpy(imageBuffer, loadDef->data, data - loadDef->data);
-            RB_Resource_CreateTexture(image, imageBuffer, mipCount, 0, imageFormat);
+#ifdef KISAK_IOS
+            // A13/MoltenVK has no BC texture support: DXVK refuses every
+            // DXT1/3/5 texture (CreateTexture 0x8876017C). Decode the blocks
+            // to RGBA8 here and hand DXVK D3DFMT_A8R8G8B8 instead; the
+            // pixels are identical, the texture just costs 4x the video
+            // memory of DXT5 (8x of DXT1). 2D and cube only: volume
+            // textures never use BC in this game, and they keep the old
+            // path. The size walk above still validates the BC layout, and
+            // the upload walk in RB_Resource_DoCreateTexture derives its
+            // per-mip sizes from the format it is given, so the RGBA8
+            // buffer must be laid out face-major then mip-major, exactly
+            // like the BC source.
+            if ( (imageFormat == D3DFMT_DXT1 || imageFormat == D3DFMT_DXT3 || imageFormat == D3DFMT_DXT5)
+                && image->mapType != MAPTYPE_3D )
+            {
+                int bcFormat = (imageFormat == D3DFMT_DXT1) ? IOS_BC1
+                             : (imageFormat == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
+                unsigned int rgbaSize = 0;
+                for ( faceIndex = 0; faceIndex < faceCount; ++faceIndex )
+                {
+                    for ( mipLevel = 0; mipLevel < mipCount; ++mipLevel )
+                    {
+                        unsigned int mw = image->width >> mipLevel;
+                        unsigned int mh = image->height >> mipLevel;
+                        if ( mw < 1 ) mw = 1;
+                        if ( mh < 1 ) mh = 1;
+                        rgbaSize += mw * mh * 4;
+                    }
+                }
+                unsigned __int8 *rgbaBuffer = (unsigned __int8 *)Z_VirtualAlloc(rgbaSize, "Image_AllocTempMemory", 20);
+                const unsigned __int8 *src = loadDef->data;
+                unsigned __int8 *dst = rgbaBuffer;
+                for ( faceIndex = 0; faceIndex < faceCount; ++faceIndex )
+                {
+                    if ( faceCount != 1 )
+                        Image_CubemapFace(faceIndex);
+                    for ( mipLevel = 0; mipLevel < mipCount; ++mipLevel )
+                    {
+                        unsigned int mw = image->width >> mipLevel;
+                        unsigned int mh = image->height >> mipLevel;
+                        if ( mw < 1 ) mw = 1;
+                        if ( mh < 1 ) mh = 1;
+                        ios_decode_bc(src, mw, mh, bcFormat, dst);
+                        src += Image_GetCardMemoryAmountForMipLevel(imageFormat, mw, mh, 1);
+                        dst += mw * mh * 4;
+                    }
+                }
+                RB_Resource_CreateTexture(image, rgbaBuffer, mipCount, 0, D3DFMT_A8R8G8B8);
+            }
+            else
+#endif
+            {
+                imageBuffer = (unsigned __int8 *)Z_VirtualAlloc(data - loadDef->data, "Image_AllocTempMemory", 20);
+                memcpy(imageBuffer, loadDef->data, data - loadDef->data);
+                RB_Resource_CreateTexture(image, imageBuffer, mipCount, 0, imageFormat);
+            }
             if ( data != &loadDef->data[loadDef->resourceSize]
                 && !Assert_MyHandler(
                             "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_image.cpp",
