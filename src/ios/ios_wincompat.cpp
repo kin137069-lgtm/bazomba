@@ -439,6 +439,16 @@ HANDLE CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stackSize, LPTHREAD_START_ROUT
         return NULL;
     }
     pthread_attr_destroy(&attr);
+    // The engine identifies threads by GetCurrentThreadId(), which on iOS
+    // returns the real Darwin TID (pthread_threadid_np). The synthetic
+    // counter above is a different ID space, so Sys_IsRenderThread() (and
+    // every other Is*Thread check) could never match: DB_SyncXAssets
+    // asserts Sys_IsMainThread() || Sys_IsRenderThread() and traps with
+    // SIGTRAP. Store the real TID so the two agree; keep the synthetic
+    // value if the lookup ever fails.
+    uint64_t realTid = 0;
+    if (pthread_threadid_np(h->u.thread.th, &realTid) == 0 && realTid != 0)
+        h->u.thread.threadId = (DWORD)realTid;
     if (threadId) *threadId = h->u.thread.threadId;
     return (HANDLE)h;
 }
