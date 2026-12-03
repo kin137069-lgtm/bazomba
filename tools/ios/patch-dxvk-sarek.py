@@ -187,6 +187,17 @@ replace('src/util/sync/sync_recursive.cpp',
     else
       m_counter -= 1;''',
     '    m_mutex.unlock();')
+# MoltenVK caps each occlusion query pool at 8192 queries (its visibility
+# result buffer is 64 KB, 8 bytes per query). DXVK's default 16384-query
+# pools fail vkCreateQueryPool on A13 (VK_ERROR_OUT_OF_DEVICE_MEMORY) and
+# DXVK then resets/begins queries on the empty handle -> SIGSEGV in
+# vkResetQueryPool on the first draw, or vkCmdBeginQuery offset errors
+# (query 16383 -> byte offset 131064, max 65528). 8192 is exactly the
+# documented cap, so pool creation succeeds; the allocator simply makes
+# more pools if the game needs more queries in flight.
+replace('src/dxvk/dxvk_gpu_query.cpp',
+    '  : m_occlusion(device, VK_QUERY_TYPE_OCCLUSION,                     16384),',
+    '  : m_occlusion(device, VK_QUERY_TYPE_OCCLUSION,                     8192),')
 file = source/'src/util/sync/sync_recursive.cpp'
 text = file.read_text()
 start = text.index('  bool RecursiveSpinlock::try_lock() {\n')

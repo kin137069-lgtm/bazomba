@@ -152,7 +152,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     setvbuf(stdout, NULL, _IONBF, 0);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build bcdecode-2\n");
+    printf("bazomba diag: build querypool-8192\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
