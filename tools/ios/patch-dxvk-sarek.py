@@ -198,6 +198,54 @@ replace('src/util/sync/sync_recursive.cpp',
 replace('src/dxvk/dxvk_gpu_query.cpp',
     '  : m_occlusion(device, VK_QUERY_TYPE_OCCLUSION,                     16384),',
     '  : m_occlusion(device, VK_QUERY_TYPE_OCCLUSION,                     8192),')
+# Force MoltenVK Metal argument buffers on via VK_EXT_layer_settings.
+# The MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS env var is dead: MoltenVK
+# reads its config before the app can setenv it (the diagtool-2 log
+# still had 5462 descriptor-pool warnings with the setenv in place).
+# And v1.3.0 has no vkSetMoltenVKConfigurationMVK (only the read-only
+# get), so there is no C function to call. The layer setting is the
+# only way to force argument buffers on. Without them MoltenVK falls
+# back to per-frame dynamic descriptor allocation and memory climbs
+# until jetsam (diagtool-2: 47 MB -> 1728 MB in 6 s). The extension is
+# Optional: if MoltenVK does not support it, the settings are simply
+# not attached and the build still works (warnings persist).
+# NOTE: the container struct is VkLayerSettingsCreateInfoEXT (not
+# VkLayerSettingsEXT) with sType VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT.
+replace('src/dxvk/dxvk_extensions.h',
+    '    DxvkExt khrSurface                      = { VK_KHR_SURFACE_EXTENSION_NAME,                          DxvkExtMode::Required };',
+    '''    DxvkExt khrSurface                      = { VK_KHR_SURFACE_EXTENSION_NAME,                          DxvkExtMode::Required };
+    DxvkExt extLayerSettings                = { VK_EXT_LAYER_SETTINGS_EXTENSION_NAME,                   DxvkExtMode::Optional };''')
+replace('src/dxvk/dxvk_instance.cpp',
+    '''    std::vector<DxvkExt*> insExtensionList = {{
+      &insExtensions.khrGetSurfaceCapabilities2,
+      &insExtensions.khrSurface,
+    }};''',
+    '''    std::vector<DxvkExt*> insExtensionList = {{
+      &insExtensions.khrGetSurfaceCapabilities2,
+      &insExtensions.khrSurface,
+      &insExtensions.extLayerSettings,
+    }};''')
+replace('src/dxvk/dxvk_instance.cpp',
+    '''    VkInstanceCreateInfo info;
+    info.sType                    = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    info.pNext                    = nullptr;''',
+    '''    // Force MoltenVK Metal argument buffers on (see the
+    // patch-dxvk-sarek.py header comment: the env var is dead and
+    // v1.3.0 has no setter C function). Only attach the settings if
+    // the extension was actually enabled.
+    static const VkBool32 useArgBuffers = VK_TRUE;
+    static const VkLayerSettingEXT layerSettings[] = {{
+      "MoltenVK", "useMetalArgumentBuffers",
+      VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &useArgBuffers,
+    }};
+    static const VkLayerSettingsCreateInfoEXT layerSettingsInfo = {
+      VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr,
+      1, layerSettings,
+    };
+
+    VkInstanceCreateInfo info;
+    info.sType                    = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    info.pNext                    = insExtensions.extLayerSettings ? &layerSettingsInfo : nullptr;''')
 file = source/'src/util/sync/sync_recursive.cpp'
 text = file.read_text()
 start = text.index('  bool RecursiveSpinlock::try_lock() {\n')
