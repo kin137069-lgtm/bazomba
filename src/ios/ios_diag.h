@@ -1,0 +1,63 @@
+// ios_diag.h — in-app diagnostics tool (bazomba).
+//
+// The player should not have to check Analytics or take screenshots for
+// us. This module checks everything the diagnosis needs, from inside the
+// app, and writes it to Documents/ios-diag.log (append-only, small, never
+// rotated away by the 5 MB game-log cap). The player sends that one file
+// with the usual logs and the diagnosis is in it.
+//
+// What it checks:
+//   - abnormal termination: a marker file is left behind while a session
+//     is in the foreground; if the next launch finds it, the previous
+//     session was killed while playing (not a clean exit, not a
+//     background kill). Combined with the crash report (signal crash?)
+//     and the memory trend (climbing toward the limit = jetsam), this
+//     pins down a silent death without Analytics.
+//   - display geometry: screen, window, root view, game view, Metal
+//     layer bounds + drawableSize, orientation, key/visible — at launch,
+//     after rotation settles, and on orientation change. This is what
+//     settles a mispositioned picture.
+//   - memory: resident footprint + available memory, sampled every 10 s
+//     and on a memory warning.
+//   - sound: whether the AudioUnit is actually consuming frames (audible)
+//     vs merely initialised, the mixer output, ring level, starved count.
+//
+// C linkage so the Obj-C entry point and the C++ sound driver can use it.
+#ifndef BAZOMBA_IOS_DIAG_H
+#define BAZOMBA_IOS_DIAG_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Start the diagnostics tool: opens Documents/ios-diag.log (append-only),
+// writes a session header, and reports whether the previous session ended
+// abnormally (killed in the foreground — the marker file was left behind).
+// Call once at startup, after the game dir is known.
+void IOS_DiagInit(const char *gameDir);
+
+// Log the full display geometry: screen, window, root view, game view,
+// Metal layer bounds + drawableSize, interface orientation, key/visible.
+// The arguments are UIKit objects passed as void* (the implementation
+// casts them back). Call at launch, after rotation settles, and on
+// orientation change.
+void IOS_DiagGeometry(void *window, void *rootView, void *gameView, void *layer);
+
+// Periodic sample: memory footprint + available memory, and the sound
+// state (AudioUnit up, frames played/submitted, ring used, starved).
+// Call every ~10 s from a timer. One concise line per sample.
+void IOS_DiagTick(void);
+
+// Mark a clean foreground exit: called when the app backgrounds or is
+// about to terminate. If the next launch finds no clean marker, the
+// previous session was killed while in the foreground.
+void IOS_DiagSessionEnd(void);
+
+// Append one timestamped line to the diagnostics log.
+void IOS_DiagNote(const char *fmt, ...);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // BAZOMBA_IOS_DIAG_H

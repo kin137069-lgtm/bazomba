@@ -1,0 +1,146 @@
+// ios_diag.mm — in-app diagnostics tool (bazomba).
+//
+// See ios_diag.h for the contract. Everything here writes to
+// Documents/ios-diag.log (append-only, opened/closed per line so a kill
+// never loses buffered output) plus a one-line session marker
+// (Documents/ios-diag-running) that is removed on a clean background /
+// terminate, so the next launch can tell a foreground kill apart from a
+// clean exit. All file writes are single-threaded (main thread only:
+// init, geometry, tick timer, lifecycle), so no locking is needed.
+#import <UIKit/UIKit.h>
+#import <QuartzCore/CAMetalLayer.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdarg.h>
+#include <unistd.h>
+#include <time.h>
+#include <mach/mach.h>
+#include <os/proc.h>
+#include "ios_diag.h"
+
+// Sound state lives in ios_snd.cpp; this getter reports it without
+// exposing the driver's internals.
+extern "C" void IOS_SndDiag(int *audioUnitUp, uint64_t *played,
+                            uint64_t *submitted, size_t *ringUsed,
+                            unsigned *starved);
+
+static char s_diagLog[1100];
+static char s_marker[1100];
+static double s_t0;
+
+static double diagNow(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static void diagWrite(const char *line) {
+    FILE *f = fopen(s_diagLog, "a");
+    if (!f) return;
+    fprintf(f, "[%6.1fs] %s\n", diagNow() - s_t0, line);
+    fclose(f);
+}
+
+void IOS_DiagNote(const char *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    diagWrite(buf);
+}
+
+void IOS_DiagInit(const char *gameDir) {
+    s_t0 = diagNow();
+    snprintf(s_diagLog, sizeof(s_diagLog), "%s/../ios-diag.log", gameDir);
+    snprintf(s_marker, sizeof(s_marker), "%s/../ios-diag-running", gameDir);
+    // A leftover marker means the previous session never backgrounded or
+    // terminated cleanly — it was killed while in the foreground. That is
+    // the silent death the crash reporter cannot see (no signal) and
+    // Analytics is not needed to confirm: killed-in-foreground + no
+    // crash-report entry + memory climbing = jetsam; killed-in-foreground
+    // + memory flat = force-quit or another silent kill.
+    FILE *m = fopen(s_marker, "r");
+    if (m) {
+        fclose(m);
+        diagWrite("PREVIOUS SESSION ENDED ABNORMALLY: killed while in the foreground (marker left behind; no clean background/terminate)");
+    } else {
+        diagWrite("previous session ended cleanly (no leftover marker)");
+    }
+    // Leave the marker behind for this session; a clean background or
+    // terminate removes it (IOS_DiagSessionEnd).
+    m = fopen(s_marker, "w");
+    if (m) {
+        fprintf(m, "running\n");
+        fclose(m);
+    }
+    diagWrite("diag tool started (ios-diag.log, append-only)");
+}
+
+void IOS_DiagSessionEnd(void) {
+    diagWrite("session ending cleanly (background/terminate)");
+    remove(s_marker);
+}
+
+static const char *orientationName(UIInterfaceOrientation o) {
+    switch (o) {
+        case UIInterfaceOrientationPortrait: return "portrait";
+        case UIInterfaceOrientationPortraitUpsideDown: return "portrait-upside-down";
+        case UIInterfaceOrientationLandscapeLeft: return "landscape-left";
+        case UIInterfaceOrientationLandscapeRight: return "landscape-right";
+        default: return "unknown";
+    }
+}
+
+void IOS_DiagGeometry(void *window, void *rootView, void *gameView, void *layer) {
+    UIWindow *win = (__bridge UIWindow *)window;
+    UIView *root = (__bridge UIView *)rootView;
+    UIView *gv = (__bridge UIView *)gameView;
+    CAMetalLayer *lyr = (__bridge CAMetalLayer *)layer;
+    if (!win || !root || !gv || !lyr) {
+        diagWrite("geometry: MISSING object (window/root/gameView/layer is nil)");
+        return;
+    }
+    CGRect sb = [UIScreen mainScreen].bounds;
+    UIInterfaceOrientation o = [UIApplication sharedApplication].statusBarOrientation;
+    char buf[1600];
+    snprintf(buf, sizeof(buf),
+        "geometry: screen=(%.0f,%.0f,%.0f,%.0f) orient=%s window frame=(%.0f,%.0f,%.0f,%.0f) bounds=(%.0f,%.0f,%.0f,%.0f) center=(%.0f,%.0f) key=%d hidden=%d | root frame=(%.0f,%.0f,%.0f,%.0f) | gameView frame=(%.0f,%.0f,%.0f,%.0f) bounds=(%.0f,%.0f,%.0f,%.0f) | layer bounds=(%.0f,%.0f,%.0f,%.0f) drawable=(%.0fx%.0f) scale=%.1f",
+        sb.origin.x, sb.origin.y, sb.size.width, sb.size.height,
+        orientationName(o),
+        win.frame.origin.x, win.frame.origin.y, win.frame.size.width, win.frame.size.height,
+        win.bounds.origin.x, win.bounds.origin.y, win.bounds.size.width, win.bounds.size.height,
+        win.center.x, win.center.y,
+        win.isKeyWindow ? 1 : 0, win.hidden ? 1 : 0,
+        root.frame.origin.x, root.frame.origin.y, root.frame.size.width, root.frame.size.height,
+        gv.frame.origin.x, gv.frame.origin.y, gv.frame.size.width, gv.frame.size.height,
+        gv.bounds.origin.x, gv.bounds.origin.y, gv.bounds.size.width, gv.bounds.size.height,
+        lyr.bounds.origin.x, lyr.bounds.origin.y, lyr.bounds.size.width, lyr.bounds.size.height,
+        lyr.drawableSize.width, lyr.drawableSize.height,
+        (double)lyr.contentsScale);
+    diagWrite(buf);
+}
+
+void IOS_DiagTick(void) {
+    // Memory: resident footprint (what counts against the jetsam limit)
+    // plus what the system says is still available.
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    uint64_t footprintMB = 0;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
+        footprintMB = info.phys_footprint / (1024 * 1024);
+    uint64_t availMB = (uint64_t)os_proc_available_memory() / (1024 * 1024);
+    // Sound: is the AudioUnit actually consuming frames (audible) or
+    // merely initialised? played advancing = callback running; submitted
+    // 0 = the engine is producing no sound at all; ring full = starving.
+    int unitUp = 0;
+    uint64_t played = 0, submitted = 0;
+    size_t ringUsed = 0;
+    unsigned starved = 0;
+    IOS_SndDiag(&unitUp, &played, &submitted, &ringUsed, &starved);
+    IOS_DiagNote("tick: mem footprint=%llu MB avail=%llu MB | snd unit=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",
+        (unsigned long long)footprintMB, (unsigned long long)availMB,
+        unitUp, (unsigned long long)played, (unsigned long long)submitted,
+        ringUsed, starved);
+}

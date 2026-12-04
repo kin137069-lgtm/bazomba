@@ -21,6 +21,7 @@
 #include "ios_touch.h"
 #include "ios_crash_reporter.h"
 #include "ios_log.h"
+#include "ios_diag.h"
 
 // WinMain is defined in src/win32/win_main.cpp with C++ linkage
 // (int __stdcall WinMain(HINSTANCE__ *, HINSTANCE__ *, char *, int);
@@ -164,12 +165,18 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build blackscreen-fix\n");
+    printf("bazomba diag: build diagtool-1\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
     // plus fatal-signal and uncaught-exception handlers.
     IOS_InstallCrashReporter(s_gameDir);
+
+    // In-app diagnostics tool (ios_diag): checks geometry, memory, sound
+    // and silent deaths from inside the app and writes them to
+    // Documents/ios-diag.log, so the player never has to check Analytics
+    // or take screenshots for us.
+    IOS_DiagInit(s_gameDir);
 
     // Window: use the screen's own bounds. Do NOT build a landscape frame
     // by hand — at launch the screen is portrait (375x812) and the system
@@ -202,6 +209,32 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     rootVC.view = root;
     self.window.rootViewController = rootVC;
     [self.window makeKeyAndVisible];
+
+    // Diagnostics: log the geometry now, again once the rotation has
+    // settled (1 s), and on every orientation change (0.5 s after, so the
+    // settled frame is captured). A 10 s timer samples memory + sound.
+    IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
+                     (__bridge void *)gameView, (__bridge void *)gameView.layer);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
+                         (__bridge void *)gameView, (__bridge void *)gameView.layer);
+    });
+    [NSTimer scheduledTimerWithTimeInterval:10.0 repeats:YES block:^(NSTimer *t) {
+        (void)t;
+        IOS_DiagTick();
+    }];
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidChangeStatusBarOrientationNotification
+        object:nil queue:[NSOperationQueue mainQueue]
+        usingBlock:^(NSNotification *note) {
+            (void)note;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
+                                 (__bridge void *)gameView, (__bridge void *)gameView.layer);
+            });
+        }];
 
     // 2 GB RAM preset. Shadows ON low is the user's explicit override.
     static char cmdline[2048];
@@ -292,6 +325,19 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         WinMain((HINSTANCE__ *)1, NULL, cmdline, 1);
     });
     return YES;
+}
+
+// Diagnostics: a clean background / terminate removes the "running"
+// marker, so the next launch can tell a foreground kill apart from a
+// clean exit. Without this, every launch would look abnormal (the game
+// never exits cleanly on its own).
+- (void)applicationDidEnterBackground:(UIApplication *)application {
+    (void)application;
+    IOS_DiagSessionEnd();
+}
+- (void)applicationWillTerminate:(UIApplication *)application {
+    (void)application;
+    IOS_DiagSessionEnd();
 }
 @end
 

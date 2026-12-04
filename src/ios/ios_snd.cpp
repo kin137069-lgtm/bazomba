@@ -159,6 +159,27 @@ unsigned s_peakRunning;
 uint64_t s_mixTicks, s_reportTick;
 char s_lastRefused[64];
 
+// Diagnostics getter for the in-app diag tool (ios_diag.mm): reports
+// whether the AudioUnit is actually consuming frames (audible) vs merely
+// initialised, what the mixer has submitted, how full the ring is, and
+// how often the mixer starved. C linkage so the Obj-C++ diag module can
+// call it.
+extern "C" void IOS_SndDiag(int *audioUnitUp, uint64_t *played,
+                            uint64_t *submitted, size_t *ringUsed,
+                            unsigned *starved) {
+    if (audioUnitUp) *audioUnitUp = (s_audioUnit != nullptr) ? 1 : 0;
+    if (played) *played = s_framesPlayed.load(std::memory_order_relaxed);
+    if (submitted) *submitted = s_outputSubmitted;
+    if (ringUsed) {
+        size_t w = s_ringWrite.load(std::memory_order_relaxed);
+        size_t r = s_ringRead.load(std::memory_order_acquire);
+        size_t used = (w >= r) ? (w - r) : 0;
+        if (used > kRingFrames) used = kRingFrames;
+        *ringUsed = used;
+    }
+    if (starved) *starved = s_nStarved;
+}
+
 // The engine re-enters the driver (SD_UpdateVoice -> SND_StopVoice ->
 // SD_StopVoice), so the lock must be recursive.
 struct Lock {
