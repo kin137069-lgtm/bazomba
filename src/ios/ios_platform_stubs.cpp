@@ -6,9 +6,9 @@
 // (snd_driver_xaudio2_cinematic.cpp) and the Bink movie clock
 // (nx_bink_clock.cpp on Switch). Mirrors src/nx/nx_platform_stubs.cpp;
 // Switch-only parts (applet error dialog, libnx sound) are replaced with
-// plain stubs. Voice chat and cinematic audio are disabled on iOS for now:
-// the engine links and runs silent rather than crashing on a missing
-// symbol, and a real CoreAudio driver can replace the SD_* stubs later.
+// plain stubs. Voice chat is disabled on iOS for now: the engine links and
+// runs rather than crashing on a missing symbol. The sound driver is
+// src/ios/ios_snd.cpp (AudioUnit software mixer).
 #include <windows.h>
 
 #include <stdint.h>
@@ -109,32 +109,17 @@ int __cdecl mixerSetMicrophoneMute(unsigned char) { return 0; }
 int __cdecl Live_GetClientNumForXuid(const SessionData_s *, unsigned long long) { return -1; }
 
 // ===========================================================================
-// snd_driver_xaudio2.cpp replacements (no sound driver on iOS yet)
+// snd_driver_xaudio2.cpp replacements -- now in src/ios/ios_snd.cpp
+// (AudioUnit software mixer). The SD_* entry points live there; this file
+// keeps no stubs for them, or the link would see duplicate symbols.
 // ===========================================================================
-void __cdecl SD_TruncateAudioDeviceNames(Font_s *, float, int) {}
-void __cdecl SD_StopVoice(int) {}
-void __cdecl SD_Shutdown() {}
-void __cdecl SD_PreUpdate() {}
-void __cdecl SD_PauseVoice(int) {}
-void __cdecl SD_UnpauseVoice(int) {}
-void __cdecl SD_UpdateVoice(unsigned int) {}
-int __cdecl SD_StartAlias(SndStartAliasInfo *, unsigned int) { return -1; }
-
-// No XAudio2 on iOS: SND_Init takes the silent path, and WinMain's
-// "start with no sounds" check takes the no-sound branch.
-char __cdecl SD_Init() { return 0; }
-bool __cdecl SD_Xaudio2CanInit() { return false; }
 
 // ===========================================================================
 // win_steam.cpp replacement (no Steam on iOS)
 // ===========================================================================
 void Steam_CancelClientTicket() {}
 
-// ===========================================================================
-// Bink cinematic audio (no mixer on iOS yet: video plays silent)
-// ===========================================================================
-bool Snd_AttachCinematicAudio(BinkAudioQueue *) { return false; }
-void Snd_DetachCinematicAudio(BinkAudioQueue *) {}
+// Bink cinematic audio attach points live in src/ios/ios_snd.cpp now.
 
 // ===========================================================================
 // Bink movie clock: monotonic microseconds; the game is always "focused"

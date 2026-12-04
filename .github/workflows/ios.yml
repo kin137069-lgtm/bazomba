@@ -68,7 +68,7 @@ jobs:
             --prefix="$GITHUB_WORKSPACE/deps/ffmpeg" \
             --disable-programs --disable-doc --disable-everything \
             --enable-avcodec --enable-avutil --enable-swresample \
-            --enable-decoder=bink,binkaudio_dct,binkaudio_rdft \
+            --enable-decoder=bink,binkaudio_dct,binkaudio_rdft,wmav2 \
             --disable-iconv --disable-bzlib --disable-lzma --disable-zlib \
             --disable-audiotoolbox --disable-videotoolbox --disable-securetransport \
             --disable-avformat --disable-avfilter --disable-avdevice \

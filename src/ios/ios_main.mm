@@ -157,13 +157,13 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     strncpy(s_gameDir, [gameDir UTF8String], sizeof(s_gameDir) - 1);
 
     // Log to Documents/kisakblack.log via the capped writer (ios_log):
-    // repeats collapse to a count and the file rotates at 10 MB, so the
+    // repeats collapse to a count and the file rotates at 1 MB, so the
     // log can never again grow to 50+ MB — and no distinct line is lost.
     NSString *logPath = [[docs firstObject] stringByAppendingPathComponent:@"kisakblack.log"];
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build logcap-10mb\n");
+    printf("bazomba diag: build everything-1mb\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -175,7 +175,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
                                        MAX(screenBounds.size.width, screenBounds.size.height),
                                        MIN(screenBounds.size.width, screenBounds.size.height));
     self.window = [[UIWindow alloc] initWithFrame:landscapeFrame];
-    self.window.rootViewController = [[BO1RootViewController alloc] init];
+    BO1RootViewController *rootVC = [[BO1RootViewController alloc] init];
     UIView *root = [[UIView alloc] initWithFrame:self.window.bounds];
     root.multipleTouchEnabled = YES;
     BO1View *gameView = [[BO1View alloc] initWithFrame:root.bounds];
@@ -187,7 +187,10 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:CGRectMake(
         screen.size.width - 108, screen.size.height - 188, 88, 88)];
     [root addSubview:fire];
-    self.window.rootViewController.view = root;
+    // Hand the view to the controller BEFORE it becomes the root
+    // controller, so the window installs this view from the start.
+    rootVC.view = root;
+    self.window.rootViewController = rootVC;
     [self.window makeKeyAndVisible];
 
     // 2 GB RAM preset. Shadows ON low is the user's explicit override.
