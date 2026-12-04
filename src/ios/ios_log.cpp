@@ -19,7 +19,7 @@
 #include <unistd.h>
 
 namespace {
-constexpr long kMaxLogBytes = 1L * 1024 * 1024; // 1 MB cap
+constexpr long kMaxLogBytes = 5L * 1024 * 1024; // 5 MB cap
 constexpr int kFlushTimeoutMs = 500;             // idle flush, so the pending
                                                  // line is never lost at exit
                                                  // beyond half a second
@@ -48,7 +48,7 @@ void rotateLog() {
     s_file = fopen(s_logPath.c_str(), "w");
     s_written = 0;
     if (s_file)
-        writeRaw("--- log rotated at 1 MB; previous content kept in kisakblack-old.log ---\n");
+        writeRaw("--- log rotated at 5 MB; previous content kept in kisakblack-old.log ---\n");
 }
 
 void ensureRoom(long bytes) {
@@ -127,7 +127,7 @@ void IOS_LogInit(const char *logPath) {
                                            : (s_logPath.substr(0, dot) + "-old" + s_logPath.substr(dot));
     // A pre-fix log can already be far over the cap (59 MB of repeated
     // MoltenVK warnings). It cannot be rotated within the cap, so start
-    // fresh; rotation below keeps every later byte inside 1 MB.
+    // fresh; rotation below keeps every later byte inside 5 MB.
     struct stat st;
     if (stat(s_logPath.c_str(), &st) == 0 && st.st_size > kMaxLogBytes)
         remove(s_logPath.c_str());
@@ -136,7 +136,7 @@ void IOS_LogInit(const char *logPath) {
     fseek(s_file, 0, SEEK_END);
     s_written = (long)ftell(s_file);
     if (s_written == 0)
-        writeRaw("--- kisakblack.log: repeats collapsed, capped at 1 MB (rotates to kisakblack-old.log) ---\n");
+        writeRaw("--- kisakblack.log: repeats collapsed, capped at 5 MB (rotates to kisakblack-old.log) ---\n");
 
     int fds[2];
     if (pipe(fds) != 0) return;

@@ -157,13 +157,13 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     strncpy(s_gameDir, [gameDir UTF8String], sizeof(s_gameDir) - 1);
 
     // Log to Documents/kisakblack.log via the capped writer (ios_log):
-    // repeats collapse to a count and the file rotates at 1 MB, so the
+    // repeats collapse to a count and the file rotates at 5 MB, so the
     // log can never again grow to 50+ MB — and no distinct line is lost.
     NSString *logPath = [[docs firstObject] stringByAppendingPathComponent:@"kisakblack.log"];
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build everything-1mb\n");
+    printf("bazomba diag: build everything-5mb\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
