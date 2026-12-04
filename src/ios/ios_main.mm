@@ -11,6 +11,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
@@ -163,29 +164,38 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build everything-5mb\n");
+    printf("bazomba diag: build blackscreen-fix\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
     // plus fatal-signal and uncaught-exception handlers.
     IOS_InstallCrashReporter(s_gameDir);
 
-    CGRect screenBounds = [UIScreen mainScreen].bounds;
-    CGRect landscapeFrame = CGRectMake(0, 0,
-                                       MAX(screenBounds.size.width, screenBounds.size.height),
-                                       MIN(screenBounds.size.width, screenBounds.size.height));
-    self.window = [[UIWindow alloc] initWithFrame:landscapeFrame];
+    // Window: use the screen's own bounds. Do NOT build a landscape frame
+    // by hand — at launch the screen is portrait (375x812) and the system
+    // rotates the interface to landscape (plist + landscape-only VC) after
+    // the window is key. A hand-swapped 812x375 frame double-applies the
+    // rotation: the window lands off-screen and the Metal layer, though
+    // rendering (swapchain 812x375, frames submitted), is never composited
+    // -> black screen. Let the system own the rotation; the game view
+    // resizes with it (autoresizing masks below).
+    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     BO1RootViewController *rootVC = [[BO1RootViewController alloc] init];
     UIView *root = [[UIView alloc] initWithFrame:self.window.bounds];
     root.multipleTouchEnabled = YES;
     BO1View *gameView = [[BO1View alloc] initWithFrame:root.bounds];
+    // Track the root view through the rotation: the Metal layer follows the
+    // view's bounds, so the drawable becomes 812x375 once landscape lands.
+    gameView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     s_gameView = gameView;
     [root addSubview:gameView];
     // FIRE, bottom-right, 88pt — reachable while the left thumb is on the
-    // move stick and the right thumb is dragging to look.
+    // move stick and the right thumb is dragging to look. Pinned to the
+    // bottom-right so it survives the rotation to landscape.
     CGRect screen = self.window.bounds;
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:CGRectMake(
         screen.size.width - 108, screen.size.height - 188, 88, 88)];
+    fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:fire];
     // Hand the view to the controller BEFORE it becomes the root
     // controller, so the window installs this view from the start.
@@ -205,6 +215,13 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         "+set name \"player\"");
     printf("bazomba iOS starting (dir: %s)\n", s_gameDir);
     printf("command line: %s\n", cmdline);
+
+    // MoltenVK descriptor pools (4096 combined-image-sampler + 6144
+    // uniform-buffer-dynamic) exhaust every frame and MoltenVK falls back
+    // to slow dynamic allocation (the log spam). Texel's fix: Metal
+    // argument buffers, which have no such pools. Enable via the MoltenVK
+    // env var before any Vulkan call (WinMain creates the instance).
+    setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 1);
 
     // DXVK (D3D9 -> Vulkan/MoltenVK -> Metal) shader/state caches live in
     // Library/Caches; configure before the game starts.
