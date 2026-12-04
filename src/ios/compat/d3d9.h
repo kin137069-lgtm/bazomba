@@ -82,6 +82,10 @@ typedef enum _D3DFORMAT {
     D3DFMT_DXT3          = MAKEFOURCC('D','X','T','3'),
     D3DFMT_DXT4          = MAKEFOURCC('D','X','T','4'),
     D3DFMT_DXT5          = MAKEFOURCC('D','X','T','5'),
+    // ASTC 4x4 (transcoded from BC at build time by iwi_to_astc / the .kbz
+    // converter). Not a real D3D9 format; the iOS DXVK bridge maps it to
+    // VK_FORMAT_ASTC_4x4_UNORM_BLOCK. MAKEFOURCC('A','S','T','C').
+    D3DFMT_ASTC4X4       = MAKEFOURCC('A','S','T','C'),
     D3DFMT_D16_LOCKABLE  = 70,
     D3DFMT_D32           = 71,
     D3DFMT_D15S1         = 73,

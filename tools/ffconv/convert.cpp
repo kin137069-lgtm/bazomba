@@ -18,6 +18,8 @@
 #include <zlib.h>
 #include <unordered_map>
 #include <map>
+#include <vector>
+#include "bc_to_astc.h"   // BC -> ASTC 4x4 transcoder (build-time texture conversion)
 
 // asset type ids (src/database/db_assetnames.cpp g_assetNames)
 enum { AT_LOCALIZE = 23, AT_RAWFILE = 36, AT_STRINGTABLE = 37 };
@@ -530,7 +532,23 @@ enum { AT_IMAGE = 8, SZ_IMAGE = 72 };
 // GfxImageLoadDef: {u8 levelCount; u8 flags; pad2; int format; int
 // resourceSize; u8 data[]}. No pointers, so the header keeps its x86 shape --
 // only the trailing pixel blob varies in length.
-static Prelink::Loc tGfxImageLoadDef(Reader &r, Prelink &z, Prelink::Loc img) {
+//
+// ASTC: BC (DXT1/3/5) textures are transcoded to ASTC 4x4 HERE, at build
+// time, so the .kbz carries compressed ASTC and the phone just uploads it
+// -- no decode, no transcode at load or mid-play. The format is stamped
+// D3DFMT_ASTC4X4 (FOURCC 'ASTC') so the engine knows the payload is ASTC.
+// D3DFMT values are MAKEFOURCC codes: DXT1=0x31545844, DXT3=0x33545844,
+// DXT5=0x35545844, ASTC=0x43545341. 2D and cube only (volume textures
+// never use BC in this game). If the BC size does not match the mip chain
+// exactly, or a transcode fails, the BC data is kept as-is (safe fallback).
+#define D3DFMT_ASTC4X4   0x43545341
+#define D3DFMT_DXT1_CC   0x31545844
+#define D3DFMT_DXT3_CC   0x33545844
+#define D3DFMT_DXT5_CC   0x35545844
+#define MAPTYPE_3D_CC    0x4
+#define MAPTYPE_CUBE_CC  0x5
+static Prelink::Loc tGfxImageLoadDef(Reader &r, Prelink &z, Prelink::Loc img,
+                                     uint16_t width, uint16_t height, uint8_t mapType) {
     uint8_t  levelCount = 0, flags = 0;
     r.bytes(&levelCount, 1);
     r.bytes(&flags, 1);
@@ -538,16 +556,78 @@ static Prelink::Loc tGfxImageLoadDef(Reader &r, Prelink &z, Prelink::Loc img) {
     int32_t format       = r.i32();
     int32_t resourceSize = r.i32();
 
-    const uint32_t total = 12 + (uint32_t)(resourceSize > 0 ? resourceSize : 0);
+    // Read the pixel blob.
+    std::vector<uint8_t> src;
+    if (resourceSize > 0) {
+        src.resize((size_t)resourceSize);
+        r.bytes(src.data(), (size_t)resourceSize);
+    }
+
+    int32_t outFormat = format;
+    std::vector<uint8_t> out;
+    bool isBC = (format == D3DFMT_DXT1_CC || format == D3DFMT_DXT3_CC || format == D3DFMT_DXT5_CC);
+    static bool astcDbg = getenv("FFASTCDBG") != nullptr;
+    if (astcDbg && isBC) {
+        fprintf(stderr, "ASTCDBG fmt=0x%08x w=%u h=%u map=%u levels=%u resSize=%d\n",
+                (unsigned)format, width, height, mapType, levelCount, resourceSize);
+    }
+    if (isBC && mapType != MAPTYPE_3D_CC && resourceSize > 0 && width > 0 && height > 0 && levelCount > 0) {
+        int bcFormat = (format == D3DFMT_DXT1_CC) ? BC_TO_ASTC_BC1
+                     : (format == D3DFMT_DXT3_CC) ? BC_TO_ASTC_BC2 : BC_TO_ASTC_BC3;
+        unsigned int faces = (mapType == MAPTYPE_CUBE_CC) ? 6 : 1;
+        // Validate the BC size against the mip chain before transcoding.
+        size_t expectBC = 0, astcTotal = 0;
+        for (unsigned int f = 0; f < faces; f++) {
+            for (unsigned int m = 0; m < levelCount; m++) {
+                unsigned int mw = width >> m; if (mw < 1) mw = 1;
+                unsigned int mh = height >> m; if (mh < 1) mh = 1;
+                expectBC += bc_to_astc_bc_size(mw, mh, bcFormat);
+                astcTotal += bc_to_astc_size(mw, mh);
+            }
+        }
+        if (astcDbg) {
+            fprintf(stderr, "ASTCDBG expectBC=%zu resSize=%d faces=%u bcFmt=%d %s\n",
+                    expectBC, resourceSize, faces, bcFormat,
+                    (expectBC == (size_t)resourceSize) ? "MATCH" : "MISMATCH");
+        }
+        if (expectBC == (size_t)resourceSize) {
+            out.resize(astcTotal);
+            const uint8_t *sp = src.data();
+            uint8_t *dp = out.data();
+            bool ok = true;
+            for (unsigned int f = 0; f < faces && ok; f++) {
+                for (unsigned int m = 0; m < levelCount && ok; m++) {
+                    unsigned int mw = width >> m; if (mw < 1) mw = 1;
+                    unsigned int mh = height >> m; if (mh < 1) mh = 1;
+                    size_t n = bc_to_astc(sp, mw, mh, bcFormat, dp);
+                    if (n == 0) { ok = false; break; }
+                    sp += bc_to_astc_bc_size(mw, mh, bcFormat);
+                    dp += n;
+                }
+            }
+            if (ok) {
+                outFormat = (int32_t)D3DFMT_ASTC4X4;
+            } else {
+                out = src; // transcode failed -- keep BC as-is
+            }
+        } else {
+            out = src; // size mismatch -- keep BC as-is
+        }
+    } else {
+        out = src;
+    }
+
+    int32_t outSize = (int32_t)out.size();
+    const uint32_t total = 12 + (uint32_t)(outSize > 0 ? outSize : 0);
     Prelink::Loc def = z.alloc(OUT, total, 4);
     tempReserve(total);            // Load_GfxTextureLoad -> block 0
 
     uint8_t *d = z.at(def);
     d[0] = levelCount;
     d[1] = flags;
-    memcpy(d + 4, &format, 4);
-    memcpy(d + 8, &resourceSize, 4);
-    if (resourceSize > 0) r.bytes(d + 12, (size_t)resourceSize);
+    memcpy(d + 4, &outFormat, 4);
+    memcpy(d + 8, &outSize, 4);
+    if (outSize > 0) memcpy(d + 12, out.data(), (size_t)outSize);
 
     z.putPtr(img, 0, def);                    // GfxImage.texture.loadDef
     return def;
@@ -585,7 +665,12 @@ static void tGfxImage(Reader &r, Prelink &z, Prelink::Loc obj) {
     // Load_GfxTextureLoad: -1 and -2 both mean the load def follows inline.
     if (texTag == TAG_INLINE || texTag == TAG_ALIAS) {
         uint32_t slot = (texTag == TAG_ALIAS) ? insertPointerSlot() : 0;
-        Prelink::Loc def = tGfxImageLoadDef(r, z, obj);
+        // dims @20: width u16, height u16, depth u16, streaming u8, pad u8.
+        // mid[0] is mapType (0x3=2D, 0x4=3D, 0x5=cube). The load def needs
+        // them so BC textures can be transcoded to ASTC 4x4 at build time.
+        uint16_t imgW = (uint16_t)(dims[0] | (dims[1] << 8));
+        uint16_t imgH = (uint16_t)(dims[2] | (dims[3] << 8));
+        Prelink::Loc def = tGfxImageLoadDef(r, z, obj, imgW, imgH, mid[0]);
         if (texTag == TAG_ALIAS) g_aliasMap[slot] = def;
     } else if (texTag != TAG_NULL) {
         putAssetHandleRef(z, obj, 0, texTag);
@@ -4833,6 +4918,11 @@ int main(int argc, char **argv) {
     g_traceB4 = getenv("FFB4") != nullptr;
     Prelink z;
 
+    // ASTC transcoder (BC -> ASTC 4x4 at build time). If it fails to init,
+    // textures fall back to BC as-is (tGfxImageLoadDef keeps BC on failure).
+    if (bc_to_astc_init() != 0)
+        fprintf(stderr, "warning: ASTC transcoder init failed; BC textures will be kept as-is\n");
+
     // Script string list -- Load_ScriptStringList (src/database/db_load.cpp:613).
     // These come BEFORE the asset type array in the stream. The 8-byte
     // {count, strings} header was read above; when the pointer tag is non-null
@@ -5007,6 +5097,7 @@ int main(int argc, char **argv) {
         if (g_sndFormatCount[f])
             printf("  loaded sounds, format %d: %u, %llu bytes\n", f, g_sndFormatCount[f],
                    (unsigned long long)g_sndFormatBytes[f]);
+    bc_to_astc_shutdown();
     return valid ? 0 : 5;
 }
 

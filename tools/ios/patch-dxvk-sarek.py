@@ -330,4 +330,25 @@ replace('src/dxvk/dxvk_context.cpp',
 
     if (!useFb) {
       this->copyImageHw(''')
+# ASTC 4x4 textures (transcoded from BC at build time by iwi_to_astc and the
+# .kbz converter). The engine stamps D3DFMT_ASTC4X4 = MAKEFOURCC('A','S','T','C')
+# (0x43545341); DXVK must map it to the Vulkan ASTC format or CreateTexture
+# fails. Apple GPUs (A13) support ASTC natively, so no decompression is needed.
+replace('src/d3d9/d3d9_format.h',
+    "    DXT5 = MAKEFOURCC('D', 'X', 'T', '5'),\n",
+    "    DXT5 = MAKEFOURCC('D', 'X', 'T', '5'),\n    ASTC4X4 = MAKEFOURCC('A', 'S', 'T', 'C'),\n")
+replace('src/d3d9/d3d9_format.cpp',
+    '''      case D3D9Format::DXT5: return {
+        VK_FORMAT_BC3_UNORM_BLOCK,
+        VK_FORMAT_BC3_SRGB_BLOCK,
+        VK_IMAGE_ASPECT_COLOR_BIT };''',
+    '''      case D3D9Format::DXT5: return {
+        VK_FORMAT_BC3_UNORM_BLOCK,
+        VK_FORMAT_BC3_SRGB_BLOCK,
+        VK_IMAGE_ASPECT_COLOR_BIT };
+
+      case D3D9Format::ASTC4X4: return {
+        VK_FORMAT_ASTC_4x4_UNORM_BLOCK,
+        VK_FORMAT_ASTC_4x4_SRGB_BLOCK,
+        VK_IMAGE_ASPECT_COLOR_BIT };''')
 print('DXVK Sarek iOS patches ready')

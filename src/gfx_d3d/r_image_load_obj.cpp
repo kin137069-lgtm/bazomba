@@ -156,6 +156,12 @@ void __cdecl Image_LoadFromData(GfxImage *image, GfxImageFileHeader *fileHeader,
         case 0xDu:
             Image_LoadDxtc(image, fileHeader, srcData, D3DFMT_DXT5, 16);
             break;
+        case 0x1Eu:
+            // ASTC 4x4 .IWI (transcoded from BC at build time by iwi_to_astc).
+            // 16 bytes per 4x4 block, same as DXT5, so the same mip walk works.
+            // Image_LoadDxtc passes it straight through (no BC decode).
+            Image_LoadDxtc(image, fileHeader, srcData, D3DFMT_ASTC4X4, 16);
+            break;
         case 0x13u:
             Image_LoadDxtc(image, fileHeader, srcData, D3DFMT_A16B16G16R16F, 128);
             break;
@@ -514,12 +520,13 @@ void __cdecl Image_LoadDxtc(
         && format != D3DFMT_DXT1
         && format != D3DFMT_DXT3
         && format != D3DFMT_DXT5
+        && format != D3DFMT_ASTC4X4
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_image_load_obj.cpp",
                     442,
                     0,
                     "%s",
-                    "format == GFX_PF_A16B16G16R16F || format == GFX_PF_DXT1 || format == GFX_PF_DXT3 || format == GFX_PF_DXT5") )
+                    "format == GFX_PF_A16B16G16R16F || format == GFX_PF_DXT1 || format == GFX_PF_DXT3 || format == GFX_PF_DXT5 || format == GFX_PF_ASTC4X4") )
     {
         __debugbreak();
     }
