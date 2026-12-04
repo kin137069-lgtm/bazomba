@@ -110,6 +110,11 @@ struct NxProfZone
 
 #else
 
+// Profiling is disabled on this platform, but the query exists (the iOS
+// build defines it in src/ios/dxvk/ios_threads.cpp, returning false), so
+// callers such as the sound driver's 10-second report can ask it.
+bool NxProf_Enabled();
+
 #define PROF_SCOPED(name) // Disable Profiling without Tracy
 #define PROF_SCOPED_RUNTIME_NAME(name)
 #define PROFLOAD_SCOPED(name) PROF_SCOPED(name)
