@@ -165,7 +165,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build diagtool-1\n");
+    printf("bazomba diag: build diagtool-2\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -220,10 +220,14 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
                          (__bridge void *)gameView, (__bridge void *)gameView.layer);
     });
-    [NSTimer scheduledTimerWithTimeInterval:10.0 repeats:YES block:^(NSTimer *t) {
+    [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) {
         (void)t;
         IOS_DiagTick();
     }];
+    // Baseline sample right away: the app has been dying in under 10 s,
+    // so a 10 s first tick never fires and the memory trend is lost.
+    // A 2 s cadence catches the climb before the kill.
+    IOS_DiagTick();
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIApplicationDidChangeStatusBarOrientationNotification
         object:nil queue:[NSOperationQueue mainQueue]
