@@ -15,6 +15,7 @@
 #include <stdarg.h>
 #include <unistd.h>
 #include <time.h>
+#include <math.h>
 #include <mach/mach.h>
 #include <os/proc.h>
 #include "ios_diag.h"
@@ -104,9 +105,16 @@ void IOS_DiagGeometry(void *window, void *rootView, void *gameView, void *layer)
     }
     CGRect sb = [UIScreen mainScreen].bounds;
     UIInterfaceOrientation o = [UIApplication sharedApplication].statusBarOrientation;
+    // Rotation: a view's transform angle. Identity = 0 deg; a 90-degree
+    // transform is what makes a landscape picture look sideways, even
+    // when every frame/bounds reads landscape.
+    CGAffineTransform rt = root.transform;
+    double rootRot = atan2(rt.b, rt.a) * 180.0 / M_PI;
+    CGAffineTransform gt = gv.transform;
+    double gvRot = atan2(gt.b, gt.a) * 180.0 / M_PI;
     char buf[1600];
     snprintf(buf, sizeof(buf),
-        "geometry: screen=(%.0f,%.0f,%.0f,%.0f) orient=%s window frame=(%.0f,%.0f,%.0f,%.0f) bounds=(%.0f,%.0f,%.0f,%.0f) center=(%.0f,%.0f) key=%d hidden=%d | root frame=(%.0f,%.0f,%.0f,%.0f) | gameView frame=(%.0f,%.0f,%.0f,%.0f) bounds=(%.0f,%.0f,%.0f,%.0f) | layer bounds=(%.0f,%.0f,%.0f,%.0f) drawable=(%.0fx%.0f) scale=%.1f",
+        "geometry: screen=(%.0f,%.0f,%.0f,%.0f) orient=%s window frame=(%.0f,%.0f,%.0f,%.0f) bounds=(%.0f,%.0f,%.0f,%.0f) center=(%.0f,%.0f) key=%d hidden=%d | root frame=(%.0f,%.0f,%.0f,%.0f) rot=%.1fdeg | gameView frame=(%.0f,%.0f,%.0f,%.0f) bounds=(%.0f,%.0f,%.0f,%.0f) rot=%.1fdeg | layer bounds=(%.0f,%.0f,%.0f,%.0f) drawable=(%.0fx%.0f) scale=%.1f",
         sb.origin.x, sb.origin.y, sb.size.width, sb.size.height,
         orientationName(o),
         win.frame.origin.x, win.frame.origin.y, win.frame.size.width, win.frame.size.height,
@@ -114,11 +122,31 @@ void IOS_DiagGeometry(void *window, void *rootView, void *gameView, void *layer)
         win.center.x, win.center.y,
         win.isKeyWindow ? 1 : 0, win.hidden ? 1 : 0,
         root.frame.origin.x, root.frame.origin.y, root.frame.size.width, root.frame.size.height,
+        rootRot,
         gv.frame.origin.x, gv.frame.origin.y, gv.frame.size.width, gv.frame.size.height,
         gv.bounds.origin.x, gv.bounds.origin.y, gv.bounds.size.width, gv.bounds.size.height,
+        gvRot,
         lyr.bounds.origin.x, lyr.bounds.origin.y, lyr.bounds.size.width, lyr.bounds.size.height,
         lyr.drawableSize.width, lyr.drawableSize.height,
         (double)lyr.contentsScale);
+    diagWrite(buf);
+}
+
+void IOS_DiagFireButton(void *fireButton) {
+    UIView *fb = (__bridge UIView *)fireButton;
+    if (!fb) {
+        diagWrite("fire: MISSING (nil)");
+        return;
+    }
+    CGAffineTransform t = fb.transform;
+    double rot = atan2(t.b, t.a) * 180.0 / M_PI;
+    char buf[600];
+    snprintf(buf, sizeof(buf),
+        "fire: frame=(%.0f,%.0f,%.0f,%.0f) bounds=(%.0f,%.0f,%.0f,%.0f) center=(%.0f,%.0f) rot=%.1fdeg hidden=%d alpha=%.2f",
+        fb.frame.origin.x, fb.frame.origin.y, fb.frame.size.width, fb.frame.size.height,
+        fb.bounds.origin.x, fb.bounds.origin.y, fb.bounds.size.width, fb.bounds.size.height,
+        fb.center.x, fb.center.y, rot,
+        fb.hidden ? 1 : 0, (double)fb.alpha);
     diagWrite(buf);
 }
 

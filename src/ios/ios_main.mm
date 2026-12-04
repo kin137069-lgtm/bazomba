@@ -134,7 +134,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 @property (strong, nonatomic) UIWindow *window;
 @end
 
-// Landscape-only root view controller: the game renders 960x540 landscape,
+// Landscape-only root view controller: the game renders 812x375 landscape,
 // and a portrait window crops the picture (the menu buttons sit off-screen
 // to the right). The window is built with landscape bounds below, so the
 // Metal drawable is landscape from the first frame.
@@ -165,7 +165,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build diagtool-2\n");
+    printf("bazomba diag: build rot812-1\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -210,15 +210,18 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     self.window.rootViewController = rootVC;
     [self.window makeKeyAndVisible];
 
-    // Diagnostics: log the geometry now, again once the rotation has
-    // settled (1 s), and on every orientation change (0.5 s after, so the
-    // settled frame is captured). A 10 s timer samples memory + sound.
+    // Diagnostics: log the geometry + FIRE button now, again once the
+    // rotation has settled (1 s), and on every orientation change
+    // (0.5 s after, so the settled frame is captured). A 2 s timer
+    // samples memory + sound.
     IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
                      (__bridge void *)gameView, (__bridge void *)gameView.layer);
+    IOS_DiagFireButton((__bridge void *)fire);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
                          (__bridge void *)gameView, (__bridge void *)gameView.layer);
+        IOS_DiagFireButton((__bridge void *)fire);
     });
     [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) {
         (void)t;
@@ -237,6 +240,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
                            dispatch_get_main_queue(), ^{
                 IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
                                  (__bridge void *)gameView, (__bridge void *)gameView.layer);
+                IOS_DiagFireButton((__bridge void *)fire);
             });
         }];
 
@@ -244,7 +248,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     static char cmdline[2048];
     snprintf(cmdline, sizeof(cmdline),
         "allowdupe nodump "
-        "+set r_mode 960x540 +set r_picmip 2 "
+        "+set r_mode 812x375 +set r_picmip 2 "
         "+set r_shadows 1 +set r_shadowMapSize 512 "
         "+set r_aaSamples 1 +set r_aniso 2 +set r_postfx 0 "
         "+set r_shaderPrecache 0 +set bo1_vk_async 1 "

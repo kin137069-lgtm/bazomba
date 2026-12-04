@@ -3,8 +3,8 @@
 // handles are a single fake window record, the message queue is always
 // empty, and the registered wndproc is invoked directly for the
 // window-lifecycle messages the game's bookkeeping depends on (WM_CREATE /
-// WM_ACTIVATE / WM_SETFOCUS). Render target is the 960x540 preset
-// (cmake/ios.cmake); the CAMetalLayer upscales to the panel.
+// WM_ACTIVATE / WM_SETFOCUS). Render target is the 812x375 panel size
+// (cmake/ios.cmake); the CAMetalLayer shows it 1:1.
 //
 // Also provides the two small kernel32 helpers the window path needs:
 // GetModuleHandleA (R_CreateWindow) and timeGetTime (GetMessageTime).
@@ -19,9 +19,9 @@
 #include <time.h>
 #include <unistd.h>
 
-// 960x540 render target (cmake/ios.cmake).
-#define IOS_SCREEN_WIDTH 960
-#define IOS_SCREEN_HEIGHT 540
+// 812x375 render target (cmake/ios.cmake).
+#define IOS_SCREEN_WIDTH 812
+#define IOS_SCREEN_HEIGHT 375
 
 // ===========================================================================
 // window / class bookkeeping
@@ -361,7 +361,7 @@ LONG ChangeDisplaySettingsA(LPDEVMODEA, DWORD) { return DISP_CHANGE_SUCCESSFUL; 
 
 BOOL EnumDisplaySettingsA(LPCSTR, DWORD modeNum, LPDEVMODEA devMode)
 {
-    static const int modes[][3] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 960, 540, 60 } };
+    static const int modes[][3] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 812, 375, 60 } };
     if (modeNum >= 3 || !devMode) return FALSE;
     memset(devMode, 0, sizeof(*devMode));
     devMode->dmPelsWidth = (DWORD)modes[modeNum][0];

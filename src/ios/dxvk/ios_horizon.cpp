@@ -1,6 +1,6 @@
 // ios_horizon.cpp -- DXVK window-system integration for iOS.
 // Mirrors src/nx/dxvk/sarek_horizon.cpp: same dxvk::wsi interface, backed by
-// the UIKit view (960x540 render target, CAMetalLayer) and MoltenVK's
+// the UIKit view (812x375 render target, CAMetalLayer) and MoltenVK's
 // VK_EXT_metal_surface instead of Horizon's VI surface.
 #include "ios_horizon.h"
 #include "util/util_shared_res.h"
@@ -52,7 +52,7 @@ bool getDesktopCoordinates(HMONITOR monitor, RECT *rect)
 
 void getWindowSize(HWND, uint32_t *width, uint32_t *height)
 {
-    int w = 960, h = 540;
+    int w = 812, h = 375;
     IOS_DisplayRenderSize(&w, &h);
     if (width) *width = uint32_t(w);
     if (height) *height = uint32_t(h);
@@ -61,7 +61,7 @@ void getWindowSize(HWND, uint32_t *width, uint32_t *height)
 // The render target's own mode comes last.
 static const WsiMode s_displayModes[] = {
     {1280, 720, {60, 1}, 32, false},
-    {960, 540, {60, 1}, 32, false},
+    {812, 375, {60, 1}, 32, false},
 };
 
 bool getDisplayMode(HMONITOR monitor, uint32_t index, WsiMode *mode)

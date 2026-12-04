@@ -14,9 +14,12 @@
 //     and the memory trend (climbing toward the limit = jetsam), this
 //     pins down a silent death without Analytics.
 //   - display geometry: screen, window, root view, game view, Metal
-//     layer bounds + drawableSize, orientation, key/visible — at launch,
-//     after rotation settles, and on orientation change. This is what
-//     settles a mispositioned picture.
+//     layer bounds + drawableSize, orientation, key/visible, and the
+//     root/game-view rotation (a 90-degree transform is what makes a
+//     landscape picture look sideways) — at launch, after rotation
+//     settles, and on orientation change. The FIRE button's frame is
+//     logged alongside, so a rotated or misplaced button is visible
+//     too. This is what settles a mispositioned picture.
 //   - memory: resident footprint + available memory, sampled every 10 s
 //     and on a memory warning.
 //   - sound: whether the AudioUnit is actually consuming frames (audible)
@@ -37,11 +40,17 @@ extern "C" {
 void IOS_DiagInit(const char *gameDir);
 
 // Log the full display geometry: screen, window, root view, game view,
-// Metal layer bounds + drawableSize, interface orientation, key/visible.
+// Metal layer bounds + drawableSize, interface orientation, key/visible,
+// plus the root and game-view rotation (transform angle in degrees).
 // The arguments are UIKit objects passed as void* (the implementation
 // casts them back). Call at launch, after rotation settles, and on
 // orientation change.
 void IOS_DiagGeometry(void *window, void *rootView, void *gameView, void *layer);
+
+// Log the FIRE button's frame, bounds, center, rotation and visibility.
+// The argument is a UIKit view passed as void*. Call alongside the
+// geometry samples, so a rotated or misplaced button is visible too.
+void IOS_DiagFireButton(void *fireButton);
 
 // Periodic sample: memory footprint + available memory, and the sound
 // state (AudioUnit up, frames played/submitted, ring used, starved).

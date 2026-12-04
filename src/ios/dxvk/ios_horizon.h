@@ -58,10 +58,10 @@ static inline BOOL CloseHandle(HANDLE) { return FALSE; }
 // src/ios/compat/windows.h). NULL included: R_SetWndParms leaves hwnd 0
 // until the window is created.
 static inline BOOL IsWindow(HWND) { return TRUE; }
-// Render size (960x540 preset, src/ios/ios_display.cpp).
+// Render size (812x375 panel size, src/ios/ios_display.cpp).
 extern "C" void IOS_DisplayRenderSize(int *width, int *height);
 static inline BOOL GetWindowRect(HWND,RECT *r) {
-    int w = 960, h = 540;
+    int w = 812, h = 375;
     IOS_DisplayRenderSize(&w, &h);
     *r={0,0,LONG(w),LONG(h)}; return TRUE;
 }
