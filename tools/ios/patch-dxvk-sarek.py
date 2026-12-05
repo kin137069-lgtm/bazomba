@@ -351,4 +351,201 @@ replace('src/d3d9/d3d9_format.cpp',
         VK_FORMAT_ASTC_4x4_UNORM_BLOCK,
         VK_FORMAT_ASTC_4x4_SRGB_BLOCK,
         VK_IMAGE_ASPECT_COLOR_BIT };''')
+# ASTC format INFO table (astc-2): the mapping above is not enough. DXVK's
+# imageFormatInfo() looks up every format in g_formatInfos (src/dxvk/
+# dxvk_format.cpp), and that table covers only formats 0-146 + 3 small
+# extension groups -- ASTC (VkFormat 157-184) is NOT in it, so
+# imageFormatInfo(VK_FORMAT_ASTC_4x4_UNORM_BLOCK) returns nullptr and
+# D3D9CommonTexture::CreatePrimaryImage crashes dereferencing
+# formatProperties->aspectMask (fault 0xc = aspectMask's offset in
+# DxvkFormatInfo). That is the exact crash seen on-device 2026-12-05
+# 19:04 (3x, same backtrace). Fix: add all 28 ASTC formats to the table
+# (14 block sizes x UNORM/SRGB, 16 bytes per block) and a 5th group range.
+# Entries go at the END of g_formatInfos (indices 152-179) so the existing
+# groups keep their indices; array size 152 -> 180, groups 4 -> 5.
+replace('src/dxvk/dxvk_format.cpp',
+    "  const std::array<DxvkFormatInfo, 152> g_formatInfos = {{",
+    "  const std::array<DxvkFormatInfo, 180> g_formatInfos = {{")
+replace('src/dxvk/dxvk_format.cpp',
+    '''        DxvkPlaneFormatInfo { 2, { 2, 2 } } } },
+  }};''',
+    '''        DxvkPlaneFormatInfo { 2, { 2, 2 } } } },
+
+    // VK_FORMAT_ASTC_4x4_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 4, 4, 1 } },
+
+    // VK_FORMAT_ASTC_4x4_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 4, 4, 1 } },
+
+    // VK_FORMAT_ASTC_5x4_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 5, 4, 1 } },
+
+    // VK_FORMAT_ASTC_5x4_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 5, 4, 1 } },
+
+    // VK_FORMAT_ASTC_5x5_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 5, 5, 1 } },
+
+    // VK_FORMAT_ASTC_5x5_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 5, 5, 1 } },
+
+    // VK_FORMAT_ASTC_6x5_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 6, 5, 1 } },
+
+    // VK_FORMAT_ASTC_6x5_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 6, 5, 1 } },
+
+    // VK_FORMAT_ASTC_6x6_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 6, 6, 1 } },
+
+    // VK_FORMAT_ASTC_6x6_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 6, 6, 1 } },
+
+    // VK_FORMAT_ASTC_8x5_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 8, 5, 1 } },
+
+    // VK_FORMAT_ASTC_8x5_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 8, 5, 1 } },
+
+    // VK_FORMAT_ASTC_8x6_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 8, 6, 1 } },
+
+    // VK_FORMAT_ASTC_8x6_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 8, 6, 1 } },
+
+    // VK_FORMAT_ASTC_8x8_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 8, 8, 1 } },
+
+    // VK_FORMAT_ASTC_8x8_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 8, 8, 1 } },
+
+    // VK_FORMAT_ASTC_10x5_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 10, 5, 1 } },
+
+    // VK_FORMAT_ASTC_10x5_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 10, 5, 1 } },
+
+    // VK_FORMAT_ASTC_10x6_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 10, 6, 1 } },
+
+    // VK_FORMAT_ASTC_10x6_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 10, 6, 1 } },
+
+    // VK_FORMAT_ASTC_10x8_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 10, 8, 1 } },
+
+    // VK_FORMAT_ASTC_10x8_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 10, 8, 1 } },
+
+    // VK_FORMAT_ASTC_10x10_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 10, 10, 1 } },
+
+    // VK_FORMAT_ASTC_10x10_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 10, 10, 1 } },
+
+    // VK_FORMAT_ASTC_12x10_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 12, 10, 1 } },
+
+    // VK_FORMAT_ASTC_12x10_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 12, 10, 1 } },
+
+    // VK_FORMAT_ASTC_12x12_UNORM_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlag::BlockCompressed,
+      VkExtent3D { 12, 12, 1 } },
+
+    // VK_FORMAT_ASTC_12x12_SRGB_BLOCK
+    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
+      DxvkFormatFlags(
+        DxvkFormatFlag::BlockCompressed,
+        DxvkFormatFlag::ColorSpaceSrgb),
+      VkExtent3D { 12, 12, 1 } },
+  }};''')
+replace('src/dxvk/dxvk_format.cpp',
+    "  const std::array<std::pair<VkFormat, VkFormat>, 4> g_formatGroups = {{",
+    "  const std::array<std::pair<VkFormat, VkFormat>, 5> g_formatGroups = {{")
+replace('src/dxvk/dxvk_format.cpp',
+    '''    { VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,   VK_FORMAT_G8_B8R8_2PLANE_420_UNORM  },
+  }};''',
+    '''    { VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,   VK_FORMAT_G8_B8R8_2PLANE_420_UNORM  },
+    { VK_FORMAT_ASTC_4x4_UNORM_BLOCK,       VK_FORMAT_ASTC_12x12_SRGB_BLOCK   },
+  }};''')
 print('DXVK Sarek iOS patches ready')
