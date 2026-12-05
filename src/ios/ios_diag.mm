@@ -19,6 +19,7 @@
 #include <mach/mach.h>
 #include <os/proc.h>
 #include "ios_diag.h"
+#include "ios_texmem.h"
 
 // Sound state lives in ios_snd.cpp; this getter reports it without
 // exposing the driver's internals.
@@ -171,4 +172,15 @@ void IOS_DiagTick(void) {
         (unsigned long long)footprintMB, (unsigned long long)availMB,
         unitUp, (unsigned long long)played, (unsigned long long)submitted,
         ringUsed, starved);
+    // Texture memory: the game loads a map but dies from memory during
+    // gameplay (jetsam ~2.3 GB), and the .kbz zones are small, so the bulk
+    // must be textures. Log the engine's own texture total every tick, and
+    // the 8 largest images every 5th tick (10 s) — that shows whether the
+    // menu's textures are still held during a level, and which images are
+    // the hogs. Both calls are no-ops until the renderer is registered.
+    static int texTick = 0;
+    ++texTick;
+    IOS_TexMemSummary();
+    if ((texTick % 5) == 0)
+        IOS_TexMemTop();
 }

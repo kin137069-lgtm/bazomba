@@ -1,0 +1,106 @@
+// ios_texmem.cpp — texture-memory breakdown for the diagnostics tool.
+//
+// Uses the engine's own accounting: R_GetImageList enumerates every loaded
+// image (GfxImage), each carrying cardMemory.platform[0] — the GPU memory
+// the engine attributes to it (for our ASTC textures this is 16 bytes per
+// 4x4 block, i.e. 1 byte/px, the same as DXT5; see the astc-3 fix).
+// R_SumOfUsedImages gives the engine's cross-checked total, which the
+// renderer already computes every frame into rg.globalstats.
+//
+// Guard: rg.registered is only set once R_Init has completed, which is
+// after the database is up. The diagnostics timer fires from app launch
+// (before WinMain finishes), so without this guard the enumeration could
+// run against an uninitialised database.
+
+#include "ios_texmem.h"
+#include "ios_diag.h"
+
+#include <gfx_d3d/r_image.h>
+#include <gfx_d3d/r_init.h>
+#include <gfx_d3d/r_material.h>
+#include "compat/d3d9.h"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace {
+
+// Format label for the top list. ASTC is what our transcoded textures
+// should be; anything else on a big image is a suspect (e.g. an
+// uncompressed RGBA texture that was copied through unchanged).
+const char *TexMemFormatName(_D3DFORMAT fmt) {
+    if (fmt == D3DFMT_ASTC4X4) return "ASTC";
+    if (fmt == D3DFMT_DXT1) return "DXT1";
+    if (fmt == D3DFMT_DXT3) return "DXT3";
+    if (fmt == D3DFMT_DXT5) return "DXT5";
+    return "other";
+}
+
+} // namespace
+
+extern "C" void IOS_TexMemSummary(void) {
+    if (!rg.registered)
+        return;
+
+    Image_MemUsage usage;
+    R_SumOfUsedImages(&usage);
+
+    ImageList list;
+    R_GetImageList(&list);
+
+    long long total = 0;
+    long long perTrack[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    int count = 0;
+    for (unsigned int i = 0; i < list.count; ++i) {
+        GfxImage *image = list.image[i];
+        if (!image)
+            continue;
+        if (Image_IsCodeImage(image->track))
+            continue;
+        int mem = image->cardMemory.platform[0];
+        total += mem;
+        ++count;
+        int track = image->track;
+        if (track < 0) track = 0;
+        if (track > 7) track = 7;
+        perTrack[track] += mem;
+    }
+
+    IOS_DiagNote(
+        "texmem: total=%lld MB (engine %d MB) images=%d | t0=%lld t1=%lld t2=%lld t3=%lld t4+=%lld MB",
+        total / (1024 * 1024), usage.total / (1024 * 1024), count,
+        perTrack[0] / (1024 * 1024), perTrack[1] / (1024 * 1024),
+        perTrack[2] / (1024 * 1024), perTrack[3] / (1024 * 1024),
+        (perTrack[4] + perTrack[5] + perTrack[6] + perTrack[7]) / (1024 * 1024));
+}
+
+extern "C" void IOS_TexMemTop(void) {
+    if (!rg.registered)
+        return;
+
+    ImageList list;
+    R_GetImageList(&list);
+    if (list.count == 0)
+        return;
+
+    std::sort(&list.image[0], &list.image[list.count],
+              [](GfxImage *a, GfxImage *b) {
+                  return a->cardMemory.platform[0] > b->cardMemory.platform[0];
+              });
+
+    int n = list.count < 8 ? (int)list.count : 8;
+    for (int i = 0; i < n; ++i) {
+        GfxImage *image = list.image[i];
+        if (!image)
+            continue;
+        int mem = image->cardMemory.platform[0];
+        if (mem <= 0)
+            continue;
+        _D3DFORMAT fmt = R_ImagePixelFormat(image);
+        IOS_DiagNote("texmem top%d: %s %dx%d %s %.1f MB track=%d",
+                     i + 1, image->name ? image->name : "?",
+                     (int)image->width, (int)image->height,
+                     TexMemFormatName(fmt),
+                     mem / (1024.0 * 1024.0), (int)image->track);
+    }
+}
