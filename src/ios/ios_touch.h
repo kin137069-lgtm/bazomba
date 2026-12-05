@@ -46,6 +46,12 @@ int IOS_PollMouseDelta(float *dx, float *dy);
 void IOS_SetFire(int held);
 int IOS_FireHeld(void);
 
+// Queue one key press+release into the engine event queue (SE_KEY ->
+// Com_EventLoop -> CL_KeyEvent). Used by tap-anywhere (Enter, 0xD, to get
+// past "Press Any Key") and by the on-screen UP/DOWN menu buttons
+// (K_UPARROW 0x9A / K_DOWNARROW 0x9B, src/ui/keycodes.h).
+void IOS_QueueKey(int key);
+
 // Touch settings, persisted in NSUserDefaults (BO1TouchLayoutV1).
 float IOS_TouchSensitivity(void);   // 0.25 - 3.0, default 1.0
 void IOS_SetTouchSensitivity(float v);

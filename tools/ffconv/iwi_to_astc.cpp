@@ -155,11 +155,17 @@ int main(int argc, char **argv)
 
     // Rewrite the header: format ASTC, fileSizeForPicmip recomputed.
     // fileSizeForPicmip[p] = 48 + sum of ASTC sizes for mips p..mipCount-1.
+    // astcMipSize[] is per FACE, so multiply by the face count: a cube map
+    // (6 faces) holds 6x the pixels of a 2D texture of the same size.
+    // (Bug found 2026-12-05: the old code forgot the * faces, so every
+    // cube/skybox .iwi shipped with fileSizeForPicmip[0] == 1/6 of the
+    // real file size, and the engine rejected it as invalid at the end
+    // of the opening cutscene when the Cuba level loads its skybox.)
     IwiHeader outHdr = hdr;
     outHdr.format = IWI_FORMAT_ASTC;
     for (int p = 0; p < 8; p++) {
         size_t s = 48;
-        for (unsigned int m = (unsigned int)p; m < mipCount; m++) s += astcMipSize[m];
+        for (unsigned int m = (unsigned int)p; m < mipCount; m++) s += astcMipSize[m] * faces;
         // If p >= mipCount, no mips are loaded; size is just the header.
         outHdr.fileSizeForPicmip[p] = (int32_t)s;
     }

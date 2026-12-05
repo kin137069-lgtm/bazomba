@@ -24,9 +24,10 @@ void Sys_QueEvent(unsigned int time, sysEventType_t type, int value, int value2,
 
 #define IOS_TAP_RADIUS_PX 12.0f // a touch that moves less than this is a tap
 
-static void IOS_QueueEnterKey(void) {
-    Sys_QueEvent(0, SE_KEY, 0xD, 1, 0, 0); // Enter down
-    Sys_QueEvent(0, SE_KEY, 0xD, 0, 0, 0); // Enter up
+// One key press+release into the engine event queue.
+extern "C" void IOS_QueueKey(int key) {
+    Sys_QueEvent(0, SE_KEY, key, 1, 0, 0); // key down
+    Sys_QueEvent(0, SE_KEY, key, 0, 0, 0); // key up
 }
 
 static float s_sensitivity = 1.0f;
@@ -90,12 +91,12 @@ extern "C" void IOS_TouchUp(int touchId, float x, float y) {
     if (touchId == s_moveTouch) {
         // Tap = key press: down and up with almost no movement.
         float dx = x - s_moveDownX, dy = y - s_moveDownY;
-        if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) IOS_QueueEnterKey();
+        if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) IOS_QueueKey(0xD);
         s_moveTouch = -1; s_moveX = 0; s_moveY = 0;
     }
     if (touchId == s_lookTouch) {
         float dx = x - s_lookDownX, dy = y - s_lookDownY;
-        if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) IOS_QueueEnterKey();
+        if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) IOS_QueueKey(0xD);
         s_lookTouch = -1;
     }
 }
