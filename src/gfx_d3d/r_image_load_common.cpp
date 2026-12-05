@@ -219,8 +219,9 @@ unsigned int __cdecl Image_GetCardMemoryAmountForMipLevel(
 
     if ( format > D3DFMT_DXT1 )
     {
-        if ( format == D3DFMT_DXT3 || format == D3DFMT_DXT5 )
+        if ( format == D3DFMT_DXT3 || format == D3DFMT_DXT5 || format == D3DFMT_ASTC4X4 )
         {
+            // ASTC 4x4 is 16 bytes per 4x4 block, exactly like DXT5.
             return 16 * mipDepth * ((mipHeight + 3) >> 2) * ((mipWidth + 3) >> 2);
         }
         else
@@ -549,8 +550,9 @@ void __cdecl Image_Upload2D_CopyDataBlock_PC(
         dy = 4;
         goto LABEL_23;
     }
-    if ( format == D3DFMT_DXT3 || format == D3DFMT_DXT5 )
+    if ( format == D3DFMT_DXT3 || format == D3DFMT_DXT5 || format == D3DFMT_ASTC4X4 )
     {
+        // ASTC 4x4: 16 bytes per 4x4 block, same stride as DXT5.
         srcStride = 16 * ((width + 3) >> 2);
         dy = 4;
 LABEL_23:
@@ -702,7 +704,8 @@ int __cdecl Image_SourceBytesPerSlice_PC(_D3DFORMAT format, int width, int heigh
     {
         if ( format > D3DFMT_DXT1 )
         {
-            if ( format == D3DFMT_DXT3 || format == D3DFMT_DXT5 )
+            // ASTC 4x4: 16 bytes per 4x4 block, same as DXT5.
+            if ( format == D3DFMT_DXT3 || format == D3DFMT_DXT5 || format == D3DFMT_ASTC4X4 )
                 return 16 * ((height + 3) >> 2) * ((width + 3) >> 2);
         }
         else

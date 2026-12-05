@@ -1572,6 +1572,11 @@ void __cdecl R_ImageList_Output()
                     Com_Printf(8, "DXT5    ");
                     goto LABEL_30;
                 }
+                if ( v6 == D3DFMT_ASTC4X4 )
+                {
+                    Com_Printf(8, "ASTC    ");
+                    goto LABEL_30;
+                }
             }
             else
             {
