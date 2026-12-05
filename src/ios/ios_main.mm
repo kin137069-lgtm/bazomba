@@ -215,7 +215,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build texmem-2\n");
+    printf("bazomba diag: build nav-1\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -254,9 +254,13 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         screen.size.width - 108, screen.size.height - 188, 88, 88)];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:fire];
-    // Menu UP/DOWN, stacked on the right edge above FIRE (64pt each):
-    // one tap = one menu item. UP (K_UPARROW 0x9A) on top, DOWN
-    // (K_DOWNARROW 0x9B) below it. Pinned right so they survive rotation.
+    // Menu nav buttons, on the right edge above FIRE (64pt each) plus
+    // BACK top-left: one tap = one step. UP (K_UPARROW 0x9A) / DOWN
+    // (K_DOWNARROW 0x9B) move between menu items; LEFT (K_LEFTARROW 0x9C)
+    // / RIGHT (K_RIGHTARROW 0x9D) change a setting's value; BACK
+    // (K_ESCAPE 0x1B) goes back / pauses. Pinned so they survive rotation.
+    // (Settings need LEFT/RIGHT to adjust values and BACK to exit — the
+    // UP/DOWN-only set could move but not change or leave a setting.)
     BO1KeyButton *upBtn = [[BO1KeyButton alloc] initWithFrame:CGRectMake(
         screen.size.width - 84, 12, 64, 64) keyCode:0x9A label:@"\u25B2"];
     upBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
@@ -265,6 +269,18 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         screen.size.width - 84, 84, 64, 64) keyCode:0x9B label:@"\u25BC"];
     downBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
     [root addSubview:downBtn];
+    BO1KeyButton *leftBtn = [[BO1KeyButton alloc] initWithFrame:CGRectMake(
+        screen.size.width - 156, 12, 64, 64) keyCode:0x9C label:@"\u25C0"];
+    leftBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [root addSubview:leftBtn];
+    BO1KeyButton *rightBtn = [[BO1KeyButton alloc] initWithFrame:CGRectMake(
+        screen.size.width - 156, 84, 64, 64) keyCode:0x9D label:@"\u25B6"];
+    rightBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [root addSubview:rightBtn];
+    BO1KeyButton *backBtn = [[BO1KeyButton alloc] initWithFrame:CGRectMake(
+        12, 12, 64, 64) keyCode:0x1B label:@"\u2715"];
+    backBtn.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [root addSubview:backBtn];
     // Hand the view to the controller BEFORE it becomes the root
     // controller, so the window installs this view from the start.
     rootVC.view = root;
