@@ -12,6 +12,22 @@
 #include "ios_touch.h"
 #include <math.h>
 #include <string.h>
+#include <win32/win_local.h> // sysEventType_t, SE_KEY
+
+// Engine event queue (src/win32/win_main.cpp, compiled on iOS).
+// Tap = key press: a touch that goes down and up with almost no movement
+// queues an Enter key press+release, which is what "Press Any Key" waits
+// for. Path: Sys_QueEvent(SE_KEY, K_ENTER) -> Com_EventLoop -> CL_KeyEvent.
+// K_ENTER = 0xD (src/ui/keycodes.h), SE_KEY = 0x1. The FIRE button is a
+// UIKit button and never reaches this file, so FIRE stays fire-only.
+void Sys_QueEvent(unsigned int time, sysEventType_t type, int value, int value2, int ptrLength, void *ptr);
+
+#define IOS_TAP_RADIUS_PX 12.0f // a touch that moves less than this is a tap
+
+static void IOS_QueueEnterKey(void) {
+    Sys_QueEvent(0, SE_KEY, 0xD, 1, 0, 0); // Enter down
+    Sys_QueEvent(0, SE_KEY, 0xD, 0, 0, 0); // Enter up
+}
 
 static float s_sensitivity = 1.0f;
 static int s_editMode = 0;
@@ -30,6 +46,7 @@ static float s_moveX = 0, s_moveY = 0; // -1..1
 // Look drag state.
 static int s_lookTouch = -1;
 static float s_lookLastX = 0, s_lookLastY = 0;
+static float s_lookDownX = 0, s_lookDownY = 0; // down point, for tap detection
 
 #define IOS_MOVE_RADIUS 120.0f
 
@@ -50,6 +67,7 @@ extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, floa
     } else if (s_lookTouch < 0) {
         s_lookTouch = touchId;
         s_lookLastX = x; s_lookLastY = y;
+        s_lookDownX = x; s_lookDownY = y;
     }
 }
 
@@ -68,9 +86,18 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
     }
 }
 
-extern "C" void IOS_TouchUp(int touchId, float /*x*/, float /*y*/) {
-    if (touchId == s_moveTouch) { s_moveTouch = -1; s_moveX = 0; s_moveY = 0; }
-    if (touchId == s_lookTouch) { s_lookTouch = -1; }
+extern "C" void IOS_TouchUp(int touchId, float x, float y) {
+    if (touchId == s_moveTouch) {
+        // Tap = key press: down and up with almost no movement.
+        float dx = x - s_moveDownX, dy = y - s_moveDownY;
+        if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) IOS_QueueEnterKey();
+        s_moveTouch = -1; s_moveX = 0; s_moveY = 0;
+    }
+    if (touchId == s_lookTouch) {
+        float dx = x - s_lookDownX, dy = y - s_lookDownY;
+        if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) IOS_QueueEnterKey();
+        s_lookTouch = -1;
+    }
 }
 
 extern "C" int IOS_PollMouseDelta(float *dx, float *dy) {
