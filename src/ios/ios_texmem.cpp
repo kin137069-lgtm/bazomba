@@ -55,8 +55,12 @@ extern "C" void IOS_TexMemSummary(void) {
         GfxImage *image = list.image[i];
         if (!image)
             continue;
-        if (Image_IsCodeImage(image->track))
-            continue;
+        // NOTE: do NOT skip Image_IsCodeImage(track) here. The engine's
+        // R_SumOfUsedImages excludes "code images" (track 0, 1, 4) from its
+        // total — but in this reconstruction every loaded game texture is
+        // track 0, so skipping them made the summary report 0 MB / 0 images
+        // even while the top-8 list showed real 2.7 MB textures. Count
+        // every image; the per-track split below shows the distribution.
         int mem = image->cardMemory.platform[0];
         total += mem;
         ++count;
