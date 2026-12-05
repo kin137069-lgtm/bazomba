@@ -153,12 +153,22 @@ void IOS_DiagFireButton(void *fireButton) {
 
 void IOS_DiagTick(void) {
     // Memory: resident footprint (what counts against the jetsam limit)
-    // plus what the system says is still available.
+    // plus what the system says is still available. texmem-2 proved
+    // textures are only ~201 MB of a 2.3 GB footprint, so the hog is
+    // NOT textures — split the footprint into internal (the process's
+    // own malloc/VM allocations: engine + DXVK CPU side) vs external
+    // (file-backed / shared / Metal-IOKit) so the next log shows which
+    // side the ~2.1 GB sits on. That decides the fix: internal = engine
+    // allocations (zones/geometry), external = Metal buffers/textures
+    // or memory-mapped game files.
     task_vm_info_data_t info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    uint64_t footprintMB = 0;
-    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
+    uint64_t footprintMB = 0, internalMB = 0, externalMB = 0;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
         footprintMB = info.phys_footprint / (1024 * 1024);
+        internalMB = info.internal / (1024 * 1024);
+        externalMB = info.external / (1024 * 1024);
+    }
     uint64_t availMB = (uint64_t)os_proc_available_memory() / (1024 * 1024);
     // Sound: is the AudioUnit actually consuming frames (audible) or
     // merely initialised? played advancing = callback running; submitted
@@ -168,8 +178,9 @@ void IOS_DiagTick(void) {
     size_t ringUsed = 0;
     unsigned starved = 0;
     IOS_SndDiag(&unitUp, &played, &submitted, &ringUsed, &starved);
-    IOS_DiagNote("tick: mem footprint=%llu MB avail=%llu MB | snd unit=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",
-        (unsigned long long)footprintMB, (unsigned long long)availMB,
+    IOS_DiagNote("tick: mem footprint=%llu MB (internal=%llu external=%llu) avail=%llu MB | snd unit=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",
+        (unsigned long long)footprintMB, (unsigned long long)internalMB,
+        (unsigned long long)externalMB, (unsigned long long)availMB,
         unitUp, (unsigned long long)played, (unsigned long long)submitted,
         ringUsed, starved);
     // Texture memory: the game loads a map but dies from memory during
