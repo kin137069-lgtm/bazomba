@@ -6,21 +6,32 @@
 // no-ops / touch-backed stubs so the engine links and the menu/game
 // keep polling input the same way they do on PC/Switch.
 //
-// TODO (next iteration, after the first workflow build links): wire
-// IOS_PollMouseDelta into the engine's mouse delta fields (in win_input.h:
-// mouseDeltaX/mouseDeltaY via IN_MouseMove) instead of the stub below.
+// fix-10: IN_MouseMove now FEEDS the view-stick deltas into the engine
+// via CL_MouseEvent(x, y, dx, dy) (src/client_mp/cl_input_mp.h:82) —
+// the view look. Before fix-10 it called IOS_PollMouseDelta and then
+// DISCARDED the result ((void)dx; (void)dy), a TODO "wire into
+// mouseDeltaX/mouseDeltaY in the next iteration" that was never done —
+// that is why the view stick never turned. Now the deltas reach the
+// engine every frame, so a held view-stick deflection keeps turning.
 // The XInput path (ios_xinput.cpp) already carries move + buttons.
 #include "ios_touch.h"
+
+// Engine mouse event (src/client_mp/cl_input_mp.h:82, C++ linkage like
+// the other IN_* functions here). x/y are the cursor position (no
+// cursor on iOS, so 0,0); dx/dy are the look deltas in pixels.
+int CL_MouseEvent(int x, int y, int dx, int dy);
 
 // Provided by the engine (win_input.h / win_local.h) — declared here to
 // avoid pulling the whole Win32 header set into the iOS build.
 extern "C" void IN_MouseMove(void) {
     float dx = 0, dy = 0;
-    (void)IOS_PollMouseDelta(&dx, &dy);
-    // The deltas are consumed by the gamepad/mouse bridge in ios_xinput.cpp
-    // in the next iteration; for this first cut they are drained here so
-    // a held finger cannot accumulate unbounded deltas.
-    (void)dx; (void)dy;
+    if (IOS_PollMouseDelta(&dx, &dy)) {
+        // Feed the view-stick look into the engine. The deltas are
+        // pixels per frame (already sensitivity-scaled in
+        // IOS_PollMouseDelta), so the view turns while the stick is
+        // deflected and stops when it returns to centre.
+        CL_MouseEvent(0, 0, (int)dx, (int)dy);
+    }
 }
 
 extern "C" void IOS_GPadUpdate(void);

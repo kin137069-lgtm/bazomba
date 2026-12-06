@@ -137,8 +137,35 @@ struct IosGamePadState {
 static IosGamePadState s_pad = {};
 
 // Polled once per frame from IN_GamepadsMove.
+// fix-10: generate the engine's gamepad events every frame, mirroring
+// the Windows polling loop in src/win32/win_input.cpp (IN_GamepadsMove).
+// BEFORE fix-10 this function only updated the s_pad values (digitals +
+// triggers) and NEVER generated CL_GamepadEvents. The host player's
+// movement reads gaGlobs[0] via CL_GamepadAxisValue, and gaGlobs[0] is
+// only updated by CL_GamepadEvent (cl_gamepad.cpp:408-413); the
+// K_BUTTON_* key events (needed by the A-button skip in
+// cl_gamepad.cpp:704 and the fire action) are also only generated through
+// that event path. So the game never heard ANY gamepad input — move
+// stick, FIRE, and gamepad A were all silent — while the keyboard path
+// (Sys_QueEvent -> CL_KeyEvent) works fine (tap=Enter works in menus).
+// This is the real fix for sticks-1 (move stick renders but the player
+// never moves, FIRE renders but never fires) and for fix-9's A button
+// not skipping. The values are (stick -1..1 or trigger 0..1) x 65535,
+// exactly like Windows. The right stick is drag-look (mouse path), so
+// RX/RY read 0 here by design. The button list is the same 16 pairs as
+// Windows win_input.cpp buttonList[32]: (GamePadButton, K_BUTTON_* key).
+// buttonEvent: 1 = pressed, 2 = held analog update (triggers only,
+// like GPad_ButtonRequiresUpdates), 0 = released. Time from
+// Sys_Milliseconds (src/win32/win_shared.h).
 extern "C" void IOS_GPadUpdate(void)
 {
+    // Engine gamepad events (src/client/cl_gamepad.h:130,146). Declared
+    // here to avoid pulling the whole client header set into the iOS
+    // build; C++ linkage like the definitions.
+    void CL_GamepadEvent(int portIndex, unsigned int physicalAxis, int value);
+    void CL_GamepadButtonEventForPort(int portIndex, int key, int buttonEvent, unsigned int time, GamePadButton button);
+    unsigned int Sys_Milliseconds(void);
+
     XINPUT_STATE state;
     if (XInputGetState(0, &state) != 0) {
         s_pad.enabled = false;
@@ -151,6 +178,51 @@ extern "C" void IOS_GPadUpdate(void)
     s_pad.lastAnalogs[1] = s_pad.analogs[1];
     s_pad.analogs[0] = state.Gamepad.bLeftTrigger / 255.0f;
     s_pad.analogs[1] = state.Gamepad.bRightTrigger / 255.0f;
+
+    // Analog axes into gaGlobs[0] (host player). LSTICK = the move
+    // stick (left 45% of screen); RSTICK = 0 (drag-look is the mouse
+    // path, handled by IN_MouseMove); triggers = FIRE / left trigger.
+    float mx = 0, my = 0;
+    IOS_MoveStick(&mx, &my);
+    int lx = (int)(mx * 65535.0f);
+    int ly = (int)(my * 65535.0f);
+    int rx = 0;
+    int ry = 0;
+    int leftTrig = (int)(GPad_GetButton(0, GPAD_L_TRIG) * 65535.0);
+    int rightTrig = (int)(GPad_GetButton(0, GPAD_R_TRIG) * 65535.0);
+    CL_GamepadEvent(0, 0, rx);        // GPAD_PHYSAXIS_RSTICK_X
+    CL_GamepadEvent(0, 1, ry);        // RSTICK_Y
+    CL_GamepadEvent(0, 2, lx);        // LSTICK_X
+    CL_GamepadEvent(0, 3, ly);        // LSTICK_Y
+    CL_GamepadEvent(0, 5, leftTrig);  // LTRIGGER
+    CL_GamepadEvent(0, 4, rightTrig); // RTRIGGER
+
+    // Digital buttons into K_BUTTON_* key events. Same 16 pairs as
+    // Windows buttonList: X=3, A=1, B=2, Y=4, L_TRIG=18, R_TRIG=19,
+    // L_SHLDR=5, R_SHLDR=6, START=14, BACK=15, L3=16, R3=17,
+    // UP=20, DOWN=21, LEFT=22, RIGHT=23.
+    static const struct { GamePadButton button; int key; } s_buttonList[16] = {
+        { GPAD_X, 3 }, { GPAD_A, 1 }, { GPAD_B, 2 }, { GPAD_Y, 4 },
+        { GPAD_L_TRIG, 18 }, { GPAD_R_TRIG, 19 },
+        { GPAD_L_SHLDR, 5 }, { GPAD_R_SHLDR, 6 },
+        { GPAD_START, 14 }, { GPAD_BACK, 15 },
+        { GPAD_L3, 16 }, { GPAD_R3, 17 },
+        { GPAD_UP, 20 }, { GPAD_DOWN, 21 }, { GPAD_LEFT, 22 }, { GPAD_RIGHT, 23 },
+    };
+    unsigned int time = Sys_Milliseconds();
+    for (int i = 0; i < 16; ++i) {
+        GamePadButton b = s_buttonList[i].button;
+        int key = s_buttonList[i].key;
+        if (GPad_IsButtonPressed(0, b)) {
+            CL_GamepadButtonEventForPort(0, key, 1, time, b);
+        } else if (((int)b & 0x20000000) != 0 && GPad_GetButton(0, b) > 0.0) {
+            // Analog trigger held: the engine wants an update event
+            // each frame while it is held (GPad_ButtonRequiresUpdates).
+            CL_GamepadButtonEventForPort(0, key, 2, time, b);
+        } else if (GPad_IsButtonReleased(0, b)) {
+            CL_GamepadButtonEventForPort(0, key, 0, time, b);
+        }
+    }
 }
 
 void GPad_InitAll()
@@ -232,6 +304,35 @@ bool __cdecl GPad_IsButtonPressed(int portIndex, GamePadButton button)
         lastDown = s_pad.lastAnalogs[button & 0xDFFFFFFF] > 0.0f;
     }
     return down && !lastDown;
+}
+
+// fix-10: release edge, mirroring GPad_IsButtonPressed above. The
+// Windows polling loop (win_input.cpp) sends a buttonEvent 0 (release)
+// for a button that was down last frame and is up now, so the engine
+// clears the key state — without it a held button's key stays "down"
+// forever and the skip/action never re-arms. Same D-pad special case.
+bool __cdecl GPad_IsButtonReleased(int portIndex, GamePadButton button)
+{
+    bool down = false;
+    bool lastDown = false;
+    if (portIndex != 0) return false;
+    if ((button & 0x10000000) != 0) {
+        unsigned int but = (unsigned int)button & 0xEFFFFFFF;
+        if ((button & 0xF) != 0 && (but & s_pad.digitals) != 0 &&
+            (s_pad.digitals & 0xF) != (button & 0xF)) {
+            down = false;
+            lastDown = false;
+        } else {
+            down = (but & s_pad.digitals) != 0;
+            lastDown = (((button & 0xF) == 0 || (but & s_pad.lastDigitals) == 0 ||
+                         (s_pad.lastDigitals & 0xF) == (button & 0xF)) &&
+                        (but & s_pad.lastDigitals) != 0);
+        }
+    } else if ((button & 0x20000000) != 0) {
+        down = s_pad.analogs[button & 0xDFFFFFFF] > 0.0f;
+        lastDown = s_pad.lastAnalogs[button & 0xDFFFFFFF] > 0.0f;
+    }
+    return !down && lastDown;
 }
 
 // GamePadStick values, copied from client/cl_gamepad.h (same pattern as

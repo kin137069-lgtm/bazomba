@@ -298,25 +298,25 @@ extern "C" void NX_DxvkConfigure(const char* executable) {
     std::string configPath = std::string(IOS_GetGameDir()) + "/" NX_RENDERER_CONFIG;
     setenv("DXVK_CONFIG_FILE", configPath.c_str(), 1);
     // Defaults for installations without a config file.
-    // fix-7: memory settings from the research (MoltenVK/DXVK leak
-    // findings). fix-6 proved the leak is compressed memory (+638 MB
-    // during level load, menu flat) — heap that goes idle and the
-    // kernel compresses it — and it only happens during level load,
-    // the no-present stretch where DXVK pools never reset. These bound
-    // that: maxFrameLatency=1 was already here (bounds in-flight
-    // frames / descriptor sets); evictManagedOnUnlock frees D3D9
-    // managed resources instead of retaining them in system memory;
-    // maxAvailableMemory / maxDeviceMemory / maxSharedMemory stop the
-    // game thinking it has 4 GB of VRAM (it budgets as if on a 1 GB
-    // card). Applied via DXVK_CONFIG (env) when no dxvk-sarek-ios.conf
-    // file exists in the game dir — the user has none, so this runs.
+    // fix-10: better textures — the VRAM caps are DROPPED. fix-7 added
+    // maxAvailableMemory / maxDeviceMemory / maxSharedMemory = 1024 to
+    // bound the leak, but they made the engine budget as if on a 1 GB
+    // card: it streams low-res mipmaps (pixelation) and skips some
+    // textures entirely (missing textures at the Zombies losing
+    // cutscene). fix-7 proved evictManagedOnUnlock plugs the leak
+    // (memory flat at ~2.2 GB in both modes), so the caps are no longer
+    // load-bearing for the leak — only for quality. Dropping them lets
+    // the game see the full 4 GB and load full-res textures.
+    // evictManagedOnUnlock=True STAYS (the leak plug) and
+    // maxFrameLatency=1 STAYS (bounds in-flight frames). Applied via
+    // DXVK_CONFIG (env) when no dxvk-sarek-ios.conf file exists in the
+    // game dir — the user has none, so this runs.
     struct stat configStat {};
     if (stat(configPath.c_str(), &configStat) != 0)
         setenv("DXVK_CONFIG", "dxvk.numCompilerThreads=2;d3d9.maxFrameLatency=1;d3d9.textureMemory=128"
             ";dxvk.numShaderCompilerThreads=2;dxvk.shaderCompilationMethod=async;d3d9.deviceLocalConstantBuffers=False"
             ";d3d9.floatEmulation=False;d3d9.strictPow=False"
-            ";d3d9.evictManagedOnUnlock=True;d3d9.maxAvailableMemory=1024"
-            ";dxgi.maxDeviceMemory=1024;dxgi.maxSharedMemory=1024"
+            ";d3d9.evictManagedOnUnlock=True"
             , 0);
     std::printf("[ios-dxvk] config %s; persistent shader caches enabled\n",
         configPath.c_str());
