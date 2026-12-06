@@ -49,6 +49,11 @@ static BO1View *s_gameView;
 // when created in didFinishLaunchingWithOptions.
 static BO1FireButton *s_fireButton;
 static BO1SkipButton *s_skipButton;
+// fix-10 (edit mode): saves the buttons' layout (centre + size) and
+// opacity to NSUserDefaults. Forward-declared here because the button
+// classes (below) call it on drag/pinch end; defined after
+// IOS_UpdateButtonVisibility.
+static void BO1SaveButtonLayout(void);
 extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_gameView.layer : NULL; }
 
 @implementation BO1View
@@ -95,7 +100,16 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 // BO1View, so a finger holding FIRE never becomes a move stick or a
 // look drag, and the move / look fingers keep working while FIRE is
 // held. Hold = firing (right trigger, ios_xinput.cpp), lift = stop.
-@interface BO1FireButton : UIView
+//
+// fix-10 (edit mode): in edit mode the button does NOT fire. Instead
+// a drag moves it (its centre follows the finger, clamped to the
+// screen) and a pinch resizes it (48-160 pt, stays round). The layout
+// is saved to NSUserDefaults (BO1TouchLayoutV1) on drag/pinch end, so
+// it survives relaunch. The opacity slider (BO1EditUI) sets the whole
+// view's alpha.
+@interface BO1FireButton : UIView {
+    CGPoint _dragOffset; // touch point minus button centre, for dragging
+}
 @end
 @implementation BO1FireButton
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -111,9 +125,29 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         label.textAlignment = NSTextAlignmentCenter;
         label.textColor = [UIColor whiteColor];
         label.font = [UIFont boldSystemFontOfSize:18];
+        label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self addSubview:label];
+        UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc]
+            initWithTarget:self action:@selector(handlePinch:)];
+        [self addGestureRecognizer:pinch];
     }
     return self;
+}
+- (void)handlePinch:(UIPinchGestureRecognizer *)g {
+    if (!IOS_TouchEditMode())
+        return;
+    if (g.state == UIGestureRecognizerStateChanged) {
+        CGFloat size = self.bounds.size.width * g.scale;
+        if (size < 48) size = 48;
+        if (size > 160) size = 160;
+        CGPoint c = self.center;
+        self.bounds = CGRectMake(0, 0, size, size);
+        self.center = c;
+        self.layer.cornerRadius = size / 2;
+        g.scale = 1.0;
+    } else if (g.state == UIGestureRecognizerStateEnded) {
+        BO1SaveButtonLayout();
+    }
 }
 - (void)setHeld:(BOOL)held {
     self.backgroundColor = held
@@ -122,14 +156,55 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_SetFire(held ? 1 : 0);
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (IOS_TouchEditMode()) {
+        // Edit mode: do not fire. Record the offset so the button does
+        // not jump to the finger on drag.
+        UITouch *t = [touches anyObject];
+        CGPoint p = [t locationInView:self.superview];
+        _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+        return;
+    }
     (void)touches; (void)event;
     [self setHeld:YES];
 }
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!IOS_TouchEditMode())
+        return;
+    // Single finger only: a two-finger pinch resizes (handlePinch), so
+    // dragging while pinching would move the button at the same time.
+    // touchesForView counts the touches on this button right now.
+    if ([[event touchesForView:self] count] != 1)
+        return;
+    UITouch *t = [touches anyObject];
+    CGPoint p = [t locationInView:self.superview];
+    if (!self.superview)
+        return;
+    // Move the centre, clamped so the button stays fully on screen.
+    CGFloat hw = self.bounds.size.width / 2;
+    CGFloat hh = self.bounds.size.height / 2;
+    CGFloat w = self.superview.bounds.size.width;
+    CGFloat h = self.superview.bounds.size.height;
+    CGFloat cx = p.x - _dragOffset.x;
+    CGFloat cy = p.y - _dragOffset.y;
+    if (cx < hw) cx = hw;
+    if (cx > w - hw) cx = w - hw;
+    if (cy < hh) cy = hh;
+    if (cy > h - hh) cy = h - hh;
+    self.center = CGPointMake(cx, cy);
+}
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (IOS_TouchEditMode()) {
+        BO1SaveButtonLayout();
+        return;
+    }
     (void)touches; (void)event;
     [self setHeld:NO];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (IOS_TouchEditMode()) {
+        BO1SaveButtonLayout();
+        return;
+    }
     (void)touches; (void)event;
     [self setHeld:NO];
 }
@@ -148,7 +223,9 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 // is what the game's hold-to-skip reads; in gameplay A is use/confirm.
 // Its touches are its own, like FIRE's, so holding A never becomes a
 // stick and never blocks the other fingers.
-@interface BO1SkipButton : UIView
+@interface BO1SkipButton : UIView {
+    CGPoint _dragOffset; // touch point minus button centre, for dragging
+}
 @end
 @implementation BO1SkipButton
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -164,9 +241,29 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         label.textAlignment = NSTextAlignmentCenter;
         label.textColor = [UIColor whiteColor];
         label.font = [UIFont boldSystemFontOfSize:28];
+        label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self addSubview:label];
+        UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc]
+            initWithTarget:self action:@selector(handlePinch:)];
+        [self addGestureRecognizer:pinch];
     }
     return self;
+}
+- (void)handlePinch:(UIPinchGestureRecognizer *)g {
+    if (!IOS_TouchEditMode())
+        return;
+    if (g.state == UIGestureRecognizerStateChanged) {
+        CGFloat size = self.bounds.size.width * g.scale;
+        if (size < 48) size = 48;
+        if (size > 160) size = 160;
+        CGPoint c = self.center;
+        self.bounds = CGRectMake(0, 0, size, size);
+        self.center = c;
+        self.layer.cornerRadius = size / 2;
+        g.scale = 1.0;
+    } else if (g.state == UIGestureRecognizerStateEnded) {
+        BO1SaveButtonLayout();
+    }
 }
 - (void)setHeld:(BOOL)held {
     self.backgroundColor = held
@@ -175,14 +272,51 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_SetButtonA(held ? 1 : 0);
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (IOS_TouchEditMode()) {
+        UITouch *t = [touches anyObject];
+        CGPoint p = [t locationInView:self.superview];
+        _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+        return;
+    }
     (void)touches; (void)event;
     [self setHeld:YES];
 }
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!IOS_TouchEditMode())
+        return;
+    // Single finger only: a two-finger pinch resizes (handlePinch), so
+    // dragging while pinching would move the button at the same time.
+    if ([[event touchesForView:self] count] != 1)
+        return;
+    UITouch *t = [touches anyObject];
+    CGPoint p = [t locationInView:self.superview];
+    if (!self.superview)
+        return;
+    CGFloat hw = self.bounds.size.width / 2;
+    CGFloat hh = self.bounds.size.height / 2;
+    CGFloat w = self.superview.bounds.size.width;
+    CGFloat h = self.superview.bounds.size.height;
+    CGFloat cx = p.x - _dragOffset.x;
+    CGFloat cy = p.y - _dragOffset.y;
+    if (cx < hw) cx = hw;
+    if (cx > w - hw) cx = w - hw;
+    if (cy < hh) cy = hh;
+    if (cy > h - hh) cy = h - hh;
+    self.center = CGPointMake(cx, cy);
+}
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (IOS_TouchEditMode()) {
+        BO1SaveButtonLayout();
+        return;
+    }
     (void)touches; (void)event;
     [self setHeld:NO];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (IOS_TouchEditMode()) {
+        BO1SaveButtonLayout();
+        return;
+    }
     (void)touches; (void)event;
     [self setHeld:NO];
 }
@@ -243,7 +377,102 @@ static void IOS_UpdateButtonVisibility(void) {
     fflush(stdout);
 }
 
+// fix-10 (edit mode): move / resize / opacity for the FIRE + A buttons.
+// The user ordered: "full working controls that works with a feature
+// to edit the buttons and adjust them and opacity."
+//
+// How it works:
+//   - A small EDIT button (top-left, always visible) toggles edit mode.
+//     In edit mode it reads DONE.
+//   - In edit mode the FIRE and A buttons do NOT fire/skip. Drag one to
+//     move it (its centre follows the finger, clamped to the screen);
+//     pinch one to resize it (48-160 pt, stays round). The layout is
+//     saved on every drag/pinch end.
+//   - An opacity slider appears at the bottom in edit mode (0.15-1.0).
+//     It sets both buttons' view alpha — the whole button fades,
+//     background + label + border.
+//   - The layout (each button's centre + size) and the opacity are saved
+//     to NSUserDefaults under BO1TouchLayoutV1 and reloaded at startup,
+//     so the layout survives relaunch. The move/view sticks are
+//     positional (they appear where the finger touches), so they have no
+//     fixed position to edit — only the two buttons are editable.
+//   - In edit mode the buttons get a yellow border so it is obvious they
+//     are being edited, not played.
+static UIButton *s_editToggleButton = nil;
+static UISlider *s_opacitySlider = nil;
+static float s_buttonOpacity = 1.0f;
+
+static void BO1SaveButtonLayout(void) {
+    if (!s_fireButton || !s_skipButton)
+        return;
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setFloat:(float)s_fireButton.center.x forKey:@"BO1FireCenterX"];
+    [d setFloat:(float)s_fireButton.center.y forKey:@"BO1FireCenterY"];
+    [d setFloat:(float)s_fireButton.bounds.size.width forKey:@"BO1FireSize"];
+    [d setFloat:(float)s_skipButton.center.x forKey:@"BO1SkipCenterX"];
+    [d setFloat:(float)s_skipButton.center.y forKey:@"BO1SkipCenterY"];
+    [d setFloat:(float)s_skipButton.bounds.size.width forKey:@"BO1SkipSize"];
+    [d setFloat:s_buttonOpacity forKey:@"BO1ButtonOpacity"];
+    [d synchronize];
+}
+
+static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame, float *opacity) {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    if (![d objectForKey:@"BO1FireCenterX"] || ![d objectForKey:@"BO1SkipCenterX"])
+        return 0;
+    float fx = [d floatForKey:@"BO1FireCenterX"];
+    float fy = [d floatForKey:@"BO1FireCenterY"];
+    float fs = [d floatForKey:@"BO1FireSize"];
+    float sx = [d floatForKey:@"BO1SkipCenterX"];
+    float sy = [d floatForKey:@"BO1SkipCenterY"];
+    float ss = [d floatForKey:@"BO1SkipSize"];
+    if (fs < 48 || fs > 160 || ss < 48 || ss > 160)
+        return 0;
+    *fireFrame = CGRectMake(fx - fs / 2, fy - fs / 2, fs, fs);
+    *skipFrame = CGRectMake(sx - ss / 2, sy - ss / 2, ss, ss);
+    float op = [d floatForKey:@"BO1ButtonOpacity"];
+    *opacity = (op >= 0.15f && op <= 1.0f) ? op : 1.0f;
+    return 1;
+}
+
+static void BO1ApplyButtonOpacity(float opacity) {
+    s_buttonOpacity = opacity;
+    if (s_fireButton) s_fireButton.alpha = opacity;
+    if (s_skipButton) s_skipButton.alpha = opacity;
+}
+
+static void BO1SetEditModeUI(int on) {
+    IOS_SetTouchEditMode(on);
+    if (s_editToggleButton)
+        [s_editToggleButton setTitle:(on ? @"DONE" : @"EDIT") forState:UIControlStateNormal];
+    if (s_opacitySlider)
+        s_opacitySlider.hidden = !on;
+    // Yellow border while editing, white when playing, so it is obvious
+    // the buttons are being moved, not fired.
+    UIColor *border = on
+        ? [[UIColor yellowColor] colorWithAlphaComponent:0.9]
+        : [[UIColor whiteColor] colorWithAlphaComponent:0.6];
+    if (s_fireButton) s_fireButton.layer.borderColor = border.CGColor;
+    if (s_skipButton) s_skipButton.layer.borderColor = border.CGColor;
+    if (s_fireButton) s_fireButton.layer.borderWidth = on ? 3 : 2;
+    if (s_skipButton) s_skipButton.layer.borderWidth = on ? 3 : 2;
+    if (!on)
+        BO1SaveButtonLayout();
+    printf("bazomba controls: edit mode %s\n", on ? "ON (drag to move, pinch to resize, slider for opacity)" : "OFF (layout saved)");
+    fflush(stdout);
+}
+
 @implementation BO1AppDelegate
+// fix-10 (edit mode): the EDIT/DONE toggle and the opacity slider call
+// back here. Toggling flips edit mode (buttons draggable + pinchable,
+// yellow border) and saves the layout on exit; the slider sets both
+// buttons' alpha live.
+- (void)editToggleTapped {
+    BO1SetEditModeUI(!IOS_TouchEditMode());
+}
+- (void)opacityChanged:(UISlider *)slider {
+    BO1ApplyButtonOpacity(slider.value);
+}
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)application; (void)launchOptions;
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
@@ -297,17 +526,48 @@ static void IOS_UpdateButtonVisibility(void) {
     // turning. The A button (fix-9) sits left of FIRE in the same row:
     // hold it and it holds the gamepad A button — the button the game
     // itself shows for skipping ("Press/Hold A to skip").
+    // fix-10 (edit mode): reload the saved layout (centre + size) and
+    // opacity if the player moved/resized the buttons before; otherwise
+    // use these defaults.
     CGRect screen = self.window.bounds;
-    BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:CGRectMake(
-        screen.size.width - 108, screen.size.height - 188, 88, 88)];
+    CGRect fireFrame = CGRectMake(
+        screen.size.width - 108, screen.size.height - 188, 88, 88);
+    CGRect skipFrame = CGRectMake(
+        screen.size.width - 216, screen.size.height - 188, 88, 88);
+    float savedOpacity = 1.0f;
+    BO1LoadButtonLayout(&fireFrame, &skipFrame, &savedOpacity);
+    BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:fireFrame];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:fire];
     s_fireButton = fire;
-    BO1SkipButton *skip = [[BO1SkipButton alloc] initWithFrame:CGRectMake(
-        screen.size.width - 216, screen.size.height - 188, 88, 88)];
+    BO1SkipButton *skip = [[BO1SkipButton alloc] initWithFrame:skipFrame];
     skip.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:skip];
     s_skipButton = skip;
+    BO1ApplyButtonOpacity(savedOpacity);
+    // fix-10 (edit mode): the EDIT toggle (top-left, always visible) and
+    // the opacity slider (bottom centre, only in edit mode). Tapping EDIT
+    // turns edit mode on (buttons draggable + pinchable, yellow border);
+    // tapping DONE turns it off and saves the layout.
+    UIButton *editBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    editBtn.frame = CGRectMake(12, 12, 64, 36);
+    [editBtn setTitle:@"EDIT" forState:UIControlStateNormal];
+    editBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    [editBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    editBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+    editBtn.layer.cornerRadius = 8;
+    [editBtn addTarget:self action:@selector(editToggleTapped) forControlEvents:UIControlEventTouchUpInside];
+    [root addSubview:editBtn];
+    s_editToggleButton = editBtn;
+    UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(
+        screen.size.width / 2 - 110, screen.size.height - 52, 220, 30)];
+    slider.minimumValue = 0.15f;
+    slider.maximumValue = 1.0f;
+    slider.value = savedOpacity;
+    slider.hidden = YES;
+    [slider addTarget:self action:@selector(opacityChanged:) forControlEvents:UIControlEventValueChanged];
+    [root addSubview:slider];
+    s_opacitySlider = slider;
     // Hand the view to the controller BEFORE it becomes the root
     // controller, so the window installs this view from the start.
     rootVC.view = root;
