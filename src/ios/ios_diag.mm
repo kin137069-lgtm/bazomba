@@ -175,10 +175,27 @@ void IOS_DiagTick(void) {
     task_vm_info_data_t info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     uint64_t footprintMB = 0, internalMB = 0, externalMB = 0;
+    uint64_t internalCompressedMB = 0, purgeableMB = 0, virtualMB = 0;
+    uint64_t residentMB = 0;
+    int regionCount = 0;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
         footprintMB = info.phys_footprint / (1024 * 1024);
         internalMB = info.internal / (1024 * 1024);
         externalMB = info.external / (1024 * 1024);
+        // fix-6: full breakdown. The footprint grows ~300-430 MB during
+        // level load in a category that is NEITHER Metal (581 MB, stable)
+        // NOR internal NOR external — the "hole in the bucket". These
+        // fields name it: internal_compressed (pages the system
+        // compressed under pressure), purgeable (volatile + nonvolatile,
+        // memory the system may reclaim), virtual_size (total VM
+        // reserved — grows if something reserves VM and never frees it),
+        // region_count (number of VM regions — grows if regions are
+        // created and never freed), resident_size (total resident).
+        internalCompressedMB = info.internal_compressed / (1024 * 1024);
+        purgeableMB = (info.purgeable_volatile + info.purgeable_nonvolatile) / (1024 * 1024);
+        virtualMB = info.virtual_size / (1024 * 1024);
+        residentMB = info.resident_size / (1024 * 1024);
+        regionCount = info.region_count;
     }
     uint64_t availMB = (uint64_t)os_proc_available_memory() / (1024 * 1024);
     // Sound: is the AudioUnit actually consuming frames (audible) or
@@ -222,4 +239,12 @@ void IOS_DiagTick(void) {
         uint64_t metalMB = (uint64_t)[s_metalDevice currentAllocatedSize] / (1024 * 1024);
         IOS_DiagNote("metal: allocated=%llu MB", (unsigned long long)metalMB);
     }
+    // fix-6: full VM breakdown (the "hole in the bucket" — which category
+    // the leaking memory sits in). Logged every tick next to the tick
+    // line so the growth of each category is visible over time.
+    IOS_DiagNote("vm: footprint=%llu internal=%llu compressed=%llu external=%llu purgeable=%llu resident=%llu virtual=%llu regions=%d",
+        (unsigned long long)footprintMB, (unsigned long long)internalMB,
+        (unsigned long long)internalCompressedMB, (unsigned long long)externalMB,
+        (unsigned long long)purgeableMB, (unsigned long long)residentMB,
+        (unsigned long long)virtualMB, regionCount);
 }
