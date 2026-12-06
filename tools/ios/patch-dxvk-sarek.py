@@ -566,7 +566,17 @@ replace('src/dxvk/dxvk_format.cpp',
 # samplers per pool) so the pool holds a whole frame's worth of descriptors
 # and the fallback never runs. Pools are per-frame and recycled, so the extra
 # memory is bounded. Same pattern as the query-pool cap above (8192).
+# fix-5: REVERTED to 8192 (4x, fix-1's value). The 16x pools did NOT stop
+# the exhaustion — Zombies still logged 15417 warnings at 16x, Campaign
+# 1770 — so the extra pool memory was wasted: each pool's MoltenVK backing
+# (argument buffers for 98304 UBOs + 65536 samplers) is ~4x larger at 16x,
+# and if many pools are live at once (the CS thread backing up on a slow
+# phone GPU), that backing alone can be hundreds of MB. fix-1's 4x (8192
+# sets: 24576 UBOs, 16384 samplers) is PROVEN to fix the device loss, and
+# exhaustion warnings are harmless (a new pool is created, the frame
+# continues). Smaller pools = less wasted backing per live pool, no
+# graphics change.
 replace('src/dxvk/dxvk_descriptor.cpp',
     '    constexpr uint32_t MaxSets = 2048;',
-    '    constexpr uint32_t MaxSets = 32768;')
+    '    constexpr uint32_t MaxSets = 8192;')
 print('DXVK Sarek iOS patches ready')

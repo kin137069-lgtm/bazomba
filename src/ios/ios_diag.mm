@@ -9,6 +9,7 @@
 // init, geometry, tick timer, lifecycle), so no locking is needed.
 #import <UIKit/UIKit.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <Metal/Metal.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -31,6 +32,10 @@ extern "C" void IOS_SndDiag(int *audioUnitUp, uint64_t *played,
 static char s_diagLog[1100];
 static char s_marker[1100];
 static double s_t0;
+// fix-5: the Metal device (from the game layer), kept so the tick can
+// report Metal's own allocated size — the direct measure of the ~1.2 GB
+// gap, which is neither textures (135 MB) nor geometry (27 MB).
+static id<MTLDevice> s_metalDevice = nil;
 
 static double diagNow(void) {
     struct timespec ts;
@@ -105,6 +110,11 @@ void IOS_DiagGeometry(void *window, void *rootView, void *gameView, void *layer)
         diagWrite("geometry: MISSING object (window/root/gameView/layer is nil)");
         return;
     }
+    // fix-5: keep the Metal device so the tick can report Metal's own
+    // allocated size (currentAllocatedSize) — the direct measure of the
+    // ~1.2 GB gap, which is neither textures (135 MB) nor geometry (27 MB).
+    if (lyr.device)
+        s_metalDevice = lyr.device;
     CGRect sb = [UIScreen mainScreen].bounds;
     UIInterfaceOrientation o = [UIApplication sharedApplication].statusBarOrientation;
     // Rotation: a view's transform angle. Identity = 0 deg; a 90-degree
@@ -203,4 +213,13 @@ void IOS_DiagTick(void) {
     // or picmip change, so the log alone tells the reader what was played
     // and with which settings (no need to ask the user).
     IOS_LogSettingsMode();
+    // fix-5: Metal's own allocated size (all Metal buffers, textures,
+    // argument buffers, pipelines). If this tracks the ~1.2 GB gap, the
+    // hog is confirmed Metal-side (MoltenVK/DXVK internal buffers, not
+    // the engine's textures or geometry). If it stays small, the gap is
+    // elsewhere (CPU-side, miscounted by task_vm_info).
+    if (s_metalDevice) {
+        uint64_t metalMB = (uint64_t)[s_metalDevice currentAllocatedSize] / (1024 * 1024);
+        IOS_DiagNote("metal: allocated=%llu MB", (unsigned long long)metalMB);
+    }
 }
