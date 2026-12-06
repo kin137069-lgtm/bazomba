@@ -7,6 +7,17 @@
 // finger never keeps the aim moving.
 #include "ios_touch.h"
 #include <universal/dvar.h>
+// fix-10 (link run 47714419998): include the engine headers instead of
+// hand-declaring the functions. The local declarations inside the
+// extern "C" IOS_GPadUpdate got C linkage, but the engine defines
+// CL_GamepadEvent / CL_GamepadButtonEventForPort / Sys_Milliseconds
+// with C++ linkage, so the linker could not find them. Including the
+// headers makes the declarations match the definitions exactly.
+// cl_gamepad.h also defines GamePadButton / GamePadStick (same values
+// as the local copies removed below), and win_shared.h declares
+// Sys_Milliseconds.
+#include <client/cl_gamepad.h>
+#include <win32/win_shared.h>
 
 // Minimal XInput shape, matching src/nx/compat/XInput.h (no Win32 headers
 // on iOS). Keep the field layout the engine expects.
@@ -88,28 +99,11 @@ extern "C" void XInputEnable(int /*enable*/) {}
 // on Windows/Switch. Only port 0 exists (GPAD_PORT_COUNT == 1).
 // ===========================================================================
 
-// GamePadButton values, copied from client/cl_gamepad.h. The low 16 bits
-// are the XInput wButtons bits, so the touch button mask maps directly.
-enum GamePadButton : __int32
-{
-    GPAD_NONE    = 0x0,
-    GPAD_UP      = 0x10000001,
-    GPAD_DOWN    = 0x10000002,
-    GPAD_LEFT    = 0x10000004,
-    GPAD_RIGHT   = 0x10000008,
-    GPAD_START   = 0x10000010,
-    GPAD_BACK    = 0x10000020,
-    GPAD_L3      = 0x10000040,
-    GPAD_R3      = 0x10000080,
-    GPAD_A       = 0x10001000,
-    GPAD_B       = 0x10002000,
-    GPAD_X       = 0x10004000,
-    GPAD_Y       = 0x10008000,
-    GPAD_L_SHLDR = 0x10000100,
-    GPAD_R_SHLDR = 0x10000200,
-    GPAD_L_TRIG  = 0x20000000,
-    GPAD_R_TRIG  = 0x20000001,
-};
+// GamePadButton / GamePadStick come from <client/cl_gamepad.h> now
+// (fix-10 link run 47714419998). The local copies are removed — the
+// engine header defines the same values (GPAD_A = 0x10001000, etc.),
+// and using the header's enums keeps the CL_Gamepad*Event declarations
+// type-identical to their definitions.
 
 const dvar_t *gpad_debug;
 const dvar_t *gpad_button_lstick_deflect_max;
@@ -168,12 +162,12 @@ bool GPad_IsButtonReleased(int portIndex, GamePadButton button);
 // Sys_Milliseconds (src/win32/win_shared.h).
 extern "C" void IOS_GPadUpdate(void)
 {
-    // Engine gamepad events (src/client/cl_gamepad.h:130,146). Declared
-    // here to avoid pulling the whole client header set into the iOS
-    // build; C++ linkage like the definitions.
-    void CL_GamepadEvent(int portIndex, unsigned int physicalAxis, int value);
-    void CL_GamepadButtonEventForPort(int portIndex, int key, int buttonEvent, unsigned int time, GamePadButton button);
-    unsigned int Sys_Milliseconds(void);
+    // Engine gamepad events come from <client/cl_gamepad.h> (included
+    // at the top) and Sys_Milliseconds from <win32/win_shared.h> — see
+    // the note there. Do NOT re-declare them locally: a declaration
+    // inside this extern "C" function gets C linkage, but the engine
+    // defines them with C++ linkage, and the linker then cannot find
+    // them (link run 47714419998).
 
     XINPUT_STATE state;
     if (XInputGetState(0, &state) != 0) {
@@ -344,16 +338,8 @@ bool __cdecl GPad_IsButtonReleased(int portIndex, GamePadButton button)
     return !down && lastDown;
 }
 
-// GamePadStick values, copied from client/cl_gamepad.h (same pattern as
-// GamePadButton above). Declared double in win32/win_gamepad.h.
-enum GamePadStick : __int32
-{
-    GPAD_INVALID = 0x0,
-    GPAD_LX      = 0x40000000,
-    GPAD_LY      = 0x40000001,
-    GPAD_RX      = 0x40000002,
-    GPAD_RY      = 0x40000003,
-};
+// (GamePadStick is defined in <client/cl_gamepad.h>; the local copy
+// was removed with GamePadButton above.)
 
 double __cdecl GPad_GetStick(int portIndex, GamePadStick stick)
 {

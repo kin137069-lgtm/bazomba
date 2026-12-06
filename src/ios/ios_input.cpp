@@ -40,6 +40,18 @@ extern "C" void IN_ActivateMouse(int /*force*/) {}
 extern "C" void IN_DeactivateMouse(void) {}
 extern "C" void IN_DeactivateWin32Mouse(void) {}
 
+// fix-10 (link run 47714419998): IN_ShowSystemCursor is declared in
+// win32/win_input.h as __cdecl (C++ linkage) and called by the engine's
+// CL_MouseEvent / CL_ShowSystemCursor (cl_input_mp.cpp). win_input.cpp
+// is excluded on iOS, so no definition exists — and before fix-10 it
+// never mattered because CL_MouseEvent was dead-stripped (IN_MouseMove
+// discarded the deltas). Now that IN_MouseMove feeds CL_MouseEvent, the
+// stub is required. C++ linkage on purpose (see the note below about
+// link run 46591905205): an extern "C" definition would leave the
+// engine's C++ reference undefined. No-op: there is no system cursor
+// on a touchscreen.
+void IN_ShowSystemCursor(bool /*show*/) {}
+
 // win32/win_input.cpp replacements (that file is excluded on iOS).
 // The app is always the foreground window on iOS; there is no system
 // cursor, so IN_SetCursorPos is a no-op. IN_Frame mirrors the Switch
