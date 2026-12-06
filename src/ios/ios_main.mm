@@ -130,56 +130,6 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 }
 @end
 
-// Menu key button: one tap = one key press (menu navigation). Used for
-// UP (K_UPARROW 0x9A) and DOWN (K_DOWNARROW 0x9B) so the player can move
-// through the main menu (CAMPAIGN / ZOMBIES / SETTINGS / QUIT) and tap
-// anywhere (Enter) to pick one. A separate view on top of the game view,
-// like FIRE, so its touches never become a move stick or a look drag.
-// In gameplay the arrow keys are unbound, so the buttons are harmless
-// there; in menus they move the highlight one item per tap.
-@interface BO1KeyButton : UIView
-@property (nonatomic) int keyCode;
-- (instancetype)initWithFrame:(CGRect)frame keyCode:(int)keyCode label:(NSString *)label;
-@end
-@implementation BO1KeyButton
-- (instancetype)initWithFrame:(CGRect)frame keyCode:(int)keyCode label:(NSString *)label {
-    self = [super initWithFrame:frame];
-    if (self) {
-        _keyCode = keyCode;
-        self.multipleTouchEnabled = YES;
-        self.backgroundColor = [[UIColor darkGrayColor] colorWithAlphaComponent:0.4];
-        self.layer.cornerRadius = frame.size.width / 2;
-        self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.6].CGColor;
-        self.layer.borderWidth = 2;
-        UILabel *l = [[UILabel alloc] initWithFrame:self.bounds];
-        l.text = label;
-        l.textAlignment = NSTextAlignmentCenter;
-        l.textColor = [UIColor whiteColor];
-        l.font = [UIFont boldSystemFontOfSize:22];
-        [self addSubview:l];
-    }
-    return self;
-}
-- (void)setHighlighted:(BOOL)h {
-    self.backgroundColor = h
-        ? [[UIColor darkGrayColor] colorWithAlphaComponent:0.8]
-        : [[UIColor darkGrayColor] colorWithAlphaComponent:0.4];
-}
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)touches; (void)event;
-    [self setHighlighted:YES];
-    IOS_QueueKey(self.keyCode);
-}
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)touches; (void)event;
-    [self setHighlighted:NO];
-}
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)touches; (void)event;
-    [self setHighlighted:NO];
-}
-@end
-
 @interface BO1AppDelegate : UIResponder <UIApplicationDelegate>
 @property (strong, nonatomic) UIWindow *window;
 @end
@@ -215,7 +165,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build memdiag-1\n");
+    printf("bazomba diag: build sticks-1\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -247,40 +197,16 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     s_gameView = gameView;
     [root addSubview:gameView];
     // FIRE, bottom-right, 88pt — reachable while the left thumb is on the
-    // move stick and the right thumb is dragging to look. Pinned to the
-    // bottom-right so it survives the rotation to landscape.
+    // move stick and the right thumb is on the view stick. Pinned to the
+    // bottom-right so it survives the rotation to landscape. The view
+    // stick lives in the touch layer (ios_touch.cpp): touch the right
+    // side and it appears under your finger, push and hold to keep
+    // turning. No other on-screen buttons — just the two sticks + FIRE.
     CGRect screen = self.window.bounds;
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:CGRectMake(
         screen.size.width - 108, screen.size.height - 188, 88, 88)];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:fire];
-    // Menu nav buttons, on the right edge above FIRE (64pt each) plus
-    // BACK top-left: one tap = one step. UP (K_UPARROW 0x9A) / DOWN
-    // (K_DOWNARROW 0x9B) move between menu items; LEFT (K_LEFTARROW 0x9C)
-    // / RIGHT (K_RIGHTARROW 0x9D) change a setting's value; BACK
-    // (K_ESCAPE 0x1B) goes back / pauses. Pinned so they survive rotation.
-    // (Settings need LEFT/RIGHT to adjust values and BACK to exit — the
-    // UP/DOWN-only set could move but not change or leave a setting.)
-    BO1KeyButton *upBtn = [[BO1KeyButton alloc] initWithFrame:CGRectMake(
-        screen.size.width - 84, 12, 64, 64) keyCode:0x9A label:@"\u25B2"];
-    upBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
-    [root addSubview:upBtn];
-    BO1KeyButton *downBtn = [[BO1KeyButton alloc] initWithFrame:CGRectMake(
-        screen.size.width - 84, 84, 64, 64) keyCode:0x9B label:@"\u25BC"];
-    downBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
-    [root addSubview:downBtn];
-    BO1KeyButton *leftBtn = [[BO1KeyButton alloc] initWithFrame:CGRectMake(
-        screen.size.width - 156, 12, 64, 64) keyCode:0x9C label:@"\u25C0"];
-    leftBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
-    [root addSubview:leftBtn];
-    BO1KeyButton *rightBtn = [[BO1KeyButton alloc] initWithFrame:CGRectMake(
-        screen.size.width - 156, 84, 64, 64) keyCode:0x9D label:@"\u25B6"];
-    rightBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
-    [root addSubview:rightBtn];
-    BO1KeyButton *backBtn = [[BO1KeyButton alloc] initWithFrame:CGRectMake(
-        12, 12, 64, 64) keyCode:0x1B label:@"\u2715"];
-    backBtn.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-    [root addSubview:backBtn];
     // Hand the view to the controller BEFORE it becomes the root
     // controller, so the window installs this view from the start.
     rootVC.view = root;

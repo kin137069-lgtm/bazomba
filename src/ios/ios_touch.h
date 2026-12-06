@@ -4,26 +4,33 @@
 // Phone-like controls, not a GameCube/PC pad on screen:
 //   left 45% of the screen  = virtual move stick (positional, returns to
 //                             centre on release)
-//   drag anywhere else      = look. Drag is MOUSE-like, not analog-stick:
-//                             each finger move adds a look delta for that
-//                             frame only. When the finger stops, the aim
-//                             stops. When the finger lifts, nothing keeps
-//                             moving. (The Luigi's Mansion build got this
-//                             wrong at first: drag mapped as a held stick
-//                             deflection, so the aim kept moving while the
-//                             finger was still. Here it is delta-per-move.)
-//   right side buttons      = FIRE / AIM / jump / reload / knife / grenade /
-//                             use / crouch / sprint, plus Start / Back.
-//   layout editor           = gear button, drag to move, per-button size
-//                             0.5-2.0x, saved in NSUserDefaults.
-// Sensitivity 0.25-3.0x for drag-look, same range as the other ports.
+//   right side              = view stick (positional, rate control). Push
+//                             and hold to keep turning — the further you
+//                             push, the faster you look. Release returns it
+//                             to centre and the aim stops. (This replaced
+//                             the old drag-anywhere look: drag was
+//                             delta-per-move only, so the aim stopped when
+//                             the finger stopped. A stick is rate control,
+//                             so a held deflection keeps turning.)
+//   FIRE button (bottom-right, UIKit view) = hold-to-fire. While held,
+//                             the gun keeps firing; the finger holding FIRE
+//                             does not block the other fingers — move stick
+//                             and view stick keep working at the same time
+//                             (multi-touch). Release stops firing.
+//   tap anywhere (down+up, < 12 px) = Enter, to get past "Press Any Key"
+//                             and to pick a menu item.
+//   view stick pushed up/down past half = one UP/DOWN arrow key, so the
+//                             stick also moves the highlight in menus
+//                             (arrow keys are unbound in gameplay, so the
+//                             extra key press is harmless there).
+// Sensitivity 0.25-3.0x for the view stick, same range as the other ports.
 //
 // The UIKit layer (ios_main.mm) owns the UIView and feeds raw touch events
 // into this file. The engine reads the result through two paths:
 //   1. XInputGetState (gamepad path, src/ios/ios_xinput.cpp): move stick
 //      + buttons, so the game's existing gamepad layer works unchanged.
 //   2. IOS_PollMouseDelta (mouse path, src/ios/ios_input.cpp): accumulated
-//      drag-look deltas, consumed once per frame by IN_MouseMove.
+//      view-stick look deltas, consumed once per frame by IN_MouseMove.
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,8 +55,9 @@ int IOS_FireHeld(void);
 
 // Queue one key press+release into the engine event queue (SE_KEY ->
 // Com_EventLoop -> CL_KeyEvent). Used by tap-anywhere (Enter, 0xD, to get
-// past "Press Any Key") and by the on-screen UP/DOWN menu buttons
-// (K_UPARROW 0x9A / K_DOWNARROW 0x9B, src/ui/keycodes.h).
+// past "Press Any Key") and by the view stick's up/down push (K_UPARROW
+// 0x9A / K_DOWNARROW 0x9B, src/ui/keycodes.h) so the stick also moves the
+// highlight in menus.
 void IOS_QueueKey(int key);
 
 // Touch settings, persisted in NSUserDefaults (BO1TouchLayoutV1).
