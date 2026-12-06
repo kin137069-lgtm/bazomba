@@ -185,14 +185,18 @@ void IOS_DiagTick(void) {
         // fix-6: full breakdown. The footprint grows ~300-430 MB during
         // level load in a category that is NEITHER Metal (581 MB, stable)
         // NOR internal NOR external — the "hole in the bucket". These
-        // fields name it: internal_compressed (pages the system
-        // compressed under pressure), purgeable (volatile + nonvolatile,
-        // memory the system may reclaim), virtual_size (total VM
-        // reserved — grows if something reserves VM and never frees it),
-        // region_count (number of VM regions — grows if regions are
-        // created and never freed), resident_size (total resident).
-        internalCompressedMB = info.internal_compressed / (1024 * 1024);
-        purgeableMB = (info.purgeable_volatile + info.purgeable_nonvolatile) / (1024 * 1024);
+        // fields name it: compressed (pages the system compressed under
+        // pressure), purgeable (volatile + nonvolatile, memory the system
+        // may reclaim), virtual_size (total VM reserved — grows if
+        // something reserves VM and never frees it), region_count (number
+        // of VM regions — grows if regions are created and never freed),
+        // resident_size (total resident).
+        // NOTE (fix-6 retry): Xcode 26.2 / iPhoneOS 26.2 renamed these
+        // task_vm_info fields — 'compressed' (was internal_compressed),
+        // 'purgeable_volatile_pmap' (was purgeable_volatile),
+        // 'ledger_purgeable_nonvolatile' (was purgeable_nonvolatile).
+        internalCompressedMB = info.compressed / (1024 * 1024);
+        purgeableMB = (info.purgeable_volatile_pmap + info.ledger_purgeable_nonvolatile) / (1024 * 1024);
         virtualMB = info.virtual_size / (1024 * 1024);
         residentMB = info.resident_size / (1024 * 1024);
         regionCount = info.region_count;
