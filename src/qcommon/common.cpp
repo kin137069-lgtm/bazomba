@@ -72,6 +72,7 @@
 #include <mjpeg/mjpeg.h>
 #include <game_mp/pregame.h>
 #include <database/db_file_load.h>
+#include <database/db_registry.h>
 #include <universal/com_loadutils.h>
 #include <ui/ui_viewer.h>
 #include <clientscript/cscr_debugger.h>
@@ -3267,7 +3268,21 @@ void __cdecl Com_LoadLevelFastFiles(char *mapName)
         Dvar_SetBool((dvar_s *)legacy_zombiemode, 0);
     }
     if ( !Com_IsMenuLevel(mapName) )
+    {
         Com_LoadCommonFastFile();
+        // iOS (bazomba, fix-1): unload the menu zones when entering a game
+        // level. The frontend/menu zone (allocFlags 0x2000000) and patch_ui
+        // (0x4000000) are loaded at the main menu and never freed:
+        // Com_UnloadLevelFastFiles frees 0x4000, a stale retail flag that
+        // matches neither the menu (0x2000000) nor the SP level (0x800),
+        // so both zones sit in memory during gameplay. Unloading them here
+        // frees their textures and geometry while the player is in a level;
+        // the engine reloads them when returning to the menu. This is
+        // quality-preserving (the menu is not visible in-game) and keeps
+        // shadows at full quality (sm_maxLights stays 4).
+        DB_UnloadXAssetsMemoryForZone(0x2000000, 0x2000000);
+        DB_UnloadXAssetsMemoryForZone(0x4000000, 0x4000000);
+    }
     levelSharedFastFile = Com_GetLevelSharedFastFile(mapName);
     if ( levelSharedFastFile )
     {
