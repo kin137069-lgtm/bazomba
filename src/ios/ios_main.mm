@@ -46,7 +46,12 @@ extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
 static BO1View *s_gameView;
 // fix-10: the gameplay buttons, kept so their visibility can follow
 // the game state (shown in gameplay, hidden in menus/pause). Stored
-// when created in didFinishLaunchingWithOptions.
+// when created in didFinishLaunchingWithOptions. Forward-declared here
+// because the @interface blocks live below (lines ~110 and ~226); a
+// @class is enough since these are only stored as pointers. (CI run
+// 47713475242 failed without these: "undeclared identifier".)
+@class BO1FireButton;
+@class BO1SkipButton;
 static BO1FireButton *s_fireButton;
 static BO1SkipButton *s_skipButton;
 // fix-10 (edit mode): saves the buttons' layout (centre + size) and
