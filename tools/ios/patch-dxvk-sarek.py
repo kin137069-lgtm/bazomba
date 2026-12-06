@@ -548,20 +548,25 @@ replace('src/dxvk/dxvk_format.cpp',
     '''    { VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,   VK_FORMAT_G8_B8R8_2PLANE_420_UNORM  },
     { VK_FORMAT_ASTC_4x4_UNORM_BLOCK,       VK_FORMAT_ASTC_12x12_SRGB_BLOCK   },
   }};''')
-# Descriptor pools (fix-1): DXVK's DxvkDescriptorPool uses MaxSets = 2048,
-# which gives 6144 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC and 4096
-# VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER descriptors per pool. The
+# Descriptor pools (fix-1, raised to 16x in fix-2): DXVK's DxvkDescriptorPool
+# uses MaxSets = 2048, which gives 6144 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
+# and 4096 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER descriptors per pool. The
 # Campaign log (2026-12-05 23:47, memdiag-1, map cuba) shows BOTH pools
 # exhausting right before the GPU page fault ("VkDescriptorPool exhausted
 # pool of 6144 ... / 4096 ... Allocating descriptor dynamically", last burst
 # "repeated 192 times", then VK_ERROR_OUT_OF_DEVICE_MEMORY / device lost).
 # MoltenVK's dynamic-allocation fallback after pool exhaustion is what
-# produces the bad descriptor that faults the GPU. Quadrupling MaxSets to
-# 8192 (24576 dynamic UBOs, 16384 combined samplers per pool) gives a
-# frame's worth of headroom so the pool never exhausts and the fallback
-# never runs. Same pattern as the query-pool cap above (8192). Pools are
-# per-frame and recycled, so the extra memory is bounded (tens of MB).
+# produces the bad descriptor that faults the GPU. fix-1 raised MaxSets to
+# 8192 (24576 dynamic UBOs, 16384 combined samplers per pool) — that FIXED
+# the Campaign device loss (0 errors in the fix-1 Campaign test, 2026-12-06
+# 01:09), BUT the pools STILL exhaust at 4x in BOTH Campaign and Zombies
+# (2311 warnings in the fix-1 Campaign log, same flood in Zombies), and the
+# fallback dynamic allocations keep feeding the memory climb. fix-2 raises
+# MaxSets to 32768 (16x the original: 98304 dynamic UBOs, 65536 combined
+# samplers per pool) so the pool holds a whole frame's worth of descriptors
+# and the fallback never runs. Pools are per-frame and recycled, so the extra
+# memory is bounded. Same pattern as the query-pool cap above (8192).
 replace('src/dxvk/dxvk_descriptor.cpp',
     '    constexpr uint32_t MaxSets = 2048;',
-    '    constexpr uint32_t MaxSets = 8192;')
+    '    constexpr uint32_t MaxSets = 32768;')
 print('DXVK Sarek iOS patches ready')
