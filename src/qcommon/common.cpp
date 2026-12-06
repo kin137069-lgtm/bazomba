@@ -3283,6 +3283,23 @@ void __cdecl Com_LoadLevelFastFiles(char *mapName)
         DB_UnloadXAssetsMemoryForZone(0x2000000, 0x2000000);
         DB_UnloadXAssetsMemoryForZone(0x4000000, 0x4000000);
     }
+    else
+    {
+        // iOS (bazomba, fix-10 part 5 — RAM cleanup): the mirror of fix-1.
+        // When returning to the menu, unload the LEVEL zones. The SP level
+        // zone (allocFlags 0x800), the spec-ops zone (0x4000) and the
+        // level-shared fastfile zone (0x1000) are loaded for a game level
+        // and never freed: the zone records DB_LoadXAssets loads here all
+        // carry freeFlags 0, and Com_UnloadLevelFastFiles frees only the
+        // stale 0x4000, so the previous level's textures and geometry sit
+        // in memory while the player is in the menu. Unloading them here
+        // frees that junk; the engine reloads the level zones when the
+        // player starts a level again. Quality-preserving (the level is
+        // not visible in the menu).
+        DB_UnloadXAssetsMemoryForZone(0x800, 0x800);
+        DB_UnloadXAssetsMemoryForZone(0x4000, 0x4000);
+        DB_UnloadXAssetsMemoryForZone(0x1000, 0x1000);
+    }
     levelSharedFastFile = Com_GetLevelSharedFastFile(mapName);
     if ( levelSharedFastFile )
     {
