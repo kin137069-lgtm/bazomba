@@ -127,6 +127,13 @@ struct IosGamePadState {
     unsigned short lastDigitals;
     float analogs[2];
     float lastAnalogs[2];
+    // fix-10 (link run 47716324046): last-frame move-stick deflection,
+    // so GPad_IsStickPressed / GPad_IsStickReleased can report the
+    // stick-direction edge (just crossed the pressed threshold).
+    float moveX;
+    float moveY;
+    float lastMoveX;
+    float lastMoveY;
 };
 static IosGamePadState s_pad = {};
 
@@ -187,6 +194,13 @@ extern "C" void IOS_GPadUpdate(void)
     // path, handled by IN_MouseMove); triggers = FIRE / left trigger.
     float mx = 0, my = 0;
     IOS_MoveStick(&mx, &my);
+    // fix-10 (link run 47716324046): keep the move-stick deflection
+    // (this frame + last frame) so GPad_IsStickPressed / Released can
+    // report the direction edge.
+    s_pad.lastMoveX = s_pad.moveX;
+    s_pad.lastMoveY = s_pad.moveY;
+    s_pad.moveX = mx;
+    s_pad.moveY = my;
     int lx = (int)(mx * 65535.0f);
     int ly = (int)(my * 65535.0f);
     int rx = 0;
@@ -355,4 +369,50 @@ double __cdecl GPad_GetStick(int portIndex, GamePadStick stick)
     case GPAD_RY:
     default: return 0.0;
     }
+}
+
+// fix-10 (link run 47716324046): the engine's CL_GamepadGenerateAPad
+// (cl_gamepad.cpp) calls GPad_IsStickPressed / GPad_IsStickReleased,
+// and the iOS GPad layer did not define them, so the link failed.
+// They report the stick-direction edge, mirroring Windows
+// GPad_GetStickChangedToPressedState (win_gamepad.cpp): pressed = the
+// stick JUST crossed the pressed threshold in that direction this
+// frame; released = it JUST came back inside. Only the left stick has
+// deflection on iOS (the move stick); the right stick is drag-look
+// and reads 0, so it is never pressed or released. The threshold is
+// read by name (fix-4 rule: never dereference the dvar_s struct);
+// 0.4 is the registered gpad_stick_pressed default.
+static bool IOS_StickDown(float value, GamePadStickDir dir, float threshold)
+{
+    return dir == GPAD_STICK_POS ? value > threshold : value < -threshold;
+}
+
+bool __cdecl GPad_IsStickPressed(int portIndex, GamePadStick stick, GamePadStickDir stickDir)
+{
+    if (portIndex != 0) return false;
+    double t = Dvar_GetFloat("gpad_stick_pressed");
+    float threshold = (t > 0.0) ? (float)t : 0.4f;
+    float now = 0.0f, last = 0.0f;
+    switch (stick) {
+    case GPAD_LX: now = s_pad.moveX; last = s_pad.lastMoveX; break;
+    case GPAD_LY: now = s_pad.moveY; last = s_pad.lastMoveY; break;
+    default: return false; // GPAD_RX / GPAD_RY read 0 on iOS
+    }
+    return IOS_StickDown(now, stickDir, threshold)
+        && !IOS_StickDown(last, stickDir, threshold);
+}
+
+bool __cdecl GPad_IsStickReleased(int portIndex, GamePadStick stick, GamePadStickDir stickDir)
+{
+    if (portIndex != 0) return false;
+    double t = Dvar_GetFloat("gpad_stick_pressed");
+    float threshold = (t > 0.0) ? (float)t : 0.4f;
+    float now = 0.0f, last = 0.0f;
+    switch (stick) {
+    case GPAD_LX: now = s_pad.moveX; last = s_pad.lastMoveX; break;
+    case GPAD_LY: now = s_pad.moveY; last = s_pad.lastMoveY; break;
+    default: return false; // GPAD_RX / GPAD_RY read 0 on iOS
+    }
+    return !IOS_StickDown(now, stickDir, threshold)
+        && IOS_StickDown(last, stickDir, threshold);
 }
