@@ -17,9 +17,15 @@
 //                             does not block the other fingers — move stick
 //                             and view stick keep working at the same time
 //                             (multi-touch). Release stops firing.
-//   A button (fix-8, left of FIRE, UIKit view) = one tap sends ESCAPE
-//                             (0x1B): skips a cutscene, opens the pause
-//                             menu in gameplay, goes back in menus.
+//   A button (fix-9, left of FIRE, UIKit view) = hold the gamepad A
+//                             button while touched. This is the button
+//                             the game itself shows for skipping
+//                             ("Press/Hold A to skip") — NOT keyboard
+//                             ESCAPE. During a Bink cinematic the press
+//                             skips it; during a scripted in-level
+//                             sequence the held button is what the
+//                             game's hold-to-skip reads; in gameplay A
+//                             is use/confirm.
 //   tap anywhere (down+up, < 12 px) = Enter, to get past "Press Any Key"
 //                             and to pick a menu item.
 //   view stick pushed up/down past half = one UP/DOWN arrow key, so the
@@ -55,6 +61,18 @@ int IOS_PollMouseDelta(float *dx, float *dy);
 // firing. Set by the FIRE button view (ios_main.mm), read by XInput.
 void IOS_SetFire(int held);
 int IOS_FireHeld(void);
+
+// A button: hold-to-skip. While held, the gamepad A button is held
+// (XINPUT_GAMEPAD_A, ios_xinput.cpp), released the moment the finger
+// lifts. This is the button the game itself shows for skipping
+// ("Press/Hold A to skip") — the gamepad A, NOT keyboard ESCAPE.
+// During a Bink cinematic (CA_CINEMATIC/CA_LOGO) the press calls
+// CL_StopLogoOrCinematic (cl_gamepad.cpp: K_BUTTON_A); during a
+// scripted in-level sequence the held button is what the game's
+// hold-to-skip reads; in gameplay A is use/confirm. Set by the A
+// button view (ios_main.mm), read by XInput.
+void IOS_SetButtonA(int held);
+int IOS_ButtonAHeld(void);
 
 // Queue one key press+release into the engine event queue (SE_KEY ->
 // Com_EventLoop -> CL_KeyEvent). Used by tap-anywhere (Enter, 0xD, to get

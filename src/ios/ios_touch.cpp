@@ -40,6 +40,11 @@ static int s_fireHeld = 0;
 extern "C" void IOS_SetFire(int held) { s_fireHeld = held ? 1 : 0; }
 extern "C" int IOS_FireHeld(void) { return s_fireHeld; }
 
+// A button state: held while the finger is on the A button (ios_main.mm).
+static int s_buttonAHeld = 0;
+extern "C" void IOS_SetButtonA(int held) { s_buttonAHeld = held ? 1 : 0; }
+extern "C" int IOS_ButtonAHeld(void) { return s_buttonAHeld; }
+
 // Accumulated look deltas (pixels, sensitivity already applied).
 static float s_lookDx = 0.0f, s_lookDy = 0.0f;
 

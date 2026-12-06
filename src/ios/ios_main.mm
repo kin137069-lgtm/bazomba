@@ -130,15 +130,19 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 }
 @end
 
-// A button: skip cutscene / back / pause, multi-touch.
-// fix-8: a round button left of FIRE, labeled "A". One tap sends a
-// single ESCAPE press+release (IOS_QueueKey, 0x1B). The engine already
-// handles ESCAPE: during a cinematic (CA_CINEMATIC/CA_LOGO) it calls
-// CL_StopLogoOrCinematic and skips it (cl_keys.cpp, cin_skippable is
-// true), in gameplay it opens the pause menu, in menus it goes back.
-// So this is the skip button for the first cutscene AND the ESC/BACK
-// button the user asked for — one button, both jobs. Green so it reads
-// as different from red FIRE. Its touches are its own, like FIRE's.
+// A button: hold-to-skip, multi-touch.
+// fix-9: a round button left of FIRE, labeled "A". While the finger is
+// down it HOLDS the gamepad A button (IOS_SetButtonA -> XInput
+// XINPUT_GAMEPAD_A -> K_BUTTON_A); lift and it releases. This is the
+// button the game itself shows for skipping ("Press/Hold A to skip").
+// fix-8 sent a single keyboard ESCAPE press instead — wrong key and
+// wrong shape: the game wants the button you keep pressing, not a
+// one-shot ESC. During a Bink cinematic the press calls
+// CL_StopLogoOrCinematic (cl_gamepad.cpp: K_BUTTON_A); during a
+// scripted in-level sequence (like the Cuba bar scene) the held button
+// is what the game's hold-to-skip reads; in gameplay A is use/confirm.
+// Its touches are its own, like FIRE's, so holding A never becomes a
+// stick and never blocks the other fingers.
 @interface BO1SkipButton : UIView
 @end
 @implementation BO1SkipButton
@@ -159,18 +163,23 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     }
     return self;
 }
+- (void)setHeld:(BOOL)held {
+    self.backgroundColor = held
+        ? [[UIColor greenColor] colorWithAlphaComponent:0.75]
+        : [[UIColor greenColor] colorWithAlphaComponent:0.35];
+    IOS_SetButtonA(held ? 1 : 0);
+}
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)touches; (void)event;
-    self.backgroundColor = [[UIColor greenColor] colorWithAlphaComponent:0.75];
-    IOS_QueueKey(0x1B); // K_ESCAPE: skip cinematic / pause / back
+    [self setHeld:YES];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)touches; (void)event;
-    self.backgroundColor = [[UIColor greenColor] colorWithAlphaComponent:0.35];
+    [self setHeld:NO];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)touches; (void)event;
-    self.backgroundColor = [[UIColor greenColor] colorWithAlphaComponent:0.35];
+    [self setHeld:NO];
 }
 @end
 
@@ -209,7 +218,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-8\n");
+    printf("bazomba diag: build fix-9\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -245,9 +254,9 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     // bottom-right so it survives the rotation to landscape. The view
     // stick lives in the touch layer (ios_touch.cpp): touch the right
     // side and it appears under your finger, push and hold to keep
-    // turning. The A button (fix-8) sits left of FIRE in the same row:
-    // one tap sends ESCAPE — skips a cutscene, opens the pause menu in
-    // gameplay, goes back in menus.
+    // turning. The A button (fix-9) sits left of FIRE in the same row:
+    // hold it and it holds the gamepad A button — the button the game
+    // itself shows for skipping ("Press/Hold A to skip").
     CGRect screen = self.window.bounds;
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:CGRectMake(
         screen.size.width - 108, screen.size.height - 188, 88, 88)];

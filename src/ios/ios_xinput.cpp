@@ -49,7 +49,13 @@ extern "C" DWORD XInputGetState(DWORD /*userIndex*/, XINPUT_STATE *state) {
     float mx = 0, my = 0;
     IOS_MoveStick(&mx, &my);
     state->dwPacketNumber = 0;
-    state->Gamepad.wButtons = s_touchButtons;
+    // A button: held while the finger is on the A button (ios_main.mm).
+    // XINPUT_GAMEPAD_A (0x1000) is the low-16-bit wButtons bit the
+    // engine's gamepad layer reads as GPAD_A / K_BUTTON_A — the button
+    // the game itself shows for skipping ("Press/Hold A to skip").
+    // Same pattern as FIRE (bRightTrigger below): the button is held
+    // for as long as the finger is down, released when it lifts.
+    state->Gamepad.wButtons = s_touchButtons | (IOS_ButtonAHeld() ? XINPUT_GAMEPAD_A : 0);
     state->Gamepad.bLeftTrigger = 0;
     // FIRE: hold-to-fire — right trigger fully pulled while the FIRE
     // button is held, released the moment the finger lifts. The FIRE
