@@ -137,6 +137,15 @@ struct IosGamePadState {
 static IosGamePadState s_pad = {};
 
 // Polled once per frame from IN_GamepadsMove.
+// fix-10: forward declarations. GPad_GetButton, GPad_IsButtonPressed and
+// GPad_IsButtonReleased are DEFINED below IOS_GPadUpdate in this file,
+// but IOS_GPadUpdate (the per-frame event generator) calls them —
+// without these the build fails with "undeclared identifier" (CI run
+// 47712561487, exit 65). The definitions are unchanged.
+double GPad_GetButton(int portIndex, GamePadButton button);
+bool GPad_IsButtonPressed(int portIndex, GamePadButton button);
+bool GPad_IsButtonReleased(int portIndex, GamePadButton button);
+
 // fix-10: generate the engine's gamepad events every frame, mirroring
 // the Windows polling loop in src/win32/win_input.cpp (IN_GamepadsMove).
 // BEFORE fix-10 this function only updated the s_pad values (digitals +
