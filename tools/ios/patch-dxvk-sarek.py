@@ -198,17 +198,22 @@ replace('src/util/sync/sync_recursive.cpp',
 replace('src/dxvk/dxvk_gpu_query.cpp',
     '  : m_occlusion(device, VK_QUERY_TYPE_OCCLUSION,                     16384),',
     '  : m_occlusion(device, VK_QUERY_TYPE_OCCLUSION,                     8192),')
-# Force MoltenVK Metal argument buffers on via VK_EXT_layer_settings.
-# The MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS env var is dead: MoltenVK
-# reads its config before the app can setenv it (the diagtool-2 log
-# still had 5462 descriptor-pool warnings with the setenv in place).
-# And v1.3.0 has no vkSetMoltenVKConfigurationMVK (only the read-only
-# get), so there is no C function to call. The layer setting is the
-# only way to force argument buffers on. Without them MoltenVK falls
-# back to per-frame dynamic descriptor allocation and memory climbs
-# until jetsam (diagtool-2: 47 MB -> 1728 MB in 6 s). The extension is
-# Optional: if MoltenVK does not support it, the settings are simply
-# not attached and the build still works (warnings persist).
+# fix-7: Metal argument buffers are now forced OFF via
+# VK_EXT_layer_settings (the A/B test for the MoltenVK 1.3.0
+# regression). fix-6 proved the leak is compressed memory (+638 MB
+# during level load) while argument buffers were ON and pools still
+# exhausted 6,912 times in one run — so the argument-buffer path did
+# NOT stop the leak. GStreamer bisected a 1.3.0 failure that only
+# MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 fixed, and 1.4.1 rewrote
+# descriptors entirely. The env var is dead: MoltenVK reads its config
+# before the app can setenv it (the diagtool-2 log still had 5462
+# descriptor-pool warnings with the setenv in place). And v1.3.0 has no
+# vkSetMoltenVKConfigurationMVK (only the read-only get), so there is
+# no C function to call. The layer setting is the only way to force
+# argument buffers off. If the leak stops, the hole is in the
+# argument-buffer path; if it gets worse, fix-8 turns them back on.
+# The extension is Optional: if MoltenVK does not support it, the
+# settings are simply not attached and the build still works.
 # NOTE: the container struct is VkLayerSettingsCreateInfoEXT (not
 # VkLayerSettingsEXT) with sType VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT.
 replace('src/dxvk/dxvk_extensions.h',
@@ -229,11 +234,11 @@ replace('src/dxvk/dxvk_instance.cpp',
     '''    VkInstanceCreateInfo info;
     info.sType                    = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     info.pNext                    = nullptr;''',
-    '''    // Force MoltenVK Metal argument buffers on (see the
+    '''    // fix-7: force MoltenVK Metal argument buffers OFF (see the
     // patch-dxvk-sarek.py header comment: the env var is dead and
     // v1.3.0 has no setter C function). Only attach the settings if
     // the extension was actually enabled.
-    static const VkBool32 useArgBuffers = VK_TRUE;
+    static const VkBool32 useArgBuffers = VK_FALSE;
     static const VkLayerSettingEXT layerSettings[] = {{
       "MoltenVK", "useMetalArgumentBuffers",
       VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &useArgBuffers,

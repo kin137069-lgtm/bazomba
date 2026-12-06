@@ -165,7 +165,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-6\n");
+    printf("bazomba diag: build fix-7\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -263,12 +263,14 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     // MoltenVK descriptor pools (4096 combined-image-sampler + 6144
     // uniform-buffer-dynamic) exhaust every frame and MoltenVK falls back
     // to slow dynamic allocation (the log spam) and memory climbs until
-    // jetsam. Texel's fix: Metal argument buffers, which have no such
-    // pools. They are forced on via VK_EXT_layer_settings in the DXVK
-    // patch (tools/ios/patch-dxvk-sarek.py) — the MVK_CONFIG_* env var
-    // is dead (MoltenVK reads its config before the app can setenv it;
-    // the diagtool-2 log still had 5462 pool warnings with it set), and
-    // v1.3.0 has no vkSetMoltenVKConfigurationMVK to call. No setenv here.
+    // jetsam. Texel's fix was Metal argument buffers, which have no such
+    // pools — but fix-6 proved the leak (compressed +638 MB during level
+    // load) happens WITH argument buffers on, so fix-7 turns them OFF
+    // via VK_EXT_layer_settings in the DXVK patch
+    // (tools/ios/patch-dxvk-sarek.py) as the A/B test for the MoltenVK
+    // 1.3.0 regression. The MVK_CONFIG_* env var is dead (MoltenVK
+    // reads its config before the app can setenv it; v1.3.0 has no
+    // vkSetMoltenVKConfigurationMVK to call). No setenv here.
 
     // DXVK (D3D9 -> Vulkan/MoltenVK -> Metal) shader/state caches live in
     // Library/Caches; configure before the game starts.
