@@ -44,6 +44,11 @@ extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
 @interface BO1View : UIView
 @end
 static BO1View *s_gameView;
+// fix-10: the gameplay buttons, kept so their visibility can follow
+// the game state (shown in gameplay, hidden in menus/pause). Stored
+// when created in didFinishLaunchingWithOptions.
+static BO1FireButton *s_fireButton;
+static BO1SkipButton *s_skipButton;
 extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_gameView.layer : NULL; }
 
 @implementation BO1View
@@ -203,6 +208,41 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 }
 @end
 
+// fix-10: show the gameplay controls (FIRE + A) only when playing,
+// hide them in menus and pause. The user ordered: "make the playing
+// controls appear just when the playing start and disappear or change
+// the menu navigation ones when in pause or in menu." The gate is the
+// same one the engine itself uses for guest input
+// (CL_SplitGuestBuildInput, splitscreen_input.cpp:197): no key catcher
+// (menu/console), no fullscreen UI (menu), not paused. During a Bink
+// cinematic none of those are set, so the A button stays visible there
+// (that is how he skips the scene) and FIRE is harmlessly visible.
+// Called from the 2 s diag timer (main thread), so the UIView update
+// is on the right thread. Only touches the buttons when the state
+// actually changes, and logs the transition so the log shows what the
+// player saw. The menu navigation (view-stick up/down arrows + tap
+// Enter) lives in the touch layer and needs no hiding — it only does
+// anything when a menu is up.
+static void IOS_UpdateButtonVisibility(void) {
+    // Engine state, declared here (same signatures as
+    // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
+    // src/universal/dvar.h:158). Dvar read by NAME only (fix-4 rule).
+    bool Key_IsCatcherActive(int localClientNum, int mask);
+    int UI_IsFullscreen(int localClientNum);
+    int Dvar_GetInt(const char *dvarName);
+    static int s_lastShown = -1; // -1 = unknown, 0 = hidden, 1 = shown
+    int menu = (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
+    int paused = Dvar_GetInt("cl_paused");
+    int gameplay = (!menu && !paused) ? 1 : 0;
+    if (gameplay == s_lastShown) return;
+    s_lastShown = gameplay;
+    if (s_fireButton) s_fireButton.hidden = !gameplay;
+    if (s_skipButton) s_skipButton.hidden = !gameplay;
+    printf("bazomba controls: %s (menu=%d paused=%d)\n",
+           gameplay ? "shown (gameplay)" : "hidden (menu/pause)", menu, paused);
+    fflush(stdout);
+}
+
 @implementation BO1AppDelegate
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)application; (void)launchOptions;
@@ -262,10 +302,12 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         screen.size.width - 108, screen.size.height - 188, 88, 88)];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:fire];
+    s_fireButton = fire;
     BO1SkipButton *skip = [[BO1SkipButton alloc] initWithFrame:CGRectMake(
         screen.size.width - 216, screen.size.height - 188, 88, 88)];
     skip.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:skip];
+    s_skipButton = skip;
     // Hand the view to the controller BEFORE it becomes the root
     // controller, so the window installs this view from the start.
     rootVC.view = root;
@@ -288,6 +330,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) {
         (void)t;
         IOS_DiagTick();
+        IOS_UpdateButtonVisibility();
     }];
     // Baseline sample right away: the app has been dying in under 10 s,
     // so a 10 s first tick never fires and the memory trend is lost.
