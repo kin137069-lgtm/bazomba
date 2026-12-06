@@ -1,5 +1,8 @@
 #include "r_buffers.h"
 #include <universal/assertive.h>
+#ifdef KISAK_IOS
+#include <ios/ios_geomem.h>
+#endif
 #include "r_init.h"
 #include "r_dvars.h"
 #include <universal/q_shared.h>
@@ -134,6 +137,10 @@ void *__cdecl R_AllocStaticVertexBuffer(IDirect3DVertexBuffer9 **vb, int sizeInB
         v5 = va("DirectX didn't lock a vertex buffer: %s\n", v4);
         R_FatalInitError(v5);
     }
+#ifdef KISAK_IOS
+    // fix-3: track the live static vertex-buffer total (geometry memory).
+    IOS_GeomTrackVB(*vb, sizeInBytes);
+#endif
     return vertexBufferData;
 }
 
@@ -162,6 +169,10 @@ void __cdecl R_FreeStaticVertexBuffer(IDirect3DVertexBuffer9 *vb)
 {
     IDirect3DVertexBuffer9 *varCopy; // [esp+0h] [ebp-4h]
 
+#ifdef KISAK_IOS
+    // fix-3: remove from the live static vertex-buffer total.
+    IOS_GeomUntrackVB(vb);
+#endif
     do
     {
         if ( r_logFile )
@@ -220,7 +231,13 @@ void *__cdecl R_AllocStaticIndexBuffer(IDirect3DIndexBuffer9 **ib, int sizeInByt
     if ( hr < 0 )
         return 0;
     if ( (*ib)->Lock(0, 0, &indexBufferData, 0) >= 0 )
+    {
+#ifdef KISAK_IOS
+        // fix-3: track the live static index-buffer total (geometry memory).
+        IOS_GeomTrackIB(*ib, sizeInBytes);
+#endif
         return indexBufferData;
+    }
     //(*ib)->Release(*ib);
     (*ib)->Release();
     return 0;
@@ -251,6 +268,10 @@ void __cdecl R_FreeStaticIndexBuffer(IDirect3DIndexBuffer9 *ib)
 {
     IDirect3DIndexBuffer9 *varCopy; // [esp+0h] [ebp-4h]
 
+#ifdef KISAK_IOS
+    // fix-3: remove from the live static index-buffer total.
+    IOS_GeomUntrackIB(ib);
+#endif
     do
     {
         if ( r_logFile )

@@ -20,6 +20,7 @@
 #include <os/proc.h>
 #include "ios_diag.h"
 #include "ios_texmem.h"
+#include "ios_geomem.h"
 
 // Sound state lives in ios_snd.cpp; this getter reports it without
 // exposing the driver's internals.
@@ -194,4 +195,12 @@ void IOS_DiagTick(void) {
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
+    // Geometry buffers: the Metal-side gap is ~1.3 GB and textures are
+    // only ~148 MB, so the bulk must be static vertex/index buffers
+    // (world + models). Log the live totals every tick next to texmem.
+    IOS_GeomMemSummary();
+    // Settings + mode: log one line whenever the map, the mode, shadows
+    // or picmip change, so the log alone tells the reader what was played
+    // and with which settings (no need to ask the user).
+    IOS_LogSettingsMode();
 }
