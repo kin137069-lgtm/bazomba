@@ -104,26 +104,26 @@ void IOS_GeomMemSummary(void) {
 // ---------------------------------------------------------------------------
 
 static const char *IOS_DvarString(const char *name, const char *fallback) {
-    const dvar_s *d = Dvar_FindVar(name);
-    if (!d)
+    // Existence check only — never dereference the dvar struct (the
+    // decompiled dvar_s layout is not reliable; reading .current.string
+    // directly crashed fix-3 with a bad pointer). The value comes from
+    // the engine's own getter, which handles the lookup and type.
+    if (!Dvar_FindVar(name))
         return fallback;
-    if (d->current.string)
-        return d->current.string;
-    return fallback;
+    const char *s = Dvar_GetString(name);
+    return s ? s : fallback;
 }
 
 static int IOS_DvarInt(const char *name, int fallback) {
-    const dvar_s *d = Dvar_FindVar(name);
-    if (!d)
+    if (!Dvar_FindVar(name))
         return fallback;
-    return d->current.integer;
+    return Dvar_GetInt(name);
 }
 
 static int IOS_DvarBool(const char *name, int fallback) {
-    const dvar_s *d = Dvar_FindVar(name);
-    if (!d)
+    if (!Dvar_FindVar(name))
         return fallback;
-    return d->current.enabled ? 1 : 0;
+    return Dvar_GetBool(name) ? 1 : 0;
 }
 
 void IOS_LogSettingsMode(void) {
