@@ -17,6 +17,9 @@
 //                             does not block the other fingers — move stick
 //                             and view stick keep working at the same time
 //                             (multi-touch). Release stops firing.
+//   A button (fix-8, left of FIRE, UIKit view) = one tap sends ESCAPE
+//                             (0x1B): skips a cutscene, opens the pause
+//                             menu in gameplay, goes back in menus.
 //   tap anywhere (down+up, < 12 px) = Enter, to get past "Press Any Key"
 //                             and to pick a menu item.
 //   view stick pushed up/down past half = one UP/DOWN arrow key, so the

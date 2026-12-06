@@ -130,6 +130,50 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 }
 @end
 
+// A button: skip cutscene / back / pause, multi-touch.
+// fix-8: a round button left of FIRE, labeled "A". One tap sends a
+// single ESCAPE press+release (IOS_QueueKey, 0x1B). The engine already
+// handles ESCAPE: during a cinematic (CA_CINEMATIC/CA_LOGO) it calls
+// CL_StopLogoOrCinematic and skips it (cl_keys.cpp, cin_skippable is
+// true), in gameplay it opens the pause menu, in menus it goes back.
+// So this is the skip button for the first cutscene AND the ESC/BACK
+// button the user asked for — one button, both jobs. Green so it reads
+// as different from red FIRE. Its touches are its own, like FIRE's.
+@interface BO1SkipButton : UIView
+@end
+@implementation BO1SkipButton
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.multipleTouchEnabled = YES;
+        self.backgroundColor = [[UIColor greenColor] colorWithAlphaComponent:0.35];
+        self.layer.cornerRadius = frame.size.width / 2;
+        self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.6].CGColor;
+        self.layer.borderWidth = 2;
+        UILabel *label = [[UILabel alloc] initWithFrame:self.bounds];
+        label.text = @"A";
+        label.textAlignment = NSTextAlignmentCenter;
+        label.textColor = [UIColor whiteColor];
+        label.font = [UIFont boldSystemFontOfSize:28];
+        [self addSubview:label];
+    }
+    return self;
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)touches; (void)event;
+    self.backgroundColor = [[UIColor greenColor] colorWithAlphaComponent:0.75];
+    IOS_QueueKey(0x1B); // K_ESCAPE: skip cinematic / pause / back
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)touches; (void)event;
+    self.backgroundColor = [[UIColor greenColor] colorWithAlphaComponent:0.35];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)touches; (void)event;
+    self.backgroundColor = [[UIColor greenColor] colorWithAlphaComponent:0.35];
+}
+@end
+
 @interface BO1AppDelegate : UIResponder <UIApplicationDelegate>
 @property (strong, nonatomic) UIWindow *window;
 @end
@@ -165,7 +209,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-7\n");
+    printf("bazomba diag: build fix-8\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -201,12 +245,18 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     // bottom-right so it survives the rotation to landscape. The view
     // stick lives in the touch layer (ios_touch.cpp): touch the right
     // side and it appears under your finger, push and hold to keep
-    // turning. No other on-screen buttons — just the two sticks + FIRE.
+    // turning. The A button (fix-8) sits left of FIRE in the same row:
+    // one tap sends ESCAPE — skips a cutscene, opens the pause menu in
+    // gameplay, goes back in menus.
     CGRect screen = self.window.bounds;
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:CGRectMake(
         screen.size.width - 108, screen.size.height - 188, 88, 88)];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:fire];
+    BO1SkipButton *skip = [[BO1SkipButton alloc] initWithFrame:CGRectMake(
+        screen.size.width - 216, screen.size.height - 188, 88, 88)];
+    skip.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [root addSubview:skip];
     // Hand the view to the controller BEFORE it becomes the root
     // controller, so the window installs this view from the start.
     rootVC.view = root;
