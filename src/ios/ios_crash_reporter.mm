@@ -2,6 +2,7 @@
 // See ios_crash_reporter.h for what it captures and where it writes.
 #import <Foundation/Foundation.h>
 #include "ios_crash_reporter.h"
+#include "ios_diag.h"
 
 #include <execinfo.h>
 #include <signal.h>
@@ -102,6 +103,19 @@ static void crash_signal_handler(int sig, siginfo_t *info, void *ucontext)
              info ? info->si_addr : (void *)0);
     crash_write_both(buf);
 
+    // fix-10 (better log): name the RAM state and what was being played
+    // at the moment of death. IOS_DiagLastSnapshot reads only the last
+    // diag-tick statics (max ~2 s old) — signal-safe, no task_info /
+    // Metal / dvar / malloc. Before fix-10 a crash report had only the
+    // signal + backtrace; now it also says whether memory was the cause
+    // (footprint near the ~2.4 GB jetsam limit, avail near 0) and which
+    // map/mode/settings were live.
+    char snapshot[1024];
+    IOS_DiagLastSnapshot(snapshot, sizeof(snapshot));
+    crash_write_both("[crash] ");
+    crash_write_both(snapshot);
+    crash_write_both("\n");
+
     // Backtrace: addresses + offsets. The binary is not symbolicated on
     // the phone, but the frames show exactly where it died, and the log
     // lines just above show what the engine was doing.
@@ -132,6 +146,14 @@ static void crash_exception_handler(NSException *exception)
              [[exception name] UTF8String] ?: "?",
              [[exception reason] UTF8String] ?: "?");
     crash_write_both(buf);
+    // fix-10 (better log): same RAM + settings snapshot as the signal
+    // handler, so an uncaught exception also names what was being
+    // played and how much memory was left.
+    char snapshot[1024];
+    IOS_DiagLastSnapshot(snapshot, sizeof(snapshot));
+    crash_write_both("[crash] ");
+    crash_write_both(snapshot);
+    crash_write_both("\n");
     crash_write_both("[crash] exception call stack:\n");
     for (NSString *frame in [exception callStackSymbols]) {
         const char *s = [frame UTF8String];

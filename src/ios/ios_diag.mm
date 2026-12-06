@@ -37,6 +37,21 @@ static double s_t0;
 // gap, which is neither textures (135 MB) nor geometry (27 MB).
 static id<MTLDevice> s_metalDevice = nil;
 
+// fix-10 (better log): the last-known memory snapshot, updated every
+// diag tick (main thread). The crash signal handler reads ONLY these
+// statics — it never calls task_info, Metal, or a dvar getter, because
+// those are not async-signal-safe. So when the app dies on a signal,
+// the crash report can still name the RAM state at the moment of death
+// (footprint, what was left, which side the memory sat on) instead of
+// just the signal and a backtrace. 0 = no sample yet (crashed before
+// the first tick).
+static uint64_t s_lastFootprintMB = 0;
+static uint64_t s_lastAvailMB = 0;
+static uint64_t s_lastInternalMB = 0;
+static uint64_t s_lastCompressedMB = 0;
+static uint64_t s_lastExternalMB = 0;
+static uint64_t s_lastMetalMB = 0;
+
 static double diagNow(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -202,6 +217,14 @@ void IOS_DiagTick(void) {
         regionCount = info.region_count;
     }
     uint64_t availMB = (uint64_t)os_proc_available_memory() / (1024 * 1024);
+    // fix-10: remember this sample for the crash report. The signal
+    // handler reads these statics, so a crash names the RAM state at
+    // the moment of death (see s_last* above).
+    s_lastFootprintMB = footprintMB;
+    s_lastAvailMB = availMB;
+    s_lastInternalMB = internalMB;
+    s_lastCompressedMB = internalCompressedMB;
+    s_lastExternalMB = externalMB;
     // Sound: is the AudioUnit actually consuming frames (audible) or
     // merely initialised? played advancing = callback running; submitted
     // 0 = the engine is producing no sound at all; ring full = starving.
@@ -241,6 +264,7 @@ void IOS_DiagTick(void) {
     // elsewhere (CPU-side, miscounted by task_vm_info).
     if (s_metalDevice) {
         uint64_t metalMB = (uint64_t)[s_metalDevice currentAllocatedSize] / (1024 * 1024);
+        s_lastMetalMB = metalMB;
         IOS_DiagNote("metal: allocated=%llu MB", (unsigned long long)metalMB);
     }
     // fix-6: full VM breakdown (the "hole in the bucket" — which category
@@ -251,4 +275,34 @@ void IOS_DiagTick(void) {
         (unsigned long long)internalCompressedMB, (unsigned long long)externalMB,
         (unsigned long long)purgeableMB, (unsigned long long)residentMB,
         (unsigned long long)virtualMB, regionCount);
+}
+
+// fix-10 (better log): format the last-known memory snapshot + settings
+// into buf, for the crash report. Signal-safe: reads only file-scope
+// statics and uses snprintf — no task_info, no Metal, no dvar getter,
+// no malloc, no Objective-C. Called by the crash signal handler so a
+// crash names the RAM state and what was being played at the moment of
+// death. If no tick has run yet, the values are 0 and the settings say
+// so.
+void IOS_DiagLastSnapshot(char *buf, size_t size) {
+    if (!buf || size == 0)
+        return;
+    char settings[256];
+    IOS_LastSettingsString(settings, sizeof(settings));
+    if (s_lastFootprintMB == 0 && s_lastAvailMB == 0) {
+        snprintf(buf, size,
+                 "last known state: no memory sample yet (crashed before the first diag tick) | %s",
+                 settings);
+        return;
+    }
+    snprintf(buf, size,
+             "last known state (from the last diag tick, max ~2 s old): "
+             "footprint=%llu MB avail=%llu MB internal=%llu MB compressed=%llu MB external=%llu MB metal=%llu MB | %s",
+             (unsigned long long)s_lastFootprintMB,
+             (unsigned long long)s_lastAvailMB,
+             (unsigned long long)s_lastInternalMB,
+             (unsigned long long)s_lastCompressedMB,
+             (unsigned long long)s_lastExternalMB,
+             (unsigned long long)s_lastMetalMB,
+             settings);
 }

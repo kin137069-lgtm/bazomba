@@ -126,6 +126,36 @@ static int IOS_DvarBool(const char *name, int fallback) {
     return Dvar_GetBool(name) ? 1 : 0;
 }
 
+// fix-10 (better log): the last-known settings, kept at file scope so
+// the crash report can name what was being played at the moment of
+// death. Updated by IOS_LogSettingsMode below; read by
+// IOS_LastSettingsString (signal-safe: plain statics + snprintf only).
+static char s_lastMap[64] = "";
+static int s_lastZombie = -1;
+static int s_lastShadows = -1;
+static int s_lastPicmip = -2;
+static int s_lastMaxLights = -1;
+static char s_lastRes[32] = "";
+
+// fix-10: format the last-known settings into buf (one short phrase),
+// for the crash report. Signal-safe. If nothing has been logged yet,
+// says so.
+void IOS_LastSettingsString(char *buf, size_t size) {
+    if (!buf || size == 0)
+        return;
+    if (s_lastMap[0] == '\0' && s_lastZombie < 0) {
+        snprintf(buf, size, "settings: not yet known (crashed before the first settings sample)");
+        return;
+    }
+    snprintf(buf, size, "settings: map=%s mode=%s shadows=%s picmip=%d res=%s sm_maxLights=%d",
+             s_lastMap[0] ? s_lastMap : "?",
+             s_lastZombie ? "Zombies" : "Campaign",
+             s_lastShadows ? "on" : "off",
+             s_lastPicmip,
+             s_lastRes[0] ? s_lastRes : "?",
+             s_lastMaxLights);
+}
+
 void IOS_LogSettingsMode(void) {
     const char *map = IOS_DvarString("sv_mapname", "?");
     int zombie = IOS_DvarBool("zombiemode", 0);
@@ -137,10 +167,6 @@ void IOS_LogSettingsMode(void) {
     // diag calls this every tick, and logging the same line every 2 s
     // would flood ios-diag.log. First call always logs (last values start
     // unset), so the log has one line per map/settings state.
-    static char s_lastMap[64] = "";
-    static int s_lastZombie = -1;
-    static int s_lastShadows = -1;
-    static int s_lastPicmip = -2;
     if (strcmp(map, s_lastMap) == 0 && zombie == s_lastZombie
         && shadows == s_lastShadows && picmip == s_lastPicmip) {
         return;
@@ -150,6 +176,9 @@ void IOS_LogSettingsMode(void) {
     s_lastZombie = zombie;
     s_lastShadows = shadows;
     s_lastPicmip = picmip;
+    s_lastMaxLights = maxLights;
+    strncpy(s_lastRes, res, sizeof(s_lastRes) - 1);
+    s_lastRes[sizeof(s_lastRes) - 1] = '\0';
     IOS_DiagNote("settings: map=%s mode=%s shadows=%s picmip=%d res=%s sm_maxLights=%d",
                 map, zombie ? "Zombies" : "Campaign",
                 shadows ? "on" : "off", picmip, res, maxLights);

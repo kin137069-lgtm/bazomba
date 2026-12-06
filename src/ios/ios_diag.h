@@ -65,6 +65,13 @@ void IOS_DiagSessionEnd(void);
 // Append one timestamped line to the diagnostics log.
 void IOS_DiagNote(const char *fmt, ...);
 
+// fix-10 (better log): format the last-known memory snapshot + settings
+// into buf (one line), for the crash report. Signal-safe: reads only
+// file-scope statics, no task_info / Metal / dvar / malloc / Obj-C.
+// The crash signal handler calls this so a crash names the RAM state
+// and what was being played at the moment of death.
+void IOS_DiagLastSnapshot(char *buf, size_t size);
+
 #ifdef __cplusplus
 }
 #endif

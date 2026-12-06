@@ -41,6 +41,13 @@ void IOS_GeomMemSummary(void);
 // tells the reader what was played and with which settings.
 void IOS_LogSettingsMode(void);
 
+// fix-10 (better log): format the last-known settings into buf (one
+// short phrase), for the crash report. Signal-safe: reads only
+// file-scope statics, snprintf only. The crash signal handler calls
+// this (via IOS_DiagLastSnapshot) so a crash names what was being
+// played at the moment of death.
+void IOS_LastSettingsString(char *buf, size_t size);
+
 #ifdef __cplusplus
 }
 #endif
