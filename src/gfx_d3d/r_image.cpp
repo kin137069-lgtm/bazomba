@@ -1,4 +1,5 @@
 #include "r_image.h"
+#include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
 #include <universal/com_memory.h>
 #ifdef KISAK_64BIT
 #include <database/db_kbz.h>
@@ -448,6 +449,8 @@ void __cdecl Image_Create2DTexture_PC(
     }
     if ( r_logFile && r_logFile->current.integer )
         RB_LogPrint("dx.device->CreateTexture( width, height, mipmapCount, usage, imageFormat, memPool, &image->texture.map, 0 )\n");
+    // Phase 0 census: which D3DFMT values reach CreateTexture.
+    IOS_CensusTextureFormat((unsigned int)imageFormat, 0);
     hr = dx.device->CreateTexture(
                  width,
                  height,
@@ -534,6 +537,8 @@ void __cdecl Image_Create3DTexture_PC(
     if ( r_logFile && r_logFile->current.integer )
         RB_LogPrint(
             "dx.device->CreateVolumeTexture( width, height, depth, mipmapCount, 0, imageFormat, D3DPOOL_MANAGED, &image->texture.volmap, 0 )\n");
+    // Phase 0 census: which D3DFMT values reach CreateVolumeTexture.
+    IOS_CensusTextureFormat((unsigned int)imageFormat, 1);
     hr = dx.device->CreateVolumeTexture(
                  width,
                  height,
@@ -600,6 +605,8 @@ void __cdecl Image_CreateCubeTexture_PC(
     if ( r_logFile && r_logFile->current.integer )
         RB_LogPrint(
             "dx.device->CreateCubeTexture( edgeLen, mipmapCount, 0, imageFormat, D3DPOOL_MANAGED, &image->texture.cubemap, 0 )\n");
+    // Phase 0 census: which D3DFMT values reach CreateCubeTexture.
+    IOS_CensusTextureFormat((unsigned int)imageFormat, 2);
     hr = dx.device->CreateCubeTexture(
                  edgeLen,
                  mipmapCount,

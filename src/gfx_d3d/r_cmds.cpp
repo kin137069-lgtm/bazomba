@@ -1,4 +1,5 @@
 #include "r_cmds.h"
+#include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
 #include <qcommon/cmd.h>
 #include <qcommon/threads.h>
 #include "r_material.h"
@@ -23,6 +24,7 @@ cmd_function_s R_ModelList_f_VAR;
 cmd_function_s RB_Stats_f_VAR;
 cmd_function_s R_StaticModelCacheStats_f_VAR;
 cmd_function_s R_StaticModelCacheFlush_f_VAR;
+cmd_function_s IOS_Census_f_VAR; // Phase 0 census: "census" console command
 
 void __cdecl R_RegisterCmds()
 {
@@ -39,6 +41,7 @@ void __cdecl R_RegisterCmds()
     Cmd_AddCommandInternal("tweak_parameter", R_MaterialParameterTweak_f, &R_MaterialParameterTweak_f_VAR);
     Cmd_AddCommandInternal("gfx_model", R_ModelList_f, &R_ModelList_f_VAR);
     Cmd_AddCommandInternal("gfx_stats", RB_Stats_f, &RB_Stats_f_VAR);
+    Cmd_AddCommandInternal("census", IOS_Census_f, &IOS_Census_f_VAR); // Phase 0 census: dump now
     Cmd_AddCommandInternal("r_smc_stats", R_StaticModelCacheStats_f, &R_StaticModelCacheStats_f_VAR);
     Cmd_AddCommandInternal("r_smc_flush", R_StaticModelCacheFlush_f, &R_StaticModelCacheFlush_f_VAR);
 }

@@ -1,4 +1,5 @@
 #include "rb_backend.h"
+#include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
 #ifdef NX_DXVK
 #include <nx/nx_saltynx.h>
 #endif
@@ -2563,6 +2564,8 @@ void __cdecl RB_PCCopyImageGenMIPCmd(GfxRenderCommandExecState *execState)
     renderSurface = gfxRenderTargets[R_RENDERTARGET_COMPOSITE].surface.color;
     if ( r_logFile && r_logFile->current.integer )
         RB_LogPrint("dx.device->CreateTexture(256, 256, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &resolveTexture, 0)\n");
+    // Phase 0 census: which D3DFMT values reach CreateTexture (resolve texture).
+    IOS_CensusTextureFormat((unsigned int)D3DFMT_A8R8G8B8, 3);
     hr = dx.device->CreateTexture(256u, 256u, 1u, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &resolveTexture, 0);
     if ( hr < 0 )
     {
@@ -4813,6 +4816,9 @@ const GfxBackEndData *RB_PatchStaticModelCache()
 
 void __cdecl RB_EndFrame(char drawType)
 {
+    // Phase 0 census: fold this frame's constant uploads + prim/tri
+    // totals into the 1-second window (dumps the summary when due).
+    IOS_CensusFrameEnd(RB_Stats_TotalPrimCount(), RB_Stats_TotalTriCount());
     if ( (drawType & 2) != 0 )
     {
         if ( r_logFile->current.integer )

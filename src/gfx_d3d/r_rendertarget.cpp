@@ -1,4 +1,5 @@
 #include "r_rendertarget.h"
+#include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
 #include "r_dvars.h"
 #include "r_init.h"
 #include "rb_backend.h"
@@ -31,6 +32,8 @@ static bool R_NX_CreateIntZDepthBuffer(int width, int height, IDirect3DSurface9 
                                       D3DRTYPE_TEXTURE, FOURCC_INTZ) )
         return false;
     IDirect3DTexture9 *texture = nullptr;
+    // Phase 0 census: which D3DFMT values reach CreateTexture (INTZ depth).
+    IOS_CensusTextureFormat((unsigned int)FOURCC_INTZ, 3);
     if ( dx.device->CreateTexture(width, height, 1, D3DUSAGE_DEPTHSTENCIL, FOURCC_INTZ, D3DPOOL_DEFAULT, &texture, nullptr) )
         return false;
     if ( texture->GetSurfaceLevel(0, surface) )
@@ -1137,6 +1140,8 @@ void R_InitIntZRenderTarget_PC()
     if ( !dx.d3d9->CheckDeviceFormat(dx.adapterIndex, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 2, D3DRTYPE_TEXTURE, FOURCC_INTZ)
         && !dx.d3d9->CheckDeviceFormat(dx.adapterIndex, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 1, D3DRTYPE_SURFACE, FOURCC_RESZ) )
     {
+        // Phase 0 census: which D3DFMT values reach CreateTexture (INTZ depth).
+        IOS_CensusTextureFormat((unsigned int)FOURCC_INTZ, 3);
         if ( !dx.device->CreateTexture(
                         width,
                         height,

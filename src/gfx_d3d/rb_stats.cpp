@@ -129,6 +129,19 @@ int __cdecl RB_Stats_TotalPrimCount()
     return totalPrimCount;
 }
 
+// Phase 0 census: per-frame triangle total, mirroring
+// RB_Stats_TotalPrimCount (same view/prim walk, triCount instead).
+int __cdecl RB_Stats_TotalTriCount()
+{
+    int totalTriCount = 0;
+    for ( int viewIndex = 0; viewIndex < 2; ++viewIndex )
+    {
+        for ( int primIndex = 0; primIndex < 10; ++primIndex )
+            totalTriCount += g_frameStatsCur.viewStats[viewIndex].primStats[primIndex].triCount;
+    }
+    return totalTriCount;
+}
+
 int __cdecl RB_Stats_ViewIndexCount(const GfxViewStats *viewStats)
 {
     int totalIndexCount; // [esp+0h] [ebp-Ch]

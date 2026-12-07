@@ -1,4 +1,5 @@
 #include "r_shade.h"
+#include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
 #include "r_state.h"
 #include "r_dvars.h"
 #include "rb_logfile.h"
@@ -60,6 +61,8 @@ void __cdecl R_SetVertexShaderConstantFromCode_Old(GfxCmdBufContext context, con
         if ( r_logFile && r_logFile->current.integer )
             RB_LogPrint("device->SetVertexShaderConstantF( dest, data, rowCount )\n");
         hr = device->SetVertexShaderConstantF(dest, v5, rowCount);
+        // Phase 0 census: per-frame constant-upload volume.
+        IOS_CensusConstUpload(0, rowCount);
         if ( hr < 0 )
         {
             ++g_disableRendering;
@@ -215,6 +218,8 @@ void __cdecl R_SetVertexShaderConstantFromCode_New(
                 RB_LogPrint("device->SetVertexShaderConstantF( dest, data, rowCount )\n");
 
             v11 = device->SetVertexShaderConstantF(dest, data, rowCount);
+            // Phase 0 census: per-frame constant-upload volume.
+            IOS_CensusConstUpload(0, rowCount);
             if (v11 < 0)
             {
                 ++g_disableRendering;
@@ -267,6 +272,8 @@ void __cdecl R_SetVertexShaderConstantFromCode_New(
             if (r_logFile && r_logFile->current.integer)
                 RB_LogPrint("device->SetVertexShaderConstantF( dest, data, rowCount )\n");
             hr = context.state->prim.device->SetVertexShaderConstantF(dest, data, rowCount);
+            // Phase 0 census: per-frame constant-upload volume.
+            IOS_CensusConstUpload(0, rowCount);
             if (hr < 0)
             {
                 ++g_disableRendering;
@@ -432,6 +439,9 @@ void __cdecl R_HW_SetPixelShaderConstant(
         RB_LogPrint("device->SetPixelShaderConstantF( dest, data, rowCount )\n");
 
     hr = device->SetPixelShaderConstantF(dest, data, rowCount);
+    // Phase 0 census: per-frame constant-upload volume (PS funnel: all
+    // pixel constant uploads go through R_HW_SetPixelShaderConstant).
+    IOS_CensusConstUpload(1, rowCount);
     //hr = ((int (__thiscall *)(IDirect3DDevice9 *, IDirect3DDevice9 *, unsigned int, const float *, unsigned int))device->SetPixelShaderConstantF)(
     //             device,
     //             device,
@@ -785,6 +795,8 @@ void __cdecl R_SetVertexShaderConstantFromLiteral(GfxCmdBufState *state, unsigne
     if ( r_logFile && r_logFile->current.integer )
         RB_LogPrint("device->SetVertexShaderConstantF( dest, data, rowCount )\n");
     hr = device->SetVertexShaderConstantF(dest, literal, 1u);
+    // Phase 0 census: per-frame constant-upload volume.
+    IOS_CensusConstUpload(0, 1);
     if ( hr < 0 )
     {
         ++g_disableRendering;

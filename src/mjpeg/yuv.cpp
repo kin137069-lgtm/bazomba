@@ -1,4 +1,5 @@
 #include "yuv.h"
+#include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
 
 #include <d3d9.h>
 #include <gfx_d3d/r_dvars.h>
@@ -753,6 +754,8 @@ void __cdecl yuv_init_internal()
     if ( r_logFile && r_logFile->current.integer )
         RB_LogPrint(
             "dx.device->CreateTexture(width, height, 1, (0x00000001L), D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &yuv_globals.renderTarget1, 0)\n");
+    // Phase 0 census: which D3DFMT values reach CreateTexture (MJPEG render target).
+    IOS_CensusTextureFormat((unsigned int)D3DFMT_A8R8G8B8, 3);
     hr = dx.device->CreateTexture(
                  width,
                  height,

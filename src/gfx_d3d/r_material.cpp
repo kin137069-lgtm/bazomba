@@ -1,4 +1,5 @@
 #include "r_material.h"
+#include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
 #include <universal/com_memory.h>
 #include "r_dvars.h"
 #include <qcommon/com_profilemapload.h>
@@ -460,6 +461,8 @@ void __cdecl Load_CreateMaterialPixelShader(GfxPixelShaderLoadDef *loadDef, Mate
 {
     HRESULT hr; // [esp+0h] [ebp-8h]
 
+    // Phase 0 census: record this distinct pixel shader (DXBC opcode walk).
+    IOS_CensusShader(1, mtlShader->name, (const unsigned int *)loadDef->program, loadDef->programSize);
     if ( loadDef != &mtlShader->prog.loadDef
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_material.cpp",
@@ -503,6 +506,8 @@ void __cdecl Load_CreateMaterialVertexShader(GfxVertexShaderLoadDef *loadDef, Ma
     const char *v2; // eax
     int hr; // [esp+4h] [ebp-8h]
 
+    // Phase 0 census: record this distinct vertex shader (DXBC opcode walk).
+    IOS_CensusShader(0, mtlShader->name, (const unsigned int *)loadDef->program, loadDef->programSize);
     if ( loadDef != &mtlShader->prog.loadDef
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_material.cpp",
