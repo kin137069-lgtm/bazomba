@@ -1167,6 +1167,18 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
                 {
                     Sleep(5);
                 }
+                // fix-16 (background freeze, CORRECTED): do NOT call
+                // Com_Frame() while minimized (backgrounded). Setting
+                // isMinimized only throttled the loop with Sleep(5) —
+                // Com_Frame() was STILL called into dead Metal
+                // drawables, which froze the game on return to the app
+                // (the user reported it again on fix-15, and the first
+                // fix-16 attempt only set the flag). Skip the frame
+                // entirely while backgrounded; applicationWillEnter-
+                // Foreground clears isMinimized and framing resumes.
+                // Dedicated servers keep framing (no window to lose).
+                if (g_wv.isMinimized)
+                    continue;
 
                 // run the game
                 unsigned int frameStartMs = Sys_Milliseconds();
