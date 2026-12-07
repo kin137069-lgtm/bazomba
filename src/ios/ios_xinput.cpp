@@ -49,6 +49,8 @@ struct XINPUT_CAPABILITIES { BYTE Type; BYTE SubType; WORD Flags; XINPUT_GAMEPAD
 #define XINPUT_GAMEPAD_RIGHT_SHOULDER 0x0200
 #define XINPUT_GAMEPAD_START          0x0010
 #define XINPUT_GAMEPAD_BACK           0x0020
+#define XINPUT_GAMEPAD_LEFT_THUMB     0x0040 // L3 (sprint, fix-11 Run)
+#define XINPUT_GAMEPAD_RIGHT_THUMB    0x0080 // R3 (melee, fix-11 Knife)
 
 extern "C" void IOS_MoveStick(float *x, float *y);
 // Button flags, set by the UIKit view (ios_main.mm) via IOS_SetButtons.
@@ -66,7 +68,17 @@ extern "C" DWORD XInputGetState(DWORD /*userIndex*/, XINPUT_STATE *state) {
     // the game itself shows for skipping ("Press/Hold A to skip").
     // Same pattern as FIRE (bRightTrigger below): the button is held
     // for as long as the finger is down, released when it lifts.
-    state->Gamepad.wButtons = s_touchButtons | (IOS_ButtonAHeld() ? XINPUT_GAMEPAD_A : 0);
+    // fix-11: Knife (R3, +melee), Use (X, +usereload) and Run (L3,
+    // +breath_sprint) are the same pattern — the game's own
+    // buttons_default.cfg binds those gamepad buttons to those
+    // commands, so ORing the bit here is enough for the engine to
+    // hear the action through the fix-10 CL_GamepadButtonEventForPort
+    // path (R3 -> K_BUTTON_R3 17, X -> K_BUTTON_X 3, L3 -> K_BUTTON_L3 16).
+    unsigned short buttons = s_touchButtons | (IOS_ButtonAHeld() ? XINPUT_GAMEPAD_A : 0);
+    if (IOS_KnifeHeld()) buttons |= XINPUT_GAMEPAD_RIGHT_THUMB;
+    if (IOS_UseHeld()) buttons |= XINPUT_GAMEPAD_X;
+    if (IOS_SprintHeld()) buttons |= XINPUT_GAMEPAD_LEFT_THUMB;
+    state->Gamepad.wButtons = buttons;
     state->Gamepad.bLeftTrigger = 0;
     // FIRE: hold-to-fire — right trigger fully pulled while the FIRE
     // button is held, released the moment the finger lifts. The FIRE
