@@ -1,6 +1,6 @@
 // ios_touch.cpp — touch state for BO1 iOS. See ios_touch.h.
 //
-// Design notes (fix-11):
+// Design notes (fix-12):
 // - Move stick: FIXED VISIBLE stick. A base circle is drawn at a fixed
 //   position (bottom-left, set by ios_main.mm) and the knob follows the
 //   finger inside the radius. Grab it by touching within the base +
@@ -10,9 +10,14 @@
 // - View: DRAG-TO-LOOK (fix-11). No stick, no rate. The view follows the
 //   finger directly: the look delta is the finger's movement since the
 //   last touch event, times sensitivity. A still finger means a still
-//   view. Dragging up/down in a menu queues UP/DOWN arrow keys (one per
-//   40 px of vertical drag) so the highlight moves; arrow keys are
-//   unbound in gameplay, so the extra press is harmless there.
+//   view. Drag-to-look is GAMEPLAY ONLY (fix-12): in a menu a drag does
+//   nothing, so the view never scrolls the highlight too fast.
+// - Menu (fix-12): a TAP clicks the item AT the tap position. The tap's
+//   absolute position goes to the UI via CL_MouseEvent (which calls
+//   UI_MouseEvent and highlights the item under it) and then a K_MOUSE1
+//   press+release activates that item. The old tap = Enter activated the
+//   CURRENTLY HIGHLIGHTED item, not the tapped one, so the user could
+//   not navigate the menu (every tap auto-clicked the highlight).
 // - Buttons are hit-tested by the UIKit view (ios_main.mm) and reported
 //   here as held flags; the XInput layer reads them.
 // - Run: sprint (L3) is held while the move-stick finger is inside the
@@ -22,6 +27,7 @@
 #include <math.h>
 #include <string.h>
 #include <win32/win_local.h> // sysEventType_t, SE_KEY
+#include <win32/win_shared.h> // Sys_Milliseconds (fix-12 USE tap/hold timing)
 
 // Engine event queue (src/win32/win_main.cpp, compiled on iOS).
 // Tap = key press: a touch that goes down and up with almost no movement
@@ -31,8 +37,37 @@
 // UIKit button and never reaches this file, so FIRE stays fire-only.
 void Sys_QueEvent(unsigned int time, sysEventType_t type, int value, int value2, int ptrLength, void *ptr);
 
+// fix-12 (menu tap-to-click): engine mouse + menu-state functions.
+// CL_MouseEvent (src/client_mp/cl_input_mp.h:82) routes to UI_MouseEvent
+// with the ABSOLUTE position when a UI menu is catching keys, and to the
+// view deltas otherwise. Key_IsCatcherActive (src/client/cl_keys.h:116)
+// and UI_IsFullscreen (src/ui/ui_main.h:202) tell us if a menu is up
+// (same check as IOS_UpdateButtonVisibility in ios_main.mm). Declared at
+// file scope with C++ linkage (like ios_input.cpp does for CL_MouseEvent)
+// — NEVER inside an extern "C" function body (that would give C linkage).
+int CL_MouseEvent(int x, int y, int dx, int dy);
+bool Key_IsCatcherActive(int localClientNum, int mask);
+int UI_IsFullscreen(int localClientNum);
+
+// fix-12: are we in a menu (not gameplay)? A menu is up when a key
+// catcher is active or a fullscreen UI is showing. The drag-to-look and
+// the tap = Enter only apply in gameplay; in a menu a tap clicks the
+// item under the finger and a drag does nothing.
+static int IOS_InMenu(void) {
+    return (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
+}
+
+// fix-12: click the menu item AT (x, y). The absolute position goes to
+// the UI (UI_MouseEvent highlights the item under it) and then a mouse
+// button press+release (K_MOUSE1 = 0xC8, src/ui/keycodes.h:122)
+// activates that item. This clicks what the finger tapped, not the
+// currently highlighted item (which is what tap = Enter did).
+static void IOS_MenuClick(float x, float y) {
+    CL_MouseEvent((int)x, (int)y, 0, 0);
+    IOS_QueueKey(0xC8); // K_MOUSE1 press+release
+}
+
 #define IOS_TAP_RADIUS_PX 12.0f // a touch that moves less than this is a tap
-#define IOS_VIEW_MENU_ARROW_PX 40.0f // vertical drag per UP/DOWN arrow key (menus)
 
 // One key press+release into the engine event queue.
 extern "C" void IOS_QueueKey(int key) {
@@ -40,7 +75,7 @@ extern "C" void IOS_QueueKey(int key) {
     Sys_QueEvent(0, SE_KEY, key, 0, 0, 0); // key up
 }
 
-static float s_sensitivity = 1.0f; // look sensitivity, 0.25-3.0
+static float s_sensitivity = 1.8f; // look sensitivity, 0.25-3.0, default 1.8 (fix-12: 1.0 was too slow)
 static float s_moveSpeed = 1.0f;   // move-speed multiplier, 0.5-2.0
 static int s_editMode = 0;
 static int s_fireHeld = 0;
@@ -60,8 +95,38 @@ static int s_buttonUseHeld = 0;
 static int s_buttonRunHeld = 0; // Run button held directly (second finger)
 extern "C" void IOS_SetButtonKnife(int held) { s_buttonKnifeHeld = held ? 1 : 0; }
 extern "C" int IOS_KnifeHeld(void) { return s_buttonKnifeHeld; }
-extern "C" void IOS_SetButtonUse(int held) { s_buttonUseHeld = held ? 1 : 0; }
-extern "C" int IOS_UseHeld(void) { return s_buttonUseHeld; }
+// fix-12: USE tap = reload, hold = use. The USE button (+usereload,
+// action bit 2) does BOTH reload and use at once, so a tap near a door
+// reloads AND opens it. The split is timed here in the iOS layer:
+// a press released before IOS_USE_HOLD_MS is a TAP (reload only) and
+// sends a single-frame pulse to the engine; a press held past the
+// threshold is a HOLD (use) and reports held while the finger stays
+// down. The engine's interact needs the button held to complete, so a
+// one-frame pulse only reloads.
+#define IOS_USE_HOLD_MS 300 // press longer than this is a hold (use)
+static unsigned int s_usePressStartMs = 0; // Sys_Milliseconds at press down
+static int s_useTapPulse = 0; // frames of reload pulse left after a tap
+extern "C" void IOS_SetButtonUse(int held) {
+    if (held && !s_buttonUseHeld) {
+        s_usePressStartMs = Sys_Milliseconds();
+    } else if (!held && s_buttonUseHeld) {
+        // Released: a short press is a tap (reload). Pulse one frame.
+        unsigned int heldMs = Sys_Milliseconds() - s_usePressStartMs;
+        if (heldMs < IOS_USE_HOLD_MS) s_useTapPulse = 1;
+    }
+    s_buttonUseHeld = held ? 1 : 0;
+}
+extern "C" int IOS_UseHeld(void) {
+    if (s_useTapPulse > 0) {
+        // Tap pulse: one frame of held, then clear (reload only).
+        s_useTapPulse = 0;
+        return 1;
+    }
+    if (!s_buttonUseHeld) return 0;
+    // Held: only report it once past the hold threshold (use).
+    unsigned int heldMs = Sys_Milliseconds() - s_usePressStartMs;
+    return (heldMs >= IOS_USE_HOLD_MS) ? 1 : 0;
+}
 extern "C" void IOS_SetButtonRun(int held) { s_buttonRunHeld = held ? 1 : 0; }
 extern "C" int IOS_RunButtonHeld(void) { return s_buttonRunHeld; }
 
@@ -85,7 +150,6 @@ extern "C" int IOS_SprintHeld(void) { return (s_buttonRunHeld || s_runZoneActive
 // since the last touch event is the look delta.
 static int s_viewTouch = -1;
 static float s_viewLastX = 0, s_viewLastY = 0; // last touch position
-static float s_viewDragAccumY = 0; // vertical drag accumulator (menu nav)
 
 #define IOS_MOVE_RADIUS 70.0f // fixed stick radius (px); deflection -1..1
 #define IOS_MOVE_GRAB_MARGIN 30.0f // grab the fixed stick within radius+margin
@@ -139,7 +203,6 @@ extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, floa
         // is the anchor; the delta since then is the look delta.
         s_viewTouch = touchId;
         s_viewLastX = x; s_viewLastY = y;
-        s_viewDragAccumY = 0;
     }
 }
 
@@ -163,24 +226,17 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
         s_runZoneActive = (s_runW > 0 && x >= s_runX && x <= s_runX + s_runW &&
                            y >= s_runY && y <= s_runY + s_runH) ? 1 : 0;
     } else if (touchId == s_viewTouch) {
+        // fix-12: drag-to-look is GAMEPLAY ONLY. In a menu a drag does
+        // nothing — no look deltas, no arrow keys — so the view never
+        // scrolls the highlight too fast. The menu is navigated by
+        // tapping (IOS_MenuClick in IOS_TouchUp), not by dragging.
+        if (IOS_InMenu()) return;
         // Drag-to-look: the view follows the finger. The delta since
         // the last event is the look delta (times sensitivity).
         float dx = x - s_viewLastX, dy = y - s_viewLastY;
         s_lookDx += dx * s_sensitivity;
         s_lookDy += dy * s_sensitivity;
         s_viewLastX = x; s_viewLastY = y;
-        // Menu nav: every 40 px of net vertical drag queues one
-        // UP/DOWN arrow key, so dragging scrolls the highlight.
-        // Arrow keys are unbound in gameplay, so this is harmless there.
-        s_viewDragAccumY += dy;
-        while (s_viewDragAccumY <= -IOS_VIEW_MENU_ARROW_PX) {
-            IOS_QueueKey(0x9A); // K_UPARROW (dragged up)
-            s_viewDragAccumY += IOS_VIEW_MENU_ARROW_PX;
-        }
-        while (s_viewDragAccumY >= IOS_VIEW_MENU_ARROW_PX) {
-            IOS_QueueKey(0x9B); // K_DOWNARROW (dragged down)
-            s_viewDragAccumY -= IOS_VIEW_MENU_ARROW_PX;
-        }
     }
 }
 
@@ -188,13 +244,24 @@ extern "C" void IOS_TouchUp(int touchId, float x, float y) {
     if (touchId == s_moveTouch) {
         // Tap = key press: down and up with almost no movement.
         float dx = x - s_moveDownX, dy = y - s_moveDownY;
-        if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) IOS_QueueKey(0xD);
+        if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) {
+            // fix-12: in a menu, a tap clicks the item AT the tap
+            // position (not Enter on the highlight). In gameplay,
+            // a tap is Enter (e.g. "Press Any Key").
+            if (IOS_InMenu()) IOS_MenuClick(x, y);
+            else IOS_QueueKey(0xD);
+        }
         s_moveTouch = -1; s_moveX = 0; s_moveY = 0; s_runZoneActive = 0;
     }
     if (touchId == s_viewTouch) {
         float dx = x - s_viewLastX, dy = y - s_viewLastY;
-        if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) IOS_QueueKey(0xD);
-        s_viewTouch = -1; s_viewDragAccumY = 0;
+        if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) {
+            // fix-12: same as above — menu tap clicks the item under
+            // the finger; gameplay tap is Enter.
+            if (IOS_InMenu()) IOS_MenuClick(x, y);
+            else IOS_QueueKey(0xD);
+        }
+        s_viewTouch = -1;
     }
 }
 
