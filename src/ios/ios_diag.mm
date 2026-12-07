@@ -23,6 +23,15 @@
 #include "ios_texmem.h"
 #include "ios_geomem.h"
 
+// fix-12 (perk songs): the music dvars. Jingles are SND_CATEGORY_MUSIC,
+// so their volume is (snd_menu_music)^2 * (snd_menu_master)^2. Both
+// default to 1.0 but are loaded from the gamer profile — if the profile
+// has music at 0, all music (including perk jingles) is silent while
+// SFX still plays. Declared at file scope (C++ linkage), like
+// ios_main.mm does for Dvar_GetInt.
+double Dvar_GetFloat(const char *dvarName);
+void Dvar_SetFloatByName(const char *dvarName, float value);
+
 // Sound state lives in ios_snd.cpp; this getter reports it without
 // exposing the driver's internals.
 extern "C" void IOS_SndDiag(int *audioUnitUp, uint64_t *played,
@@ -182,6 +191,24 @@ void IOS_DiagFireButton(void *fireButton) {
 }
 
 void IOS_DiagTick(void) {
+    // fix-12 (perk songs): check the music volume once, on the first
+    // tick. The perk jingles are music-category sounds, so if the gamer
+    // profile muted the music (snd_menu_music = 0) they are silent
+    // while gunshots and SFX still play. If it is 0, force it back to
+    // 1.0 so the jingles are audible, and log what we found. Only once
+    // (a static flag) so a deliberate mute later is not fought.
+    static int s_musicChecked = 0;
+    if (!s_musicChecked) {
+        s_musicChecked = 1;
+        double music = Dvar_GetFloat("snd_menu_music");
+        double master = Dvar_GetFloat("snd_menu_master");
+        if (music <= 0.0) {
+            Dvar_SetFloatByName("snd_menu_music", 1.0f);
+            IOS_DiagNote("music: snd_menu_music was %g (profile muted) -> forced to 1.0, master=%g (perk jingles were silent)", music, master);
+        } else {
+            IOS_DiagNote("music: snd_menu_music=%g master=%g (perk jingles should be audible)", music, master);
+        }
+    }
     // Memory: resident footprint (what counts against the jetsam limit)
     // plus what the system says is still available. texmem-2 proved
     // textures are only ~201 MB of a 2.3 GB footprint, so the hog is
@@ -253,6 +280,22 @@ void IOS_DiagTick(void) {
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
+    // fix-12 (advanced log): textures vanishing / popping in mid-play.
+    // A sharp texmem drop between ticks (> 20 MB in 2 s) means textures
+    // were evicted or vanished; a sharp rise means a burst of loads
+    // (pop-in). Log it with the totals so the log names the event.
+    {
+        static long long s_prevTexMB = -1;
+        long long texMB = IOS_TexMemTotalMB();
+        if (texMB >= 0 && s_prevTexMB >= 0) {
+            long long d = texMB - s_prevTexMB;
+            if (d <= -20)
+                IOS_DiagNote("texvanish: texmem fell %lld MB in 2 s (%lld -> %lld MB) — textures evicted/vanished mid-play", -d, s_prevTexMB, texMB);
+            else if (d >= 20)
+                IOS_DiagNote("texload: texmem rose %lld MB in 2 s (%lld -> %lld MB) — burst of texture loads (pop-in)", d, s_prevTexMB, texMB);
+        }
+        if (texMB >= 0) s_prevTexMB = texMB;
+    }
     // Geometry buffers: the Metal-side gap is ~1.3 GB and textures are
     // only ~148 MB, so the bulk must be static vertex/index buffers
     // (world + models). Log the live totals every tick next to texmem.
@@ -282,6 +325,20 @@ void IOS_DiagTick(void) {
         uint64_t metalMB = (uint64_t)[s_metalDevice currentAllocatedSize] / (1024 * 1024);
         s_lastMetalMB = metalMB;
         IOS_DiagNote("metal: allocated=%llu MB", (unsigned long long)metalMB);
+    }
+    // fix-12 (advanced log / RAM): a compact RAM snapshot every 15th
+    // tick (30 s) so the per-round growth is trivially readable in one
+    // line: footprint, compressed (the prime suspect for the slow
+    // climb), texmem, metal and the available headroom. The 2 s tick
+    // already logs the full VM breakdown; this is the at-a-glance
+    // summary the next round's cleanup will be measured against.
+    if ((texTick % 15) == 0) {
+        long long texMB = IOS_TexMemTotalMB();
+        uint64_t metalMB = s_metalDevice
+            ? (uint64_t)[s_metalDevice currentAllocatedSize] / (1024 * 1024) : 0;
+        IOS_DiagNote("ram: footprint=%llu MB compressed=%llu MB texmem=%lld MB metal=%llu MB avail=%llu MB",
+            (unsigned long long)footprintMB, (unsigned long long)internalCompressedMB,
+            texMB, (unsigned long long)metalMB, (unsigned long long)availMB);
     }
     // fix-6: full VM breakdown (the "hole in the bucket" — which category
     // the leaking memory sits in). Logged every tick next to the tick

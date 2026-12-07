@@ -38,6 +38,21 @@ const char *TexMemFormatName(_D3DFORMAT fmt) {
 
 } // namespace
 
+extern "C" long long IOS_TexMemTotalMB(void) {
+    if (!rg.registered)
+        return -1;
+    ImageList list;
+    R_GetImageList(&list);
+    long long total = 0;
+    for (unsigned int i = 0; i < list.count; ++i) {
+        GfxImage *image = list.image[i];
+        if (!image)
+            continue;
+        total += image->cardMemory.platform[0];
+    }
+    return total / (1024 * 1024);
+}
+
 extern "C" void IOS_TexMemSummary(void) {
     if (!rg.registered)
         return;

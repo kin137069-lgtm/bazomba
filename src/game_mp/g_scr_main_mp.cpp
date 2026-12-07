@@ -23983,19 +23983,31 @@ void __cdecl GScr_StartScriptedAnim_SP(
     scr_entref_t entref, bool startActorThread, bool dontInterpolate)
 {
     gentity_s *ent = GetEntity(entref);
-    // fix-11 (bar-scene crash): mark the scripted anim in the diag log.
-    // The Campaign bar scene dies silently right at the SP
-    // startscriptedanim point (last engine lines: ent 168 / ent 231 in
-    // fix-10, ent 213 / ent 216 in fix-8) with flat memory and no crash
-    // entry. This line names the exact ent + anim being started, so the
-    // next log shows which scripted anim the game was entering when it
-    // died — and whether it died on the same ent every time.
-    IOS_DiagNote("scriptedanim: start ent=%d", ent ? ent->s.number : -1);
     DObj *obj = Com_GetServerDObj(ent->s.number);
     if (!obj)
         Scr_ObjectError("No model exists.", SCRIPTINSTANCE_SERVER);
     XAnimTree_s *tree = GScr_GetEntAnimTree(ent);
     const ScriptedAnimParams_SP params = GScr_ReadScriptedAnimParams_SP(tree);
+    // fix-12 (advanced log): name the ent + anim in the marker, not
+    // just the number. The bar scene dies at ent 206/213 — the classname
+    // + targetname say WHO (Woods / Bowman / Mason) and the notify name
+    // says WHICH scripted moment, so the next log shows exactly which
+    // character and anim the game was entering when it died.
+    {
+        const char *classname = "<null>";
+        const char *targetname = "<none>";
+        const char *notify = "<none>";
+        if (ent) {
+            if (ent->classname)
+                classname = SL_ConvertToString(ent->classname, SCRIPTINSTANCE_SERVER);
+            if (ent->targetname)
+                targetname = SL_ConvertToString(ent->targetname, SCRIPTINSTANCE_SERVER);
+        }
+        if (params.notifyName)
+            notify = SL_ConvertToString(params.notifyName, SCRIPTINSTANCE_SERVER);
+        IOS_DiagNote("scriptedanim: start ent=%d class=%s target=%s notify=%s",
+            ent ? ent->s.number : -1, classname, targetname, notify);
+    }
     actor_s *actor = ent->actor;
     if (actor && !actor->Physics.bIsAlive)
     {

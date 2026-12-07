@@ -618,9 +618,13 @@ void __cdecl R_Cinematic_WaitForUpdateFrame()
 
 void __cdecl R_Cinematic_StopPlayback()
 {
-    // fix-11 (dark TVs): mark the stop alongside the start, so the log
-    // shows whether a video ran to completion or was cut short.
-    IOS_DiagNote("bink: stop");
+    // fix-12 (advanced log): only log a stop when a video was actually
+    // playing. The engine calls StopPlayback ~89x/sec even with no
+    // video (11,106 stops vs 6 starts in the fix-11 Campaign log), so
+    // an unguarded marker floods the log. The target name is cleared
+    // below, so check it here first: non-empty means a video was up.
+    if (cinematicGlob.targetCinematicName[0] != 0)
+        IOS_DiagNote("bink: stop name='%s'", cinematicGlob.targetCinematicName);
     Sys_EnterCriticalSection(CRITSECT_CINEMATIC);
     Sys_EnterCriticalSection(CRITSECT_CINEMATIC_TARGET_CHANGE);
     cinematicGlob.targetCinematicName[0] = 0;

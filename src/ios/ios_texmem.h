@@ -28,6 +28,12 @@ void IOS_TexMemSummary(void);
 // ~10 s) — it sorts the whole image list. Same renderer-ready guard.
 void IOS_TexMemTop(void);
 
+// fix-12 (advanced log): the total loaded texture memory in MB (same
+// sum as IOS_TexMemSummary, no logging). Returns -1 until the renderer
+// is registered. Lets the diag tick spot textures vanishing mid-play
+// (a sharp drop between ticks) or popping in (a sharp rise).
+long long IOS_TexMemTotalMB(void);
+
 #ifdef __cplusplus
 }
 #endif

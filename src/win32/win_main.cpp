@@ -47,6 +47,13 @@ const dvar_t *sys_gpu;
 const dvar_t *sys_configSum;
 const dvar_t *sys_SSE;
 
+#ifdef KISAK_IOS
+// fix-12 (advanced log): frame-drop events go to ios-diag.log via
+// IOS_DiagNote (src/ios/ios_diag.h). Declared here at file scope (C++
+// linkage, matching ios_diag.mm) — never inside a function body.
+void IOS_DiagNote(const char *fmt, ...);
+#endif
+
 bool g_allowMature = true;
 
 int s_nosnd;
@@ -1159,8 +1166,20 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
                 }
 
                 // run the game
+                unsigned int frameStartMs = Sys_Milliseconds();
                 Com_Frame();
 #ifdef KISAK_IOS
+                // fix-12 (advanced log): frame-drop event. A frame over
+                // 66 ms (two 30 fps budgets) is a hitch — log it with
+                // the frame time so the log names the drops instead of
+                // the user having to feel them. IOS_DiagNote writes to
+                // ios-diag.log (with the memory ticks) for correlation.
+                {
+                    unsigned int frameMs = Sys_Milliseconds() - frameStartMs;
+                    if (frameMs > 66) {
+                        IOS_DiagNote("framedrop: frame took %u ms (budget 33 ms)", frameMs);
+                    }
+                }
                 // DIAG: frame-loop heartbeat — proves Com_Frame() returns and
                 // the loop keeps running. Every 60 frames (~2 s at 30 fps).
                 {
