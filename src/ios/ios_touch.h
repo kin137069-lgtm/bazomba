@@ -2,20 +2,29 @@
 // ios_touch.h — touch controls for BO1 iOS (bazomba).
 //
 // Phone-like controls, not a GameCube/PC pad on screen:
-//   left 45% of the screen  = virtual move stick (positional, returns to
-//                             centre on release)
-//   right side              = view stick (positional, rate control). Push
-//                             and hold to keep turning — the further you
-//                             push, the faster you look. Release returns it
-//                             to centre and the aim stops. (This replaced
-//                             the old drag-anywhere look: drag was
-//                             delta-per-move only, so the aim stopped when
-//                             the finger stopped. A stick is rate control,
-//                             so a held deflection keeps turning.)
+//   left 45% of the screen  = virtual move stick. fix-11: a FIXED
+//                             VISIBLE stick — a base circle drawn at a
+//                             fixed position (bottom-left) with a knob
+//                             that follows the finger inside the radius.
+//                             Grab it by touching within the base +
+//                             margin. A hide toggle (edit mode) makes it
+//                             invisible again, falling back to the old
+//                             positional behaviour (appears where the
+//                             finger touches). Release returns it to 0.
+//   right side              = drag-to-look (fix-11). No stick, no rate.
+//                             The view follows the finger directly:
+//                             the look delta is the finger's movement
+//                             since the last touch event, times
+//                             sensitivity. A still finger means a still
+//                             view. Dragging up/down in a menu queues
+//                             UP/DOWN arrow keys (one per 40 px) so the
+//                             highlight moves; arrow keys are unbound in
+//                             gameplay, so the extra press is harmless
+//                             there.
 //   FIRE button (bottom-right, UIKit view) = hold-to-fire. While held,
 //                             the gun keeps firing; the finger holding FIRE
 //                             does not block the other fingers — move stick
-//                             and view stick keep working at the same time
+//                             and drag-look keep working at the same time
 //                             (multi-touch). Release stops firing.
 //   A button (fix-9, left of FIRE, UIKit view) = hold the gamepad A
 //                             button while touched. This is the button
@@ -25,21 +34,34 @@
 //                             skips it; during a scripted in-level
 //                             sequence the held button is what the
 //                             game's hold-to-skip reads; in gameplay A
-//                             is use/confirm.
+//                             is use/confirm. fix-11: a quick TAP on A
+//                             also sends Enter (K_ENTER), which is what
+//                             the Zombies game-over screen needs — it is
+//                             an in-game state, not a UI menu, so gamepad
+//                             A alone never reaches it. A hold still
+//                             sends only gamepad A.
+//   KNIFE button (fix-11)   = melee (gamepad R3, the button the game's
+//                             own buttons_default.cfg binds to +melee).
+//   USE button (fix-11)     = use / open doors (gamepad X, bound to
+//                             +usereload in buttons_default.cfg).
+//   RUN button (fix-11)     = sprint (gamepad L3, bound to
+//                             +breath_sprint in buttons_default.cfg).
+//                             It sits above the move stick: push the
+//                             stick up until the move finger touches the
+//                             Run button and it sprints; leave the button
+//                             and it walks. Holding the Run button
+//                             directly (second finger) also sprints.
 //   tap anywhere (down+up, < 12 px) = Enter, to get past "Press Any Key"
 //                             and to pick a menu item.
-//   view stick pushed up/down past half = one UP/DOWN arrow key, so the
-//                             stick also moves the highlight in menus
-//                             (arrow keys are unbound in gameplay, so the
-//                             extra key press is harmless there).
-// Sensitivity 0.25-3.0x for the view stick, same range as the other ports.
+// Sensitivity 0.25-3.0x for the view drag, same range as the other ports.
+// Move speed 0.5-2.0x scales the move-stick deflection.
 //
 // The UIKit layer (ios_main.mm) owns the UIView and feeds raw touch events
 // into this file. The engine reads the result through two paths:
 //   1. XInputGetState (gamepad path, src/ios/ios_xinput.cpp): move stick
 //      + buttons, so the game's existing gamepad layer works unchanged.
 //   2. IOS_PollMouseDelta (mouse path, src/ios/ios_input.cpp): accumulated
-//      view-stick look deltas, consumed once per frame by IN_MouseMove.
+//      drag-look deltas, consumed once per frame by IN_MouseMove.
 
 #ifdef __cplusplus
 extern "C" {
@@ -74,18 +96,41 @@ int IOS_FireHeld(void);
 void IOS_SetButtonA(int held);
 int IOS_ButtonAHeld(void);
 
+// fix-11: Knife (melee, gamepad R3), Use (open doors, gamepad X),
+// Run (sprint, gamepad L3). Held while the finger is on the button
+// (ios_main.mm), read by XInput (ios_xinput.cpp) which ORs the
+// matching XInput bit into wButtons. IOS_SprintHeld is true while
+// the Run button is held directly OR while the move-stick finger is
+// inside the Run button's frame (the zone above the move stick).
+void IOS_SetButtonKnife(int held);
+int IOS_KnifeHeld(void);
+void IOS_SetButtonUse(int held);
+int IOS_UseHeld(void);
+void IOS_SetButtonRun(int held);
+int IOS_RunButtonHeld(void);
+int IOS_SprintHeld(void);
+
 // Queue one key press+release into the engine event queue (SE_KEY ->
 // Com_EventLoop -> CL_KeyEvent). Used by tap-anywhere (Enter, 0xD, to get
-// past "Press Any Key") and by the view stick's up/down push (K_UPARROW
-// 0x9A / K_DOWNARROW 0x9B, src/ui/keycodes.h) so the stick also moves the
-// highlight in menus.
+// past "Press Any Key") and by the A button's tap (Enter, fix-11).
 void IOS_QueueKey(int key);
 
 // Touch settings, persisted in NSUserDefaults (BO1TouchLayoutV1).
 float IOS_TouchSensitivity(void);   // 0.25 - 3.0, default 1.0
 void IOS_SetTouchSensitivity(float v);
+float IOS_MoveSpeed(void);          // 0.5 - 2.0, default 1.0
+void IOS_SetMoveSpeed(float v);
 int IOS_TouchEditMode(void);
 void IOS_SetTouchEditMode(int on);
+
+// Move stick geometry, owned by the UIKit layer (ios_main.mm) which
+// draws the stick. The fixed centre is where the base circle sits;
+// the Run button frame is the sprint zone above the stick.
+void IOS_SetMoveStickCenter(float x, float y);
+void IOS_GetMoveStickCenter(float *x, float *y);
+void IOS_SetMoveStickVisible(int visible);
+int IOS_MoveStickVisible(void);
+void IOS_SetRunButtonFrame(float x, float y, float w, float h);
 
 #ifdef __cplusplus
 }
