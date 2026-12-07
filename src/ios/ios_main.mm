@@ -142,6 +142,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 // view's alpha.
 @interface BO1FireButton : UIView {
     CGPoint _dragOffset; // touch point minus button centre, for dragging
+    CGPoint _aimLast;    // fix-16: last touch point for slide-to-aim
 }
 @end
 @implementation BO1FireButton
@@ -197,12 +198,27 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
         return;
     }
-    (void)touches; (void)event;
+    // fix-16: anchor the slide-to-aim position. Holding FIRE and
+    // sliding that finger aims the view (IOS_LookDelta), while the
+    // button stays held (still firing). This is the fix-14 behaviour
+    // that fix-14 only added to BO1ActionButton and missed on FIRE —
+    // the button the user actually aims with while shooting.
+    UITouch *t = [touches anyObject];
+    _aimLast = [t locationInView:self.superview];
     [self setHeld:YES];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!IOS_TouchEditMode())
+    if (!IOS_TouchEditMode()) {
+        // fix-16: slide-to-aim while firing. A tap with no slide gives
+        // ~zero delta, so firing without aiming is unchanged.
+        UITouch *t = [touches anyObject];
+        CGPoint p = [t locationInView:self.superview];
+        float dx = p.x - _aimLast.x;
+        float dy = p.y - _aimLast.y;
+        _aimLast = p;
+        IOS_LookDelta(dx, dy);
         return;
+    }
     // Single finger only: a two-finger pinch resizes (handlePinch), so
     // dragging while pinching would move the button at the same time.
     // touchesForView counts the touches on this button right now.
