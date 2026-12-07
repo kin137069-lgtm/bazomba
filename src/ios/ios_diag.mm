@@ -29,6 +29,16 @@
 // has music at 0, all music (including perk jingles) is silent while
 // SFX still plays. Declared at file scope (C++ linkage), like
 // ios_main.mm does for Dvar_GetInt.
+// fix-13 (instant crash at launch): Dvar_FindVar is the existence
+// check (fix-4 rule: never dereference the dvar_s). It is SAFE before
+// the engine is up — dvarHashTable is a static array, zero-initialised,
+// so a lookup just returns NULL. Dvar_SetFloatByName is NOT safe before
+// the engine is up: it REGISTERS the dvar if missing, and registration
+// calls CopyString -> SL_GetStringOfSize -> MT_AllocIndex, which needs
+// the script string system (not initialised until Com_Init) — that is
+// the launch crash (SIGTRAP in MT_DumpTree via Dvar_RegisterNew).
+struct dvar_s;
+const dvar_s *Dvar_FindVar(const char *dvarName);
 double Dvar_GetFloat(const char *dvarName);
 void Dvar_SetFloatByName(const char *dvarName, float value);
 
@@ -198,22 +208,33 @@ void IOS_DiagFireButton(void *fireButton) {
 }
 
 void IOS_DiagTick(void) {
-    // fix-12 (perk songs): check the music volume once, on the first
-    // tick. The perk jingles are music-category sounds, so if the gamer
-    // profile muted the music (snd_menu_music = 0) they are silent
-    // while gunshots and SFX still play. If it is 0, force it back to
-    // 1.0 so the jingles are audible, and log what we found. Only once
-    // (a static flag) so a deliberate mute later is not fought.
+    // fix-12 (perk songs): check the music volume once. The perk
+    // jingles are music-category sounds, so if the gamer profile muted
+    // the music (snd_menu_music = 0) they are silent while gunshots
+    // and SFX still play. If it is 0, force it back to 1.0 so the
+    // jingles are audible, and log what we found. Only once (a static
+    // flag) so a deliberate mute later is not fought.
+    // fix-13 (instant crash at launch): IOS_DiagTick runs at app
+    // launch (didFinishLaunchingWithOptions) BEFORE the engine is up.
+    // Dvar_GetFloat returns 0 for a missing dvar, so the old code saw
+    // "music = 0" and called Dvar_SetFloatByName, which REGISTERS the
+    // dvar — and registration needs the script string system (not up
+    // until Com_Init), so it crashed in MT_DumpTree at launch. Now the
+    // check is gated on Dvar_FindVar: if the dvar does not exist yet,
+    // the engine is not up, so skip WITHOUT setting the flag — it
+    // retries on the next tick, and only runs once the dvar exists.
     static int s_musicChecked = 0;
     if (!s_musicChecked) {
-        s_musicChecked = 1;
-        double music = Dvar_GetFloat("snd_menu_music");
-        double master = Dvar_GetFloat("snd_menu_master");
-        if (music <= 0.0) {
-            Dvar_SetFloatByName("snd_menu_music", 1.0f);
-            IOS_DiagNote("music: snd_menu_music was %g (profile muted) -> forced to 1.0, master=%g (perk jingles were silent)", music, master);
-        } else {
-            IOS_DiagNote("music: snd_menu_music=%g master=%g (perk jingles should be audible)", music, master);
+        if (Dvar_FindVar("snd_menu_music") != NULL) {
+            s_musicChecked = 1;
+            double music = Dvar_GetFloat("snd_menu_music");
+            double master = Dvar_GetFloat("snd_menu_master");
+            if (music <= 0.0) {
+                Dvar_SetFloatByName("snd_menu_music", 1.0f);
+                IOS_DiagNote("music: snd_menu_music was %g (profile muted) -> forced to 1.0, master=%g (perk jingles were silent)", music, master);
+            } else {
+                IOS_DiagNote("music: snd_menu_music=%g master=%g (perk jingles should be audible)", music, master);
+            }
         }
     }
     // Memory: resident footprint (what counts against the jetsam limit)
