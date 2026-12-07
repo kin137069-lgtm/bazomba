@@ -12,12 +12,11 @@
 //   last touch event, times sensitivity. A still finger means a still
 //   view. Drag-to-look is GAMEPLAY ONLY (fix-12): in a menu a drag does
 //   nothing, so the view never scrolls the highlight too fast.
-// - Menu (fix-12): a TAP clicks the item AT the tap position. The tap's
-//   absolute position goes to the UI via CL_MouseEvent (which calls
-//   UI_MouseEvent and highlights the item under it) and then a K_MOUSE1
-//   press+release activates that item. The old tap = Enter activated the
-//   CURRENTLY HIGHLIGHTED item, not the tapped one, so the user could
-//   not navigate the menu (every tap auto-clicked the highlight).
+// - Menu (fix-15): a TAP does nothing. The fix-12 tap click (absolute
+//   position + K_MOUSE1) did nothing in the menus — the engine does not
+//   respond to the synthetic mouse event. Menus are navigated with the
+//   arrow buttons + Enter (ios_main.mm), which send real arrow/Enter
+//   keys.
 // - Buttons are hit-tested by the UIKit view (ios_main.mm) and reported
 //   here as held flags; the XInput layer reads them.
 // - Run: sprint (L3) is held while the move-stick finger is inside the
@@ -57,15 +56,11 @@ static int IOS_InMenu(void) {
     return (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
 }
 
-// fix-12: click the menu item AT (x, y). The absolute position goes to
-// the UI (UI_MouseEvent highlights the item under it) and then a mouse
-// button press+release (K_MOUSE1 = 0xC8, src/ui/keycodes.h:122)
-// activates that item. This clicks what the finger tapped, not the
-// currently highlighted item (which is what tap = Enter did).
-static void IOS_MenuClick(float x, float y) {
-    CL_MouseEvent((int)x, (int)y, 0, 0);
-    IOS_QueueKey(0xC8); // K_MOUSE1 press+release
-}
+// fix-15: IOS_MenuClick REMOVED. The fix-12 tap click (absolute mouse
+// position + K_MOUSE1) did nothing in the menus — the engine does not
+// respond to the synthetic mouse event. Menus are now navigated with
+// the arrow buttons + Enter (ios_main.mm). CL_MouseEvent is no longer
+// called from the touch layer.
 
 #define IOS_TAP_RADIUS_PX 12.0f // a touch that moves less than this is a tap
 
@@ -240,8 +235,8 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
     } else if (touchId == s_viewTouch) {
         // fix-12: drag-to-look is GAMEPLAY ONLY. In a menu a drag does
         // nothing — no look deltas, no arrow keys — so the view never
-        // scrolls the highlight too fast. The menu is navigated by
-        // tapping (IOS_MenuClick in IOS_TouchUp), not by dragging.
+        // scrolls the highlight too fast. The menu is navigated with
+        // the arrow buttons + Enter (fix-15), not by dragging.
         if (IOS_InMenu()) return;
         // Drag-to-look: the view follows the finger. The delta since
         // the last event is the look delta (times sensitivity).
@@ -257,21 +252,21 @@ extern "C" void IOS_TouchUp(int touchId, float x, float y) {
         // Tap = key press: down and up with almost no movement.
         float dx = x - s_moveDownX, dy = y - s_moveDownY;
         if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) {
-            // fix-12: in a menu, a tap clicks the item AT the tap
-            // position (not Enter on the highlight). In gameplay,
-            // a tap is Enter (e.g. "Press Any Key").
-            if (IOS_InMenu()) IOS_MenuClick(x, y);
-            else IOS_QueueKey(0xD);
+            // fix-15: menu tap-to-click REMOVED. The fix-12 tap click
+            // (IOS_MenuClick -> synthetic mouse event) did nothing in
+            // the menus — the engine does not respond to it. Menus are
+            // now navigated with the arrow buttons + Enter (ios_main.mm).
+            // In a menu a tap does nothing; in gameplay a tap is Enter
+            // (e.g. "Press Any Key").
+            if (!IOS_InMenu()) IOS_QueueKey(0xD);
         }
         s_moveTouch = -1; s_moveX = 0; s_moveY = 0; s_runZoneActive = 0;
     }
     if (touchId == s_viewTouch) {
         float dx = x - s_viewLastX, dy = y - s_viewLastY;
         if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) {
-            // fix-12: same as above — menu tap clicks the item under
-            // the finger; gameplay tap is Enter.
-            if (IOS_InMenu()) IOS_MenuClick(x, y);
-            else IOS_QueueKey(0xD);
+            // fix-15: same as above — menu tap does nothing now.
+            if (!IOS_InMenu()) IOS_QueueKey(0xD);
         }
         s_viewTouch = -1;
     }

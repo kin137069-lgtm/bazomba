@@ -62,6 +62,15 @@ static BO1ActionButton *s_knifeButton;
 static BO1ActionButton *s_useButton;
 static BO1ActionButton *s_runButton;
 static BO1ActionButton *s_escButton; // fix-12: ESC (pause / back), always visible
+// fix-15: menu navigation — four arrows + Enter. The fix-12 menu
+// tap-to-click did nothing (the engine ignores the synthetic mouse
+// event), so menus are navigated with real arrow/Enter keys instead.
+// Visible ONLY in menus (opposite of the gameplay controls).
+static BO1ActionButton *s_menuUpButton;
+static BO1ActionButton *s_menuDownButton;
+static BO1ActionButton *s_menuLeftButton;
+static BO1ActionButton *s_menuRightButton;
+static BO1ActionButton *s_menuEnterButton;
 static BO1MoveStickView *s_moveStickView;
 // fix-11: forward declarations (defined below, called from BO1View's
 // touch handlers which are defined above them).
@@ -594,9 +603,9 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 // Called from the 2 s diag timer (main thread), so the UIView update
 // is on the right thread. Only touches the buttons when the state
 // actually changes, and logs the transition so the log shows what the
-// player saw. The menu navigation (view-stick up/down arrows + tap
-// Enter) lives in the touch layer and needs no hiding — it only does
-// anything when a menu is up.
+// player saw. The menu navigation (fix-15: arrow buttons + Enter) is
+// the OPPOSITE of the gameplay controls — shown in menus, hidden in
+// gameplay — and is toggled here too.
 static void IOS_UpdateButtonVisibility(void) {
     // Engine state, declared here (same signatures as
     // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
@@ -620,6 +629,14 @@ static void IOS_UpdateButtonVisibility(void) {
     if (s_useButton) s_useButton.hidden = !gameplay;
     if (s_runButton) s_runButton.hidden = !gameplay;
     if (s_moveStickView) s_moveStickView.hidden = !gameplay || !IOS_MoveStickVisible();
+    // fix-15: menu nav buttons are the OPPOSITE — shown in menus,
+    // hidden in gameplay. When play starts, they disappear and the
+    // playing controls come back.
+    if (s_menuUpButton) s_menuUpButton.hidden = gameplay;
+    if (s_menuDownButton) s_menuDownButton.hidden = gameplay;
+    if (s_menuLeftButton) s_menuLeftButton.hidden = gameplay;
+    if (s_menuRightButton) s_menuRightButton.hidden = gameplay;
+    if (s_menuEnterButton) s_menuEnterButton.hidden = gameplay;
     printf("bazomba controls: %s (menu=%d paused=%d)\n",
            gameplay ? "shown (gameplay)" : "hidden (menu/pause)", menu, paused);
     fflush(stdout);
@@ -957,7 +974,7 @@ static void BO1SetEditModeUI(int on) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-14\n");
+    printf("bazomba diag: build fix-15\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -1056,6 +1073,47 @@ static void BO1SetEditModeUI(int on) {
     esc.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
     [root addSubview:esc];
     s_escButton = esc;
+    // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
+    // tap-to-click did nothing (the engine ignores the synthetic mouse
+    // event), so menus are navigated with real arrow/Enter keys. Each
+    // tap sends one key press (IOS_QueueKey = down + up), same pattern
+    // as ESC. D-pad on the right (landscape 812x375), Enter below it.
+    // Key codes (src/ui/keycodes.h): up 0x9A, down 0x9B, left 0x9C,
+    // right 0x9D, Enter 0x0D. 80 pt like ESC; Enter is a wide pill.
+    // Fixed layout (NOT in the saved edit-mode layout — menu-only,
+    // hidden in gameplay, so they never need moving/resizing).
+    // Frames use the same (W-A, H-B) pattern as the other buttons:
+    // landscape (lx, ly) = (812-A, 375-B).
+    CGRect upFrame = CGRectMake(screen.size.width - 202, screen.size.height - 315, 80, 80);
+    CGRect leftFrame = CGRectMake(screen.size.width - 282, screen.size.height - 235, 80, 80);
+    CGRect rightFrame = CGRectMake(screen.size.width - 122, screen.size.height - 235, 80, 80);
+    CGRect downFrame = CGRectMake(screen.size.width - 202, screen.size.height - 155, 80, 80);
+    CGRect enterFrame = CGRectMake(screen.size.width - 222, screen.size.height - 65, 120, 60);
+    BO1ActionButton *menuUp = [[BO1ActionButton alloc] initWithFrame:upFrame
+        title:@"▲" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9A); }];
+    menuUp.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [root addSubview:menuUp];
+    s_menuUpButton = menuUp;
+    BO1ActionButton *menuLeft = [[BO1ActionButton alloc] initWithFrame:leftFrame
+        title:@"◀" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9C); }];
+    menuLeft.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [root addSubview:menuLeft];
+    s_menuLeftButton = menuLeft;
+    BO1ActionButton *menuRight = [[BO1ActionButton alloc] initWithFrame:rightFrame
+        title:@"▶" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9D); }];
+    menuRight.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [root addSubview:menuRight];
+    s_menuRightButton = menuRight;
+    BO1ActionButton *menuDown = [[BO1ActionButton alloc] initWithFrame:downFrame
+        title:@"▼" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9B); }];
+    menuDown.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [root addSubview:menuDown];
+    s_menuDownButton = menuDown;
+    BO1ActionButton *menuEnter = [[BO1ActionButton alloc] initWithFrame:enterFrame
+        title:@"ENTER" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x0D); }];
+    menuEnter.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [root addSubview:menuEnter];
+    s_menuEnterButton = menuEnter;
     BO1ApplyButtonOpacity(savedOpacity);
     // fix-11: visible move stick (base ring + knob), bottom-left. It is
     // passive (userInteractionEnabled = NO) so touches pass through to
