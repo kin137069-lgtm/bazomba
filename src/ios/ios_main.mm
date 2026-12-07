@@ -5,8 +5,9 @@
 //
 // Game data lives in Documents/BO1/ (main/ + zone/ + localization.txt),
 // copied there by the player on first run. Log: Documents/kisakblack.log.
-// Shader cache: Library/Caches (disk, not RAM) — precache OFF, on-demand
-// pipelines only, live-pipeline cap 300.
+// Shader cache: Library/Application Support/BO1 (disk, not RAM; fix-11
+// moved it out of Library/Caches so iOS cannot purge it) — precache
+// OFF, on-demand pipelines only, live-pipeline cap 300.
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -60,11 +61,15 @@ static BO1SkipButton *s_skipButton;
 static BO1ActionButton *s_knifeButton;
 static BO1ActionButton *s_useButton;
 static BO1ActionButton *s_runButton;
+static BO1ActionButton *s_escButton; // fix-12: ESC (pause / back), always visible
 static BO1MoveStickView *s_moveStickView;
 // fix-11: forward declarations (defined below, called from BO1View's
 // touch handlers which are defined above them).
 static void BO1UpdateMoveStickKnob(void);
 static void BO1SyncRunZone(void);
+// fix-12: syncs the move stick's centre into the touch layer after
+// dragging it in edit mode (called from BO1MoveStickView's touch end).
+static void BO1SyncMoveStickCenter(void);
 // fix-10 (edit mode): saves the buttons' layout (centre + size) and
 // opacity to NSUserDefaults. Forward-declared here because the button
 // classes (below) call it on drag/pinch end; defined after
@@ -466,6 +471,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 // centre and never intercepts a touch.
 @interface BO1MoveStickView : UIView {
     UIView *_knob;
+    CGPoint _dragOffset; // fix-12: touch point minus stick centre, for dragging in edit mode
 }
 - (void)setKnobOffsetX:(float)x y:(float)y;
 @end
@@ -473,6 +479,9 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
+        // fix-12: user interaction is OFF in gameplay (touches pass
+        // through to BO1View so the stick works) and ON in edit mode
+        // (toggled by BO1SetEditModeUI) so the stick can be dragged.
         self.userInteractionEnabled = NO;
         self.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.08];
         self.layer.cornerRadius = frame.size.width / 2;
@@ -494,6 +503,45 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     CGFloat cx = self.bounds.size.width / 2 + x * r - _knob.bounds.size.width / 2;
     CGFloat cy = self.bounds.size.height / 2 + y * r - _knob.bounds.size.height / 2;
     _knob.frame = CGRectMake(cx, cy, _knob.bounds.size.width, _knob.bounds.size.height);
+}
+// fix-12: drag the move stick in edit mode (like BO1ActionButton).
+// On release, sync the new centre into the touch layer
+// (IOS_SetMoveStickCenter, landscape coords) and save the layout.
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!IOS_TouchEditMode()) return;
+    UITouch *t = [touches anyObject];
+    CGPoint p = [t locationInView:self.superview];
+    _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!IOS_TouchEditMode()) return;
+    if ([[event touchesForView:self] count] != 1) return;
+    UITouch *t = [touches anyObject];
+    CGPoint p = [t locationInView:self.superview];
+    if (!self.superview) return;
+    CGFloat hw = self.bounds.size.width / 2;
+    CGFloat hh = self.bounds.size.height / 2;
+    CGFloat w = self.superview.bounds.size.width;
+    CGFloat h = self.superview.bounds.size.height;
+    CGFloat cx = p.x - _dragOffset.x;
+    CGFloat cy = p.y - _dragOffset.y;
+    if (cx < hw) cx = hw;
+    if (cx > w - hw) cx = w - hw;
+    if (cy < hh) cy = hh;
+    if (cy > h - hh) cy = h - hh;
+    self.center = CGPointMake(cx, cy);
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!IOS_TouchEditMode()) return;
+    (void)touches; (void)event;
+    BO1SyncMoveStickCenter();
+    BO1SaveButtonLayout();
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!IOS_TouchEditMode()) return;
+    (void)touches; (void)event;
+    BO1SyncMoveStickCenter();
+    BO1SaveButtonLayout();
 }
 @end
 
@@ -549,6 +597,8 @@ static void IOS_UpdateButtonVisibility(void) {
     if (s_skipButton) s_skipButton.hidden = !gameplay;
     // fix-11: Knife / Use / Run follow the same rule, and so does the
     // visible move stick (it is a gameplay control, not a menu one).
+    // fix-12: ESC is NOT hidden — it stays visible in menus too,
+    // because ESC is how you go back (and it pauses in gameplay).
     if (s_knifeButton) s_knifeButton.hidden = !gameplay;
     if (s_useButton) s_useButton.hidden = !gameplay;
     if (s_runButton) s_runButton.hidden = !gameplay;
@@ -590,6 +640,10 @@ static UISlider *s_sizeSlider = nil;
 static UISlider *s_sensitivitySlider = nil;
 static UISlider *s_moveSpeedSlider = nil;
 static UIButton *s_hideStickButton = nil;
+// fix-12: resolution toggle (Native / Sharp). Shown only in edit mode,
+// next to EDIT. Tapping it flips BO1Resolution and saves; the new
+// resolution applies on the next app launch (r_mode is latched).
+static UIButton *s_resButton = nil;
 
 // fix-11: save one button's position as distances from the edges the
 // autoresizing mask keeps fixed, plus its size. Right-side buttons
@@ -631,6 +685,7 @@ static void BO1SaveButtonLayout(void) {
     if (s_knifeButton) BO1SaveOneButton(d, @"BO1Knife", s_knifeButton, 1);
     if (s_useButton) BO1SaveOneButton(d, @"BO1Use", s_useButton, 1);
     if (s_runButton) BO1SaveOneButton(d, @"BO1Run", s_runButton, 0);
+    if (s_escButton) BO1SaveOneButton(d, @"BO1Esc", s_escButton, 1);
     float mcx = 0, mcy = 0;
     IOS_GetMoveStickCenter(&mcx, &mcy);
     [d setFloat:mcx forKey:@"BO1MoveStickCenterX"];
@@ -670,6 +725,7 @@ static int BO1LoadOneButton(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGF
 
 static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame, float *opacity,
                                CGRect *knifeFrame, CGRect *useFrame, CGRect *runFrame,
+                               CGRect *escFrame,
                                CGFloat sw, CGFloat sh) {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     if (!BO1LoadOneButton(d, @"BO1Fire", sw, sh, fireFrame, 1))
@@ -695,6 +751,7 @@ static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame, float *opac
     if (knifeFrame) BO1LoadOneButton(d, @"BO1Knife", sw, sh, knifeFrame, 1);
     if (useFrame) BO1LoadOneButton(d, @"BO1Use", sw, sh, useFrame, 1);
     if (runFrame) BO1LoadOneButton(d, @"BO1Run", sw, sh, runFrame, 0);
+    if (escFrame) BO1LoadOneButton(d, @"BO1Esc", sw, sh, escFrame, 1);
     return 1;
 }
 
@@ -705,6 +762,7 @@ static void BO1ApplyButtonOpacity(float opacity) {
     if (s_knifeButton) s_knifeButton.alpha = opacity;
     if (s_useButton) s_useButton.alpha = opacity;
     if (s_runButton) s_runButton.alpha = opacity;
+    if (s_escButton) s_escButton.alpha = opacity;
 }
 
 // fix-11: sync the Run sprint zone (the Run button's frame, in
@@ -723,6 +781,28 @@ static void BO1UpdateMoveStickKnob(void) {
     float mx = 0, my = 0;
     IOS_MoveStick(&mx, &my);
     [s_moveStickView setKnobOffsetX:mx y:-my];
+}
+
+// fix-12: sync the move stick's centre (the visual base) into the
+// touch layer (ios_touch.cpp) after dragging it in edit mode. The
+// touch layer's centre is in landscape coords; the view's centre is in
+// the superview's coords (landscape during play, portrait at launch).
+// Convert portrait -> landscape the same way BO1SyncRunZone does
+// (left-side: x unchanged, y minus the portrait/landscape offset).
+static void BO1SyncMoveStickCenter(void) {
+    if (!s_moveStickView || !s_moveStickView.superview) return;
+    CGPoint c = s_moveStickView.center;
+    CGFloat sw = s_moveStickView.superview.bounds.size.width;
+    CGFloat sh = s_moveStickView.superview.bounds.size.height;
+    CGFloat lx = c.x;
+    CGFloat ly = c.y;
+    if (sw < sh) {
+        // Portrait (launch): convert to landscape.
+        CGRect sb = [UIScreen mainScreen].bounds;
+        CGFloat offset = MAX(sb.size.width, sb.size.height) - MIN(sb.size.width, sb.size.height);
+        ly = c.y - offset;
+    }
+    IOS_SetMoveStickCenter((float)lx, (float)ly);
 }
 
 static void BO1SyncRunZone(void) {
@@ -746,8 +826,8 @@ static void BO1SyncRunZone(void) {
 static void BO1ApplyButtonSize(float size) {
     if (size < 48) size = 48;
     if (size > 160) size = 160;
-    UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton };
-    for (int i = 0; i < 5; ++i) {
+    UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton };
+    for (int i = 0; i < 6; ++i) {
         UIView *b = buttons[i];
         if (!b) continue;
         CGPoint c = b.center;
@@ -761,6 +841,9 @@ static void BO1SetEditModeUI(int on) {
     IOS_SetTouchEditMode(on);
     if (s_editToggleButton)
         [s_editToggleButton setTitle:(on ? @"DONE" : @"EDIT") forState:UIControlStateNormal];
+    // fix-12: the resolution toggle is only visible in edit mode.
+    if (s_resButton)
+        s_resButton.hidden = !on;
     if (s_opacitySlider)
         s_opacitySlider.hidden = !on;
     // fix-11: the edit panel (all four sliders + the hide-stick toggle)
@@ -768,13 +851,18 @@ static void BO1SetEditModeUI(int on) {
     // kept for compatibility but hidden inside the panel's row.
     if (s_editPanel)
         s_editPanel.hidden = !on;
+    // fix-12: the move stick is draggable in edit mode (its touch
+    // handlers only act in edit mode), so enable interaction on it
+    // while editing and pass touches through to BO1View in gameplay.
+    if (s_moveStickView)
+        s_moveStickView.userInteractionEnabled = on ? YES : NO;
     // Yellow border while editing, white when playing, so it is obvious
     // the buttons are being moved, not fired.
     UIColor *border = on
         ? [[UIColor yellowColor] colorWithAlphaComponent:0.9]
         : [[UIColor whiteColor] colorWithAlphaComponent:0.6];
-    UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton };
-    for (int i = 0; i < 5; ++i) {
+    UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton };
+    for (int i = 0; i < 6; ++i) {
         UIView *b = buttons[i];
         if (!b) continue;
         b.layer.borderColor = border.CGColor;
@@ -821,6 +909,23 @@ static void BO1SetEditModeUI(int on) {
         s_moveStickView.hidden = !visible;
     BO1SaveButtonLayout();
 }
+// fix-12: resolution toggle. Flips between Native (812x375) and Sharp
+// (1624x750) and saves BO1Resolution. The new resolution applies on
+// the NEXT app launch (r_mode is latched at launch), so the button
+// title says so. Sharp is sharper but uses more memory.
+- (void)resolutionTapped {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSInteger cur = [d integerForKey:@"BO1Resolution"];
+    NSInteger next = (cur == 1) ? 0 : 1;
+    [d setInteger:next forKey:@"BO1Resolution"];
+    [d synchronize];
+    if (s_resButton)
+        [s_resButton setTitle:(next == 1 ? @"RES: Sharp *" : @"RES: Native")
+                     forState:UIControlStateNormal];
+    printf("bazomba resolution: %s (applies on next launch)\n",
+           next == 1 ? "Sharp 1624x750" : "Native 812x375");
+    fflush(stdout);
+}
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)application; (void)launchOptions;
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
@@ -835,7 +940,7 @@ static void BO1SetEditModeUI(int on) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-11\n");
+    printf("bazomba diag: build fix-12\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -892,9 +997,12 @@ static void BO1SetEditModeUI(int on) {
         screen.size.width - 248, screen.size.height - 330, 110, 110);
     CGRect runFrame = CGRectMake(
         60, screen.size.height - 270, 100, 100);
+    CGRect escFrame = CGRectMake(
+        screen.size.width - 80, screen.size.height - 355, 80, 80);
     float savedOpacity = 1.0f;
     BO1LoadButtonLayout(&fireFrame, &skipFrame, &savedOpacity,
                         &knifeFrame, &useFrame, &runFrame,
+                        &escFrame,
                         screen.size.width, screen.size.height);
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:fireFrame];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
@@ -920,6 +1028,17 @@ static void BO1SetEditModeUI(int on) {
     run.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:run];
     s_runButton = run;
+    // fix-12: ESC (pause in gameplay, back in menus). A tap sends one
+    // Escape key (K_ESCAPE = 0x1B). Top-right in landscape (portrait
+    // launch frame 295,457 — right-anchored, so it lands at 732,20).
+    // It stays visible in menus too (unlike the action buttons), because
+    // ESC is how you go back. Smaller than the action buttons (80 pt).
+    // The frame is restored from the saved layout by BO1LoadButtonLayout.
+    BO1ActionButton *esc = [[BO1ActionButton alloc] initWithFrame:escFrame
+        title:@"ESC" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x1B); }];
+    esc.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [root addSubview:esc];
+    s_escButton = esc;
     BO1ApplyButtonOpacity(savedOpacity);
     // fix-11: visible move stick (base ring + knob), bottom-left. It is
     // passive (userInteractionEnabled = NO) so touches pass through to
@@ -948,8 +1067,14 @@ static void BO1SetEditModeUI(int on) {
         }
         if ([d objectForKey:@"BO1MoveStickVisible"])
             IOS_SetMoveStickVisible([d boolForKey:@"BO1MoveStickVisible"] ? 1 : 0);
-        if ([d objectForKey:@"BO1LookSensitivity"])
-            IOS_SetTouchSensitivity([d floatForKey:@"BO1LookSensitivity"]);
+        // fix-12: the saved look sensitivity. The fix-11 default was
+        // 1.0 and he found it too slow (he never spotted the slider),
+        // so a saved 1.0 is the old default, not a choice — use the
+        // new default 1.8 instead. Any other saved value is his.
+        if ([d objectForKey:@"BO1LookSensitivity"]) {
+            float sv = [d floatForKey:@"BO1LookSensitivity"];
+            IOS_SetTouchSensitivity((sv == 1.0f) ? 1.8f : sv);
+        }
         if ([d objectForKey:@"BO1MoveSpeed"])
             IOS_SetMoveSpeed([d floatForKey:@"BO1MoveSpeed"]);
         // The Run button's frame (landscape) is the sprint zone: pushing
@@ -971,6 +1096,25 @@ static void BO1SetEditModeUI(int on) {
     [editBtn addTarget:self action:@selector(editToggleTapped) forControlEvents:UIControlEventTouchUpInside];
     [root addSubview:editBtn];
     s_editToggleButton = editBtn;
+    // fix-12: resolution toggle, next to EDIT. Only visible in edit
+    // mode (toggled by BO1SetEditModeUI). Shows the current setting;
+    // a star means it changes on the next launch.
+    {
+        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+        NSInteger cur = [d integerForKey:@"BO1Resolution"];
+        UIButton *resBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        resBtn.frame = CGRectMake(84, 12, 130, 36);
+        [resBtn setTitle:(cur == 1 ? @"RES: Sharp *" : @"RES: Native")
+                forState:UIControlStateNormal];
+        resBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+        [resBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        resBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+        resBtn.layer.cornerRadius = 8;
+        resBtn.hidden = YES; // shown in edit mode
+        [resBtn addTarget:self action:@selector(resolutionTapped) forControlEvents:UIControlEventTouchUpInside];
+        [root addSubview:resBtn];
+        s_resButton = resBtn;
+    }
     // fix-11: the edit panel — a bottom strip (landscape) with four
     // labelled sliders and the move-stick hide/show toggle. It is only
     // visible in edit mode (BO1SetEditModeUI). The old lone opacity
@@ -1077,15 +1221,28 @@ static void BO1SetEditModeUI(int on) {
         }];
 
     // 2 GB RAM preset. Shadows ON low is the user's explicit override.
+    // fix-12: resolution setting. Native (812x375, default) is the
+    // panel's point size; Sharp (1624x750, 2x) renders more pixels for
+    // a sharper picture but uses more Metal memory (bigger render
+    // targets) and runs slower — memory is already ~2.2 GB, so a big
+    // jump can push it into jetsam. Both keep the 2.16:1 aspect ratio
+    // of the iPhone 11 Pro screen (a 16:9 mode like 1280x720 would
+    // stretch). r_mode is latched at launch, so changing it needs an
+    // app restart; the edit-panel button sets it and says so.
     static char cmdline[2048];
+    const char *resMode = "812x375";
+    {
+        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+        if ([d integerForKey:@"BO1Resolution"] == 1) resMode = "1624x750";
+    }
     snprintf(cmdline, sizeof(cmdline),
         "allowdupe nodump "
-        "+set r_mode 812x375 +set r_picmip 2 "
+        "+set r_mode %s +set r_picmip 2 "
         "+set r_shadows 1 +set r_shadowMapSize 512 "
         "+set r_aaSamples 1 +set r_aniso 2 +set r_postfx 0 "
         "+set r_shaderPrecache 0 +set bo1_vk_async 1 "
         "+set com_maxfps 30 +set r_vsync 1 "
-        "+set name \"player\"");
+        "+set name \"player\"", resMode);
     printf("bazomba iOS starting (dir: %s)\n", s_gameDir);
     printf("command line: %s\n", cmdline);
 
@@ -1102,7 +1259,8 @@ static void BO1SetEditModeUI(int on) {
     // vkSetMoltenVKConfigurationMVK to call). No setenv here.
 
     // DXVK (D3D9 -> Vulkan/MoltenVK -> Metal) shader/state caches live in
-    // Library/Caches; configure before the game starts.
+    // Library/Application Support/BO1 (fix-11 moved them out of
+    // Library/Caches so iOS cannot purge them); configure before the game starts.
     NX_DxvkConfigure([[[NSBundle mainBundle] executablePath] UTF8String]);
 
     // The engine defaults fs_basepath to the working directory (Sys_Cwd),
