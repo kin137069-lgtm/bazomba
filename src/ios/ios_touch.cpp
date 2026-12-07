@@ -217,10 +217,22 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
         if (len > IOS_MOVE_RADIUS) { dx *= IOS_MOVE_RADIUS / len; dy *= IOS_MOVE_RADIUS / len; }
         s_moveX = dx / IOS_MOVE_RADIUS * s_moveSpeed;
         s_moveY = -dy / IOS_MOVE_RADIUS * s_moveSpeed; // up = forward
-        if (s_moveX > 1.0f) s_moveX = 1.0f;
-        if (s_moveX < -1.0f) s_moveX = -1.0f;
-        if (s_moveY > 1.0f) s_moveY = 1.0f;
-        if (s_moveY < -1.0f) s_moveY = -1.0f;
+        // fix-13 (Shangri-La crash, SIGTRAP in CL_GamepadAxisValue):
+        // clamp the 2D deflection to the unit CIRCLE, not per-axis.
+        // The move-speed slider (0.5-2.0) scales the deflection past
+        // 1.0, and the old per-axis clamp then produced a square
+        // diagonal (1.0, 1.0). The engine's GPAD_MAP_SQUARED path
+        // computes sqrt(x*x + y*y) * x, so (1.0, 1.0) becomes 1.414
+        // and trips the I_fabs(axisDeflection) <= 1.0f assert in
+        // CL_GamepadAxisValue (cl_gamepad.cpp:744) — a SIGTRAP crash.
+        // A real stick is round and cannot reach (1.0, 1.0), so scale
+        // the vector back to magnitude 1.0. This also makes the
+        // per-axis clamp redundant (magnitude <= 1 implies each axis
+        // <= 1), so it is replaced, not kept.
+        {
+            float mag = sqrtf(s_moveX * s_moveX + s_moveY * s_moveY);
+            if (mag > 1.0f) { s_moveX /= mag; s_moveY /= mag; }
+        }
         // Run zone: the move finger inside the Run button's frame holds
         // sprint (L3). Leaving the frame releases it (walk again).
         s_runZoneActive = (s_runW > 0 && x >= s_runX && x <= s_runX + s_runW &&
