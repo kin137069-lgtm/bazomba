@@ -64,6 +64,13 @@ static uint64_t s_lastInternalMB = 0;
 static uint64_t s_lastCompressedMB = 0;
 static uint64_t s_lastExternalMB = 0;
 static uint64_t s_lastMetalMB = 0;
+// fix-12 (fast RAM drain): the launch baseline for the growth deltas.
+// Set on the first diag tick; the ram line then shows how much the
+// footprint and the compressed memory grew SINCE LAUNCH, so the drain
+// is visible in the first round or two instead of needing a long
+// session to see the slope.
+static uint64_t s_launchFootprintMB = 0;
+static uint64_t s_launchCompressedMB = 0;
 
 static double diagNow(void) {
     struct timespec ts;
@@ -256,6 +263,12 @@ void IOS_DiagTick(void) {
     s_lastInternalMB = internalMB;
     s_lastCompressedMB = internalCompressedMB;
     s_lastExternalMB = externalMB;
+    // fix-12 (fast RAM drain): remember the launch baseline once, so
+    // the ram line can show the growth since launch.
+    if (s_launchFootprintMB == 0) {
+        s_launchFootprintMB = footprintMB;
+        s_launchCompressedMB = internalCompressedMB;
+    }
     // Sound: is the AudioUnit actually consuming frames (audible) or
     // merely initialised? played advancing = callback running; submitted
     // 0 = the engine is producing no sound at all; ring full = starving.
@@ -326,18 +339,24 @@ void IOS_DiagTick(void) {
         s_lastMetalMB = metalMB;
         IOS_DiagNote("metal: allocated=%llu MB", (unsigned long long)metalMB);
     }
-    // fix-12 (advanced log / RAM): a compact RAM snapshot every 15th
-    // tick (30 s) so the per-round growth is trivially readable in one
-    // line: footprint, compressed (the prime suspect for the slow
-    // climb), texmem, metal and the available headroom. The 2 s tick
+    // fix-12 (advanced log / RAM, fast drain): a compact RAM snapshot
+    // every 5th tick (10 s), not 30 s — the user does not have time to
+    // play a long session every round, so the drain must be readable
+    // in the first round or two. The line shows the footprint and the
+    // compressed memory (the prime suspect for the slow climb) plus
+    // HOW MUCH EACH GREW SINCE LAUNCH (grew / cmpr_grew), so the slope
+    // is visible after one round instead of five minutes. The 2 s tick
     // already logs the full VM breakdown; this is the at-a-glance
     // summary the next round's cleanup will be measured against.
-    if ((texTick % 15) == 0) {
+    if ((texTick % 5) == 0) {
         long long texMB = IOS_TexMemTotalMB();
         uint64_t metalMB = s_metalDevice
             ? (uint64_t)[s_metalDevice currentAllocatedSize] / (1024 * 1024) : 0;
-        IOS_DiagNote("ram: footprint=%llu MB compressed=%llu MB texmem=%lld MB metal=%llu MB avail=%llu MB",
-            (unsigned long long)footprintMB, (unsigned long long)internalCompressedMB,
+        long long grewMB = (long long)footprintMB - (long long)s_launchFootprintMB;
+        long long cmprGrewMB = (long long)internalCompressedMB - (long long)s_launchCompressedMB;
+        IOS_DiagNote("ram: footprint=%llu MB (+%lld since launch) compressed=%llu MB (+%lld) texmem=%lld MB metal=%llu MB avail=%llu MB",
+            (unsigned long long)footprintMB, grewMB,
+            (unsigned long long)internalCompressedMB, cmprGrewMB,
             texMB, (unsigned long long)metalMB, (unsigned long long)availMB);
     }
     // fix-6: full VM breakdown (the "hole in the bucket" — which category
