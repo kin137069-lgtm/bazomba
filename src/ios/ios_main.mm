@@ -372,12 +372,10 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 @interface BO1ActionButton : UIView {
     CGPoint _dragOffset; // touch point minus button centre, for dragging
     CGPoint _aimLast;    // fix-14: last touch point for slide-to-aim
-    BOOL _allowResize;   // fix-16: pinch resize allowed (NO for the ENTER pill)
     void (^_heldBlock)(BOOL held);
 }
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
                         color:(UIColor *)color held:(void (^)(BOOL))heldBlock;
-- (void)setAllowResize:(BOOL)allow;
 @end
 @implementation BO1ActionButton
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
@@ -385,7 +383,6 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     self = [super initWithFrame:frame];
     if (self) {
         self.multipleTouchEnabled = YES;
-        _allowResize = YES; // fix-16: pinch resize on by default
         _heldBlock = [heldBlock copy];
         self.backgroundColor = [color colorWithAlphaComponent:0.35];
         self.layer.cornerRadius = frame.size.width / 2;
@@ -404,24 +401,24 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     }
     return self;
 }
-- (void)setAllowResize:(BOOL)allow {
-    _allowResize = allow;
-}
 - (void)handlePinch:(UIPinchGestureRecognizer *)g {
     if (!IOS_TouchEditMode())
         return;
-    // fix-16: the ENTER button is a wide pill (120x60), not a square —
-    // pinching it would square it. It is drag-to-move only.
-    if (!_allowResize)
-        return;
+    // fix-16: scale PROPORTIONALLY (keeps the shape). The old code forced
+    // a square (size,size), which would have squared the ENTER pill
+    // (120x60). The smaller side is clamped to 48-160, so a square button
+    // behaves exactly as before and ENTER keeps its 2:1 shape. This is
+    // the per-button size editing — pinch one button at a time.
     if (g.state == UIGestureRecognizerStateChanged) {
-        CGFloat size = self.bounds.size.width * g.scale;
-        if (size < 48) size = 48;
-        if (size > 160) size = 160;
+        CGFloat w = self.bounds.size.width * g.scale;
+        CGFloat h = self.bounds.size.height * g.scale;
+        CGFloat minSide = MIN(w, h);
+        if (minSide < 48) { CGFloat f = 48.0f / minSide; w *= f; h *= f; }
+        if (minSide > 160) { CGFloat f = 160.0f / minSide; w *= f; h *= f; }
         CGPoint c = self.center;
-        self.bounds = CGRectMake(0, 0, size, size);
+        self.bounds = CGRectMake(0, 0, w, h);
         self.center = c;
-        self.layer.cornerRadius = size / 2;
+        self.layer.cornerRadius = MIN(w, h) / 2;
         g.scale = 1.0;
     } else if (g.state == UIGestureRecognizerStateEnded) {
         BO1SaveButtonLayout();
@@ -700,10 +697,10 @@ static int s_editTab = 0;
 static UISlider *s_opacitySlider = nil;
 static float s_buttonOpacity = 1.0f;
 // fix-11: the edit panel (bottom strip, only in edit mode) holds the
-// real sliders with labels: opacity, button size, look sensitivity,
-// move speed — plus the move-stick hide/show toggle.
+// real sliders with labels: opacity, look sensitivity, move speed —
+// plus the move-stick hide/show toggle. (fix-16: the Size slider is
+// gone — size is pinch-only, one button at a time.)
 static UIView *s_editPanel = nil;
-static UISlider *s_sizeSlider = nil;
 static UISlider *s_sensitivitySlider = nil;
 static UISlider *s_moveSpeedSlider = nil;
 static UIButton *s_hideStickButton = nil;
@@ -944,22 +941,6 @@ static void BO1SyncRunZone(void) {
     IOS_SetRunButtonFrame(lx, ly, f.size.width, f.size.height);
 }
 
-// fix-11: set every button to the same size (the size slider in edit
-// mode). Keeps the centre, clamps to the 48-160 pinch range.
-static void BO1ApplyButtonSize(float size) {
-    if (size < 48) size = 48;
-    if (size > 160) size = 160;
-    UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton };
-    for (int i = 0; i < 6; ++i) {
-        UIView *b = buttons[i];
-        if (!b) continue;
-        CGPoint c = b.center;
-        b.bounds = CGRectMake(0, 0, size, size);
-        b.center = c;
-        b.layer.cornerRadius = size / 2;
-    }
-}
-
 // fix-16: edit-mode tabs — Menu / Gameplay. Shows one set of controls
 // for editing and hides the other, REGARDLESS of the actual game state,
 // so the player can edit the gameplay controls while in a menu and vice
@@ -1079,9 +1060,6 @@ static void BO1SetEditModeUI(int on) {
 // fix-11: the edit panel's sliders. Size resizes every button at once;
 // sensitivity and move speed take effect live; the hide-stick toggle
 // flips the visible move stick (and the touch layer's grab behaviour).
-- (void)sizeChanged:(UISlider *)slider {
-    BO1ApplyButtonSize(slider.value);
-}
 - (void)sensitivityChanged:(UISlider *)slider {
     IOS_SetTouchSensitivity(slider.value);
 }
@@ -1235,7 +1213,12 @@ static void BO1SetEditModeUI(int on) {
     // The frame is restored from the saved layout by BO1LoadButtonLayout.
     BO1ActionButton *esc = [[BO1ActionButton alloc] initWithFrame:escFrame
         title:@"ESC" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x1B); }];
-    esc.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    // fix-16: FlexibleTopMargin (NOT Bottom) — like every other right-side
+    // button. The old Bottom mask preserved the portrait top edge (y=457),
+    // which lands 82pt below the 375-tall landscape screen, so ESC was
+    // off-screen and invisible in menus (and gameplay). TopMargin keeps
+    // the bottom distance (275) and lands ESC at (732,20), top-right.
+    esc.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:esc];
     s_escButton = esc;
     // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
@@ -1276,9 +1259,9 @@ static void BO1SetEditModeUI(int on) {
     BO1ActionButton *menuEnter = [[BO1ActionButton alloc] initWithFrame:enterFrame
         title:@"ENTER" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x0D); }];
     menuEnter.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
-    // fix-16: ENTER is a wide pill (120x60) — drag-to-move only, no
-    // pinch resize (pinching would square it).
-    [menuEnter setAllowResize:NO];
+    // fix-16: ENTER is a wide pill (120x60) — pinch resizes it
+    // proportionally (handlePinch keeps the 2:1 shape), so it can be
+    // sized like every other button.
     [root addSubview:menuEnter];
     s_menuEnterButton = menuEnter;
     BO1ApplyButtonOpacity(savedOpacity);
@@ -1400,10 +1383,13 @@ static void BO1SetEditModeUI(int on) {
     panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
     panel.layer.cornerRadius = 10;
     panel.hidden = YES;
-    // Four slider groups side by side: label on top, slider below.
-    // Each group is 128 pt wide; the toggle takes the last 80 pt.
-    NSArray<NSString *> *titles = @[@"Opacity", @"Size", @"Look", @"Speed"];
-    for (int i = 0; i < 4; ++i) {
+    // fix-16: three slider groups side by side (the Size slider is
+    // GONE — it forced every button to one size, and the user wants
+    // per-button sizing. Size is now pinch-only, one button at a time,
+    // and it works on the menu buttons too). Each group is 128 pt wide;
+    // the toggle takes the last 80 pt.
+    NSArray<NSString *> *titles = @[@"Opacity", @"Look", @"Speed"];
+    for (int i = 0; i < 3; ++i) {
         CGFloat gx = 8 + i * 128;
         UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(gx, 4, 120, 16)];
         lab.text = titles[i];
@@ -1418,11 +1404,6 @@ static void BO1SetEditModeUI(int on) {
             [sl addTarget:self action:@selector(opacityChanged:) forControlEvents:UIControlEventValueChanged];
             s_opacitySlider = sl;
         } else if (i == 1) {
-            sl.minimumValue = 48.0f; sl.maximumValue = 160.0f;
-            sl.value = (float)fireFrame.size.width;
-            [sl addTarget:self action:@selector(sizeChanged:) forControlEvents:UIControlEventValueChanged];
-            s_sizeSlider = sl;
-        } else if (i == 2) {
             sl.minimumValue = 0.25f; sl.maximumValue = 3.0f;
             sl.value = IOS_TouchSensitivity();
             [sl addTarget:self action:@selector(sensitivityChanged:) forControlEvents:UIControlEventValueChanged];
@@ -1436,7 +1417,7 @@ static void BO1SetEditModeUI(int on) {
         [panel addSubview:sl];
     }
     UIButton *hideBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    hideBtn.frame = CGRectMake(8 + 4 * 128, 18, 80, 34);
+    hideBtn.frame = CGRectMake(8 + 3 * 128, 18, 80, 34);
     [hideBtn setTitle:(IOS_MoveStickVisible() ? @"Hide stick" : @"Show stick")
              forState:UIControlStateNormal];
     hideBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
@@ -1601,13 +1582,38 @@ static void BO1SetEditModeUI(int on) {
     return YES;
 }
 
-// Diagnostics: a clean background / terminate removes the "running"
-// marker, so the next launch can tell a foreground kill apart from a
-// clean exit. Without this, every launch would look abnormal (the game
-// never exits cleanly on its own).
+// fix-16: background / foreground — the game froze when the player
+// left the app (to send a message) and came back: stuck on the frame
+// where he left it. Root cause: the engine's frame loop (WinMain,
+// src/win32/win_main.cpp) only pauses when g_wv.isMinimized is set,
+// and nothing on iOS ever set it — the loop kept calling Com_Frame()
+// while backgrounded, into a Metal layer whose drawables were gone.
+// VID_AppActivate (src/win32/win_wndproc.cpp:492) is the engine's own
+// activation path (what Windows calls on WM_ACTIVATE): it sets
+// isMinimized (so the loop Sleeps instead of framing), clears key
+// states, and on activation touches memory + re-activates input.
+// Declared here (same signature as the header) so this ObjC++ file
+// does not have to pull in <Windows.h>.
 - (void)applicationDidEnterBackground:(UIApplication *)application {
     (void)application;
+    void VID_AppActivate(unsigned int activeState, int minimize);
+    VID_AppActivate(0, 1); // inactive + minimized: the frame loop pauses
+    printf("bazomba diag: app backgrounded (frame loop paused)\n");
+    fflush(stdout);
+    IOS_DiagNote("app backgrounded (frame loop paused)");
+    // Diagnostics: a clean background / terminate removes the "running"
+    // marker, so the next launch can tell a foreground kill apart from a
+    // clean exit. Without this, every launch would look abnormal (the game
+    // never exits cleanly on its own).
     IOS_DiagSessionEnd();
+}
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+    (void)application;
+    void VID_AppActivate(unsigned int activeState, int minimize);
+    VID_AppActivate(1, 0); // active + not minimized: the frame loop resumes
+    printf("bazomba diag: app foregrounded (frame loop resumed)\n");
+    fflush(stdout);
+    IOS_DiagNote("app foregrounded (frame loop resumed)");
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
     (void)application;
