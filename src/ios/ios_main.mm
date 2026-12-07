@@ -372,10 +372,12 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 @interface BO1ActionButton : UIView {
     CGPoint _dragOffset; // touch point minus button centre, for dragging
     CGPoint _aimLast;    // fix-14: last touch point for slide-to-aim
+    BOOL _allowResize;   // fix-16: pinch resize allowed (NO for the ENTER pill)
     void (^_heldBlock)(BOOL held);
 }
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
                         color:(UIColor *)color held:(void (^)(BOOL))heldBlock;
+- (void)setAllowResize:(BOOL)allow;
 @end
 @implementation BO1ActionButton
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
@@ -383,6 +385,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     self = [super initWithFrame:frame];
     if (self) {
         self.multipleTouchEnabled = YES;
+        _allowResize = YES; // fix-16: pinch resize on by default
         _heldBlock = [heldBlock copy];
         self.backgroundColor = [color colorWithAlphaComponent:0.35];
         self.layer.cornerRadius = frame.size.width / 2;
@@ -401,8 +404,15 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     }
     return self;
 }
+- (void)setAllowResize:(BOOL)allow {
+    _allowResize = allow;
+}
 - (void)handlePinch:(UIPinchGestureRecognizer *)g {
     if (!IOS_TouchEditMode())
+        return;
+    // fix-16: the ENTER button is a wide pill (120x60), not a square —
+    // pinching it would square it. It is drag-to-move only.
+    if (!_allowResize)
         return;
     if (g.state == UIGestureRecognizerStateChanged) {
         CGFloat size = self.bounds.size.width * g.scale;
@@ -606,18 +616,33 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 // player saw. The menu navigation (fix-15: arrow buttons + Enter) is
 // the OPPOSITE of the gameplay controls — shown in menus, hidden in
 // gameplay — and is toggled here too.
-static void IOS_UpdateButtonVisibility(void) {
+// fix-16: 1 when the game is in a menu (not gameplay), using the same
+// engine check as IOS_UpdateButtonVisibility. Used to pick the initial
+// edit-mode tab (Menu tab in a menu, Gameplay tab in play).
+static int BO1IsInMenu(void) {
+    bool Key_IsCatcherActive(int localClientNum, int mask);
+    int UI_IsFullscreen(int localClientNum);
+    int Dvar_GetInt(const char *dvarName);
+    int menu = (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
+    int paused = Dvar_GetInt("cl_paused");
+    return (menu || paused) ? 1 : 0;
+}
+
+static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
     // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
     // src/universal/dvar.h:158). Dvar read by NAME only (fix-4 rule).
     bool Key_IsCatcherActive(int localClientNum, int mask);
     int UI_IsFullscreen(int localClientNum);
     int Dvar_GetInt(const char *dvarName);
+    // fix-16: in edit mode the TAB decides which controls are shown,
+    // not the game state — the 2s diag timer must not fight the tab.
+    if (IOS_TouchEditMode()) return;
     static int s_lastShown = -1; // -1 = unknown, 0 = hidden, 1 = shown
     int menu = (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
     int paused = Dvar_GetInt("cl_paused");
     int gameplay = (!menu && !paused) ? 1 : 0;
-    if (gameplay == s_lastShown) return;
+    if (!force && gameplay == s_lastShown) return;
     s_lastShown = gameplay;
     if (s_fireButton) s_fireButton.hidden = !gameplay;
     if (s_skipButton) s_skipButton.hidden = !gameplay;
@@ -664,6 +689,14 @@ static void IOS_UpdateButtonVisibility(void) {
 //   - In edit mode the buttons get a yellow border so it is obvious they
 //     are being edited, not played.
 static UIButton *s_editToggleButton = nil;
+// fix-16: edit-mode tabs — Menu / Gameplay. Only visible in edit mode.
+// s_editTab: 0 = Gameplay tab (edit the playing controls), 1 = Menu tab
+// (edit the menu controls). The user can switch tabs to edit the other
+// set even while in a menu; on Done the controls for the actual game
+// state come back (IOS_UpdateButtonVisibility).
+static UIButton *s_menuTabButton = nil;
+static UIButton *s_gameTabButton = nil;
+static int s_editTab = 0;
 static UISlider *s_opacitySlider = nil;
 static float s_buttonOpacity = 1.0f;
 // fix-11: the edit panel (bottom strip, only in edit mode) holds the
@@ -707,6 +740,26 @@ static void BO1SaveOneButton(NSUserDefaults *d, NSString *prefix, UIView *b, int
     [d setFloat:(float)b.bounds.size.width forKey:[prefix stringByAppendingString:@"Size"]];
 }
 
+// fix-16: rect version of BO1SaveOneButton — saves width AND height
+// separately, for non-square buttons (the ENTER pill is 120x60; the
+// square version would lose its shape on load).
+static void BO1SaveOneButtonRect(NSUserDefaults *d, NSString *prefix, UIView *b, int anchorRight) {
+    if (!b || !b.superview) return;
+    CGFloat sw = b.superview.bounds.size.width;
+    CGFloat sh = b.superview.bounds.size.height;
+    CGFloat bottom = sh - (b.center.y + b.bounds.size.height / 2);
+    if (anchorRight) {
+        CGFloat right = sw - (b.center.x + b.bounds.size.width / 2);
+        [d setFloat:(float)right forKey:[prefix stringByAppendingString:@"Right"]];
+    } else {
+        CGFloat left = b.center.x - b.bounds.size.width / 2;
+        [d setFloat:(float)left forKey:[prefix stringByAppendingString:@"Left"]];
+    }
+    [d setFloat:(float)bottom forKey:[prefix stringByAppendingString:@"Bottom"]];
+    [d setFloat:(float)b.bounds.size.width forKey:[prefix stringByAppendingString:@"Width"]];
+    [d setFloat:(float)b.bounds.size.height forKey:[prefix stringByAppendingString:@"Height"]];
+}
+
 static void BO1SaveButtonLayout(void) {
     if (!s_fireButton || !s_skipButton)
         return;
@@ -720,6 +773,13 @@ static void BO1SaveButtonLayout(void) {
     if (s_useButton) BO1SaveOneButton(d, @"BO1Use", s_useButton, 1);
     if (s_runButton) BO1SaveOneButton(d, @"BO1Run", s_runButton, 0);
     if (s_escButton) BO1SaveOneButton(d, @"BO1Esc", s_escButton, 1);
+    // fix-16: menu nav buttons (arrows + Enter) — rect version, so the
+    // ENTER pill keeps its 120x60 shape.
+    if (s_menuUpButton) BO1SaveOneButtonRect(d, @"BO1MenuUp", s_menuUpButton, 1);
+    if (s_menuDownButton) BO1SaveOneButtonRect(d, @"BO1MenuDown", s_menuDownButton, 1);
+    if (s_menuLeftButton) BO1SaveOneButtonRect(d, @"BO1MenuLeft", s_menuLeftButton, 1);
+    if (s_menuRightButton) BO1SaveOneButtonRect(d, @"BO1MenuRight", s_menuRightButton, 1);
+    if (s_menuEnterButton) BO1SaveOneButtonRect(d, @"BO1MenuEnter", s_menuEnterButton, 1);
     float mcx = 0, mcy = 0;
     IOS_GetMoveStickCenter(&mcx, &mcy);
     [d setFloat:mcx forKey:@"BO1MoveStickCenterX"];
@@ -757,9 +817,32 @@ static int BO1LoadOneButton(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGF
     return 1;
 }
 
+// fix-16: rect version of BO1LoadOneButton — restores width and height
+// separately (for the ENTER pill). Returns 0 when nothing is saved.
+static int BO1LoadOneButtonRect(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGFloat sh,
+                                CGRect *outFrame, int anchorRight) {
+    NSString *edgeKey = anchorRight
+        ? [prefix stringByAppendingString:@"Right"]
+        : [prefix stringByAppendingString:@"Left"];
+    if (![d objectForKey:edgeKey])
+        return 0;
+    float edge = [d floatForKey:edgeKey];
+    float bottom = [d floatForKey:[prefix stringByAppendingString:@"Bottom"]];
+    float w = [d floatForKey:[prefix stringByAppendingString:@"Width"]];
+    float h = [d floatForKey:[prefix stringByAppendingString:@"Height"]];
+    if (w < 48 || w > 200 || h < 48 || h > 200)
+        return 0;
+    CGFloat x = anchorRight ? (sw - edge - w) : edge;
+    *outFrame = CGRectMake(x, sh - bottom - h, w, h);
+    return 1;
+}
+
 static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame, float *opacity,
                                CGRect *knifeFrame, CGRect *useFrame, CGRect *runFrame,
                                CGRect *escFrame,
+                               CGRect *menuUpFrame, CGRect *menuDownFrame,
+                               CGRect *menuLeftFrame, CGRect *menuRightFrame,
+                               CGRect *menuEnterFrame,
                                CGFloat sw, CGFloat sh) {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     if (!BO1LoadOneButton(d, @"BO1Fire", sw, sh, fireFrame, 1))
@@ -786,6 +869,12 @@ static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame, float *opac
     if (useFrame) BO1LoadOneButton(d, @"BO1Use", sw, sh, useFrame, 1);
     if (runFrame) BO1LoadOneButton(d, @"BO1Run", sw, sh, runFrame, 0);
     if (escFrame) BO1LoadOneButton(d, @"BO1Esc", sw, sh, escFrame, 1);
+    // fix-16: menu nav buttons (arrows + Enter) — rect version.
+    if (menuUpFrame) BO1LoadOneButtonRect(d, @"BO1MenuUp", sw, sh, menuUpFrame, 1);
+    if (menuDownFrame) BO1LoadOneButtonRect(d, @"BO1MenuDown", sw, sh, menuDownFrame, 1);
+    if (menuLeftFrame) BO1LoadOneButtonRect(d, @"BO1MenuLeft", sw, sh, menuLeftFrame, 1);
+    if (menuRightFrame) BO1LoadOneButtonRect(d, @"BO1MenuRight", sw, sh, menuRightFrame, 1);
+    if (menuEnterFrame) BO1LoadOneButtonRect(d, @"BO1MenuEnter", sw, sh, menuEnterFrame, 1);
     return 1;
 }
 
@@ -871,6 +960,44 @@ static void BO1ApplyButtonSize(float size) {
     }
 }
 
+// fix-16: edit-mode tabs — Menu / Gameplay. Shows one set of controls
+// for editing and hides the other, REGARDLESS of the actual game state,
+// so the player can edit the gameplay controls while in a menu and vice
+// versa. The tab buttons highlight the active tab. Called from
+// BO1SetEditModeUI (initial tab) and from the tab buttons. ESC is in
+// both tabs (it is visible in menus and gameplay alike).
+static void BO1SetEditTab(int menu) {
+    s_editTab = menu ? 1 : 0;
+    int showMenu = s_editTab;
+    if (s_menuUpButton) s_menuUpButton.hidden = !showMenu;
+    if (s_menuDownButton) s_menuDownButton.hidden = !showMenu;
+    if (s_menuLeftButton) s_menuLeftButton.hidden = !showMenu;
+    if (s_menuRightButton) s_menuRightButton.hidden = !showMenu;
+    if (s_menuEnterButton) s_menuEnterButton.hidden = !showMenu;
+    if (s_fireButton) s_fireButton.hidden = showMenu;
+    if (s_skipButton) s_skipButton.hidden = showMenu;
+    if (s_knifeButton) s_knifeButton.hidden = showMenu;
+    if (s_useButton) s_useButton.hidden = showMenu;
+    if (s_runButton) s_runButton.hidden = showMenu;
+    if (s_moveStickView) s_moveStickView.hidden = showMenu || !IOS_MoveStickVisible();
+    if (s_escButton) s_escButton.hidden = NO;
+    // Highlight the active tab (solid) vs the inactive one (faint).
+    if (s_menuTabButton) {
+        s_menuTabButton.backgroundColor = showMenu
+            ? [[UIColor whiteColor] colorWithAlphaComponent:0.85]
+            : [[UIColor blackColor] colorWithAlphaComponent:0.45];
+        [s_menuTabButton setTitleColor:(showMenu ? [UIColor blackColor] : [UIColor whiteColor])
+                             forState:UIControlStateNormal];
+    }
+    if (s_gameTabButton) {
+        s_gameTabButton.backgroundColor = showMenu
+            ? [[UIColor blackColor] colorWithAlphaComponent:0.45]
+            : [[UIColor whiteColor] colorWithAlphaComponent:0.85];
+        [s_gameTabButton setTitleColor:(showMenu ? [UIColor whiteColor] : [UIColor blackColor])
+                             forState:UIControlStateNormal];
+    }
+}
+
 static void BO1SetEditModeUI(int on) {
     IOS_SetTouchEditMode(on);
     if (s_editToggleButton)
@@ -885,6 +1012,11 @@ static void BO1SetEditModeUI(int on) {
     // kept for compatibility but hidden inside the panel's row.
     if (s_editPanel)
         s_editPanel.hidden = !on;
+    // fix-16: the Menu / Gameplay tabs are only visible in edit mode.
+    if (s_menuTabButton)
+        s_menuTabButton.hidden = !on;
+    if (s_gameTabButton)
+        s_gameTabButton.hidden = !on;
     // fix-12: the move stick is draggable in edit mode (its touch
     // handlers only act in edit mode), so enable interaction on it
     // while editing and pass touches through to BO1View in gameplay.
@@ -895,16 +1027,29 @@ static void BO1SetEditModeUI(int on) {
     UIColor *border = on
         ? [[UIColor yellowColor] colorWithAlphaComponent:0.9]
         : [[UIColor whiteColor] colorWithAlphaComponent:0.6];
-    UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton };
-    for (int i = 0; i < 6; ++i) {
+    // fix-16: the menu nav buttons get a yellow border in edit mode
+    // too, so it is obvious they can be moved.
+    UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton,
+                          s_menuUpButton, s_menuDownButton, s_menuLeftButton, s_menuRightButton, s_menuEnterButton };
+    for (int i = 0; i < 11; ++i) {
         UIView *b = buttons[i];
         if (!b) continue;
         b.layer.borderColor = border.CGColor;
         b.layer.borderWidth = on ? 3 : 2;
     }
-    if (!on) {
+    if (on) {
+        // fix-16: entering edit mode — open the tab for the state we
+        // are in (Menu tab in a menu, Gameplay tab in play). The player
+        // can then switch tabs to edit the other set.
+        BO1SetEditTab(BO1IsInMenu());
+    } else {
+        // fix-16: DONE — save the layout, then give back the controls
+        // for the state we are actually in (menu controls in a menu,
+        // playing controls in gameplay). Forced, because the tab may
+        // have shown the other set while editing.
         BO1SaveButtonLayout();
         BO1SyncRunZone(); // a dragged Run button moves its sprint zone
+        IOS_UpdateButtonVisibility(1);
     }
     printf("bazomba controls: edit mode %s\n", on ? "ON (drag to move, pinch to resize, sliders below)" : "OFF (layout saved)");
     fflush(stdout);
@@ -917,6 +1062,16 @@ static void BO1SetEditModeUI(int on) {
 // buttons' alpha live.
 - (void)editToggleTapped {
     BO1SetEditModeUI(!IOS_TouchEditMode());
+}
+// fix-16: edit-mode tabs — switch which set of controls is shown for
+// editing (Menu = arrows + Enter, Gameplay = FIRE/A/Knife/Use/Run +
+// move stick). Works from either game state; DONE gives back the
+// controls for the state the player is actually in.
+- (void)menuTabTapped {
+    BO1SetEditTab(1);
+}
+- (void)gameTabTapped {
+    BO1SetEditTab(0);
 }
 - (void)opacityChanged:(UISlider *)slider {
     BO1ApplyButtonOpacity(slider.value);
@@ -974,7 +1129,7 @@ static void BO1SetEditModeUI(int on) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-15\n");
+    printf("bazomba diag: build fix-16\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -1033,10 +1188,20 @@ static void BO1SetEditModeUI(int on) {
         60, screen.size.height - 270, 100, 100);
     CGRect escFrame = CGRectMake(
         screen.size.width - 80, screen.size.height - 355, 80, 80);
+    // fix-16: menu nav button defaults (same frames as fix-15); the
+    // saved layout overrides them when the player moved them.
+    CGRect menuUpFrame = CGRectMake(screen.size.width - 202, screen.size.height - 315, 80, 80);
+    CGRect menuLeftFrame = CGRectMake(screen.size.width - 282, screen.size.height - 235, 80, 80);
+    CGRect menuRightFrame = CGRectMake(screen.size.width - 122, screen.size.height - 235, 80, 80);
+    CGRect menuDownFrame = CGRectMake(screen.size.width - 202, screen.size.height - 155, 80, 80);
+    CGRect menuEnterFrame = CGRectMake(screen.size.width - 222, screen.size.height - 65, 120, 60);
     float savedOpacity = 1.0f;
     BO1LoadButtonLayout(&fireFrame, &skipFrame, &savedOpacity,
                         &knifeFrame, &useFrame, &runFrame,
                         &escFrame,
+                        &menuUpFrame, &menuDownFrame,
+                        &menuLeftFrame, &menuRightFrame,
+                        &menuEnterFrame,
                         screen.size.width, screen.size.height);
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:fireFrame];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
@@ -1080,15 +1245,14 @@ static void BO1SetEditModeUI(int on) {
     // as ESC. D-pad on the right (landscape 812x375), Enter below it.
     // Key codes (src/ui/keycodes.h): up 0x9A, down 0x9B, left 0x9C,
     // right 0x9D, Enter 0x0D. 80 pt like ESC; Enter is a wide pill.
-    // Fixed layout (NOT in the saved edit-mode layout — menu-only,
-    // hidden in gameplay, so they never need moving/resizing).
-    // Frames use the same (W-A, H-B) pattern as the other buttons:
-    // landscape (lx, ly) = (812-A, 375-B).
-    CGRect upFrame = CGRectMake(screen.size.width - 202, screen.size.height - 315, 80, 80);
-    CGRect leftFrame = CGRectMake(screen.size.width - 282, screen.size.height - 235, 80, 80);
-    CGRect rightFrame = CGRectMake(screen.size.width - 122, screen.size.height - 235, 80, 80);
-    CGRect downFrame = CGRectMake(screen.size.width - 202, screen.size.height - 155, 80, 80);
-    CGRect enterFrame = CGRectMake(screen.size.width - 222, screen.size.height - 65, 120, 60);
+    // fix-16: the frames come from the saved layout (menuUpFrame etc.,
+    // loaded above) so the player can move them in edit mode; the
+    // defaults are the fix-15 positions.
+    CGRect upFrame = menuUpFrame;
+    CGRect leftFrame = menuLeftFrame;
+    CGRect rightFrame = menuRightFrame;
+    CGRect downFrame = menuDownFrame;
+    CGRect enterFrame = menuEnterFrame;
     BO1ActionButton *menuUp = [[BO1ActionButton alloc] initWithFrame:upFrame
         title:@"▲" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9A); }];
     menuUp.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
@@ -1112,6 +1276,9 @@ static void BO1SetEditModeUI(int on) {
     BO1ActionButton *menuEnter = [[BO1ActionButton alloc] initWithFrame:enterFrame
         title:@"ENTER" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x0D); }];
     menuEnter.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    // fix-16: ENTER is a wide pill (120x60) — drag-to-move only, no
+    // pinch resize (pinching would square it).
+    [menuEnter setAllowResize:NO];
     [root addSubview:menuEnter];
     s_menuEnterButton = menuEnter;
     BO1ApplyButtonOpacity(savedOpacity);
@@ -1189,6 +1356,35 @@ static void BO1SetEditModeUI(int on) {
         [resBtn addTarget:self action:@selector(resolutionTapped) forControlEvents:UIControlEventTouchUpInside];
         [root addSubview:resBtn];
         s_resButton = resBtn;
+    }
+    // fix-16: edit-mode tabs — Menu / Gameplay, next to the RES button.
+    // Only visible in edit mode (toggled by BO1SetEditModeUI). Tapping
+    // one shows that set of controls for editing, even if the game is
+    // in the other state. The active tab is solid, the other faint
+    // (set by BO1SetEditTab).
+    {
+        UIButton *menuTab = [UIButton buttonWithType:UIButtonTypeSystem];
+        menuTab.frame = CGRectMake(222, 12, 70, 36);
+        [menuTab setTitle:@"MENU" forState:UIControlStateNormal];
+        menuTab.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        [menuTab setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        menuTab.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+        menuTab.layer.cornerRadius = 8;
+        menuTab.hidden = YES; // shown in edit mode
+        [menuTab addTarget:self action:@selector(menuTabTapped) forControlEvents:UIControlEventTouchUpInside];
+        [root addSubview:menuTab];
+        s_menuTabButton = menuTab;
+        UIButton *gameTab = [UIButton buttonWithType:UIButtonTypeSystem];
+        gameTab.frame = CGRectMake(300, 12, 90, 36);
+        [gameTab setTitle:@"GAMEPLAY" forState:UIControlStateNormal];
+        gameTab.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        [gameTab setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        gameTab.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+        gameTab.layer.cornerRadius = 8;
+        gameTab.hidden = YES; // shown in edit mode
+        [gameTab addTarget:self action:@selector(gameTabTapped) forControlEvents:UIControlEventTouchUpInside];
+        [root addSubview:gameTab];
+        s_gameTabButton = gameTab;
     }
     // fix-11: the edit panel — a bottom strip (landscape) with four
     // labelled sliders and the move-stick hide/show toggle. It is only
@@ -1275,7 +1471,7 @@ static void BO1SetEditModeUI(int on) {
     [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) {
         (void)t;
         IOS_DiagTick();
-        IOS_UpdateButtonVisibility();
+        IOS_UpdateButtonVisibility(0);
         BO1SyncRunZone(); // keep the sprint zone on the Run button
     }];
     // Baseline sample right away: the app has been dying in under 10 s,
