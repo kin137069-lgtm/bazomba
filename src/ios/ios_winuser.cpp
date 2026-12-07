@@ -470,3 +470,29 @@ void __cdecl Sys_UpdateHotkeyBlock()
 {
     // No system hotkeys exist to block on iOS.
 }
+
+// fix-16 (link run 47858836432): VID_AppActivate lives in
+// win32/win_wndproc.cpp, excluded on iOS — fix-16's background /
+// foreground handlers in ios_main.mm called it with only a forward
+// declaration, so the link failed with "Undefined symbols:
+// VID_AppActivate". iOS definition with the Windows semantics
+// (win_wndproc.cpp:492): set isMinimized / activeApp (so WinMain's loop
+// sleeps instead of framing into dead Metal drawables), clear key
+// states, touch memory on activation, (de)activate input, update the
+// hotkey block (a no-op on iOS). Helpers declared locally, same style as
+// ios_main.mm, to avoid pulling the client headers into this file.
+void Key_ClearStates(int localClientNum);
+void Com_TouchMemory();
+void IN_Activate(int active);
+
+void __cdecl VID_AppActivate(unsigned int activeState, int minimize)
+{
+    g_wv.isMinimized = minimize;
+    Key_ClearStates(0);
+    bool active = activeState && !g_wv.isMinimized;
+    g_wv.activeApp = active;
+    if (active)
+        Com_TouchMemory();
+    IN_Activate(g_wv.activeApp);
+    Sys_UpdateHotkeyBlock();
+}

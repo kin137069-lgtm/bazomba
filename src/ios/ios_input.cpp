@@ -65,6 +65,22 @@ void IN_ShowSystemCursor(bool /*show*/) {}
 // the engine's references undefined (link run 46591905205).
 int in_appactive = 1;
 
+// fix-16 (link run 47858836432): IN_Activate was never defined on iOS —
+// win32/win_input.cpp is excluded and this file only stubbed
+// IN_ActivateMouse. Windows original (win_input.cpp:232): set
+// in_appactive and (de)activate the mouse; both mouse calls are no-ops
+// on iOS, so this is just the flag (IN_Frame reads it every frame).
+// C++ linkage on purpose (win_input.h declares it __cdecl, see the
+// NOTE above).
+void IN_Activate(int active)
+{
+    in_appactive = active;
+    if (active)
+        IN_ActivateMouse(1);
+    else
+        IN_DeactivateMouse();
+}
+
 extern "C" bool IN_IsForegroundWindow(void) { return true; }
 
 void GPad_InitAll();
