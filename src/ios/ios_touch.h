@@ -130,6 +130,8 @@ void IOS_SetMoveStickCenter(float x, float y);
 void IOS_GetMoveStickCenter(float *x, float *y);
 void IOS_SetMoveStickVisible(int visible);
 int IOS_MoveStickVisible(void);
+// Current move-stick deflection (-1..1 each axis) for the knob UI.
+void IOS_MoveStick(float *x, float *y);
 void IOS_SetRunButtonFrame(float x, float y, float w, float h);
 
 #ifdef __cplusplus
