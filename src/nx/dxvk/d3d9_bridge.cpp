@@ -31,6 +31,7 @@ extern "C" const char *IOS_GetGameDir(void);
 #include <unordered_set>
 #include <vector>
 #include <sys/stat.h>
+#include <dirent.h>
 #include <unistd.h>
 #include "nx_renderer_build.h"
 #include "../nx_install.h"
@@ -283,18 +284,49 @@ extern "C" void NX_DxvkConfigure(const char* executable) {
     std::printf("[nx-dxvk] SD logging active; config %s; persistent shader caches enabled\n",
         NX_GAME_DIR "/" NX_RENDERER_CONFIG);
 #elif defined(__APPLE__)
-    // Shader cache lives in Library/Caches (disk, not RAM) -- precache OFF,
-    // on-demand pipelines only, live-pipeline cap 300 (cmake/ios.cmake).
+    // fix-11: the shader/state cache lives in Library/Application Support
+    // (persistent, disk, not RAM) — NOT Library/Caches. iOS can purge
+    // Library/Caches whenever storage runs low, which wipes the compiled
+    // pipelines and forces every session to recompile all shaders from
+    // scratch (the frame drops + grey pop-in at the start of every map).
+    // Application Support is never purged, so the pipelines compiled on
+    // the first play of a map are still there on the next play and the
+    // map starts fast. The user has no problem with storage, so the
+    // persistent cache is the right trade. Precache OFF, on-demand
+    // pipelines only, live-pipeline cap 300 (cmake/ios.cmake).
     setenv("IOS_DXVK_EXE_PATH", executable ? executable : "", 1);
     const char* home = getenv("HOME");
-    std::string cacheDir = home ? std::string(home) + "/Library/Caches/BO1" : std::string("BO1");
+    std::string cacheDir = home ? std::string(home) + "/Library/Application Support/BO1" : std::string("BO1");
     std::string dxvkDir = cacheDir + "/shadercache/" NX_RENDERER_CACHE;
+    // Application Support is standard, but create it (and the parents)
+    // in case it is missing on a fresh install.
+    if (home) {
+        mkdir((std::string(home) + "/Library/Application Support").c_str(), 0777);
+    }
     mkdir(cacheDir.c_str(), 0777);
     mkdir((cacheDir + "/shadercache").c_str(), 0777);
     mkdir(dxvkDir.c_str(), 0777);
     setenv("DXVK_LOG_PATH", "none", 1);
     setenv("DXVK_SHADER_CACHE_PATH", dxvkDir.c_str(), 1);
     setenv("DXVK_STATE_CACHE_PATH", dxvkDir.c_str(), 1);
+    // fix-11 diag: log the cache path and whether a state cache file
+    // already exists, so the next test can confirm the cache survives
+    // between sessions (i.e. the map-start compile burst is gone).
+    {
+        struct stat st {};
+        std::string stateFile = dxvkDir + "/dxvk_state_cache.bin";
+        // DXVK names the state cache file after the app; just report the
+        // directory's size so the log shows whether anything persisted.
+        DIR *cd = opendir(dxvkDir.c_str());
+        long entries = 0;
+        if (cd) {
+            while (readdir(cd)) ++entries;
+            closedir(cd);
+        }
+        std::printf("[ios-dxvk] shader cache dir %s (entries=%ld)%s\n",
+            dxvkDir.c_str(), entries,
+            (stat(stateFile.c_str(), &st) == 0) ? " state-cache present" : "");
+    }
     std::string configPath = std::string(IOS_GetGameDir()) + "/" NX_RENDERER_CONFIG;
     setenv("DXVK_CONFIG_FILE", configPath.c_str(), 1);
     // Defaults for installations without a config file.
