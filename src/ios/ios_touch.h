@@ -77,6 +77,12 @@ void IOS_TouchUp(int touchId, float x, float y);
 // or lifted — i.e. aim stops when the finger stops.
 int IOS_PollMouseDelta(float *dx, float *dy);
 
+// fix-14 (FIRE button does not aim while shooting): add a look delta
+// from an action button's slide (hold FIRE and drag that finger to
+// aim). Same accumulator and sensitivity as the view drag, gameplay
+// only (no-op in a menu).
+void IOS_LookDelta(float dx, float dy);
+
 // FIRE button: hold-to-fire. While held, the gun keeps firing; the
 // finger holding FIRE does not block the other fingers — move stick and
 // drag-look keep working at the same time (multi-touch). Release stops

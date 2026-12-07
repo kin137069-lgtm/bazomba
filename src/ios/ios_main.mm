@@ -362,6 +362,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 // which the XInput layer reads (ios_xinput.cpp).
 @interface BO1ActionButton : UIView {
     CGPoint _dragOffset; // touch point minus button centre, for dragging
+    CGPoint _aimLast;    // fix-14: last touch point for slide-to-aim
     void (^_heldBlock)(BOOL held);
 }
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
@@ -422,12 +423,28 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
         return;
     }
-    (void)touches; (void)event;
+    // fix-14 (FIRE does not aim while shooting): anchor the slide-to-aim
+    // position. Holding the button and sliding that finger aims the
+    // view (IOS_LookDelta), while the button stays held (still firing).
+    UITouch *t = [touches anyObject];
+    _aimLast = [t locationInView:self.superview];
     [self setHeld:YES];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!IOS_TouchEditMode())
+    if (!IOS_TouchEditMode()) {
+        // fix-14 (FIRE does not aim while shooting): slide-to-aim.
+        // Before this, touchesMoved did nothing in gameplay, so a
+        // finger holding FIRE could not aim at all — the button
+        // captured the finger and the view never saw the drag. Now the
+        // slide feeds the same look deltas as dragging the empty
+        // screen, so the user can aim while shooting. A tap (no slide)
+        // gives ~0 delta, so firing without aiming is unchanged.
+        UITouch *t = [touches anyObject];
+        CGPoint p = [t locationInView:self.superview];
+        IOS_LookDelta(p.x - _aimLast.x, p.y - _aimLast.y);
+        _aimLast = p;
         return;
+    }
     if ([[event touchesForView:self] count] != 1)
         return;
     UITouch *t = [touches anyObject];
@@ -940,7 +957,7 @@ static void BO1SetEditModeUI(int on) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-13\n");
+    printf("bazomba diag: build fix-14\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log

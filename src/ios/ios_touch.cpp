@@ -277,6 +277,21 @@ extern "C" void IOS_TouchUp(int touchId, float x, float y) {
     }
 }
 
+// fix-14 (FIRE button does not aim while shooting): slide-to-aim
+// from an action button. When the user holds FIRE (or A, KNIFE, USE,
+// RUN) and slides that finger, the view should aim — the same
+// drag-to-look the empty screen gives, while the button stays held.
+// Before this, the button captured the finger and its touchesMoved
+// did nothing in gameplay, so a finger holding FIRE could not aim at
+// all (the user had to lift it and drag with another finger). The
+// deltas go through the same accumulator (times sensitivity) as the
+// view touch, and are gameplay-only (a menu drag does nothing).
+extern "C" void IOS_LookDelta(float dx, float dy) {
+    if (IOS_InMenu()) return;
+    s_lookDx += dx * s_sensitivity;
+    s_lookDy += dy * s_sensitivity;
+}
+
 extern "C" int IOS_PollMouseDelta(float *dx, float *dy) {
     if (!dx || !dy) return 0;
     // Drag-to-look: the accumulated finger deltas since the last poll.
