@@ -361,8 +361,13 @@ LONG ChangeDisplaySettingsA(LPDEVMODEA, DWORD) { return DISP_CHANGE_SUCCESSFUL; 
 
 BOOL EnumDisplaySettingsA(LPCSTR, DWORD modeNum, LPDEVMODEA devMode)
 {
-    static const int modes[][3] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 812, 375, 60 } };
-    if (modeNum >= 3 || !devMode) return FALSE;
+    // fix-16 (resolution): 1624x750 is in the table so r_mode
+    // "1624x750" (Sharp) is a valid enum value. Without it the
+    // engine could not match Sharp and fell back, so the Sharp toggle
+    // did nothing. 1624x750 is 2x Native in each dimension (same
+    // 2.16:1 aspect as the iPhone 11 Pro screen).
+    static const int modes[][3] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 812, 375, 60 }, { 1624, 750, 60 } };
+    if (modeNum >= 4 || !devMode) return FALSE;
     memset(devMode, 0, sizeof(*devMode));
     devMode->dmPelsWidth = (DWORD)modes[modeNum][0];
     devMode->dmPelsHeight = (DWORD)modes[modeNum][1];

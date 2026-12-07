@@ -59,9 +59,12 @@ void getWindowSize(HWND, uint32_t *width, uint32_t *height)
 }
 
 // The render target's own mode comes last.
+// fix-16 (resolution): 1624x750 (Sharp) is listed so the display
+// enumeration includes it, matching EnumDisplaySettingsA.
 static const WsiMode s_displayModes[] = {
     {1280, 720, {60, 1}, 32, false},
     {812, 375, {60, 1}, 32, false},
+    {1624, 750, {60, 1}, 32, false},
 };
 
 bool getDisplayMode(HMONITOR monitor, uint32_t index, WsiMode *mode)

@@ -23,6 +23,7 @@
 #include "ios_crash_reporter.h"
 #include "ios_log.h"
 #include "ios_diag.h"
+#include "ios_display.h" // fix-16: IOS_SetRenderSize (Sharp render size)
 
 // WinMain is defined in src/win32/win_main.cpp with C++ linkage
 // (int __stdcall WinMain(HINSTANCE__ *, HINSTANCE__ *, char *, int);
@@ -1755,6 +1756,19 @@ static void BO1SetEditModeUI(int on) {
         NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
         if ([d integerForKey:@"BO1Resolution"] == 1) resMode = "1624x750";
     }
+    // fix-16 (resolution): the r_mode string alone did NOT change the
+    // picture — the DXVK horizon layer sizes the swapchain from
+    // IOS_DisplayRenderSize, which hardcoded 812x375, so Sharp was a
+    // dead toggle and the game always rendered at 812x375 (upscaled
+    // 3x to the screen = pixelated). Set the render size here too, so
+    // Sharp really renders at 1624x750. RAM cost of Sharp: the color
+    // + depth render targets go from ~2.4 MB (812x375) to ~9.7 MB
+    // (1624x750), about +7 MB — inside the user's ~10 MB budget.
+    // Applied on the next launch, like r_mode.
+    if ([[NSUserDefaults standardUserDefaults] integerForKey:@"BO1Resolution"] == 1)
+        IOS_SetRenderSize(1624, 750);
+    else
+        IOS_SetRenderSize(812, 375);
     snprintf(cmdline, sizeof(cmdline),
         "allowdupe nodump "
         "+set r_mode %s +set r_picmip 2 "
