@@ -28,6 +28,10 @@
 extern "C" void IOS_SndDiag(int *audioUnitUp, uint64_t *played,
                             uint64_t *submitted, size_t *ringUsed,
                             unsigned *starved);
+// fix-11: entity counts from the game (src/game_mp/g_cmds_mp.cpp).
+// total = level.num_entities, actors = live ET_ACTOR entities (zombies
+// in Zombies mode). 0/0 when no level is running.
+extern "C" void IOS_DiagEntityCounts(int *totalOut, int *actorsOut);
 
 static char s_diagLog[1100];
 static char s_marker[1100];
@@ -253,6 +257,18 @@ void IOS_DiagTick(void) {
     // only ~148 MB, so the bulk must be static vertex/index buffers
     // (world + models). Log the live totals every tick next to texmem.
     IOS_GeomMemSummary();
+    // fix-11: zombie cap verification. BO1 caps live zombies at 24 (1
+    // player) — spawning pauses at the cap and a replacement spawns
+    // one-for-one when one dies, so the live count should never exceed
+    // 24 in Zombies no matter the round. Log total entities + live
+    // actors every 5th tick (10 s); if actors ever exceeds 24 in
+    // Zombies, the cap is broken and that is the memory growth.
+    if ((texTick % 5) == 0) {
+        int totalEnt = 0, actors = 0;
+        IOS_DiagEntityCounts(&totalEnt, &actors);
+        if (totalEnt > 0)
+            IOS_DiagNote("entities: total=%d actors=%d", totalEnt, actors);
+    }
     // Settings + mode: log one line whenever the map, the mode, shadows
     // or picmip change, so the log alone tells the reader what was played
     // and with which settings (no need to ask the user).

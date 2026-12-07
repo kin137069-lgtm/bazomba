@@ -3,6 +3,7 @@
 #include <binklib/bink_ffmpeg.h>
 #include <sound/snd_dvar.h>
 #endif
+#include <ios/ios_diag.h> // fix-11: IOS_DiagNote for the Bink/TV marker
 #if defined(KISAK_NX) || defined(KISAK_SP)
 #include <bgame/bg_misc.h>
 #endif
@@ -488,6 +489,13 @@ void __cdecl R_Cinematic_StartPlayback_Internal(const char *name, unsigned int p
 // FLD/FSTP forwarding sequence and the callee's MOVSS playback-volume store.
 void __cdecl R_Cinematic_StartPlayback(const char *name, unsigned int playbackFlags, float volume)
 {
+    // fix-11 (dark TVs): mark every Bink video start in the diag log.
+    // The interrogation cutscene's wall of TVs renders dark — either
+    // the Bink video never starts, or it starts and its texture never
+    // reaches the TV screens. This line names the video and its flags,
+    // so the next log shows whether the TV footage was even requested.
+    IOS_DiagNote("bink: start name='%s' flags=0x%x volume=%g",
+                 name ? name : "<null>", playbackFlags, volume);
     Sys_EnterCriticalSection(CRITSECT_CINEMATIC);
 #if defined(KISAK_NX) || defined(KISAK_SP)
     Dvar_SetBool((dvar_s *)cg_cinematicFullscreen, true);
@@ -610,6 +618,9 @@ void __cdecl R_Cinematic_WaitForUpdateFrame()
 
 void __cdecl R_Cinematic_StopPlayback()
 {
+    // fix-11 (dark TVs): mark the stop alongside the start, so the log
+    // shows whether a video ran to completion or was cut short.
+    IOS_DiagNote("bink: stop");
     Sys_EnterCriticalSection(CRITSECT_CINEMATIC);
     Sys_EnterCriticalSection(CRITSECT_CINEMATIC_TARGET_CHANGE);
     cinematicGlob.targetCinematicName[0] = 0;

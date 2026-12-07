@@ -18,6 +18,7 @@
 #include <ui_mp/ui_gametype_custom_mp.h>   // ui_useCustomClassInfo, GetCustomClassLoadoutItemForClassName
 #include <game/g_sp_crosshair.h>
 #include "g_scr_main_mp.h"
+#include <ios/ios_diag.h> // fix-11: IOS_DiagNote for the bar-scene marker
 #include <qcommon/com_gamemodes.h>
 #ifdef KISAK_SP
 #include <qcommon/common.h>                // zombiemode, SpawnVar
@@ -23982,6 +23983,14 @@ void __cdecl GScr_StartScriptedAnim_SP(
     scr_entref_t entref, bool startActorThread, bool dontInterpolate)
 {
     gentity_s *ent = GetEntity(entref);
+    // fix-11 (bar-scene crash): mark the scripted anim in the diag log.
+    // The Campaign bar scene dies silently right at the SP
+    // startscriptedanim point (last engine lines: ent 168 / ent 231 in
+    // fix-10, ent 213 / ent 216 in fix-8) with flat memory and no crash
+    // entry. This line names the exact ent + anim being started, so the
+    // next log shows which scripted anim the game was entering when it
+    // died — and whether it died on the same ent every time.
+    IOS_DiagNote("scriptedanim: start ent=%d", ent ? ent->s.number : -1);
     DObj *obj = Com_GetServerDObj(ent->s.number);
     if (!obj)
         Scr_ObjectError("No model exists.", SCRIPTINSTANCE_SERVER);

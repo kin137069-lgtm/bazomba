@@ -1346,6 +1346,32 @@ void __cdecl Cmd_EntityCount_f()
         Com_Printf(0, "entity count = %i\n", level.num_entities);
 }
 
+// fix-11 (zombie cap verification): count the live entities by type, so
+// the diag log can prove the BO1 24-zombie active cap holds in high
+// rounds. Zombies are ET_ACTOR entities that are in use; the total is
+// level.num_entities. In Zombies mode the ET_ACTOR count should stay
+// <= 24 (1 player) — if it ever exceeds 24, the cap is broken and the
+// extra entities are what would grow memory. Called from the iOS diag
+// tick (ios_diag.mm) every few seconds; fills the out-params (0 when
+// the game is not running a level).
+extern "C" void IOS_DiagEntityCounts(int *totalOut, int *actorsOut)
+{
+    if (totalOut) *totalOut = 0;
+    if (actorsOut) *actorsOut = 0;
+    if (level.num_entities <= 0 || level.num_entities > 1024)
+        return;
+    int actors = 0;
+    for (int i = 0; i < level.num_entities; ++i) {
+        const gentity_s &ent = g_entities[i];
+        if (!ent.r.inuse)
+            continue;
+        if (ent.s.eType == ET_ACTOR)
+            ++actors;
+    }
+    if (totalOut) *totalOut = level.num_entities;
+    if (actorsOut) *actorsOut = actors;
+}
+
 void __cdecl Cmd_MenuResponse_f(gentity_s *pEnt)
 {
     char szServerId[1024]; // [esp+0h] [ebp-C10h] BYREF
