@@ -49,9 +49,12 @@ const dvar_t *sys_SSE;
 
 #ifdef KISAK_IOS
 // fix-12 (advanced log): frame-drop events go to ios-diag.log via
-// IOS_DiagNote (src/ios/ios_diag.h). Declared here at file scope (C++
-// linkage, matching ios_diag.mm) — never inside a function body.
-void IOS_DiagNote(const char *fmt, ...);
+// IOS_DiagNote (src/ios/ios_diag.h). C LINKAGE — ios_diag.h wraps the
+// whole header in extern "C", so the symbol is _IOS_DiagNote. The
+// first version declared it here as C++ (mangled), which the linker
+// could not match to ios_diag.o (exit code 65). Declared here at file
+// scope, never inside a function body.
+extern "C" void IOS_DiagNote(const char *fmt, ...);
 #endif
 
 bool g_allowMature = true;
