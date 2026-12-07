@@ -6,7 +6,9 @@ name: iOS
 
 on:
   push:
-    branches: [ios]
+    # metal-renderer is branch-local: the Phase 0 census build (DESIGN.md §9)
+    # runs CI on this branch only. The ios branch build is unchanged.
+    branches: [ios, metal-renderer]
   workflow_dispatch:
 
 jobs:
