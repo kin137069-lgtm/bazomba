@@ -84,6 +84,11 @@ static void BO1SyncMoveStickCenter(void);
 // classes (below) call it on drag/pinch end; defined after
 // IOS_UpdateButtonVisibility.
 static void BO1SaveButtonLayout(void);
+// fix-16: per-button opacity — touching a button in edit mode selects
+// it, and the Opacity slider then shows/adjusts THAT button's opacity
+// (not all of them together). Forward-declared here because the button
+// classes call it from touchesBegan; defined after the statics below.
+static void BO1SelectForEdit(UIView *view, NSString *name);
 extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_gameView.layer : NULL; }
 
 @implementation BO1View
@@ -196,6 +201,10 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         UITouch *t = [touches anyObject];
         CGPoint p = [t locationInView:self.superview];
         _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+        // fix-16: per-button opacity — touching FIRE in edit mode
+        // selects it, so the Opacity slider now shows/adjusts FIRE's
+        // opacity alone.
+        BO1SelectForEdit(self, @"FIRE");
         return;
     }
     // fix-16: anchor the slide-to-aim position. Holding FIRE and
@@ -326,6 +335,9 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         UITouch *t = [touches anyObject];
         CGPoint p = [t locationInView:self.superview];
         _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+        // fix-16: per-button opacity — touching A in edit mode selects
+        // it, so the Opacity slider now shows/adjusts A's opacity alone.
+        BO1SelectForEdit(self, @"A");
         return;
     }
     (void)touches; (void)event;
@@ -389,9 +401,14 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     CGPoint _dragOffset; // touch point minus button centre, for dragging
     CGPoint _aimLast;    // fix-14: last touch point for slide-to-aim
     void (^_heldBlock)(BOOL held);
+    NSString *_editName; // fix-16: name shown in the Opacity label
+                         // ("KNIFE", "Up", "Enter"...) — the same class
+                         // is reused for every action/menu button, so
+                         // the name is set at creation.
 }
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
                         color:(UIColor *)color held:(void (^)(BOOL))heldBlock;
+- (void)setEditName:(NSString *)name;
 @end
 @implementation BO1ActionButton
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
@@ -448,11 +465,18 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         : [self.backgroundColor colorWithAlphaComponent:0.35];
     if (_heldBlock) _heldBlock(held);
 }
+- (void)setEditName:(NSString *)name {
+    _editName = name;
+}
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (IOS_TouchEditMode()) {
         UITouch *t = [touches anyObject];
         CGPoint p = [t locationInView:self.superview];
         _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+        // fix-16: per-button opacity — touching this button in edit
+        // mode selects it, so the Opacity slider now shows/adjusts
+        // this button's opacity alone.
+        BO1SelectForEdit(self, _editName ? _editName : @"Button");
         return;
     }
     // fix-14 (FIRE does not aim while shooting): anchor the slide-to-aim
@@ -543,8 +567,45 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         _knob.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.45];
         _knob.layer.cornerRadius = knobSize / 2;
         [self addSubview:_knob];
+        // fix-16: pinch to resize the stick (like the buttons). The
+        // recognizer only fires in edit mode (userInteractionEnabled
+        // is OFF in gameplay), and the drag handler skips a pinch
+        // (touchesForView count != 1) so the two never fight.
+        UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc]
+            initWithTarget:self action:@selector(handlePinch:)];
+        [self addGestureRecognizer:pinch];
     }
     return self;
+}
+// fix-16: resize the stick base + knob to a new diameter, keeping the
+// centre, and sync the touch-layer radius so the deflection mapping
+// matches the drawn base (a bigger visual stick with a 70 px touch
+// radius would hit full deflection before the finger reaches the edge).
+- (void)setDiameter:(CGFloat)d {
+    CGPoint c = self.center;
+    self.bounds = CGRectMake(0, 0, d, d);
+    self.center = c;
+    self.layer.cornerRadius = d / 2;
+    CGFloat knobSize = d * 0.45f;
+    _knob.frame = CGRectMake((d - knobSize) / 2, (d - knobSize) / 2,
+                             knobSize, knobSize);
+    _knob.layer.cornerRadius = knobSize / 2;
+    IOS_SetMoveStickRadius(d / 2);
+}
+- (void)handlePinch:(UIPinchGestureRecognizer *)g {
+    if (!IOS_TouchEditMode())
+        return;
+    if (g.state == UIGestureRecognizerStateChanged) {
+        // Diameter clamp 100-220 (default 140, radius 70). The stick
+        // is bigger than the buttons (48-160), so it gets its own range.
+        CGFloat d = self.bounds.size.width * g.scale;
+        if (d < 100) d = 100;
+        if (d > 220) d = 220;
+        [self setDiameter:d];
+        g.scale = 1.0;
+    } else if (g.state == UIGestureRecognizerStateEnded) {
+        BO1SaveButtonLayout();
+    }
 }
 - (void)setKnobOffsetX:(float)x y:(float)y {
     // x/y are -1..1 deflection; the knob moves inside the base.
@@ -561,6 +622,10 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     UITouch *t = [touches anyObject];
     CGPoint p = [t locationInView:self.superview];
     _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+    // fix-16: per-button opacity — touching the stick in edit mode
+    // selects it, so the Opacity slider now shows/adjusts the stick's
+    // opacity alone.
+    BO1SelectForEdit(self, @"Stick");
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!IOS_TouchEditMode()) return;
@@ -711,7 +776,12 @@ static UIButton *s_menuTabButton = nil;
 static UIButton *s_gameTabButton = nil;
 static int s_editTab = 0;
 static UISlider *s_opacitySlider = nil;
-static float s_buttonOpacity = 1.0f;
+static UILabel *s_opacityLabel = nil; // fix-16: "Opacity — FIRE" etc.
+// fix-16: per-button opacity — the button/stick the user last touched
+// in edit mode. The Opacity slider shows/adjusts THAT view's alpha
+// alone (not all buttons together). NULL until the user touches a
+// button or enters edit mode (which selects FIRE by default).
+static UIView *s_editSelectedView = nil;
 // fix-11: the edit panel (bottom strip, only in edit mode) holds the
 // real sliders with labels: opacity, look sensitivity, move speed —
 // plus the move-stick hide/show toggle. (fix-16: the Size slider is
@@ -773,31 +843,87 @@ static void BO1SaveOneButtonRect(NSUserDefaults *d, NSString *prefix, UIView *b,
     [d setFloat:(float)b.bounds.size.height forKey:[prefix stringByAppendingString:@"Height"]];
 }
 
+// fix-16: per-button opacity — select a button/stick in edit mode.
+// The Opacity slider then shows that view's alpha and adjusts it
+// alone. Called from every button/stick class's touchesBegan (edit
+// mode) and when edit mode is entered (selects FIRE by default).
+static void BO1SelectForEdit(UIView *view, NSString *name) {
+    s_editSelectedView = view;
+    if (s_opacitySlider)
+        s_opacitySlider.value = view ? (float)view.alpha : 1.0f;
+    if (s_opacityLabel)
+        s_opacityLabel.text = [NSString stringWithFormat:@"Opacity — %@", name];
+}
+
+// fix-16: read one button's saved opacity (default 1.0). The key is
+// the same prefix the rect uses, e.g. BO1FireOpacity.
+static float BO1LoadButtonOpacity(NSUserDefaults *d, NSString *prefix) {
+    float op = [d floatForKey:[prefix stringByAppendingString:@"Opacity"]];
+    return (op >= 0.15f && op <= 1.0f) ? op : 1.0f;
+}
+
 static void BO1SaveButtonLayout(void) {
     if (!s_fireButton || !s_skipButton)
         return;
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     BO1SaveOneButton(d, @"BO1Fire", s_fireButton, 1);
     BO1SaveOneButton(d, @"BO1Skip", s_skipButton, 1);
-    [d setFloat:s_buttonOpacity forKey:@"BO1ButtonOpacity"];
+    // fix-16: per-button opacity — each button's alpha is saved under
+    // its own key (BO1FireOpacity etc.), so one button's opacity never
+    // touches another's. The old single BO1ButtonOpacity key is gone.
+    [d setFloat:(float)s_fireButton.alpha forKey:@"BO1FireOpacity"];
+    [d setFloat:(float)s_skipButton.alpha forKey:@"BO1SkipOpacity"];
     // fix-11: Knife / Use / Run layout, move-stick centre + visibility,
     // look sensitivity and move speed.
-    if (s_knifeButton) BO1SaveOneButton(d, @"BO1Knife", s_knifeButton, 1);
-    if (s_useButton) BO1SaveOneButton(d, @"BO1Use", s_useButton, 1);
-    if (s_runButton) BO1SaveOneButton(d, @"BO1Run", s_runButton, 0);
-    if (s_escButton) BO1SaveOneButton(d, @"BO1Esc", s_escButton, 1);
+    if (s_knifeButton) {
+        BO1SaveOneButton(d, @"BO1Knife", s_knifeButton, 1);
+        [d setFloat:(float)s_knifeButton.alpha forKey:@"BO1KnifeOpacity"];
+    }
+    if (s_useButton) {
+        BO1SaveOneButton(d, @"BO1Use", s_useButton, 1);
+        [d setFloat:(float)s_useButton.alpha forKey:@"BO1UseOpacity"];
+    }
+    if (s_runButton) {
+        BO1SaveOneButton(d, @"BO1Run", s_runButton, 0);
+        [d setFloat:(float)s_runButton.alpha forKey:@"BO1RunOpacity"];
+    }
+    if (s_escButton) {
+        BO1SaveOneButton(d, @"BO1Esc", s_escButton, 1);
+        [d setFloat:(float)s_escButton.alpha forKey:@"BO1EscOpacity"];
+    }
     // fix-16: menu nav buttons (arrows + Enter) — rect version, so the
-    // ENTER pill keeps its 120x60 shape.
-    if (s_menuUpButton) BO1SaveOneButtonRect(d, @"BO1MenuUp", s_menuUpButton, 1);
-    if (s_menuDownButton) BO1SaveOneButtonRect(d, @"BO1MenuDown", s_menuDownButton, 1);
-    if (s_menuLeftButton) BO1SaveOneButtonRect(d, @"BO1MenuLeft", s_menuLeftButton, 1);
-    if (s_menuRightButton) BO1SaveOneButtonRect(d, @"BO1MenuRight", s_menuRightButton, 1);
-    if (s_menuEnterButton) BO1SaveOneButtonRect(d, @"BO1MenuEnter", s_menuEnterButton, 1);
+    // ENTER pill keeps its 120x60 shape. Each gets its own opacity too.
+    if (s_menuUpButton) {
+        BO1SaveOneButtonRect(d, @"BO1MenuUp", s_menuUpButton, 1);
+        [d setFloat:(float)s_menuUpButton.alpha forKey:@"BO1MenuUpOpacity"];
+    }
+    if (s_menuDownButton) {
+        BO1SaveOneButtonRect(d, @"BO1MenuDown", s_menuDownButton, 1);
+        [d setFloat:(float)s_menuDownButton.alpha forKey:@"BO1MenuDownOpacity"];
+    }
+    if (s_menuLeftButton) {
+        BO1SaveOneButtonRect(d, @"BO1MenuLeft", s_menuLeftButton, 1);
+        [d setFloat:(float)s_menuLeftButton.alpha forKey:@"BO1MenuLeftOpacity"];
+    }
+    if (s_menuRightButton) {
+        BO1SaveOneButtonRect(d, @"BO1MenuRight", s_menuRightButton, 1);
+        [d setFloat:(float)s_menuRightButton.alpha forKey:@"BO1MenuRightOpacity"];
+    }
+    if (s_menuEnterButton) {
+        BO1SaveOneButtonRect(d, @"BO1MenuEnter", s_menuEnterButton, 1);
+        [d setFloat:(float)s_menuEnterButton.alpha forKey:@"BO1MenuEnterOpacity"];
+    }
     float mcx = 0, mcy = 0;
     IOS_GetMoveStickCenter(&mcx, &mcy);
     [d setFloat:mcx forKey:@"BO1MoveStickCenterX"];
     [d setFloat:mcy forKey:@"BO1MoveStickCenterY"];
     [d setBool:IOS_MoveStickVisible() ? YES : NO forKey:@"BO1MoveStickVisible"];
+    // fix-16: the stick's size (diameter) and opacity are saved too,
+    // so a pinched stick keeps its size and its own opacity.
+    if (s_moveStickView) {
+        [d setFloat:(float)s_moveStickView.bounds.size.width forKey:@"BO1MoveStickSize"];
+        [d setFloat:(float)s_moveStickView.alpha forKey:@"BO1MoveStickOpacity"];
+    }
     [d setFloat:IOS_TouchSensitivity() forKey:@"BO1LookSensitivity"];
     [d setFloat:IOS_MoveSpeed() forKey:@"BO1MoveSpeed"];
     [d synchronize];
@@ -850,7 +976,9 @@ static int BO1LoadOneButtonRect(NSUserDefaults *d, NSString *prefix, CGFloat sw,
     return 1;
 }
 
-static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame, float *opacity,
+// fix-16: no *opacity parameter any more — opacity is per-button now
+// (BO1LoadButtonOpacity, applied at creation), not one global value.
+static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame,
                                CGRect *knifeFrame, CGRect *useFrame, CGRect *runFrame,
                                CGRect *escFrame,
                                CGRect *menuUpFrame, CGRect *menuDownFrame,
@@ -875,9 +1003,9 @@ static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame, float *opac
         skipFrame->size.width = 110.0f;
         skipFrame->size.height = 110.0f;
     }
-    float op = [d floatForKey:@"BO1ButtonOpacity"];
-    *opacity = (op >= 0.15f && op <= 1.0f) ? op : 1.0f;
     // New buttons: restore when saved, else the caller keeps the default.
+    // (fix-16: opacity is per-button — BO1LoadButtonOpacity at creation,
+    // not a global value here.)
     if (knifeFrame) BO1LoadOneButton(d, @"BO1Knife", sw, sh, knifeFrame, 1);
     if (useFrame) BO1LoadOneButton(d, @"BO1Use", sw, sh, useFrame, 1);
     if (runFrame) BO1LoadOneButton(d, @"BO1Run", sw, sh, runFrame, 0);
@@ -891,14 +1019,13 @@ static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame, float *opac
     return 1;
 }
 
-static void BO1ApplyButtonOpacity(float opacity) {
-    s_buttonOpacity = opacity;
-    if (s_fireButton) s_fireButton.alpha = opacity;
-    if (s_skipButton) s_skipButton.alpha = opacity;
-    if (s_knifeButton) s_knifeButton.alpha = opacity;
-    if (s_useButton) s_useButton.alpha = opacity;
-    if (s_runButton) s_runButton.alpha = opacity;
-    if (s_escButton) s_escButton.alpha = opacity;
+// fix-16: the old global BO1ApplyButtonOpacity is gone — opacity is
+// per-button now (BO1SelectForEdit + the slider set one view's alpha;
+// BO1LoadButtonOpacity restores each button's own value at creation).
+// One helper applies a saved opacity to a button right after creation.
+static void BO1ApplySavedOpacity(UIView *view, NSUserDefaults *d, NSString *prefix) {
+    if (view)
+        view.alpha = BO1LoadButtonOpacity(d, prefix);
 }
 
 // fix-11: sync the Run sprint zone (the Run button's frame, in
@@ -997,6 +1124,11 @@ static void BO1SetEditTab(int menu) {
 
 static void BO1SetEditModeUI(int on) {
     IOS_SetTouchEditMode(on);
+    // fix-16: per-button opacity — entering edit mode selects FIRE by
+    // default, so the Opacity slider has a target and shows FIRE's
+    // value immediately. Touching any other button re-selects it.
+    if (on && s_fireButton)
+        BO1SelectForEdit(s_fireButton, @"FIRE");
     if (s_editToggleButton)
         [s_editToggleButton setTitle:(on ? @"DONE" : @"EDIT") forState:UIControlStateNormal];
     // fix-12: the resolution toggle is only visible in edit mode.
@@ -1071,7 +1203,12 @@ static void BO1SetEditModeUI(int on) {
     BO1SetEditTab(0);
 }
 - (void)opacityChanged:(UISlider *)slider {
-    BO1ApplyButtonOpacity(slider.value);
+    // fix-16: per-button opacity — the slider adjusts ONLY the button
+    // selected in edit mode (BO1SelectForEdit), not all of them. The
+    // save persists that button's own value under its own key.
+    if (s_editSelectedView)
+        s_editSelectedView.alpha = slider.value;
+    BO1SaveButtonLayout();
 }
 // fix-11: the edit panel's sliders. Size resizes every button at once;
 // sensitivity and move speed take effect live; the hide-stick toggle
@@ -1189,8 +1326,11 @@ static void BO1SetEditModeUI(int on) {
     CGRect menuRightFrame = CGRectMake(screen.size.width - 122, screen.size.height - 235, 80, 80);
     CGRect menuDownFrame = CGRectMake(screen.size.width - 202, screen.size.height - 155, 80, 80);
     CGRect menuEnterFrame = CGRectMake(screen.size.width - 222, screen.size.height - 65, 120, 60);
-    float savedOpacity = 1.0f;
-    BO1LoadButtonLayout(&fireFrame, &skipFrame, &savedOpacity,
+    // fix-16: per-button opacity — each button's alpha is restored from
+    // its own saved key (BO1FireOpacity etc.), default 1.0. The old
+    // single savedOpacity / global apply is gone.
+    NSUserDefaults *layoutDefaults = [NSUserDefaults standardUserDefaults];
+    BO1LoadButtonLayout(&fireFrame, &skipFrame,
                         &knifeFrame, &useFrame, &runFrame,
                         &escFrame,
                         &menuUpFrame, &menuDownFrame,
@@ -1201,26 +1341,34 @@ static void BO1SetEditModeUI(int on) {
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:fire];
     s_fireButton = fire;
+    BO1ApplySavedOpacity(fire, layoutDefaults, @"BO1Fire");
     BO1SkipButton *skip = [[BO1SkipButton alloc] initWithFrame:skipFrame];
     skip.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:skip];
     s_skipButton = skip;
+    BO1ApplySavedOpacity(skip, layoutDefaults, @"BO1Skip");
     // fix-11: Knife (melee, R3), Use (open doors, X), Run (sprint, L3).
     BO1ActionButton *knife = [[BO1ActionButton alloc] initWithFrame:knifeFrame
         title:@"KNIFE" color:[UIColor orangeColor] held:^(BOOL held) { IOS_SetButtonKnife(held ? 1 : 0); }];
     knife.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [knife setEditName:@"KNIFE"];
     [root addSubview:knife];
     s_knifeButton = knife;
+    BO1ApplySavedOpacity(knife, layoutDefaults, @"BO1Knife");
     BO1ActionButton *use = [[BO1ActionButton alloc] initWithFrame:useFrame
         title:@"USE" color:[UIColor blueColor] held:^(BOOL held) { IOS_SetButtonUse(held ? 1 : 0); }];
     use.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [use setEditName:@"USE"];
     [root addSubview:use];
     s_useButton = use;
+    BO1ApplySavedOpacity(use, layoutDefaults, @"BO1Use");
     BO1ActionButton *run = [[BO1ActionButton alloc] initWithFrame:runFrame
         title:@"RUN" color:[UIColor purpleColor] held:^(BOOL held) { IOS_SetButtonRun(held ? 1 : 0); }];
     run.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
+    [run setEditName:@"RUN"];
     [root addSubview:run];
     s_runButton = run;
+    BO1ApplySavedOpacity(run, layoutDefaults, @"BO1Run");
     // fix-12: ESC (pause in gameplay, back in menus). A tap sends one
     // Escape key (K_ESCAPE = 0x1B). Top-right in landscape (portrait
     // launch frame 295,457 — right-anchored, so it lands at 732,20).
@@ -1235,8 +1383,10 @@ static void BO1SetEditModeUI(int on) {
     // off-screen and invisible in menus (and gameplay). TopMargin keeps
     // the bottom distance (275) and lands ESC at (732,20), top-right.
     esc.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [esc setEditName:@"ESC"];
     [root addSubview:esc];
     s_escButton = esc;
+    BO1ApplySavedOpacity(esc, layoutDefaults, @"BO1Esc");
     // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
     // tap-to-click did nothing (the engine ignores the synthetic mouse
     // event), so menus are navigated with real arrow/Enter keys. Each
@@ -1255,41 +1405,58 @@ static void BO1SetEditModeUI(int on) {
     BO1ActionButton *menuUp = [[BO1ActionButton alloc] initWithFrame:upFrame
         title:@"▲" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9A); }];
     menuUp.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [menuUp setEditName:@"Up"];
     [root addSubview:menuUp];
     s_menuUpButton = menuUp;
+    BO1ApplySavedOpacity(menuUp, layoutDefaults, @"BO1MenuUp");
     BO1ActionButton *menuLeft = [[BO1ActionButton alloc] initWithFrame:leftFrame
         title:@"◀" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9C); }];
     menuLeft.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [menuLeft setEditName:@"Left"];
     [root addSubview:menuLeft];
     s_menuLeftButton = menuLeft;
+    BO1ApplySavedOpacity(menuLeft, layoutDefaults, @"BO1MenuLeft");
     BO1ActionButton *menuRight = [[BO1ActionButton alloc] initWithFrame:rightFrame
         title:@"▶" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9D); }];
     menuRight.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [menuRight setEditName:@"Right"];
     [root addSubview:menuRight];
     s_menuRightButton = menuRight;
+    BO1ApplySavedOpacity(menuRight, layoutDefaults, @"BO1MenuRight");
     BO1ActionButton *menuDown = [[BO1ActionButton alloc] initWithFrame:downFrame
         title:@"▼" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9B); }];
     menuDown.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [menuDown setEditName:@"Down"];
     [root addSubview:menuDown];
     s_menuDownButton = menuDown;
+    BO1ApplySavedOpacity(menuDown, layoutDefaults, @"BO1MenuDown");
     BO1ActionButton *menuEnter = [[BO1ActionButton alloc] initWithFrame:enterFrame
         title:@"ENTER" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x0D); }];
     menuEnter.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     // fix-16: ENTER is a wide pill (120x60) — pinch resizes it
     // proportionally (handlePinch keeps the 2:1 shape), so it can be
     // sized like every other button.
+    [menuEnter setEditName:@"Enter"];
     [root addSubview:menuEnter];
     s_menuEnterButton = menuEnter;
-    BO1ApplyButtonOpacity(savedOpacity);
+    BO1ApplySavedOpacity(menuEnter, layoutDefaults, @"BO1MenuEnter");
     // fix-11: visible move stick (base ring + knob), bottom-left. It is
     // passive (userInteractionEnabled = NO) so touches pass through to
     // BO1View, which feeds the touch layer. The knob is updated from the
     // touch events in BO1View.
-    CGRect stickFrame = CGRectMake(40, screen.size.height - 180, 140, 140);
+    // fix-16: the stick's size is restored from the saved layout
+    // (BO1MoveStickSize, diameter 100-220, default 140) and the touch
+    // layer's radius is set to match, so the deflection mapping
+    // follows the drawn base.
+    CGFloat stickSize = [layoutDefaults floatForKey:@"BO1MoveStickSize"];
+    if (stickSize < 100 || stickSize > 220) stickSize = 140;
+    CGRect stickFrame = CGRectMake(40, screen.size.height - 180, stickSize, stickSize);
     BO1MoveStickView *stick = [[BO1MoveStickView alloc] initWithFrame:stickFrame];
     stick.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:stick];
     s_moveStickView = stick;
+    IOS_SetMoveStickRadius(stickSize / 2);
+    BO1ApplySavedOpacity(stick, layoutDefaults, @"BO1MoveStick");
     // Restore the saved move-stick centre/visibility and the touch
     // settings, or keep the defaults (centre 110,265 landscape).
     {
@@ -1414,11 +1581,17 @@ static void BO1SetEditModeUI(int on) {
         lab.font = [UIFont systemFontOfSize:11];
         [panel addSubview:lab];
         UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(gx, 22, 120, 30)];
-        sl.minimumValue = 0.15f; sl.maximumValue = 1.0f; sl.value = savedOpacity;
+        sl.minimumValue = 0.15f; sl.maximumValue = 1.0f; sl.value = 1.0f;
         if (i == 0) {
-            sl.minimumValue = 0.15f; sl.maximumValue = 1.0f; sl.value = savedOpacity;
+            // fix-16: per-button opacity — the label names the selected
+            // button ("Opacity — FIRE") and the slider starts at FIRE's
+            // alpha (FIRE is the default selection on entering edit mode).
+            sl.minimumValue = 0.15f; sl.maximumValue = 1.0f;
+            sl.value = s_fireButton ? (float)s_fireButton.alpha : 1.0f;
             [sl addTarget:self action:@selector(opacityChanged:) forControlEvents:UIControlEventValueChanged];
             s_opacitySlider = sl;
+            lab.text = @"Opacity — FIRE";
+            s_opacityLabel = lab;
         } else if (i == 1) {
             sl.minimumValue = 0.25f; sl.maximumValue = 3.0f;
             sl.value = IOS_TouchSensitivity();

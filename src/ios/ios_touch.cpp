@@ -146,7 +146,10 @@ extern "C" int IOS_SprintHeld(void) { return (s_buttonRunHeld || s_runZoneActive
 static int s_viewTouch = -1;
 static float s_viewLastX = 0, s_viewLastY = 0; // last touch position
 
-#define IOS_MOVE_RADIUS 70.0f // fixed stick radius (px); deflection -1..1
+// fix-16: the stick radius is a variable, not a fixed 70 px — the user
+// pinches the stick to resize it, and the touch layer must use the same
+// radius as the drawn base (see IOS_SetMoveStickRadius).
+static float s_moveRadius = 70.0f; // stick radius (px); deflection -1..1
 #define IOS_MOVE_GRAB_MARGIN 30.0f // grab the fixed stick within radius+margin
 
 extern "C" float IOS_TouchSensitivity(void) { return s_sensitivity; }
@@ -172,6 +175,13 @@ extern "C" void IOS_GetMoveStickCenter(float *x, float *y) {
     if (x) *x = s_moveCenterX;
     if (y) *y = s_moveCenterY;
 }
+extern "C" void IOS_SetMoveStickRadius(float radius) {
+    // Clamp to the same range the pinch resize allows (diameter 100-220).
+    if (radius < 50.0f) radius = 50.0f;
+    if (radius > 110.0f) radius = 110.0f;
+    s_moveRadius = radius;
+}
+extern "C" float IOS_MoveStickRadius(void) { return s_moveRadius; }
 extern "C" void IOS_SetMoveStickVisible(int visible) { s_moveStickVisible = visible ? 1 : 0; }
 extern "C" int IOS_MoveStickVisible(void) { return s_moveStickVisible; }
 extern "C" void IOS_SetRunButtonFrame(float x, float y, float w, float h) {
@@ -185,8 +195,8 @@ extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, floa
         // (positional, centre = touch-down point).
         if (s_moveStickVisible) {
             float dx = x - s_moveCenterX, dy = y - s_moveCenterY;
-            if (dx * dx + dy * dy > (IOS_MOVE_RADIUS + IOS_MOVE_GRAB_MARGIN) *
-                                     (IOS_MOVE_RADIUS + IOS_MOVE_GRAB_MARGIN))
+            if (dx * dx + dy * dy > (s_moveRadius + IOS_MOVE_GRAB_MARGIN) *
+                                     (s_moveRadius + IOS_MOVE_GRAB_MARGIN))
                 return; // touched the left side but missed the stick
         }
         s_moveTouch = touchId;
@@ -209,9 +219,9 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
         float cy = s_moveStickVisible ? s_moveCenterY : s_moveDownY;
         float dx = x - cx, dy = y - cy;
         float len = sqrtf(dx * dx + dy * dy);
-        if (len > IOS_MOVE_RADIUS) { dx *= IOS_MOVE_RADIUS / len; dy *= IOS_MOVE_RADIUS / len; }
-        s_moveX = dx / IOS_MOVE_RADIUS * s_moveSpeed;
-        s_moveY = -dy / IOS_MOVE_RADIUS * s_moveSpeed; // up = forward
+        if (len > s_moveRadius) { dx *= s_moveRadius / len; dy *= s_moveRadius / len; }
+        s_moveX = dx / s_moveRadius * s_moveSpeed;
+        s_moveY = -dy / s_moveRadius * s_moveSpeed; // up = forward
         // fix-13 (Shangri-La crash, SIGTRAP in CL_GamepadAxisValue):
         // clamp the 2D deflection to the unit CIRCLE, not per-axis.
         // The move-speed slider (0.5-2.0) scales the deflection past
