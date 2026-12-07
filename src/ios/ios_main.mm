@@ -547,6 +547,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     CGPoint _dragOffset; // fix-12: touch point minus stick centre, for dragging in edit mode
 }
 - (void)setKnobOffsetX:(float)x y:(float)y;
+- (void)setDiameter:(CGFloat)d; // fix-16: called by the Size slider
 @end
 @implementation BO1MoveStickView
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -596,10 +597,12 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     if (!IOS_TouchEditMode())
         return;
     if (g.state == UIGestureRecognizerStateChanged) {
-        // Diameter clamp 100-220 (default 140, radius 70). The stick
-        // is bigger than the buttons (48-160), so it gets its own range.
+        // Diameter clamp 60-220 (default 140, radius 70). The stick
+        // is bigger than the buttons (48-160), so it gets its own
+        // range — and the floor is 60, not 100, because the user wants
+        // it SMALL and does not want the range decided for him.
         CGFloat d = self.bounds.size.width * g.scale;
-        if (d < 100) d = 100;
+        if (d < 60) d = 60;
         if (d > 220) d = 220;
         [self setDiameter:d];
         g.scale = 1.0;
@@ -728,6 +731,12 @@ static void IOS_UpdateButtonVisibility(int force) {
     // visible move stick (it is a gameplay control, not a menu one).
     // fix-12: ESC is NOT hidden — it stays visible in menus too,
     // because ESC is how you go back (and it pauses in gameplay).
+    // fix-16: belt-and-braces — ESC is unhidden explicitly here, so
+    // the 2 s timer restores it even if something else hid it. The
+    // user reported ESC missing in gameplay too, not just the menu
+    // (on fix-15 it was off-screen everywhere from the mask bug, which
+    // fix-16 already fixes; this makes the visibility itself certain).
+    if (s_escButton) s_escButton.hidden = NO;
     if (s_knifeButton) s_knifeButton.hidden = !gameplay;
     if (s_useButton) s_useButton.hidden = !gameplay;
     if (s_runButton) s_runButton.hidden = !gameplay;
@@ -777,10 +786,13 @@ static UIButton *s_gameTabButton = nil;
 static int s_editTab = 0;
 static UISlider *s_opacitySlider = nil;
 static UILabel *s_opacityLabel = nil; // fix-16: "Opacity — FIRE" etc.
+static UISlider *s_sizeSlider = nil; // fix-16: per-button Size slider
+static UILabel *s_sizeLabel = nil;   // fix-16: "Size — FIRE" etc.
 // fix-16: per-button opacity — the button/stick the user last touched
 // in edit mode. The Opacity slider shows/adjusts THAT view's alpha
 // alone (not all buttons together). NULL until the user touches a
 // button or enters edit mode (which selects FIRE by default).
+// fix-16: the Size slider adjusts the SAME selected view's size.
 static UIView *s_editSelectedView = nil;
 // fix-11: the edit panel (bottom strip, only in edit mode) holds the
 // real sliders with labels: opacity, look sensitivity, move speed —
@@ -847,12 +859,53 @@ static void BO1SaveOneButtonRect(NSUserDefaults *d, NSString *prefix, UIView *b,
 // The Opacity slider then shows that view's alpha and adjusts it
 // alone. Called from every button/stick class's touchesBegan (edit
 // mode) and when edit mode is entered (selects FIRE by default).
+// fix-16: the Size slider follows the SAME selection — it shows the
+// selected view's size (button side, or stick diameter) and its range
+// switches to the stick's (60-220) or a button's (48-160).
 static void BO1SelectForEdit(UIView *view, NSString *name) {
     s_editSelectedView = view;
     if (s_opacitySlider)
         s_opacitySlider.value = view ? (float)view.alpha : 1.0f;
     if (s_opacityLabel)
         s_opacityLabel.text = [NSString stringWithFormat:@"Opacity — %@", name];
+    if (s_sizeSlider && view) {
+        int isStick = (view == s_moveStickView);
+        s_sizeSlider.minimumValue = isStick ? 60.0f : 48.0f;
+        s_sizeSlider.maximumValue = isStick ? 220.0f : 160.0f;
+        CGFloat size = isStick ? view.bounds.size.width
+                               : MIN(view.bounds.size.width, view.bounds.size.height);
+        s_sizeSlider.value = (float)size;
+    }
+    if (s_sizeLabel)
+        s_sizeLabel.text = [NSString stringWithFormat:@"Size — %@", name];
+}
+
+// fix-16: resize the selected view to a slider size. Buttons scale
+// proportionally (ENTER keeps its 2:1 pill); the stick gets a new
+// diameter (which also resets its touch radius via setDiameter).
+static void BO1SetSelectedSize(float size) {
+    UIView *view = s_editSelectedView;
+    if (!view)
+        return;
+    if (view == s_moveStickView) {
+        if (size < 60) size = 60;
+        if (size > 220) size = 220;
+        [(BO1MoveStickView *)view setDiameter:size];
+        return;
+    }
+    // Button: the slider value is the SMALLER side (for ENTER, the
+    // height). Scale proportionally so the shape is kept.
+    CGFloat minSide = MIN(view.bounds.size.width, view.bounds.size.height);
+    if (minSide < 1) return;
+    if (size < 48) size = 48;
+    if (size > 160) size = 160;
+    CGFloat f = size / minSide;
+    CGFloat w = view.bounds.size.width * f;
+    CGFloat h = view.bounds.size.height * f;
+    CGPoint c = view.center;
+    view.bounds = CGRectMake(0, 0, w, h);
+    view.center = c;
+    view.layer.cornerRadius = MIN(w, h) / 2;
 }
 
 // fix-16: read one button's saved opacity (default 1.0). The key is
@@ -1210,6 +1263,16 @@ static void BO1SetEditModeUI(int on) {
         s_editSelectedView.alpha = slider.value;
     BO1SaveButtonLayout();
 }
+- (void)sizeChanged:(UISlider *)slider {
+    // fix-16: per-button Size slider — it resizes ONLY the button/stick
+    // selected in edit mode (BO1SelectForEdit), not all of them. The
+    // user asked for the stick on a size slider so he can make it
+    // SMALL (the pinch range was 100-220 and he wants smaller) — the
+    // slider goes down to 60 for the stick, 48 for a button. The save
+    // persists the new size (and, for the stick, its touch radius).
+    BO1SetSelectedSize(slider.value);
+    BO1SaveButtonLayout();
+}
 // fix-11: the edit panel's sliders. Size resizes every button at once;
 // sensitivity and move speed take effect live; the hide-stick toggle
 // flips the visible move stick (and the touch layer's grab behaviour).
@@ -1449,7 +1512,7 @@ static void BO1SetEditModeUI(int on) {
     // layer's radius is set to match, so the deflection mapping
     // follows the drawn base.
     CGFloat stickSize = [layoutDefaults floatForKey:@"BO1MoveStickSize"];
-    if (stickSize < 100 || stickSize > 220) stickSize = 140;
+    if (stickSize < 60 || stickSize > 220) stickSize = 140;
     CGRect stickFrame = CGRectMake(40, screen.size.height - 180, stickSize, stickSize);
     BO1MoveStickView *stick = [[BO1MoveStickView alloc] initWithFrame:stickFrame];
     stick.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
@@ -1566,13 +1629,18 @@ static void BO1SetEditModeUI(int on) {
     panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
     panel.layer.cornerRadius = 10;
     panel.hidden = YES;
-    // fix-16: three slider groups side by side (the Size slider is
-    // GONE — it forced every button to one size, and the user wants
-    // per-button sizing. Size is now pinch-only, one button at a time,
+    // fix-16: three slider groups side by side (the old global Size
+    // slider is GONE — it forced every button to one size, and the user
+    // wants per-button sizing. Size is pinch-only, one button at a time,
     // and it works on the menu buttons too). Each group is 128 pt wide;
     // the toggle takes the last 80 pt.
-    NSArray<NSString *> *titles = @[@"Opacity", @"Look", @"Speed"];
-    for (int i = 0; i < 3; ++i) {
+    // fix-16: a FOURTH slider, Size — but per-button, like Opacity.
+    // It resizes ONLY the selected button/stick (BO1SelectForEdit), so
+    // the user can put the stick on a slider and make it SMALL (the
+    // pinch range was 100-220 and he wants smaller). The range switches
+    // with the selection: 48-160 for a button, 60-220 for the stick.
+    NSArray<NSString *> *titles = @[@"Opacity", @"Size", @"Look", @"Speed"];
+    for (int i = 0; i < 4; ++i) {
         CGFloat gx = 8 + i * 128;
         UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(gx, 4, 120, 16)];
         lab.text = titles[i];
@@ -1593,6 +1661,17 @@ static void BO1SetEditModeUI(int on) {
             lab.text = @"Opacity — FIRE";
             s_opacityLabel = lab;
         } else if (i == 1) {
+            // fix-16: per-button Size slider — the label names the
+            // selected button ("Size — FIRE") and the slider starts at
+            // FIRE's size (110). The range switches with the selection
+            // (48-160 button, 60-220 stick) in BO1SelectForEdit.
+            sl.minimumValue = 48.0f; sl.maximumValue = 160.0f;
+            sl.value = s_fireButton ? (float)MIN(s_fireButton.bounds.size.width, s_fireButton.bounds.size.height) : 110.0f;
+            [sl addTarget:self action:@selector(sizeChanged:) forControlEvents:UIControlEventValueChanged];
+            s_sizeSlider = sl;
+            lab.text = @"Size — FIRE";
+            s_sizeLabel = lab;
+        } else if (i == 2) {
             sl.minimumValue = 0.25f; sl.maximumValue = 3.0f;
             sl.value = IOS_TouchSensitivity();
             [sl addTarget:self action:@selector(sensitivityChanged:) forControlEvents:UIControlEventValueChanged];
@@ -1606,7 +1685,7 @@ static void BO1SetEditModeUI(int on) {
         [panel addSubview:sl];
     }
     UIButton *hideBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    hideBtn.frame = CGRectMake(8 + 3 * 128, 18, 80, 34);
+    hideBtn.frame = CGRectMake(8 + 4 * 128, 18, 80, 34);
     [hideBtn setTitle:(IOS_MoveStickVisible() ? @"Hide stick" : @"Show stick")
              forState:UIControlStateNormal];
     hideBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];

@@ -176,8 +176,10 @@ extern "C" void IOS_GetMoveStickCenter(float *x, float *y) {
     if (y) *y = s_moveCenterY;
 }
 extern "C" void IOS_SetMoveStickRadius(float radius) {
-    // Clamp to the same range the pinch resize allows (diameter 100-220).
-    if (radius < 50.0f) radius = 50.0f;
+    // Clamp to the same range the pinch/slider resize allows
+    // (diameter 60-220, i.e. radius 30-110). The user wants the stick
+    // SMALL, so the floor is 30, not 50.
+    if (radius < 30.0f) radius = 30.0f;
     if (radius > 110.0f) radius = 110.0f;
     s_moveRadius = radius;
 }
@@ -220,8 +222,26 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
         float dx = x - cx, dy = y - cy;
         float len = sqrtf(dx * dx + dy * dy);
         if (len > s_moveRadius) { dx *= s_moveRadius / len; dy *= s_moveRadius / len; }
-        s_moveX = dx / s_moveRadius * s_moveSpeed;
-        s_moveY = -dy / s_moveRadius * s_moveSpeed; // up = forward
+        // fix-16 (stick-size compensation): a smaller stick has a
+        // shorter throw, so the same finger travel is a bigger fraction
+        // of the radius and the stick feels twitchier. To make every
+        // size feel like the normal (radius 70), the move speed is
+        // scaled by radius/70 — the same finger travel gives the same
+        // speed, whatever the size. Calculated reduction, by diameter:
+        //   140 (r=70): factor 1.00 — normal, no reduction
+        //   120 (r=60): factor 0.86 — 14% slower
+        //   100 (r=50): factor 0.71 — 29% slower
+        //    80 (r=40): factor 0.57 — 43% slower
+        //    60 (r=30): factor 0.43 — 57% slower
+        // The trade-off is the top end: a small stick cannot reach full
+        // speed (its throw ends at factor*speed), because the finger
+        // physically cannot travel as far. That is the price of a small
+        // stick, not a bug. (dx/radius * speed * radius/70 simplifies
+        // to dx/70 * speed, but it is written out so the reason is
+        // visible.)
+        float radiusComp = s_moveRadius / 70.0f;
+        s_moveX = dx / s_moveRadius * s_moveSpeed * radiusComp;
+        s_moveY = -dy / s_moveRadius * s_moveSpeed * radiusComp; // up = forward
         // fix-13 (Shangri-La crash, SIGTRAP in CL_GamepadAxisValue):
         // clamp the 2D deflection to the unit CIRCLE, not per-axis.
         // The move-speed slider (0.5-2.0) scales the deflection past
