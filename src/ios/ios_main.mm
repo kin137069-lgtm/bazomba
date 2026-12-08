@@ -850,16 +850,17 @@ static void IOS_UpdateButtonVisibility(int force) {
     // fix-29 (classic loading screen): the client connection state is
     // the system's own answer to "is the map set yet" — CA_ACTIVE is
     // 10 (src/client/cl_main.h); anything below it is still loading,
-    // connecting or priming. Declared locally returning int (the enum
-    // is __int32; the return type is not part of the mangled name, so
-    // this links against the inline in client.h).
-    int CL_GetLocalClientConnectionState(int localClientNum);
+    // connecting or priming. fix-29b: CL_GetLocalClientConnectionState
+    // is inline in client.h, so it has no external symbol — a forward
+    // declaration of it cannot link (CI run 48121193620). Use the
+    // non-inline accessor exported from cl_gamepad.cpp instead.
+    extern "C" int IOS_GetLocalClientConnectionState(int localClientNum);
     int movie = 0;
     const char *map = "?";
     if (Dvar_FindVar("com_movieIsPlaying")) movie = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
     if (Dvar_FindVar("mapname")) { const char *m = Dvar_GetString("mapname"); if (m) map = m; }
     int noMap = (!map[0] || (map[0] == '?' && !map[1])) ? 1 : 0;
-    int connstate = CL_GetLocalClientConnectionState(0);
+    int connstate = IOS_GetLocalClientConnectionState(0);
     // fix-29: the old gate (movie || noMap) read "gameplay" as soon as
     // the Bink ended and the map name was set — but the client is still
     // CA_LOADING/CA_PRIMED then, streaming textures for ~100 s, so FIRE
