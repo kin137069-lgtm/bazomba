@@ -855,6 +855,11 @@ static void IOS_UpdateButtonVisibility(int force) {
     // declaration of it cannot link (CI run 48121193620). Use the
     // non-inline accessor exported from cl_gamepad.cpp instead.
     extern "C" int IOS_GetLocalClientConnectionState(int localClientNum);
+    // fix-30: Cbuf_AddText is the engine command queue — the CA_ACTIVE
+    // menu eviction enqueues ios_freeload through it (same as the
+    // memwarn free). Declared here so the visibility function can use
+    // it; the memwarn handler has its own local declaration below.
+    extern void Cbuf_AddText(int localClientNum, const char *text);
     int movie = 0;
     const char *map = "?";
     if (Dvar_FindVar("com_movieIsPlaying")) movie = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
@@ -869,6 +874,22 @@ static void IOS_UpdateButtonVisibility(int force) {
     // LOADING. The !menu guard matters: the frontend menu is also
     // below CA_ACTIVE (disconnected) and must keep its buttons.
     int loading = (movie || noMap || (!menu && connstate < 10)) ? 1 : 0;
+    // fix-30 (menu RAM eviction): when the client first reaches
+    // CA_ACTIVE the map is set and gameplay starts — that is the
+    // moment to dump the menu RAM: the loadscreen pictures for maps
+    // you are NOT playing (dozens, ~1 MB each) sit resident during
+    // the whole game and are never used once you are playing. The
+    // old freeload triggers ran too early (17.9 s, before the images
+    // register) and too late (25.8 s, after the zone unload), so they
+    // freed 0 in all 6 fix-28 attempts. Fire once on the transition
+    // into CA_ACTIVE, via the same Cbuf path as the memwarn free.
+    static int s_prevConnstate = -1;
+    if (connstate == 10 && s_prevConnstate >= 0 && s_prevConnstate < 10) {
+        Cbuf_AddText(0, "ios_freeload\n");
+        IOS_DiagNote("fix-30: CA_ACTIVE — enqueued ios_freeload (menu eviction)");
+        printf("bazomba diag: CA_ACTIVE — enqueued ios_freeload (menu eviction)\n");
+    }
+    s_prevConnstate = connstate;
     int shown = loading ? 2 : gameplay;
     if (!force && shown == s_lastShown) return;
     s_lastShown = shown;
@@ -1714,21 +1735,28 @@ static void BO1UpdateHideButton(void) {
     s_editPanel.center = c;
     [pan setTranslation:CGPointZero inView:root];
 }
-// fix-12: resolution toggle. Flips between Native (812x375) and Sharp
-// (1624x750) and saves BO1Resolution. The new resolution applies on
-// the NEXT app launch (r_mode is latched at launch), so the button
-// title says so. Sharp is sharper but uses more memory.
+// fix-12: resolution toggle. Cycles Native (812x375) -> Balanced
+// (1218x562, 1.5x) -> Sharp (1624x750) and saves BO1Resolution. The
+// new resolution applies on the NEXT app launch (r_mode is latched
+// at launch), so the button title says so. Sharp is sharper but uses
+// more memory; Balanced looks fine and uses less RAM than Sharp.
 - (void)resolutionTapped {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger cur = [d integerForKey:@"BO1Resolution"];
-    NSInteger next = (cur == 1) ? 0 : 1;
+    // fix-30: three steps — Native 0 -> Balanced 2 -> Sharp 1 -> Native.
+    // Value 1 stays Sharp so anyone who already picked Sharp keeps it.
+    NSInteger next = (cur == 0) ? 2 : (cur == 2) ? 1 : 0;
     [d setInteger:next forKey:@"BO1Resolution"];
     [d synchronize];
     if (s_resButton)
-        [s_resButton setTitle:(next == 1 ? @"RES: Sharp *" : @"RES: Native")
+        [s_resButton setTitle:(next == 1 ? @"RES: Sharp *"
+                              : next == 2 ? @"RES: Balanced *"
+                              : @"RES: Native")
                      forState:UIControlStateNormal];
     printf("bazomba resolution: %s (applies on next launch)\n",
-           next == 1 ? "Sharp 1624x750" : "Native 812x375");
+           next == 1 ? "Sharp 1624x750"
+           : next == 2 ? "Balanced 1218x562"
+           : "Native 812x375");
     fflush(stdout);
 }
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
@@ -1745,7 +1773,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-28\n");
+    printf("bazomba diag: build fix-30\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -2119,7 +2147,9 @@ static void BO1UpdateHideButton(void) {
         NSInteger cur = [d integerForKey:@"BO1Resolution"];
         UIButton *resBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         resBtn.frame = CGRectMake(84, 12, 130, 36);
-        [resBtn setTitle:(cur == 1 ? @"RES: Sharp *" : @"RES: Native")
+        [resBtn setTitle:(cur == 1 ? @"RES: Sharp *"
+                          : cur == 2 ? @"RES: Balanced *"
+                          : @"RES: Native")
                 forState:UIControlStateNormal];
         resBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
         [resBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -2373,9 +2403,16 @@ static void BO1UpdateHideButton(void) {
     // so the engine's backbuffer matches the swapchain.
     int scrW = 812, scrH = 375;
     IOS_ScreenSize(&scrW, &scrH);
-    int sharp = ([[NSUserDefaults standardUserDefaults] integerForKey:@"BO1Resolution"] == 1);
-    int rendW = sharp ? scrW * 2 : scrW;
-    int rendH = sharp ? scrH * 2 : scrH;
+    int resChoice = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"BO1Resolution"];
+    // fix-30 (Balanced resolution): three steps now — 0 Native (1.0x),
+    // 2 Balanced (1.5x), 1 Sharp (2.0x). Sharp eats RAM (bigger render
+    // targets) and Native looks bad, so Balanced sits in between: it
+    // looks fine and uses less RAM than Sharp. Value 1 stays Sharp so
+    // anyone who already picked Sharp keeps Sharp.
+    int rendW, rendH;
+    if (resChoice == 1) { rendW = scrW * 2; rendH = scrH * 2; }
+    else if (resChoice == 2) { rendW = (scrW * 3) / 2; rendH = (scrH * 3) / 2; }
+    else { rendW = scrW; rendH = scrH; }
     static char resModeBuf[32];
     snprintf(resModeBuf, sizeof(resModeBuf), "%dx%d", rendW, rendH);
     const char *resMode = resModeBuf;
@@ -2566,20 +2603,23 @@ static void BO1UpdateHideButton(void) {
 }
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
     (void)application;
-    // fix-29 (memory-warning response): iOS sends this shortly before
-    // jetsam-killing a memory-hungry app. Fix-21 only LOGGED it. Now it
-    // also frees memory — but NOT from the UIKit thread: the engine owns
-    // its pools and the render thread owns the textures, so the free is
-    // enqueued as the "ios_freeload" console command (the fix-23
-    // pattern, Cbuf_AddText), and the engine runs it on its own thread.
-    // It frees the "loadscreen" / "_load" images (dozens, ~1 MB each —
-    // the frontend's map thumbnails, dead weight in gameplay; they
-    // reload from disk on the next map load). Throttled to once per 5 s:
-    // iOS can send several warnings in a burst, and after the first free
-    // there is nothing left to free, so re-enqueueing would only spam
-    // the command queue and the log. The footprint is logged before the
-    // free; the freed amount is logged by the freeload itself ("freed N
-    // images (X KB)") in ios-diag.log.
+    // fix-29 + fix-30 (memory-warning cleaner): iOS sends this shortly
+    // before jetsam-killing a memory-hungry app. Fix-21 only LOGGED it.
+    // Now it also frees memory — but NOT from the UIKit thread: the
+    // engine owns its pools and the render thread owns the textures, so
+    // the free is enqueued as the "ios_freeload" console command (the
+    // fix-23 pattern, Cbuf_AddText), and the engine runs it on its own
+    // thread. The cleaner checks for trash RAM — the "loadscreen" /
+    // "_load" images (dozens, ~1 MB each, the frontend's map
+    // thumbnails, dead weight in gameplay; they reload from disk on
+    // the next map load) — and frees them. fix-30 logs what the
+    // cleaner saw/matched/freed, so a 0 free is diagnosable instead
+    // of silent. Throttled to once per 5 s: iOS can send several
+    // warnings in a burst, and after the first free there is nothing
+    // left to free, so re-enqueueing would only spam the command
+    // queue and the log. The footprint is logged before the free;
+    // the freed amount is logged by the freeload itself
+    // ("saw N matched M freed K (X KB)") in ios-diag.log.
     static CFAbsoluteTime s_lastMemWarnFree = 0;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     printf("bazomba diag: MEMORY WARNING from iOS (jetsam risk)\n");

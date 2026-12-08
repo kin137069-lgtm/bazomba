@@ -1255,6 +1255,8 @@ struct R_FreeLoadImagesCtx
     GfxImage *list[256];
     int count;
     const char *exclude; // exact image name to keep, or NULL
+    int total;   // fix-30: images the callback actually saw (enumeration proof)
+    int matched; // fix-30: images matching loadscreen/_load before the 256 cap
 };
 
 static void R_FreeLoadImageCB(GfxImage *image, void *data)
@@ -1262,11 +1264,13 @@ static void R_FreeLoadImageCB(GfxImage *image, void *data)
     R_FreeLoadImagesCtx *ctx = (R_FreeLoadImagesCtx *)data;
     if (!image || !image->name)
         return;
+    ctx->total++;
     if (ctx->exclude && strcmp(image->name, ctx->exclude) == 0)
         return;
     if (strstr(image->name, "loadscreen") == NULL
         && strstr(image->name, "_load") == NULL)
         return;
+    ctx->matched++;
     if (ctx->count < 256)
         ctx->list[ctx->count++] = image;
 }
@@ -1276,6 +1280,8 @@ void __cdecl R_FreeLoadImagesExcept(const char *exclude)
     R_FreeLoadImagesCtx ctx;
     ctx.count = 0;
     ctx.exclude = exclude;
+    ctx.total = 0;
+    ctx.matched = 0;
     R_EnumImages(R_FreeLoadImageCB, &ctx);
     int freed = 0;
     long freedBytes = 0;
@@ -1285,10 +1291,16 @@ void __cdecl R_FreeLoadImagesExcept(const char *exclude)
         Image_Free(img);
         ++freed;
     }
-    Com_Printf(0, "ios_freeload: freed %d loading-screen images (%ld KB)\n",
-               freed, freedBytes / 1024);
-    IOS_DiagNote("freeload: freed %d images (%ld KB)%s",
-                 freed, freedBytes / 1024,
+    // fix-30 (memwarn cleaner): log what the cleaner actually saw, so
+    // a 0 free is diagnosable — total = images enumerated, matched =
+    // loadscreen/_load images found, freed = actually released. If
+    // total is ~0 the enumeration is broken; if matched is 0 the
+    // trash is not resident yet (or already gone); if matched > freed
+    // the free itself is failing.
+    Com_Printf(0, "ios_freeload: saw %d images, matched %d trash, freed %d (%ld KB)\n",
+               ctx.total, ctx.matched, freed, freedBytes / 1024);
+    IOS_DiagNote("freeload: saw %d matched %d freed %d (%ld KB)%s",
+                 ctx.total, ctx.matched, freed, freedBytes / 1024,
                  exclude ? " (load start, kept new map's loadscreen)" : " (after map load)");
 }
 
