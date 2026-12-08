@@ -1757,7 +1757,12 @@ static void Com_NX_ApplySettingsRevisions()
         // r_allow_intz 0 was the way to bring water and mud back while floatz
         // shared the scene's depth buffer; it has its own copy again
         // (r_intzSharedDepth), so turn INTZ back on.
+        // fix-28 (iOS): bazomba turns INTZ off at startup (black faces
+        // on the DXVK/MoltenVK path) — do not force it back on here, or
+        // the cmdline +set r_allow_intz 0 would be undone on first launch.
+#ifndef KISAK_IOS
         Dvar_SetBoolByName("r_allow_intz", true);
+#endif
     }
 
     Dvar_SetInt((dvar_s *)nx_settingsRevision, latestRevision);

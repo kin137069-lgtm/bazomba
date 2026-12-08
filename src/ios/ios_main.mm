@@ -817,18 +817,39 @@ static void IOS_UpdateButtonVisibility(int force) {
     // fix-16: in edit mode the TAB decides which controls are shown,
     // not the game state — the 2s diag timer must not fight the tab.
     if (IOS_TouchEditMode()) return;
-    static int s_lastShown = -1; // -1 = unknown, 0 = hidden, 1 = shown
+    static int s_lastShown = -1; // -1 = unknown, 0 = menu, 1 = gameplay, 2 = loading
     int menu = (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
     int paused = Dvar_GetInt("cl_paused");
     int gameplay = (!menu && !paused) ? 1 : 0;
-    if (!force && gameplay == s_lastShown) return;
-    s_lastShown = gameplay;
+    // fix-28 (controls appear at the wrong time): a Bink cinematic or
+    // a map that has not loaded yet is LOADING, not gameplay. Before
+    // this, no catcher was active during a load, so gameplay was 1 and
+    // FIRE + the rest showed on the loading screen; and at launch the
+    // buttons were created visible, so BOTH sets flashed for up to 2 s
+    // until the timer first ran. Loading hides both sets except SKIP
+    // (hold-to-skip — the one button with a job during a cinematic).
+    // mapname is empty/"?" until a map loads (fix-24); com_movieIsPlaying
+    // is the Bink flag (fix-22). Dvar getters declared locally, same
+    // pattern as Dvar_GetInt above.
+    struct dvar_s;
+    const struct dvar_s *Dvar_FindVar(const char *name);
+    const char *Dvar_GetString(const char *name);
+    int Dvar_GetBool(const char *name);
+    int movie = 0;
+    const char *map = "?";
+    if (Dvar_FindVar("com_movieIsPlaying")) movie = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
+    if (Dvar_FindVar("mapname")) { const char *m = Dvar_GetString("mapname"); if (m) map = m; }
+    int noMap = (!map[0] || (map[0] == '?' && !map[1])) ? 1 : 0;
+    int loading = (movie || noMap) ? 1 : 0;
+    int shown = loading ? 2 : gameplay;
+    if (!force && shown == s_lastShown) return;
+    s_lastShown = shown;
     // fix-17: per-button hide — a button the player hid in edit mode
     // stays hidden in gameplay (BO1ButtonHidden). Hidden buttons still
     // show in edit mode so they can be selected and unhidden; this
     // function only runs outside edit mode (see the early return above).
-    if (s_fireButton) s_fireButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Fire");
-    if (s_skipButton) s_skipButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Skip");
+    if (s_fireButton) s_fireButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Fire");
+    if (s_skipButton) s_skipButton.hidden = (shown == 0) || BO1ButtonHidden(@"BO1Skip");
     // fix-11: Knife / Use / Run follow the same rule, and so does the
     // visible move stick (it is a gameplay control, not a menu one).
     // fix-12: ESC is NOT hidden — it stays visible in menus too,
@@ -842,27 +863,28 @@ static void IOS_UpdateButtonVisibility(int force) {
     // (BO1EscHidden) — hiding ESC is allowed, it just is not hidden
     // by the menu/gameplay state.
     if (s_escButton) s_escButton.hidden = BO1ButtonHidden(@"BO1Esc");
-    if (s_knifeButton) s_knifeButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Knife");
-    if (s_useButton) s_useButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Use");
-    if (s_runButton) s_runButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Run");
+    if (s_knifeButton) s_knifeButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Knife");
+    if (s_useButton) s_useButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Use");
+    if (s_runButton) s_runButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Run");
     // fix-17: AIM / Change gun / Grenade are gameplay buttons too.
-    if (s_aimButton) s_aimButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Aim");
-    if (s_changeGunButton) s_changeGunButton.hidden = !gameplay || BO1ButtonHidden(@"BO1ChangeGun");
-    if (s_grenadeButton) s_grenadeButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Grenade");
+    if (s_aimButton) s_aimButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Aim");
+    if (s_changeGunButton) s_changeGunButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1ChangeGun");
+    if (s_grenadeButton) s_grenadeButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Grenade");
     // fix-17: re-apply the AIM button's appearance (bright while
     // aiming, brightest while locked) whenever visibility is refreshed.
     BO1UpdateAimButton();
-    if (s_moveStickView) s_moveStickView.hidden = !gameplay || !IOS_MoveStickVisible();
+    if (s_moveStickView) s_moveStickView.hidden = (shown != 1) || !IOS_MoveStickVisible();
     // fix-15: menu nav buttons are the OPPOSITE — shown in menus,
     // hidden in gameplay. When play starts, they disappear and the
     // playing controls come back.
-    if (s_menuUpButton) s_menuUpButton.hidden = gameplay;
-    if (s_menuDownButton) s_menuDownButton.hidden = gameplay;
-    if (s_menuLeftButton) s_menuLeftButton.hidden = gameplay;
-    if (s_menuRightButton) s_menuRightButton.hidden = gameplay;
-    if (s_menuEnterButton) s_menuEnterButton.hidden = gameplay;
-    printf("bazomba controls: %s (menu=%d paused=%d)\n",
-           gameplay ? "shown (gameplay)" : "hidden (menu/pause)", menu, paused);
+    if (s_menuUpButton) s_menuUpButton.hidden = (shown != 0);
+    if (s_menuDownButton) s_menuDownButton.hidden = (shown != 0);
+    if (s_menuLeftButton) s_menuLeftButton.hidden = (shown != 0);
+    if (s_menuRightButton) s_menuRightButton.hidden = (shown != 0);
+    if (s_menuEnterButton) s_menuEnterButton.hidden = (shown != 0);
+    printf("bazomba controls: %s (menu=%d paused=%d loading=%d)\n",
+           shown == 1 ? "shown (gameplay)" : shown == 0 ? "hidden (menu/pause)" : "hidden (loading)",
+           menu, paused, loading);
     fflush(stdout);
 }
 
@@ -1669,7 +1691,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-27\n");
+    printf("bazomba diag: build fix-28\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -1913,6 +1935,25 @@ static void BO1UpdateHideButton(void) {
     s_moveStickView = stick;
     IOS_SetMoveStickRadius(stickSize / 2);
     BO1ApplySavedOpacity(stick, layoutDefaults, @"BO1MoveStick");
+    // fix-28: start hidden. The buttons were created visible and the
+    // first visibility check only ran on the 2 s timer, so BOTH sets
+    // flashed at launch. The per-frame check below reveals the right
+    // set as soon as the engine state settles.
+    s_fireButton.hidden = YES;
+    s_skipButton.hidden = YES;
+    s_knifeButton.hidden = YES;
+    s_useButton.hidden = YES;
+    s_runButton.hidden = YES;
+    s_escButton.hidden = YES;
+    s_aimButton.hidden = YES;
+    s_changeGunButton.hidden = YES;
+    s_grenadeButton.hidden = YES;
+    s_menuUpButton.hidden = YES;
+    s_menuDownButton.hidden = YES;
+    s_menuLeftButton.hidden = YES;
+    s_menuRightButton.hidden = YES;
+    s_menuEnterButton.hidden = YES;
+    s_moveStickView.hidden = YES;
     // Restore the saved move-stick centre/visibility and the touch
     // settings, or keep the defaults (centre 110,265 landscape).
     {
@@ -2200,6 +2241,13 @@ static void BO1UpdateHideButton(void) {
         IOS_UpdateButtonVisibility(0);
         BO1SyncRunZone(); // keep the sprint zone on the Run button
     }];
+    // fix-28: the 2 s timer is too slow for the controls — the switch
+    // lagged the menu by up to 2 s. Check visibility every 0.1 s; the
+    // function no-ops when nothing changed, so this costs nothing.
+    [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) {
+        (void)t;
+        IOS_UpdateButtonVisibility(0);
+    }];
     // Baseline sample right away: the app has been dying in under 10 s,
     // so a 10 s first tick never fires and the memory trend is lost.
     // A 2 s cadence catches the climb before the kill.
@@ -2283,6 +2331,12 @@ static void BO1UpdateHideButton(void) {
         "+set r_mode %s +set r_picmip 2 "
         "+set r_shadows 1 +set r_shadowMapSize 512 "
         "+set r_aaSamples 1 +set r_aniso 2 +set r_postfx 0 "
+        // fix-28 (black faces): the PC fix for dark characters is
+        // r_allow_intz 0 + r_allow_null_rt 0. The lit-character shader
+        // samples the INTZ depth; under DXVK/MoltenVK that depth is
+        // wrong and lit faces go black. Test build — if water/mud
+        // regress, this gets scoped, not shipped.
+        "+set r_allow_intz 0 +set r_allow_null_rt 0 "
         "+set r_shaderPrecache 0 +set bo1_vk_async 1 "
         "+set com_maxfps 30 +set r_vsync 1 "
         // fix-17: loading screen / menu music — the saved profile had
