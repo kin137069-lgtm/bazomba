@@ -116,6 +116,28 @@ void IOS_SetButtonRun(int held);
 int IOS_RunButtonHeld(void);
 int IOS_SprintHeld(void);
 
+// fix-17 (AIM toggle, aim down sights / scope, gamepad left trigger).
+// Single tap: aim turns ON and stays on (sticky) until FIRE is
+// released, or until the player STARTS running (sprinting cancels
+// aim), or until AIM is tapped again. Double-tap (two taps within
+// 300 ms): aim LOCKS on until AIM is tapped once to unlock. The lock
+// survives FIRE release and sprinting. IOS_AimHeld drives the left
+// trigger in XInput (ios_xinput.cpp). IOS_AimTap is called on every
+// AIM tap; IOS_AimReleaseCheck drops sticky (not locked) aim and is
+// called on FIRE release and on sprint start.
+void IOS_AimTap(void);
+int IOS_AimHeld(void);
+int IOS_AimLocked(void);
+void IOS_AimReleaseCheck(void);
+
+// fix-17 (new buttons): Change gun (weapon switch, gamepad Y) and
+// Grenade (frag grenade, gamepad right shoulder). Tap buttons — held
+// while the finger is on them, read by XInput like Knife/Use/Run.
+void IOS_SetButtonChangeGun(int held);
+int IOS_ChangeGunHeld(void);
+void IOS_SetButtonGrenade(int held);
+int IOS_GrenadeHeld(void);
+
 // Queue one key press+release into the engine event queue (SE_KEY ->
 // Com_EventLoop -> CL_KeyEvent). Used by tap-anywhere (Enter, 0xD, to get
 // past "Press Any Key") and by the A button's tap (Enter, fix-11).
@@ -134,6 +156,13 @@ void IOS_SetTouchEditMode(int on);
 // the Run button frame is the sprint zone above the stick.
 void IOS_SetMoveStickCenter(float x, float y);
 void IOS_GetMoveStickCenter(float *x, float *y);
+// fix-16: the stick radius is no longer fixed at 70 — the user pinches
+// the stick to resize it, and the touch layer must use the same radius
+// as the drawn base or the deflection mapping is wrong (a bigger visual
+// stick with a 70 px touch radius hits full deflection before the
+// finger reaches the visual edge).
+void IOS_SetMoveStickRadius(float radius);
+float IOS_MoveStickRadius(void);
 void IOS_SetMoveStickVisible(int visible);
 int IOS_MoveStickVisible(void);
 // Current move-stick deflection (-1..1 each axis) for the knob UI.

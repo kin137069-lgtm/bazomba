@@ -19662,6 +19662,12 @@ static void __cdecl GScr_Start3DCinematic_SP()
             break;
         }
     }
+    // fix-25 (dark TVs): log every 3D-cinematic broadcast. The
+    // interrogation TVs are black and no "SP cinematic target" line
+    // ever appears in the logs — this shows whether the server even
+    // sends the frontend/int_screens call, or whether the GSC never
+    // calls it / the broadcast is lost before the client.
+    Com_Printf(14, "SP start3dcinematic: server broadcast name='%s' flags=0x%x\n", name, flags);
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("%c %s %i", '<', name, flags));
 }
 
@@ -24005,8 +24011,25 @@ void __cdecl GScr_StartScriptedAnim_SP(
         }
         if (params.notifyName)
             notify = SL_ConvertToString(params.notifyName, SCRIPTINSTANCE_SERVER);
-        IOS_DiagNote("scriptedanim: start ent=%d class=%s target=%s notify=%s",
-            ent ? ent->s.number : -1, classname, targetname, notify);
+        // fix-16 (bar-scene crash diag): name the ANIM, not just the ent.
+        // The bar scene dies right after this marker, at the police
+        // scripted anims (ent 168/192) — the anim name + index + tree
+        // size say whether the script asked for an anim that does not
+        // exist in the tree. A BAD-INDEX is the smoking gun:
+        // XAnimGetAnimName would __debugbreak on an out-of-range index,
+        // so the guard below reports it instead of crashing.
+        const char *animName = "<no-tree>";
+        unsigned int animCount = 0;
+        if (tree && tree->anims) {
+            animCount = tree->anims->size;
+            if (params.anim.index < tree->anims->size)
+                animName = XAnimGetAnimName(tree->anims, params.anim.index);
+            else
+                animName = "BAD-INDEX";
+        }
+        IOS_DiagNote("scriptedanim: start ent=%d class=%s target=%s notify=%s anim=%s animIndex=%u animCount=%u",
+            ent ? ent->s.number : -1, classname, targetname, notify,
+            animName, params.anim.index, animCount);
     }
     actor_s *actor = ent->actor;
     if (actor && !actor->Physics.bIsAlive)
@@ -24064,6 +24087,11 @@ void __cdecl GScr_StartScriptedAnim_SP(
         G_CalcTagParentAxis(ent, parentAxis);
         MatrixInverseOrthogonal43(parentAxis, ent->tagInfo->parentInvAxis);
     }
+    // fix-16 (bar-scene crash diag): the function completed. If the log
+    // shows "start" without this "done", the crash is inside this
+    // function (anim setup / tag calc); if it shows "done", the crash
+    // is after the scripted anim returns.
+    IOS_DiagNote("scriptedanim: done ent=%d", ent ? ent->s.number : -1);
 }
 
 void __cdecl GScr_AnimScripted_SP(scr_entref_t entref)

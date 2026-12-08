@@ -136,6 +136,10 @@ static int s_lastShadows = -1;
 static int s_lastPicmip = -2;
 static int s_lastMaxLights = -1;
 static char s_lastRes[32] = "";
+// fix-22 (cutscene never plays): track whether a movie/cinematic is
+// playing (com_movieIsPlaying dvar), so the log shows if a cutscene
+// video is actually running or never starts.
+static int s_lastMovie = -1;
 
 // fix-10: format the last-known settings into buf (one short phrase),
 // for the crash report. Signal-safe. If nothing has been logged yet,
@@ -147,28 +151,42 @@ void IOS_LastSettingsString(char *buf, size_t size) {
         snprintf(buf, size, "settings: not yet known (crashed before the first settings sample)");
         return;
     }
-    snprintf(buf, size, "settings: map=%s mode=%s shadows=%s picmip=%d res=%s sm_maxLights=%d",
+    snprintf(buf, size, "settings: map=%s mode=%s shadows=%s picmip=%d res=%s sm_maxLights=%d movie=%s",
              s_lastMap[0] ? s_lastMap : "?",
              s_lastZombie ? "Zombies" : "Campaign",
              s_lastShadows ? "on" : "off",
              s_lastPicmip,
              s_lastRes[0] ? s_lastRes : "?",
-             s_lastMaxLights);
+             s_lastMaxLights,
+             s_lastMovie ? "PLAYING" : "no");
 }
 
 void IOS_LogSettingsMode(void) {
-    const char *map = IOS_DvarString("sv_mapname", "?");
+    // fix-24: the map name comes from "mapname", NOT "sv_mapname".
+    // fix-23 read sv_mapname, which is EMPTY during gameplay (67 settings
+    // lines across two fix-23 crash logs show map= / map=?), so the
+    // ios_freeload trigger never fired and fix-23 freed nothing. The
+    // engine sets "mapname" (Dvar_SetStringByName in cl_cgame_mp.cpp and
+    // read in cg_scr_main.cpp, splitscreen.cpp, etc). Fall back to
+    // sv_mapname if mapname is empty/unset, so either dvar works.
+    const char *map = IOS_DvarString("mapname", "?");
+    if (map[0] == '\0' || strcmp(map, "?") == 0) {
+        map = IOS_DvarString("sv_mapname", "?");
+    }
     int zombie = IOS_DvarBool("zombiemode", 0);
     int shadows = IOS_DvarBool("sm_enable", 0);
     int picmip = IOS_DvarInt("r_picmip", -1);
     const char *res = IOS_DvarString("r_mode", "?");
     int maxLights = IOS_DvarInt("sm_maxLights", -1);
-    // Only log when something changed (map, mode, shadows, picmip) — the
-    // diag calls this every tick, and logging the same line every 2 s
-    // would flood ios-diag.log. First call always logs (last values start
-    // unset), so the log has one line per map/settings state.
+    // fix-22: is a movie/cutscene playing right now?
+    int movie = IOS_DvarBool("com_movieIsPlaying", 0);
+    // Only log when something changed (map, mode, shadows, picmip, movie)
+    // — the diag calls this every tick, and logging the same line every
+    // 2 s would flood ios-diag.log. First call always logs (last values
+    // start unset), so the log has one line per map/settings state.
     if (strcmp(map, s_lastMap) == 0 && zombie == s_lastZombie
-        && shadows == s_lastShadows && picmip == s_lastPicmip) {
+        && shadows == s_lastShadows && picmip == s_lastPicmip
+        && movie == s_lastMovie) {
         return;
     }
     strncpy(s_lastMap, map, sizeof(s_lastMap) - 1);
@@ -177,9 +195,32 @@ void IOS_LogSettingsMode(void) {
     s_lastShadows = shadows;
     s_lastPicmip = picmip;
     s_lastMaxLights = maxLights;
+    s_lastMovie = movie;
     strncpy(s_lastRes, res, sizeof(s_lastRes) - 1);
     s_lastRes[sizeof(s_lastRes) - 1] = '\0';
-    IOS_DiagNote("settings: map=%s mode=%s shadows=%s picmip=%d res=%s sm_maxLights=%d",
+    // fix-23 (jetsam): when a real map first loads, enqueue the
+    // "ios_freeload" command so the engine (on its own thread) frees the
+    // "*_load" loading-screen images. They are dead weight once gameplay
+    // starts. Only once per map (s_freeloadDone resets when the map
+    // changes to "?" / menu).
+    {
+        extern void Cbuf_AddText(int localClientNum, const char *text);
+        static int s_freeloadDone = 0;
+        static char s_freeloadMap[64] = "";
+        int isRealMap = (map[0] != '\0' && strcmp(map, "?") != 0);
+        if (!isRealMap) {
+            s_freeloadDone = 0;
+            s_freeloadMap[0] = '\0';
+        } else if (!s_freeloadDone || strcmp(map, s_freeloadMap) != 0) {
+            s_freeloadDone = 1;
+            strncpy(s_freeloadMap, map, sizeof(s_freeloadMap) - 1);
+            s_freeloadMap[sizeof(s_freeloadMap) - 1] = '\0';
+            Cbuf_AddText(0, "ios_freeload\n");
+            IOS_DiagNote("mem: map '%s' loaded, enqueued ios_freeload", map);
+        }
+    }
+    IOS_DiagNote("settings: map=%s mode=%s shadows=%s picmip=%d res=%s sm_maxLights=%d movie=%s",
                 map, zombie ? "Zombies" : "Campaign",
-                shadows ? "on" : "off", picmip, res, maxLights);
+                shadows ? "on" : "off", picmip, res, maxLights,
+                movie ? "PLAYING" : "no");
 }

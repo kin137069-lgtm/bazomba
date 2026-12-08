@@ -52,6 +52,14 @@ void IOS_DiagGeometry(void *window, void *rootView, void *gameView, void *layer)
 // geometry samples, so a rotated or misplaced button is visible too.
 void IOS_DiagFireButton(void *fireButton);
 
+// fix-27 (RUN does not work in LiveContainer): log the RUN button's frame,
+// bounds, center, rotation, hidden, alpha, userInteractionEnabled, the
+// per-button Hide flag (BO1RunHidden), and the hit-test result at the
+// button's center (which view is on top there). The arguments are UIKit
+// objects passed as void*. Call alongside IOS_DiagFireButton, so the next
+// LiveContainer test shows exactly what is wrong with RUN.
+void IOS_DiagRunButton(void *runButton, int runHiddenFlag);
+
 // Periodic sample: memory footprint + available memory, and the sound
 // state (AudioUnit up, frames played/submitted, ring used, starved).
 // Call every ~10 s from a timer. One concise line per sample.
@@ -64,6 +72,10 @@ void IOS_DiagSessionEnd(void);
 
 // Append one timestamped line to the diagnostics log.
 void IOS_DiagNote(const char *fmt, ...);
+
+// fix-26: log a one-line memory snapshot (footprint + available) with
+// a tag, e.g. at edit-mode open. Main thread only, like IOS_DiagTick.
+void IOS_DiagMemoryNote(const char *tag);
 
 // fix-10 (better log): format the last-known memory snapshot + settings
 // into buf (one line), for the crash report. Signal-safe: reads only

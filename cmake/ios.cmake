@@ -166,6 +166,22 @@ if(IOS_SANITIZED_C_SOURCES)
         COMPILE_OPTIONS "-Werror=pointer-to-int-cast;-Werror=int-to-pointer-cast")
 endif()
 
+# fix-18: launch screen storyboard. Without a launch storyboard iOS runs
+# the app in 480x320 compatibility mode — letterboxed with black bars on
+# the sides, status bar visible, and every 110 pt button looking huge
+# (the ios-diag log proves screen=(0,0,480,320), FIRE 110x110 default).
+# Xcode compiles the .storyboard with ibtool into the bundle; the plist
+# names it via UILaunchStoryboardName. Added after the sanitized-source
+# block so no C compile options are set on the storyboard resource.
+# fix-18c: target_sources alone did NOT put the storyboard in the bundle
+# (the fix-18b IPA had the plist key but no LaunchScreen.storyboardc —
+# verified by unzipping it). MACOSX_PACKAGE_LOCATION Resources is what
+# makes the Xcode generator place the file in the bundle, where ibtool
+# compiles it.
+set_source_files_properties("${IOS_DIR}/LaunchScreen.storyboard" PROPERTIES
+    MACOSX_PACKAGE_LOCATION "Resources")
+target_sources(${BIN_NAME} PRIVATE "${IOS_DIR}/LaunchScreen.storyboard")
+
 # Renderer: DXVK Sarek d3d9 -> Vulkan -> static MoltenVK -> Metal.
 # There is no prebuilt libdxvk_d3d9.a for iOS: DXVK Sarek is built from
 # source like on Switch (cmake/dxvk-sarek-ios.cmake), from the pinned

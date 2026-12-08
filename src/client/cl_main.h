@@ -58,6 +58,7 @@ void __cdecl CL_DrawFramedPicPhysical(
 void __cdecl CL_RegisterCommands();
 void __cdecl CL_UpdateDvarsFromProfile();
 void __cdecl CL_UpdateGamerProfile();
+void __cdecl CL_FreeLoadImages(); // fix-23: ios_freeload command (defined in cl_main.cpp, used by CL_RegisterCommands)
 void __cdecl CL_CommitDvarToProfiles();
 void __cdecl CL_UpdateProfileFromStats();
 void __cdecl CL_DrawSpinnerPhysical(float x, float y, float w, float h, const float *color);

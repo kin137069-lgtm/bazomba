@@ -23,6 +23,7 @@
 //   Run button's frame (the button sits above the move stick), OR while
 //   the Run button itself is held by another finger.
 #include "ios_touch.h"
+#include <stdio.h> // fix-17: printf/fflush for the RUN diagnostic
 #include <math.h>
 #include <string.h>
 #include <win32/win_local.h> // sysEventType_t, SE_KEY
@@ -75,7 +76,55 @@ static float s_moveSpeed = 1.0f;   // move-speed multiplier, 0.5-2.0
 static int s_editMode = 0;
 static int s_fireHeld = 0;
 
-extern "C" void IOS_SetFire(int held) { s_fireHeld = held ? 1 : 0; }
+// fix-17 (AIM toggle, aim down sights / scope, gamepad left trigger).
+// Single tap: aim turns ON and stays on (sticky) until FIRE is
+// released, or until the player STARTS running (sprinting cancels
+// aim), or until AIM is tapped again. Double-tap (two taps within
+// 300 ms): aim LOCKS on until AIM is tapped once to unlock; the lock
+// survives FIRE release and sprinting. IOS_AimHeld drives the left
+// trigger.
+static int s_aimOn = 0;      // aim currently active (sticky or locked)
+static int s_aimLocked = 0;  // aim locked by double-tap
+static unsigned int s_aimLastTapMs = 0;
+#define IOS_AIM_DOUBLE_TAP_MS 300
+extern "C" int IOS_AimHeld(void) { return s_aimOn; }
+extern "C" int IOS_AimLocked(void) { return s_aimLocked; }
+extern "C" void IOS_AimTap(void) {
+    unsigned int now = Sys_Milliseconds();
+    unsigned int dt = now - s_aimLastTapMs;
+    s_aimLastTapMs = now;
+    if (s_aimLocked) {
+        // Locked: any tap unlocks and turns aim off.
+        s_aimLocked = 0; s_aimOn = 0;
+        printf("bazomba diag: AIM unlocked (tap)\n");
+    } else if (s_aimOn && dt < IOS_AIM_DOUBLE_TAP_MS) {
+        // Aim is on and this is a fast second tap: lock it on.
+        s_aimLocked = 1;
+        printf("bazomba diag: AIM LOCKED (double-tap)\n");
+    } else {
+        // Plain toggle: on -> off, off -> on (sticky).
+        s_aimOn = !s_aimOn;
+        printf("bazomba diag: AIM %s (tap)\n", s_aimOn ? "ON" : "OFF");
+    }
+    fflush(stdout);
+}
+// Called when FIRE is released, or when sprint STARTS (user
+// correction 2026-12-08: running cancels aim, it is not the RUN
+// release that does it). Sticky aim (not locked) drops.
+extern "C" void IOS_AimReleaseCheck(void) {
+    if (s_aimOn && !s_aimLocked) {
+        s_aimOn = 0;
+        printf("bazomba diag: AIM OFF (fire/run released)\n");
+        fflush(stdout);
+    }
+}
+
+extern "C" void IOS_SetFire(int held) {
+    int was = s_fireHeld;
+    s_fireHeld = held ? 1 : 0;
+    // fix-17: releasing FIRE drops sticky (not locked) aim.
+    if (was && !s_fireHeld) IOS_AimReleaseCheck();
+}
 extern "C" int IOS_FireHeld(void) { return s_fireHeld; }
 
 // A button state: held while the finger is on the A button (ios_main.mm).
@@ -122,8 +171,34 @@ extern "C" int IOS_UseHeld(void) {
     unsigned int heldMs = Sys_Milliseconds() - s_usePressStartMs;
     return (heldMs >= IOS_USE_HOLD_MS) ? 1 : 0;
 }
-extern "C" void IOS_SetButtonRun(int held) { s_buttonRunHeld = held ? 1 : 0; }
+// Run zone: the Run button's frame (set by ios_main.mm). While the move
+// finger is inside it, sprint is held. 1 = the move finger is in the zone.
+// (Declared here, above IOS_SetButtonRun — fix-17c: its diagnostic printf
+// reads s_runZoneActive, and the declaration used to sit below it.)
+static int s_runZoneActive = 0;
+static float s_runX = 0, s_runY = 0, s_runW = 0, s_runH = 0;
+extern "C" void IOS_SetButtonRun(int held) {
+    // fix-17: diagnostic — RUN was reported broken in fix-16 (visible but
+    // press does nothing). Log every press/release so the next on-device
+    // test shows whether the button registers at all.
+    if ((held ? 1 : 0) != s_buttonRunHeld) {
+        printf("bazomba diag: RUN button %s (sprint=%d)\n", held ? "PRESSED" : "released",
+               (held || s_runZoneActive) ? 1 : 0);
+        fflush(stdout);
+    }
+    s_buttonRunHeld = held ? 1 : 0;
+}
 extern "C" int IOS_RunButtonHeld(void) { return s_buttonRunHeld; }
+
+// fix-17 (new buttons): Change gun (weapon switch, gamepad Y) and
+// Grenade (frag grenade, gamepad right shoulder). Tap buttons — held
+// while the finger is on them, read by XInput like Knife/Use/Run.
+static int s_buttonChangeGunHeld = 0;
+static int s_buttonGrenadeHeld = 0;
+extern "C" void IOS_SetButtonChangeGun(int held) { s_buttonChangeGunHeld = held ? 1 : 0; }
+extern "C" int IOS_ChangeGunHeld(void) { return s_buttonChangeGunHeld; }
+extern "C" void IOS_SetButtonGrenade(int held) { s_buttonGrenadeHeld = held ? 1 : 0; }
+extern "C" int IOS_GrenadeHeld(void) { return s_buttonGrenadeHeld; }
 
 // Accumulated look deltas (pixels, sensitivity already applied).
 static float s_lookDx = 0.0f, s_lookDy = 0.0f;
@@ -134,19 +209,33 @@ static int s_moveTouch = -1;
 static float s_moveDownX = 0, s_moveDownY = 0; // touch-down point
 static float s_moveCenterX = 110.0f, s_moveCenterY = 300.0f; // fixed centre
 static int s_moveStickVisible = 1;
+// fix-21: 1 when this move touch grabbed positionally (finger missed the
+// fixed base) — TouchMove then measures from the touch-down point, not
+// the fixed centre, so the stick follows the finger wherever it lands.
+static int s_movePositional = 0;
 static float s_moveX = 0, s_moveY = 0; // -1..1
-// Run zone: the Run button's frame (set by ios_main.mm). While the move
-// finger is inside it, sprint is held. 1 = the move finger is in the zone.
-static int s_runZoneActive = 0;
-static float s_runX = 0, s_runY = 0, s_runW = 0, s_runH = 0;
-extern "C" int IOS_SprintHeld(void) { return (s_buttonRunHeld || s_runZoneActive) ? 1 : 0; }
+extern "C" int IOS_SprintHeld(void) {
+    int sprint = (s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
+    // fix-17 (user correction 2026-12-08): single-tap AIM drops when
+    // the player STARTS running (sprinting cancels aim, like CoD) —
+    // NOT when RUN is released. Detect the 0->1 sprint transition
+    // here (XInput polls this every frame, so it catches both the RUN
+    // button press and the move-stick run zone). Locked aim survives.
+    static int s_prevSprint = 0;
+    if (sprint && !s_prevSprint) IOS_AimReleaseCheck();
+    s_prevSprint = sprint;
+    return sprint;
+}
 
 // View (drag-to-look) state. The view follows the finger: the delta
 // since the last touch event is the look delta.
 static int s_viewTouch = -1;
 static float s_viewLastX = 0, s_viewLastY = 0; // last touch position
 
-#define IOS_MOVE_RADIUS 70.0f // fixed stick radius (px); deflection -1..1
+// fix-16: the stick radius is a variable, not a fixed 70 px — the user
+// pinches the stick to resize it, and the touch layer must use the same
+// radius as the drawn base (see IOS_SetMoveStickRadius).
+static float s_moveRadius = 70.0f; // stick radius (px); deflection -1..1
 #define IOS_MOVE_GRAB_MARGIN 30.0f // grab the fixed stick within radius+margin
 
 extern "C" float IOS_TouchSensitivity(void) { return s_sensitivity; }
@@ -169,9 +258,24 @@ extern "C" void IOS_SetMoveStickCenter(float x, float y) {
     s_moveCenterY = y;
 }
 extern "C" void IOS_GetMoveStickCenter(float *x, float *y) {
+    // fix-21: a positional grab draws its base where the finger landed.
+    if (s_movePositional) {
+        if (x) *x = s_moveDownX;
+        if (y) *y = s_moveDownY;
+        return;
+    }
     if (x) *x = s_moveCenterX;
     if (y) *y = s_moveCenterY;
 }
+extern "C" void IOS_SetMoveStickRadius(float radius) {
+    // Clamp to the same range the pinch/slider resize allows
+    // (diameter 60-220, i.e. radius 30-110). The user wants the stick
+    // SMALL, so the floor is 30, not 50.
+    if (radius < 30.0f) radius = 30.0f;
+    if (radius > 110.0f) radius = 110.0f;
+    s_moveRadius = radius;
+}
+extern "C" float IOS_MoveStickRadius(void) { return s_moveRadius; }
 extern "C" void IOS_SetMoveStickVisible(int visible) { s_moveStickVisible = visible ? 1 : 0; }
 extern "C" int IOS_MoveStickVisible(void) { return s_moveStickVisible; }
 extern "C" void IOS_SetRunButtonFrame(float x, float y, float w, float h) {
@@ -183,11 +287,21 @@ extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, floa
         // Move stick. When visible, grab only within the fixed base +
         // margin; when hidden, grab anywhere on the left side
         // (positional, centre = touch-down point).
+        // fix-21 (move control "feels off", 2026-12-08): a thumb that
+        // lands on the left side but misses the fixed base used to be
+        // DROPPED entirely — the finger did nothing, no move and no
+        // look — so the stick felt dead unless the thumb hit the base
+        // exactly. Now a miss still grabs the stick, positionally
+        // (centre = touch-down point), so any thumb-down on the left
+        // side moves the player, like a floating joystick.
+        s_movePositional = 0;
         if (s_moveStickVisible) {
             float dx = x - s_moveCenterX, dy = y - s_moveCenterY;
-            if (dx * dx + dy * dy > (IOS_MOVE_RADIUS + IOS_MOVE_GRAB_MARGIN) *
-                                     (IOS_MOVE_RADIUS + IOS_MOVE_GRAB_MARGIN))
-                return; // touched the left side but missed the stick
+            if (dx * dx + dy * dy > (s_moveRadius + IOS_MOVE_GRAB_MARGIN) *
+                                     (s_moveRadius + IOS_MOVE_GRAB_MARGIN))
+                s_movePositional = 1; // missed the base: positional grab
+        } else {
+            s_movePositional = 1;
         }
         s_moveTouch = touchId;
         s_moveDownX = x; s_moveDownY = y;
@@ -203,15 +317,34 @@ extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, floa
 
 extern "C" void IOS_TouchMove(int touchId, float x, float y) {
     if (touchId == s_moveTouch) {
-        // Deflection from the centre: fixed centre when visible,
-        // touch-down point when hidden (positional).
-        float cx = s_moveStickVisible ? s_moveCenterX : s_moveDownX;
-        float cy = s_moveStickVisible ? s_moveCenterY : s_moveDownY;
+        // Deflection from the centre: fixed centre when visible and
+        // grabbed on the base, touch-down point when positional
+        // (fix-21: finger missed the base) or hidden.
+        float cx = (s_moveStickVisible && !s_movePositional) ? s_moveCenterX : s_moveDownX;
+        float cy = (s_moveStickVisible && !s_movePositional) ? s_moveCenterY : s_moveDownY;
         float dx = x - cx, dy = y - cy;
         float len = sqrtf(dx * dx + dy * dy);
-        if (len > IOS_MOVE_RADIUS) { dx *= IOS_MOVE_RADIUS / len; dy *= IOS_MOVE_RADIUS / len; }
-        s_moveX = dx / IOS_MOVE_RADIUS * s_moveSpeed;
-        s_moveY = -dy / IOS_MOVE_RADIUS * s_moveSpeed; // up = forward
+        if (len > s_moveRadius) { dx *= s_moveRadius / len; dy *= s_moveRadius / len; }
+        // fix-16 (stick-size compensation): a smaller stick has a
+        // shorter throw, so the same finger travel is a bigger fraction
+        // of the radius and the stick feels twitchier. To make every
+        // size feel like the normal (radius 70), the move speed is
+        // scaled by radius/70 — the same finger travel gives the same
+        // speed, whatever the size. Calculated reduction, by diameter:
+        //   140 (r=70): factor 1.00 — normal, no reduction
+        //   120 (r=60): factor 0.86 — 14% slower
+        //   100 (r=50): factor 0.71 — 29% slower
+        //    80 (r=40): factor 0.57 — 43% slower
+        //    60 (r=30): factor 0.43 — 57% slower
+        // The trade-off is the top end: a small stick cannot reach full
+        // speed (its throw ends at factor*speed), because the finger
+        // physically cannot travel as far. That is the price of a small
+        // stick, not a bug. (dx/radius * speed * radius/70 simplifies
+        // to dx/70 * speed, but it is written out so the reason is
+        // visible.)
+        float radiusComp = s_moveRadius / 70.0f;
+        s_moveX = dx / s_moveRadius * s_moveSpeed * radiusComp;
+        s_moveY = -dy / s_moveRadius * s_moveSpeed * radiusComp; // up = forward
         // fix-13 (Shangri-La crash, SIGTRAP in CL_GamepadAxisValue):
         // clamp the 2D deflection to the unit CIRCLE, not per-axis.
         // The move-speed slider (0.5-2.0) scales the deflection past
@@ -261,6 +394,7 @@ extern "C" void IOS_TouchUp(int touchId, float x, float y) {
             if (!IOS_InMenu()) IOS_QueueKey(0xD);
         }
         s_moveTouch = -1; s_moveX = 0; s_moveY = 0; s_runZoneActive = 0;
+        s_movePositional = 0;
     }
     if (touchId == s_viewTouch) {
         float dx = x - s_viewLastX, dy = y - s_viewLastY;

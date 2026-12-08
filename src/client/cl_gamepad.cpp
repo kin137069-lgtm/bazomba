@@ -34,6 +34,17 @@ GpadAxesGlob gaGlobs[MAX_LOCAL_CLIENTS];
 
 int keyMask[32];
 
+// fix-29b: non-inline accessor for the iOS touch layer.
+// CL_GetLocalClientConnectionState is inline in client.h, so no external
+// symbol exists for it anywhere — ios_main.mm's forward declaration of it
+// linked against nothing (CI run 48121193620: ld: symbol(s) not found).
+// This TU sees the inline definition, so it can export a real symbol.
+// extern "C" so the Objective-C++ TU can declare it plainly.
+extern "C" int IOS_GetLocalClientConnectionState(int localClientNum)
+{
+    return static_cast<int>(CL_GetLocalClientConnectionState(localClientNum));
+}
+
 GamepadPhysicalAxis axisSameStick[6] =
 {
   GPAD_PHYSAXIS_RSTICK_Y,

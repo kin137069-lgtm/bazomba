@@ -98,6 +98,8 @@ void __cdecl Image_Rebuild(GfxImage *image);
 void __cdecl Image_UpdatePicmip(GfxImage *image);
 void __cdecl Image_Reload(GfxImage *image);
 void __cdecl R_EnumImages(void (__cdecl *func)(struct GfxImage *, void *), void *data);
+void __cdecl R_FreeLoadImages(void); // fix-23: free "loadscreen_*" loading-screen images once a map is active
+void __cdecl R_FreeLoadImagesExcept(const char *exclude); // fix-26: same, but keep the named image (the new map's loadscreen, freed at load start before the map's memory peak)
 IDirect3DSurface9 *__cdecl Image_GetSurface(GfxImage *image);
 void __cdecl R_SetPicmip();
 void __cdecl R_InitImages();

@@ -6,11 +6,27 @@
 #include "client.h"
 #include <client_mp/cl_cgame_mp.h>
 #include <qcommon/cmd.h>
+#include <ios/ios_diag.h> // fix-23: IOS_DiagNote (extern "C" via this header — a block-scope extern "C" decl is invalid C++ and a plain decl mangles the name, failing at link)
 
 bool cin_skippable = true;
 
 void __cdecl SCR_DrawCinematic()
 {
+    // fix-22 (cutscene never plays): log cinematic state transitions so
+    // the diag shows whether a movie ever starts and when it ends. The
+    // bar "cutscene" is a Bink video (or a scripted sequence); if no
+    // "movie START" line ever appears for the bar, the video was never
+    // requested. R_Cinematic_StartPlayback already logs the name.
+    static int s_movieWasPlaying = -1;
+    int movieNow = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
+    if (s_movieWasPlaying != movieNow) {
+#ifdef KISAK_IOS
+        IOS_DiagNote("movie: %s (com_movieIsPlaying %d -> %d)",
+                     movieNow ? "START" : "STOP",
+                     s_movieWasPlaying, movieNow);
+#endif
+        s_movieWasPlaying = movieNow;
+    }
     if ( R_Cinematic_IsNextReady() )
         R_Cinematic_StartNextPlayback();
     if ( R_Cinematic_IsFinished() )

@@ -23,6 +23,7 @@
 #include "ios_crash_reporter.h"
 #include "ios_log.h"
 #include "ios_diag.h"
+#include "ios_display.h" // fix-16: IOS_SetRenderSize (Sharp render size)
 
 // WinMain is defined in src/win32/win_main.cpp with C++ linkage
 // (int __stdcall WinMain(HINSTANCE__ *, HINSTANCE__ *, char *, int);
@@ -30,6 +31,13 @@
 // an extern "C" declaration would mangle to _WinMain and never match.
 struct HINSTANCE__;
 int WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *lpCmdLine, int nCmdShow);
+// fix-28: Dvar_FindVar returns const dvar_s * — the struct MUST be
+// forward-declared at FILE scope. Declaring it inside the function (as
+// fix-28 first did) gives the type no linkage, and clang refuses:
+// "function 'Dvar_FindVar' is used but not defined in this translation
+// unit, and cannot be defined in any other translation unit because its
+// type does not have linkage" (CI run 48107685395).
+struct dvar_s;
 extern "C" void IOS_SetButtons(unsigned short buttons);
 #ifdef IOS_METAL
 extern "C" void NX_MetalConfigure(const char *executable);
@@ -67,6 +75,12 @@ static BO1ActionButton *s_knifeButton;
 static BO1ActionButton *s_useButton;
 static BO1ActionButton *s_runButton;
 static BO1ActionButton *s_escButton; // fix-12: ESC (pause / back), always visible
+// fix-17: AIM toggle (aim down sights / scope, left trigger), Change gun
+// (weapon switch, gamepad Y), Grenade (frag grenade, gamepad right
+// shoulder). Gameplay buttons, like Knife/Use/Run.
+static BO1ActionButton *s_aimButton;
+static BO1ActionButton *s_changeGunButton;
+static BO1ActionButton *s_grenadeButton;
 // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
 // tap-to-click did nothing (the engine ignores the synthetic mouse
 // event), so menus are navigated with real arrow/Enter keys instead.
@@ -89,9 +103,53 @@ static void BO1SyncMoveStickCenter(void);
 // classes (below) call it on drag/pinch end; defined after
 // IOS_UpdateButtonVisibility.
 static void BO1SaveButtonLayout(void);
+// fix-16: per-button opacity — touching a button in edit mode selects
+// it, and the Opacity slider then shows/adjusts THAT button's opacity
+// (not all of them together). Forward-declared here because the button
+// classes call it from touchesBegan; defined after the statics below.
+static void BO1SelectForEdit(UIView *view, NSString *name);
+// fix-17: AIM toggle appearance — the button stays bright while aiming
+// (sticky) and brightest while locked, dim when off, so the player can
+// see at a glance whether the scope is up. Called from the AIM held
+// block (after the toggle) and from IOS_UpdateButtonVisibility.
+static void BO1UpdateAimButton(void);
+// fix-17: per-button hide — in edit mode the player can hide a button
+// he finds useless (it disappears from gameplay). The Hide button in
+// the edit panel toggles the SELECTED view's flag; the flag is saved
+// under "<prefix>Hidden" (e.g. BO1FireHidden). Hidden buttons still
+// show in edit mode (so they can be selected and unhidden) and are
+// only hidden in gameplay. The move stick has its own Hide/Show
+// toggle already and is not covered here.
+static int BO1ButtonHidden(NSString *prefix);
+static void BO1SetButtonHidden(NSString *prefix, int hidden);
+static NSString *BO1PrefixForView(UIView *view);
+// fix-17: refresh the Hide button's title for the current selection.
+// Declared here (before BO1SelectForEdit uses it); defined with the
+// edit panel code below.
+static void BO1UpdateHideButton(void);
 extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_gameView.layer : NULL; }
 
+// fix-17 (adaptive screen): the REAL screen size in landscape points.
+// The app launches in portrait, so UIScreen bounds are portrait
+// (375x812 on the 11 Pro) — the landscape size is (long edge, short
+// edge). Cached after the first call; the screen does not change size
+// while the app runs. 11 Pro returns 812x375, iPhone 14 844x390.
+extern "C" void IOS_ScreenSize(int *width, int *height) {
+    static int s_sw = 0, s_sh = 0;
+    if (!s_sw || !s_sh) {
+        CGRect sb = [UIScreen mainScreen].bounds;
+        s_sw = (int)MAX(sb.size.width, sb.size.height);
+        s_sh = (int)MIN(sb.size.width, sb.size.height);
+    }
+    if (width) *width = s_sw;
+    if (height) *height = s_sh;
+}
+
 @implementation BO1View
+// fix-27 (RUN does not work in LiveContainer): the touch currently held
+// on the RUN button's frame via the game-view fallback (see touchesBegan
+// below). Nil when no fallback RUN touch is active.
+static UITouch *s_runFallbackTouch = nil;
 + (Class)layerClass { return [CAMetalLayer class]; }
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -105,9 +163,53 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     }
     return self;
 }
+// fix-19 (screen fill + background resume): pin the Metal drawable to
+// the render size on EVERY layout pass, not just once at startup.
+// fix-17 set drawableSize at startup, but the layer/swapchain resets it
+// to bounds x screen scale (2436x1125) afterwards, so the game rendered
+// at 1/3 (Native) / 2/3 (Sharp) size in the top-left — exactly the
+// fix-18c screenshots. Re-pinning here keeps it stuck, and it also
+// re-establishes a valid drawable when the app returns from background
+// (a stale drawable on resume is what kills the app after backgrounding).
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    int rw = 0, rh = 0, sw = 0, sh = 0;
+    IOS_DisplayRenderSize(&rw, &rh);
+    IOS_ScreenSize(&sw, &sh);
+    if (rw > 0 && rh > 0 && sw > 0) {
+        CAMetalLayer *layer = (CAMetalLayer *)self.layer;
+        layer.drawableSize = CGSizeMake(rw, rh);
+        // fix-19: contentsScale is the RENDER scale (1.0 Native, 2.0
+        // Sharp), NOT the screen scale (3.0). A drawable of W x H pixels
+        // with contentsScale 3.0 occupies only W/3 x H/3 points — that
+        // was the bug. With the render scale it fills the view exactly.
+        layer.contentsScale = (CGFloat)rw / (CGFloat)sw;
+    }
+}
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     for (UITouch *t in touches) {
         CGPoint p = [t locationInView:self];
+        // fix-27 (RUN does not work in LiveContainer): the game view only
+        // receives touches that miss all buttons, so if the RUN button
+        // view is not getting its touches (hidden, covered, off-screen),
+        // the touch lands here instead. If the point — converted to the
+        // button superview's coordinates — is inside the RUN button's
+        // frame, treat it as a RUN press and track the touch so the
+        // release clears it. When the button works normally it receives
+        // the touch first and this view never sees it, so there is no
+        // double press.
+        // fix-28: BO1ActionButton is only forward-declared here (its
+        // @interface is below), so read the UIView properties through a
+        // UIView cast — the compiler cannot see them on the forward type.
+        UIView *runView = (UIView *)s_runButton;
+        if (runView && runView.superview) {
+            CGPoint pr = [self convertPoint:p toView:runView.superview];
+            if (CGRectContainsPoint(runView.frame, pr)) {
+                s_runFallbackTouch = t;
+                IOS_SetButtonRun(1);
+                continue;
+            }
+        }
         IOS_TouchDown((int)(intptr_t)t, (float)p.x, (float)p.y,
                       (float)self.bounds.size.width, (float)self.bounds.size.height);
     }
@@ -115,6 +217,9 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     for (UITouch *t in touches) {
+        // fix-27: a RUN fallback touch stays a RUN press while held;
+        // it never becomes a move-stick or look drag.
+        if (t == s_runFallbackTouch) continue;
         CGPoint p = [t locationInView:self];
         IOS_TouchMove((int)(intptr_t)t, (float)p.x, (float)p.y);
     }
@@ -122,6 +227,11 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     for (UITouch *t in touches) {
+        if (t == s_runFallbackTouch) {
+            s_runFallbackTouch = nil;
+            IOS_SetButtonRun(0);
+            continue;
+        }
         CGPoint p = [t locationInView:self];
         IOS_TouchUp((int)(intptr_t)t, (float)p.x, (float)p.y);
     }
@@ -147,6 +257,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 // view's alpha.
 @interface BO1FireButton : UIView {
     CGPoint _dragOffset; // touch point minus button centre, for dragging
+    CGPoint _aimLast;    // fix-16: last touch point for slide-to-aim
 }
 @end
 @implementation BO1FireButton
@@ -200,14 +311,33 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         UITouch *t = [touches anyObject];
         CGPoint p = [t locationInView:self.superview];
         _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+        // fix-16: per-button opacity — touching FIRE in edit mode
+        // selects it, so the Opacity slider now shows/adjusts FIRE's
+        // opacity alone.
+        BO1SelectForEdit(self, @"FIRE");
         return;
     }
-    (void)touches; (void)event;
+    // fix-16: anchor the slide-to-aim position. Holding FIRE and
+    // sliding that finger aims the view (IOS_LookDelta), while the
+    // button stays held (still firing). This is the fix-14 behaviour
+    // that fix-14 only added to BO1ActionButton and missed on FIRE —
+    // the button the user actually aims with while shooting.
+    UITouch *t = [touches anyObject];
+    _aimLast = [t locationInView:self.superview];
     [self setHeld:YES];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!IOS_TouchEditMode())
+    if (!IOS_TouchEditMode()) {
+        // fix-16: slide-to-aim while firing. A tap with no slide gives
+        // ~zero delta, so firing without aiming is unchanged.
+        UITouch *t = [touches anyObject];
+        CGPoint p = [t locationInView:self.superview];
+        float dx = p.x - _aimLast.x;
+        float dy = p.y - _aimLast.y;
+        _aimLast = p;
+        IOS_LookDelta(dx, dy);
         return;
+    }
     // Single finger only: a two-finger pinch resizes (handlePinch), so
     // dragging while pinching would move the button at the same time.
     // touchesForView counts the touches on this button right now.
@@ -315,6 +445,9 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         UITouch *t = [touches anyObject];
         CGPoint p = [t locationInView:self.superview];
         _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+        // fix-16: per-button opacity — touching A in edit mode selects
+        // it, so the Opacity slider now shows/adjusts A's opacity alone.
+        BO1SelectForEdit(self, @"A");
         return;
     }
     (void)touches; (void)event;
@@ -378,9 +511,14 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     CGPoint _dragOffset; // touch point minus button centre, for dragging
     CGPoint _aimLast;    // fix-14: last touch point for slide-to-aim
     void (^_heldBlock)(BOOL held);
+    NSString *_editName; // fix-16: name shown in the Opacity label
+                         // ("KNIFE", "Up", "Enter"...) — the same class
+                         // is reused for every action/menu button, so
+                         // the name is set at creation.
 }
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
                         color:(UIColor *)color held:(void (^)(BOOL))heldBlock;
+- (void)setEditName:(NSString *)name;
 @end
 @implementation BO1ActionButton
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
@@ -409,14 +547,21 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 - (void)handlePinch:(UIPinchGestureRecognizer *)g {
     if (!IOS_TouchEditMode())
         return;
+    // fix-16: scale PROPORTIONALLY (keeps the shape). The old code forced
+    // a square (size,size), which would have squared the ENTER pill
+    // (120x60). The smaller side is clamped to 48-160, so a square button
+    // behaves exactly as before and ENTER keeps its 2:1 shape. This is
+    // the per-button size editing — pinch one button at a time.
     if (g.state == UIGestureRecognizerStateChanged) {
-        CGFloat size = self.bounds.size.width * g.scale;
-        if (size < 48) size = 48;
-        if (size > 160) size = 160;
+        CGFloat w = self.bounds.size.width * g.scale;
+        CGFloat h = self.bounds.size.height * g.scale;
+        CGFloat minSide = MIN(w, h);
+        if (minSide < 48) { CGFloat f = 48.0f / minSide; w *= f; h *= f; }
+        if (minSide > 160) { CGFloat f = 160.0f / minSide; w *= f; h *= f; }
         CGPoint c = self.center;
-        self.bounds = CGRectMake(0, 0, size, size);
+        self.bounds = CGRectMake(0, 0, w, h);
         self.center = c;
-        self.layer.cornerRadius = size / 2;
+        self.layer.cornerRadius = MIN(w, h) / 2;
         g.scale = 1.0;
     } else if (g.state == UIGestureRecognizerStateEnded) {
         BO1SaveButtonLayout();
@@ -430,11 +575,18 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         : [self.backgroundColor colorWithAlphaComponent:0.35];
     if (_heldBlock) _heldBlock(held);
 }
+- (void)setEditName:(NSString *)name {
+    _editName = name;
+}
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (IOS_TouchEditMode()) {
         UITouch *t = [touches anyObject];
         CGPoint p = [t locationInView:self.superview];
         _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+        // fix-16: per-button opacity — touching this button in edit
+        // mode selects it, so the Opacity slider now shows/adjusts
+        // this button's opacity alone.
+        BO1SelectForEdit(self, _editName ? _editName : @"Button");
         return;
     }
     // fix-14 (FIRE does not aim while shooting): anchor the slide-to-aim
@@ -505,6 +657,7 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     CGPoint _dragOffset; // fix-12: touch point minus stick centre, for dragging in edit mode
 }
 - (void)setKnobOffsetX:(float)x y:(float)y;
+- (void)setDiameter:(CGFloat)d; // fix-16: called by the Size slider
 @end
 @implementation BO1MoveStickView
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -525,8 +678,47 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
         _knob.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.45];
         _knob.layer.cornerRadius = knobSize / 2;
         [self addSubview:_knob];
+        // fix-16: pinch to resize the stick (like the buttons). The
+        // recognizer only fires in edit mode (userInteractionEnabled
+        // is OFF in gameplay), and the drag handler skips a pinch
+        // (touchesForView count != 1) so the two never fight.
+        UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc]
+            initWithTarget:self action:@selector(handlePinch:)];
+        [self addGestureRecognizer:pinch];
     }
     return self;
+}
+// fix-16: resize the stick base + knob to a new diameter, keeping the
+// centre, and sync the touch-layer radius so the deflection mapping
+// matches the drawn base (a bigger visual stick with a 70 px touch
+// radius would hit full deflection before the finger reaches the edge).
+- (void)setDiameter:(CGFloat)d {
+    CGPoint c = self.center;
+    self.bounds = CGRectMake(0, 0, d, d);
+    self.center = c;
+    self.layer.cornerRadius = d / 2;
+    CGFloat knobSize = d * 0.45f;
+    _knob.frame = CGRectMake((d - knobSize) / 2, (d - knobSize) / 2,
+                             knobSize, knobSize);
+    _knob.layer.cornerRadius = knobSize / 2;
+    IOS_SetMoveStickRadius(d / 2);
+}
+- (void)handlePinch:(UIPinchGestureRecognizer *)g {
+    if (!IOS_TouchEditMode())
+        return;
+    if (g.state == UIGestureRecognizerStateChanged) {
+        // Diameter clamp 60-220 (default 140, radius 70). The stick
+        // is bigger than the buttons (48-160), so it gets its own
+        // range — and the floor is 60, not 100, because the user wants
+        // it SMALL and does not want the range decided for him.
+        CGFloat d = self.bounds.size.width * g.scale;
+        if (d < 60) d = 60;
+        if (d > 220) d = 220;
+        [self setDiameter:d];
+        g.scale = 1.0;
+    } else if (g.state == UIGestureRecognizerStateEnded) {
+        BO1SaveButtonLayout();
+    }
 }
 - (void)setKnobOffsetX:(float)x y:(float)y {
     // x/y are -1..1 deflection; the knob moves inside the base.
@@ -543,6 +735,10 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
     UITouch *t = [touches anyObject];
     CGPoint p = [t locationInView:self.superview];
     _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+    // fix-16: per-button opacity — touching the stick in edit mode
+    // selects it, so the Opacity slider now shows/adjusts the stick's
+    // opacity alone.
+    BO1SelectForEdit(self, @"Stick");
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!IOS_TouchEditMode()) return;
@@ -594,6 +790,10 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 - (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
     return UIInterfaceOrientationLandscapeRight;
 }
+// fix-18: hide the status bar (battery/WiFi/time). A fullscreen
+// landscape game must not show it; on some launches (SideStore /
+// LiveContainer) it stayed visible over the portrait-letterboxed app.
+- (BOOL)prefersStatusBarHidden { return YES; }
 @end
 
 // fix-10: show the gameplay controls (FIRE + A) only when playing,
@@ -611,39 +811,143 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 // player saw. The menu navigation (fix-15: arrow buttons + Enter) is
 // the OPPOSITE of the gameplay controls — shown in menus, hidden in
 // gameplay — and is toggled here too.
-static void IOS_UpdateButtonVisibility(void) {
+// fix-16: 1 when the game is in a menu (not gameplay), using the same
+// engine check as IOS_UpdateButtonVisibility. Used to pick the initial
+// edit-mode tab (Menu tab in a menu, Gameplay tab in play).
+static int BO1IsInMenu(void) {
+    bool Key_IsCatcherActive(int localClientNum, int mask);
+    int UI_IsFullscreen(int localClientNum);
+    int Dvar_GetInt(const char *dvarName);
+    int menu = (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
+    int paused = Dvar_GetInt("cl_paused");
+    return (menu || paused) ? 1 : 0;
+}
+
+// fix-29b: non-inline accessor for the client connection state, defined
+// in src/client/cl_gamepad.cpp. MUST be declared at file scope:
+// extern "C" is not allowed inside a function body (block scope) —
+// declaring it inside IOS_UpdateButtonVisibility broke the build
+// (CI run 48124012858: "expected unqualified-id" at the declaration,
+// "use of undeclared identifier" at the call). C linkage must match
+// the definition so it links.
+extern "C" int IOS_GetLocalClientConnectionState(int localClientNum);
+
+static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
     // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
     // src/universal/dvar.h:158). Dvar read by NAME only (fix-4 rule).
     bool Key_IsCatcherActive(int localClientNum, int mask);
     int UI_IsFullscreen(int localClientNum);
     int Dvar_GetInt(const char *dvarName);
-    static int s_lastShown = -1; // -1 = unknown, 0 = hidden, 1 = shown
+    // fix-16: in edit mode the TAB decides which controls are shown,
+    // not the game state — the 2s diag timer must not fight the tab.
+    if (IOS_TouchEditMode()) return;
+    static int s_lastShown = -1; // -1 = unknown, 0 = menu, 1 = gameplay, 2 = loading
     int menu = (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
     int paused = Dvar_GetInt("cl_paused");
     int gameplay = (!menu && !paused) ? 1 : 0;
-    if (gameplay == s_lastShown) return;
-    s_lastShown = gameplay;
-    if (s_fireButton) s_fireButton.hidden = !gameplay;
-    if (s_skipButton) s_skipButton.hidden = !gameplay;
+    // fix-28 (controls appear at the wrong time): a Bink cinematic or
+    // a map that has not loaded yet is LOADING, not gameplay. Before
+    // this, no catcher was active during a load, so gameplay was 1 and
+    // FIRE + the rest showed on the loading screen; and at launch the
+    // buttons were created visible, so BOTH sets flashed for up to 2 s
+    // until the timer first ran. Loading hides both sets except SKIP
+    // (hold-to-skip — the one button with a job during a cinematic).
+    // mapname is empty/"?" until a map loads (fix-24); com_movieIsPlaying
+    // is the Bink flag (fix-22). Dvar getters declared locally, same
+    // pattern as Dvar_GetInt above. (struct dvar_s is forward-declared
+    // at file scope — it must NOT be declared here, or the type has no
+    // linkage and Dvar_FindVar cannot link; CI run 48107685395.)
+    const struct dvar_s *Dvar_FindVar(const char *name);
+    const char *Dvar_GetString(const char *name);
+    int Dvar_GetBool(const char *name);
+    // fix-29 (classic loading screen): the client connection state is
+    // the system's own answer to "is the map set yet" — CA_ACTIVE is
+    // 10 (src/client/cl_main.h); anything below it is still loading,
+    // connecting or priming. fix-29b: CL_GetLocalClientConnectionState
+    // is inline in client.h, so it has no external symbol — a forward
+    // declaration of it cannot link (CI run 48121193620). Use the
+    // non-inline accessor from cl_gamepad.cpp instead, declared at
+    // file scope above (extern "C" cannot live inside this function).
+    // fix-30: Cbuf_AddText is the engine command queue — the CA_ACTIVE
+    // menu eviction enqueues ios_freeload through it (same as the
+    // memwarn free). Declared here so the visibility function can use
+    // it; the memwarn handler has its own local declaration below.
+    extern void Cbuf_AddText(int localClientNum, const char *text);
+    int movie = 0;
+    const char *map = "?";
+    if (Dvar_FindVar("com_movieIsPlaying")) movie = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
+    if (Dvar_FindVar("mapname")) { const char *m = Dvar_GetString("mapname"); if (m) map = m; }
+    int noMap = (!map[0] || (map[0] == '?' && !map[1])) ? 1 : 0;
+    int connstate = IOS_GetLocalClientConnectionState(0);
+    // fix-29: the old gate (movie || noMap) read "gameplay" as soon as
+    // the Bink ended and the map name was set — but the client is still
+    // CA_LOADING/CA_PRIMED then, streaming textures for ~100 s, so FIRE
+    // + the rest showed on the black screen and the game "started"
+    // before the map was set. Below CA_ACTIVE (and not in a menu) is
+    // LOADING. The !menu guard matters: the frontend menu is also
+    // below CA_ACTIVE (disconnected) and must keep its buttons.
+    int loading = (movie || noMap || (!menu && connstate < 10)) ? 1 : 0;
+    // fix-30 (menu RAM eviction): when the client first reaches
+    // CA_ACTIVE the map is set and gameplay starts — that is the
+    // moment to dump the menu RAM: the loadscreen pictures for maps
+    // you are NOT playing (dozens, ~1 MB each) sit resident during
+    // the whole game and are never used once you are playing. The
+    // old freeload triggers ran too early (17.9 s, before the images
+    // register) and too late (25.8 s, after the zone unload), so they
+    // freed 0 in all 6 fix-28 attempts. Fire once on the transition
+    // into CA_ACTIVE, via the same Cbuf path as the memwarn free.
+    static int s_prevConnstate = -1;
+    if (connstate == 10 && s_prevConnstate >= 0 && s_prevConnstate < 10) {
+        Cbuf_AddText(0, "ios_freeload\n");
+        IOS_DiagNote("fix-30: CA_ACTIVE — enqueued ios_freeload (menu eviction)");
+        printf("bazomba diag: CA_ACTIVE — enqueued ios_freeload (menu eviction)\n");
+    }
+    s_prevConnstate = connstate;
+    int shown = loading ? 2 : gameplay;
+    if (!force && shown == s_lastShown) return;
+    s_lastShown = shown;
+    // fix-17: per-button hide — a button the player hid in edit mode
+    // stays hidden in gameplay (BO1ButtonHidden). Hidden buttons still
+    // show in edit mode so they can be selected and unhidden; this
+    // function only runs outside edit mode (see the early return above).
+    if (s_fireButton) s_fireButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Fire");
+    if (s_skipButton) s_skipButton.hidden = (shown == 0) || BO1ButtonHidden(@"BO1Skip");
     // fix-11: Knife / Use / Run follow the same rule, and so does the
     // visible move stick (it is a gameplay control, not a menu one).
     // fix-12: ESC is NOT hidden — it stays visible in menus too,
     // because ESC is how you go back (and it pauses in gameplay).
-    if (s_knifeButton) s_knifeButton.hidden = !gameplay;
-    if (s_useButton) s_useButton.hidden = !gameplay;
-    if (s_runButton) s_runButton.hidden = !gameplay;
-    if (s_moveStickView) s_moveStickView.hidden = !gameplay || !IOS_MoveStickVisible();
+    // fix-16: belt-and-braces — ESC is unhidden explicitly here, so
+    // the 2 s timer restores it even if something else hid it. The
+    // user reported ESC missing in gameplay too, not just the menu
+    // (on fix-15 it was off-screen everywhere from the mask bug, which
+    // fix-16 already fixes; this makes the visibility itself certain).
+    // fix-17: ESC can still be hidden by the player in edit mode
+    // (BO1EscHidden) — hiding ESC is allowed, it just is not hidden
+    // by the menu/gameplay state.
+    if (s_escButton) s_escButton.hidden = BO1ButtonHidden(@"BO1Esc");
+    if (s_knifeButton) s_knifeButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Knife");
+    if (s_useButton) s_useButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Use");
+    if (s_runButton) s_runButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Run");
+    // fix-17: AIM / Change gun / Grenade are gameplay buttons too.
+    if (s_aimButton) s_aimButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Aim");
+    if (s_changeGunButton) s_changeGunButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1ChangeGun");
+    if (s_grenadeButton) s_grenadeButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Grenade");
+    // fix-17: re-apply the AIM button's appearance (bright while
+    // aiming, brightest while locked) whenever visibility is refreshed.
+    BO1UpdateAimButton();
+    if (s_moveStickView) s_moveStickView.hidden = (shown != 1) || !IOS_MoveStickVisible();
     // fix-15: menu nav buttons are the OPPOSITE — shown in menus,
     // hidden in gameplay. When play starts, they disappear and the
     // playing controls come back.
-    if (s_menuUpButton) s_menuUpButton.hidden = gameplay;
-    if (s_menuDownButton) s_menuDownButton.hidden = gameplay;
-    if (s_menuLeftButton) s_menuLeftButton.hidden = gameplay;
-    if (s_menuRightButton) s_menuRightButton.hidden = gameplay;
-    if (s_menuEnterButton) s_menuEnterButton.hidden = gameplay;
-    printf("bazomba controls: %s (menu=%d paused=%d)\n",
-           gameplay ? "shown (gameplay)" : "hidden (menu/pause)", menu, paused);
+    if (s_menuUpButton) s_menuUpButton.hidden = (shown != 0);
+    if (s_menuDownButton) s_menuDownButton.hidden = (shown != 0);
+    if (s_menuLeftButton) s_menuLeftButton.hidden = (shown != 0);
+    if (s_menuRightButton) s_menuRightButton.hidden = (shown != 0);
+    if (s_menuEnterButton) s_menuEnterButton.hidden = (shown != 0);
+    printf("bazomba controls: %s (menu=%d paused=%d loading=%d)\n",
+           shown == 1 ? "shown (gameplay)" : shown == 0 ? "hidden (menu/pause)" : "hidden (loading)",
+           menu, paused, loading);
     fflush(stdout);
 }
 
@@ -669,16 +973,38 @@ static void IOS_UpdateButtonVisibility(void) {
 //   - In edit mode the buttons get a yellow border so it is obvious they
 //     are being edited, not played.
 static UIButton *s_editToggleButton = nil;
+// fix-16: edit-mode tabs — Menu / Gameplay. Only visible in edit mode.
+// s_editTab: 0 = Gameplay tab (edit the playing controls), 1 = Menu tab
+// (edit the menu controls). The user can switch tabs to edit the other
+// set even while in a menu; on Done the controls for the actual game
+// state come back (IOS_UpdateButtonVisibility).
+static UIButton *s_menuTabButton = nil;
+static UIButton *s_gameTabButton = nil;
+static int s_editTab = 0;
 static UISlider *s_opacitySlider = nil;
-static float s_buttonOpacity = 1.0f;
+static UILabel *s_opacityLabel = nil; // fix-16: "Opacity — FIRE" etc.
+static UISlider *s_sizeSlider = nil; // fix-16: per-button Size slider
+static UILabel *s_sizeLabel = nil;   // fix-16: "Size — FIRE" etc.
+// fix-16: per-button opacity — the button/stick the user last touched
+// in edit mode. The Opacity slider shows/adjusts THAT view's alpha
+// alone (not all buttons together). NULL until the user touches a
+// button or enters edit mode (which selects FIRE by default).
+// fix-16: the Size slider adjusts the SAME selected view's size.
+static UIView *s_editSelectedView = nil;
+// fix-17: the selected view's display name ("FIRE", "AIM", "Stick"...),
+// so the Hide button can name it ("Hide AIM" / "Show AIM").
+static NSString *s_editSelectedName = nil;
 // fix-11: the edit panel (bottom strip, only in edit mode) holds the
-// real sliders with labels: opacity, button size, look sensitivity,
-// move speed — plus the move-stick hide/show toggle.
+// real sliders with labels: opacity, look sensitivity, move speed —
+// plus the move-stick hide/show toggle. (fix-16: the Size slider is
+// gone — size is pinch-only, one button at a time.)
 static UIView *s_editPanel = nil;
-static UISlider *s_sizeSlider = nil;
 static UISlider *s_sensitivitySlider = nil;
 static UISlider *s_moveSpeedSlider = nil;
 static UIButton *s_hideStickButton = nil;
+// fix-17: per-button Hide button in the edit panel — hides/shows the
+// SELECTED button (not the stick; that has its own toggle).
+static UIButton *s_hideButton = nil;
 // fix-12: resolution toggle (Native / Sharp). Shown only in edit mode,
 // next to EDIT. Tapping it flips BO1Resolution and saves; the new
 // resolution applies on the next app launch (r_mode is latched).
@@ -700,16 +1026,164 @@ static void BO1SaveOneButton(NSUserDefaults *d, NSString *prefix, UIView *b, int
     if (!b || !b.superview) return;
     CGFloat sw = b.superview.bounds.size.width;
     CGFloat sh = b.superview.bounds.size.height;
+    // fix-17: never save an off-screen position. Fix-15's mask bug left
+    // ESC below the screen, and the save wrote Bottom=-122 — poison that
+    // fix-16 then reloaded forever. Clamp the distances so the button
+    // always lands on-screen when reloaded.
     CGFloat bottom = sh - (b.center.y + b.bounds.size.height / 2);
+    if (bottom < 0) bottom = 0;
+    if (bottom > sh - b.bounds.size.height) bottom = sh - b.bounds.size.height;
     if (anchorRight) {
         CGFloat right = sw - (b.center.x + b.bounds.size.width / 2);
+        if (right < 0) right = 0;
+        if (right > sw - b.bounds.size.width) right = sw - b.bounds.size.width;
         [d setFloat:(float)right forKey:[prefix stringByAppendingString:@"Right"]];
     } else {
         CGFloat left = b.center.x - b.bounds.size.width / 2;
+        if (left < 0) left = 0;
+        if (left > sw - b.bounds.size.width) left = sw - b.bounds.size.width;
         [d setFloat:(float)left forKey:[prefix stringByAppendingString:@"Left"]];
     }
     [d setFloat:(float)bottom forKey:[prefix stringByAppendingString:@"Bottom"]];
     [d setFloat:(float)b.bounds.size.width forKey:[prefix stringByAppendingString:@"Size"]];
+}
+
+// fix-16: rect version of BO1SaveOneButton — saves width AND height
+// separately, for non-square buttons (the ENTER pill is 120x60; the
+// square version would lose its shape on load).
+// fix-17: same on-screen clamp as BO1SaveOneButton — never write a
+// position that would reload off-screen.
+static void BO1SaveOneButtonRect(NSUserDefaults *d, NSString *prefix, UIView *b, int anchorRight) {
+    if (!b || !b.superview) return;
+    CGFloat sw = b.superview.bounds.size.width;
+    CGFloat sh = b.superview.bounds.size.height;
+    CGFloat bottom = sh - (b.center.y + b.bounds.size.height / 2);
+    if (bottom < 0) bottom = 0;
+    if (bottom > sh - b.bounds.size.height) bottom = sh - b.bounds.size.height;
+    if (anchorRight) {
+        CGFloat right = sw - (b.center.x + b.bounds.size.width / 2);
+        if (right < 0) right = 0;
+        if (right > sw - b.bounds.size.width) right = sw - b.bounds.size.width;
+        [d setFloat:(float)right forKey:[prefix stringByAppendingString:@"Right"]];
+    } else {
+        CGFloat left = b.center.x - b.bounds.size.width / 2;
+        if (left < 0) left = 0;
+        if (left > sw - b.bounds.size.width) left = sw - b.bounds.size.width;
+        [d setFloat:(float)left forKey:[prefix stringByAppendingString:@"Left"]];
+    }
+    [d setFloat:(float)bottom forKey:[prefix stringByAppendingString:@"Bottom"]];
+    [d setFloat:(float)b.bounds.size.width forKey:[prefix stringByAppendingString:@"Width"]];
+    [d setFloat:(float)b.bounds.size.height forKey:[prefix stringByAppendingString:@"Height"]];
+}
+
+// fix-16: per-button opacity — select a button/stick in edit mode.
+// The Opacity slider then shows that view's alpha and adjusts it
+// alone. Called from every button/stick class's touchesBegan (edit
+// mode) and when edit mode is entered (selects FIRE by default).
+// fix-16: the Size slider follows the SAME selection — it shows the
+// selected view's size (button side, or stick diameter) and its range
+// switches to the stick's (60-220) or a button's (48-160).
+static void BO1SelectForEdit(UIView *view, NSString *name) {
+    s_editSelectedView = view;
+    s_editSelectedName = name;
+    if (s_opacitySlider)
+        s_opacitySlider.value = view ? (float)view.alpha : 1.0f;
+    if (s_opacityLabel)
+        s_opacityLabel.text = [NSString stringWithFormat:@"Opacity — %@", name];
+    if (s_sizeSlider && view) {
+        int isStick = (view == s_moveStickView);
+        s_sizeSlider.minimumValue = isStick ? 60.0f : 48.0f;
+        s_sizeSlider.maximumValue = isStick ? 220.0f : 160.0f;
+        CGFloat size = isStick ? view.bounds.size.width
+                               : MIN(view.bounds.size.width, view.bounds.size.height);
+        s_sizeSlider.value = (float)size;
+    }
+    if (s_sizeLabel)
+        s_sizeLabel.text = [NSString stringWithFormat:@"Size — %@", name];
+    // fix-17: per-button hide — refresh the Hide button in the edit
+    // panel for the new selection ("Hide FIRE" when shown, "Show FIRE"
+    // when hidden).
+    BO1UpdateHideButton();
+}
+
+// fix-17: AIM toggle appearance. The AIM button's base colour is teal;
+// it stays bright (alpha 0.75) while aiming (sticky) and brightest
+// (alpha 1.0) while locked, dim (0.35) when off. Called from the AIM
+// held block after every tap, and from IOS_UpdateButtonVisibility so
+// the state is re-applied when the controls are reshown.
+static void BO1UpdateAimButton(void) {
+    if (!s_aimButton) return;
+    CGFloat alpha = 0.35f;
+    if (IOS_AimLocked()) alpha = 1.0f;
+    else if (IOS_AimHeld()) alpha = 0.75f;
+    s_aimButton.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:alpha];
+}
+
+// fix-17: per-button hide helpers. The flag lives in NSUserDefaults
+// under "<prefix>Hidden" (e.g. BO1FireHidden, BO1AimHidden). A button
+// with no saved flag is shown (default).
+static int BO1ButtonHidden(NSString *prefix) {
+    if (!prefix) return 0;
+    return [[NSUserDefaults standardUserDefaults] boolForKey:[prefix stringByAppendingString:@"Hidden"]] ? 1 : 0;
+}
+static void BO1SetButtonHidden(NSString *prefix, int hidden) {
+    if (!prefix) return;
+    [[NSUserDefaults standardUserDefaults] setBool:(hidden ? YES : NO)
+                                            forKey:[prefix stringByAppendingString:@"Hidden"]];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+}
+// The layout prefix for a view, so the Hide button knows which flag to
+// flip. Returns nil for views that cannot be hidden (the move stick has
+// its own toggle; the menu buttons are always needed in menus).
+static NSString *BO1PrefixForView(UIView *view) {
+    if (!view) return nil;
+    if (view == s_fireButton) return @"BO1Fire";
+    if (view == s_skipButton) return @"BO1Skip";
+    if (view == s_knifeButton) return @"BO1Knife";
+    if (view == s_useButton) return @"BO1Use";
+    if (view == s_runButton) return @"BO1Run";
+    if (view == s_aimButton) return @"BO1Aim";
+    if (view == s_changeGunButton) return @"BO1ChangeGun";
+    if (view == s_grenadeButton) return @"BO1Grenade";
+    if (view == s_escButton) return @"BO1Esc";
+    return nil;
+}
+// (BO1UpdateHideButton is forward-declared near the top, before
+// BO1SelectForEdit, and defined with the edit panel code below.)
+
+// fix-16: resize the selected view to a slider size. Buttons scale
+// proportionally (ENTER keeps its 2:1 pill); the stick gets a new
+// diameter (which also resets its touch radius via setDiameter).
+static void BO1SetSelectedSize(float size) {
+    UIView *view = s_editSelectedView;
+    if (!view)
+        return;
+    if (view == s_moveStickView) {
+        if (size < 60) size = 60;
+        if (size > 220) size = 220;
+        [(BO1MoveStickView *)view setDiameter:size];
+        return;
+    }
+    // Button: the slider value is the SMALLER side (for ENTER, the
+    // height). Scale proportionally so the shape is kept.
+    CGFloat minSide = MIN(view.bounds.size.width, view.bounds.size.height);
+    if (minSide < 1) return;
+    if (size < 48) size = 48;
+    if (size > 160) size = 160;
+    CGFloat f = size / minSide;
+    CGFloat w = view.bounds.size.width * f;
+    CGFloat h = view.bounds.size.height * f;
+    CGPoint c = view.center;
+    view.bounds = CGRectMake(0, 0, w, h);
+    view.center = c;
+    view.layer.cornerRadius = MIN(w, h) / 2;
+}
+
+// fix-16: read one button's saved opacity (default 1.0). The key is
+// the same prefix the rect uses, e.g. BO1FireOpacity.
+static float BO1LoadButtonOpacity(NSUserDefaults *d, NSString *prefix) {
+    float op = [d floatForKey:[prefix stringByAppendingString:@"Opacity"]];
+    return (op >= 0.15f && op <= 1.0f) ? op : 1.0f;
 }
 
 static void BO1SaveButtonLayout(void) {
@@ -718,18 +1192,75 @@ static void BO1SaveButtonLayout(void) {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     BO1SaveOneButton(d, @"BO1Fire", s_fireButton, 1);
     BO1SaveOneButton(d, @"BO1Skip", s_skipButton, 1);
-    [d setFloat:s_buttonOpacity forKey:@"BO1ButtonOpacity"];
+    // fix-16: per-button opacity — each button's alpha is saved under
+    // its own key (BO1FireOpacity etc.), so one button's opacity never
+    // touches another's. The old single BO1ButtonOpacity key is gone.
+    [d setFloat:(float)s_fireButton.alpha forKey:@"BO1FireOpacity"];
+    [d setFloat:(float)s_skipButton.alpha forKey:@"BO1SkipOpacity"];
     // fix-11: Knife / Use / Run layout, move-stick centre + visibility,
     // look sensitivity and move speed.
-    if (s_knifeButton) BO1SaveOneButton(d, @"BO1Knife", s_knifeButton, 1);
-    if (s_useButton) BO1SaveOneButton(d, @"BO1Use", s_useButton, 1);
-    if (s_runButton) BO1SaveOneButton(d, @"BO1Run", s_runButton, 0);
-    if (s_escButton) BO1SaveOneButton(d, @"BO1Esc", s_escButton, 1);
+    if (s_knifeButton) {
+        BO1SaveOneButton(d, @"BO1Knife", s_knifeButton, 1);
+        [d setFloat:(float)s_knifeButton.alpha forKey:@"BO1KnifeOpacity"];
+    }
+    if (s_useButton) {
+        BO1SaveOneButton(d, @"BO1Use", s_useButton, 1);
+        [d setFloat:(float)s_useButton.alpha forKey:@"BO1UseOpacity"];
+    }
+    if (s_runButton) {
+        BO1SaveOneButton(d, @"BO1Run", s_runButton, 0);
+        [d setFloat:(float)s_runButton.alpha forKey:@"BO1RunOpacity"];
+    }
+    if (s_escButton) {
+        BO1SaveOneButton(d, @"BO1Esc", s_escButton, 1);
+        [d setFloat:(float)s_escButton.alpha forKey:@"BO1EscOpacity"];
+    }
+    // fix-17: AIM / Change gun / Grenade layout + opacity.
+    if (s_aimButton) {
+        BO1SaveOneButton(d, @"BO1Aim", s_aimButton, 1);
+        [d setFloat:(float)s_aimButton.alpha forKey:@"BO1AimOpacity"];
+    }
+    if (s_changeGunButton) {
+        BO1SaveOneButton(d, @"BO1ChangeGun", s_changeGunButton, 1);
+        [d setFloat:(float)s_changeGunButton.alpha forKey:@"BO1ChangeGunOpacity"];
+    }
+    if (s_grenadeButton) {
+        BO1SaveOneButton(d, @"BO1Grenade", s_grenadeButton, 1);
+        [d setFloat:(float)s_grenadeButton.alpha forKey:@"BO1GrenadeOpacity"];
+    }
+    // fix-16: menu nav buttons (arrows + Enter) — rect version, so the
+    // ENTER pill keeps its 120x60 shape. Each gets its own opacity too.
+    if (s_menuUpButton) {
+        BO1SaveOneButtonRect(d, @"BO1MenuUp", s_menuUpButton, 1);
+        [d setFloat:(float)s_menuUpButton.alpha forKey:@"BO1MenuUpOpacity"];
+    }
+    if (s_menuDownButton) {
+        BO1SaveOneButtonRect(d, @"BO1MenuDown", s_menuDownButton, 1);
+        [d setFloat:(float)s_menuDownButton.alpha forKey:@"BO1MenuDownOpacity"];
+    }
+    if (s_menuLeftButton) {
+        BO1SaveOneButtonRect(d, @"BO1MenuLeft", s_menuLeftButton, 1);
+        [d setFloat:(float)s_menuLeftButton.alpha forKey:@"BO1MenuLeftOpacity"];
+    }
+    if (s_menuRightButton) {
+        BO1SaveOneButtonRect(d, @"BO1MenuRight", s_menuRightButton, 1);
+        [d setFloat:(float)s_menuRightButton.alpha forKey:@"BO1MenuRightOpacity"];
+    }
+    if (s_menuEnterButton) {
+        BO1SaveOneButtonRect(d, @"BO1MenuEnter", s_menuEnterButton, 1);
+        [d setFloat:(float)s_menuEnterButton.alpha forKey:@"BO1MenuEnterOpacity"];
+    }
     float mcx = 0, mcy = 0;
     IOS_GetMoveStickCenter(&mcx, &mcy);
     [d setFloat:mcx forKey:@"BO1MoveStickCenterX"];
     [d setFloat:mcy forKey:@"BO1MoveStickCenterY"];
     [d setBool:IOS_MoveStickVisible() ? YES : NO forKey:@"BO1MoveStickVisible"];
+    // fix-16: the stick's size (diameter) and opacity are saved too,
+    // so a pinched stick keeps its size and its own opacity.
+    if (s_moveStickView) {
+        [d setFloat:(float)s_moveStickView.bounds.size.width forKey:@"BO1MoveStickSize"];
+        [d setFloat:(float)s_moveStickView.alpha forKey:@"BO1MoveStickOpacity"];
+    }
     [d setFloat:IOS_TouchSensitivity() forKey:@"BO1LookSensitivity"];
     [d setFloat:IOS_MoveSpeed() forKey:@"BO1MoveSpeed"];
     [d synchronize];
@@ -739,12 +1270,45 @@ static void BO1SaveButtonLayout(void) {
 // the CURRENT superview size (portrait at launch) and the default frame;
 // the returned frame is placed so its right/bottom distances match the
 // saved ones, which the autoresizing mask then preserves through the
-// rotation to landscape. Returns 1 when a FIRE/A layout was restored.
-// The new buttons fall back to their defaults when they have no saved
-// layout yet (first run after fix-11). A saved FIRE/A size of exactly 88
-// (the pre-fix-11 default) is bumped to the new 110 default — the user
-// said the controls are too little, so a never-resized button gets the
-// bigger size; a deliberately resized button keeps its size.
+// fix-28 (different phone sizes): clamp a default frame fully inside
+// the visible screen. The defaults are screen-relative (width - X,
+// height - Y), so they are right on the 11 Pro — but the top row
+// (height - 330) and ESC (height - 355) assume a 375-tall screen. On a
+// shorter screen (iPhone 12/13 mini is 360 tall) they sit 5 pt from the
+// top, and on ANY screen shorter than 355 ESC would start above the
+// screen. The release audience has different iPhones, so no default may
+// ever start off-screen on any size. Only logs when it actually clamps.
+// The saved layout has its own validation (BO1LoadOneButton) and is
+// untouched by this.
+static void BO1ClampFrameToScreen(CGRect *f, CGFloat sw, CGFloat sh, const char *name) {
+    if (!f) return;
+    CGFloat ox = f->origin.x, oy = f->origin.y;
+    if (f->origin.x < 0) f->origin.x = 0;
+    if (f->origin.y < 0) f->origin.y = 0;
+    if (f->origin.x + f->size.width > sw) f->origin.x = sw - f->size.width;
+    if (f->origin.y + f->size.height > sh) f->origin.y = sh - f->size.height;
+    if (f->origin.x < 0) f->origin.x = 0;
+    if (f->origin.y < 0) f->origin.y = 0;
+    if (f->origin.x != ox || f->origin.y != oy) {
+        printf("bazomba layout: %s default clamped to screen (%.0f,%.0f %.0fx%.0f on %.0fx%.0f)\n",
+               name, f->origin.x, f->origin.y, f->size.width, f->size.height, sw, sh);
+        fflush(stdout);
+    }
+}
+
+// rotation to landscape. Returns 1 when a layout was restored; the caller
+// keeps the default frame when nothing is saved (first run).
+// fix-17 (ESC root cause): validate the saved position before using it.
+// Fix-15 saved ESC off-screen (wrong autoresizing mask put it at y=457
+// in landscape, 82 pt below the screen), so BO1EscBottom was written as
+// -122. Fix-16's mask fix was correct for the DEFAULT frame, but the
+// poisoned saved values overrode the default on every launch — ESC stayed
+// 42 pt below the screen, invisible, and every DONE re-saved the poison.
+// The layout is loaded in portrait (sw/sh) but the player uses landscape,
+// so validate against the LANDSCAPE size (W = sh, H = sw): the button
+// must fit on the landscape screen. Anything off-screen is rejected and
+// the caller keeps the default frame, which heals the poisoned layout
+// automatically on next launch.
 static int BO1LoadOneButton(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGFloat sh,
                             CGRect *outFrame, int anchorRight) {
     NSString *edgeKey = anchorRight
@@ -757,16 +1321,95 @@ static int BO1LoadOneButton(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGF
     float size = [d floatForKey:[prefix stringByAppendingString:@"Size"]];
     if (size < 48 || size > 160)
         return 0;
+    // fix-17: reject off-screen saved positions (poisoned fix-15 layout).
+    // fix-20: the window is built with landscape bounds (812x375 on
+    // the 11 Pro), so sw IS the landscape width and sh IS the landscape
+    // height. The old swap (landW = sh, landH = sw) made the check far
+    // too strict for right-anchored buttons on the LEFT side: NADE
+    // (edge 542) was rejected because 542 > 375-100, so it reset to its
+    // default place on every launch even though the move was saved.
+    CGFloat landW = MAX(sw, sh); // landscape width (812 on the 11 Pro)
+    CGFloat landH = MIN(sw, sh); // landscape height (375 on the 11 Pro)
+    if (edge < 0 || edge > landW - size || bottom < 0 || bottom > landH - size) {
+        printf("bazomba layout: %s saved off-screen (edge=%.0f bottom=%.0f size=%.0f) — using default\n",
+               [prefix UTF8String], edge, bottom, size);
+        fflush(stdout);
+        return 0;
+    }
     CGFloat x = anchorRight ? (sw - edge - size) : edge;
     *outFrame = CGRectMake(x, sh - bottom - size, size, size);
     return 1;
 }
 
-static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame, float *opacity,
+// fix-16: rect version of BO1LoadOneButton — restores width and height
+// separately (for the ENTER pill). Returns 0 when nothing is saved.
+// fix-17: same off-screen validation as BO1LoadOneButton (see above) —
+// a poisoned saved rect falls back to the default frame.
+static int BO1LoadOneButtonRect(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGFloat sh,
+                                CGRect *outFrame, int anchorRight) {
+    NSString *edgeKey = anchorRight
+        ? [prefix stringByAppendingString:@"Right"]
+        : [prefix stringByAppendingString:@"Left"];
+    if (![d objectForKey:edgeKey])
+        return 0;
+    float edge = [d floatForKey:edgeKey];
+    float bottom = [d floatForKey:[prefix stringByAppendingString:@"Bottom"]];
+    float w = [d floatForKey:[prefix stringByAppendingString:@"Width"]];
+    float h = [d floatForKey:[prefix stringByAppendingString:@"Height"]];
+    if (w < 48 || w > 200 || h < 48 || h > 200)
+        return 0;
+    // fix-20: the window is built with landscape bounds (812x375 on
+    // the 11 Pro), so sw IS the landscape width and sh IS the landscape
+    // height. The old swap (landW = sh, landH = sw) made the check far
+    // too strict for right-anchored buttons on the LEFT side: NADE
+    // (edge 542) was rejected because 542 > 375-100, so it reset to its
+    // default place on every launch even though the move was saved.
+    CGFloat landW = MAX(sw, sh); // landscape width (812 on the 11 Pro)
+    CGFloat landH = MIN(sw, sh); // landscape height (375 on the 11 Pro)
+    if (edge < 0 || edge > landW - w || bottom < 0 || bottom > landH - h) {
+        printf("bazomba layout: %s saved off-screen (edge=%.0f bottom=%.0f %.0fx%.0f) — using default\n",
+               [prefix UTF8String], edge, bottom, w, h);
+        fflush(stdout);
+        return 0;
+    }
+    CGFloat x = anchorRight ? (sw - edge - w) : edge;
+    *outFrame = CGRectMake(x, sh - bottom - h, w, h);
+    return 1;
+}
+
+// fix-16: no *opacity parameter any more — opacity is per-button now
+// (BO1LoadButtonOpacity, applied at creation), not one global value.
+static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame,
                                CGRect *knifeFrame, CGRect *useFrame, CGRect *runFrame,
                                CGRect *escFrame,
+                               CGRect *aimFrame, CGRect *changeGunFrame, CGRect *grenadeFrame,
+                               CGRect *menuUpFrame, CGRect *menuDownFrame,
+                               CGRect *menuLeftFrame, CGRect *menuRightFrame,
+                               CGRect *menuEnterFrame,
                                CGFloat sw, CGFloat sh) {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    // fix-17e: one-time heal for the fix-15 global Size slider. In
+    // fix-15 the Size slider set EVERY button to the same size, so a
+    // saved layout can have all buttons at ~150 pt — they render huge
+    // and overlap (see the fix-16 screenshot). Fix-16's per-button
+    // slider can only shrink them one at a time. Reset the saved sizes
+    // to each button's default once; positions are untouched, and after
+    // this the per-button slider/pinch sizes are respected normally.
+    if (![d boolForKey:@"BO1SizeHealDone"]) {
+        [d setFloat:110.0f forKey:@"BO1FireSize"];
+        [d setFloat:110.0f forKey:@"BO1SkipSize"];
+        [d setFloat:110.0f forKey:@"BO1KnifeSize"];
+        [d setFloat:110.0f forKey:@"BO1UseSize"];
+        [d setFloat:100.0f forKey:@"BO1RunSize"];
+        [d setFloat:80.0f forKey:@"BO1EscSize"];
+        [d setFloat:110.0f forKey:@"BO1AimSize"];
+        [d setFloat:110.0f forKey:@"BO1ChangeGunSize"];
+        [d setFloat:100.0f forKey:@"BO1GrenadeSize"];
+        [d setBool:YES forKey:@"BO1SizeHealDone"];
+        [d synchronize];
+        printf("bazomba layout: one-time size heal — button sizes reset to defaults\n");
+        fflush(stdout);
+    }
     if (!BO1LoadOneButton(d, @"BO1Fire", sw, sh, fireFrame, 1))
         return 0;
     if (!BO1LoadOneButton(d, @"BO1Skip", sw, sh, skipFrame, 1))
@@ -784,24 +1427,34 @@ static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame, float *opac
         skipFrame->size.width = 110.0f;
         skipFrame->size.height = 110.0f;
     }
-    float op = [d floatForKey:@"BO1ButtonOpacity"];
-    *opacity = (op >= 0.15f && op <= 1.0f) ? op : 1.0f;
     // New buttons: restore when saved, else the caller keeps the default.
+    // (fix-16: opacity is per-button — BO1LoadButtonOpacity at creation,
+    // not a global value here.)
     if (knifeFrame) BO1LoadOneButton(d, @"BO1Knife", sw, sh, knifeFrame, 1);
     if (useFrame) BO1LoadOneButton(d, @"BO1Use", sw, sh, useFrame, 1);
     if (runFrame) BO1LoadOneButton(d, @"BO1Run", sw, sh, runFrame, 0);
     if (escFrame) BO1LoadOneButton(d, @"BO1Esc", sw, sh, escFrame, 1);
+    // fix-17: AIM / Change gun / Grenade — restore when saved, else
+    // the caller keeps the default.
+    if (aimFrame) BO1LoadOneButton(d, @"BO1Aim", sw, sh, aimFrame, 1);
+    if (changeGunFrame) BO1LoadOneButton(d, @"BO1ChangeGun", sw, sh, changeGunFrame, 1);
+    if (grenadeFrame) BO1LoadOneButton(d, @"BO1Grenade", sw, sh, grenadeFrame, 1);
+    // fix-16: menu nav buttons (arrows + Enter) — rect version.
+    if (menuUpFrame) BO1LoadOneButtonRect(d, @"BO1MenuUp", sw, sh, menuUpFrame, 1);
+    if (menuDownFrame) BO1LoadOneButtonRect(d, @"BO1MenuDown", sw, sh, menuDownFrame, 1);
+    if (menuLeftFrame) BO1LoadOneButtonRect(d, @"BO1MenuLeft", sw, sh, menuLeftFrame, 1);
+    if (menuRightFrame) BO1LoadOneButtonRect(d, @"BO1MenuRight", sw, sh, menuRightFrame, 1);
+    if (menuEnterFrame) BO1LoadOneButtonRect(d, @"BO1MenuEnter", sw, sh, menuEnterFrame, 1);
     return 1;
 }
 
-static void BO1ApplyButtonOpacity(float opacity) {
-    s_buttonOpacity = opacity;
-    if (s_fireButton) s_fireButton.alpha = opacity;
-    if (s_skipButton) s_skipButton.alpha = opacity;
-    if (s_knifeButton) s_knifeButton.alpha = opacity;
-    if (s_useButton) s_useButton.alpha = opacity;
-    if (s_runButton) s_runButton.alpha = opacity;
-    if (s_escButton) s_escButton.alpha = opacity;
+// fix-16: the old global BO1ApplyButtonOpacity is gone — opacity is
+// per-button now (BO1SelectForEdit + the slider set one view's alpha;
+// BO1LoadButtonOpacity restores each button's own value at creation).
+// One helper applies a saved opacity to a button right after creation.
+static void BO1ApplySavedOpacity(UIView *view, NSUserDefaults *d, NSString *prefix) {
+    if (view)
+        view.alpha = BO1LoadButtonOpacity(d, prefix);
 }
 
 // fix-11: sync the Run sprint zone (the Run button's frame, in
@@ -860,24 +1513,67 @@ static void BO1SyncRunZone(void) {
     IOS_SetRunButtonFrame(lx, ly, f.size.width, f.size.height);
 }
 
-// fix-11: set every button to the same size (the size slider in edit
-// mode). Keeps the centre, clamps to the 48-160 pinch range.
-static void BO1ApplyButtonSize(float size) {
-    if (size < 48) size = 48;
-    if (size > 160) size = 160;
-    UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton };
-    for (int i = 0; i < 6; ++i) {
-        UIView *b = buttons[i];
-        if (!b) continue;
-        CGPoint c = b.center;
-        b.bounds = CGRectMake(0, 0, size, size);
-        b.center = c;
-        b.layer.cornerRadius = size / 2;
+// fix-16: edit-mode tabs — Menu / Gameplay. Shows one set of controls
+// for editing and hides the other, REGARDLESS of the actual game state,
+// so the player can edit the gameplay controls while in a menu and vice
+// versa. The tab buttons highlight the active tab. Called from
+// BO1SetEditModeUI (initial tab) and from the tab buttons. ESC is in
+// both tabs (it is visible in menus and gameplay alike).
+static void BO1SetEditTab(int menu) {
+    s_editTab = menu ? 1 : 0;
+    int showMenu = s_editTab;
+    if (s_menuUpButton) s_menuUpButton.hidden = !showMenu;
+    if (s_menuDownButton) s_menuDownButton.hidden = !showMenu;
+    if (s_menuLeftButton) s_menuLeftButton.hidden = !showMenu;
+    if (s_menuRightButton) s_menuRightButton.hidden = !showMenu;
+    if (s_menuEnterButton) s_menuEnterButton.hidden = !showMenu;
+    if (s_fireButton) s_fireButton.hidden = showMenu;
+    if (s_skipButton) s_skipButton.hidden = showMenu;
+    if (s_knifeButton) s_knifeButton.hidden = showMenu;
+    if (s_useButton) s_useButton.hidden = showMenu;
+    if (s_runButton) s_runButton.hidden = showMenu;
+    // fix-17: AIM / Change gun / Grenade are gameplay buttons too —
+    // hidden on the Menu tab, shown on the Gameplay tab. In edit mode
+    // every button shows (even one the player hid for gameplay), so it
+    // can be selected and unhidden.
+    if (s_aimButton) s_aimButton.hidden = showMenu;
+    if (s_changeGunButton) s_changeGunButton.hidden = showMenu;
+    if (s_grenadeButton) s_grenadeButton.hidden = showMenu;
+    // fix-23 (no stick): on the Gameplay tab the stick must be visible
+    // AND on top — the edit panel sits at the bottom and can cover it,
+    // and a stale hidden flag from gameplay can leave it hidden even
+    // though "Hide stick" says it is visible. Force it shown and bring
+    // it to the front so it is always reachable in edit mode.
+    if (s_moveStickView) {
+        s_moveStickView.hidden = showMenu || !IOS_MoveStickVisible();
+        if (!showMenu && IOS_MoveStickVisible() && s_moveStickView.superview)
+            [s_moveStickView.superview bringSubviewToFront:s_moveStickView];
+    }
+    if (s_escButton) s_escButton.hidden = NO;
+    // Highlight the active tab (solid) vs the inactive one (faint).
+    if (s_menuTabButton) {
+        s_menuTabButton.backgroundColor = showMenu
+            ? [[UIColor whiteColor] colorWithAlphaComponent:0.85]
+            : [[UIColor blackColor] colorWithAlphaComponent:0.45];
+        [s_menuTabButton setTitleColor:(showMenu ? [UIColor blackColor] : [UIColor whiteColor])
+                             forState:UIControlStateNormal];
+    }
+    if (s_gameTabButton) {
+        s_gameTabButton.backgroundColor = showMenu
+            ? [[UIColor blackColor] colorWithAlphaComponent:0.45]
+            : [[UIColor whiteColor] colorWithAlphaComponent:0.85];
+        [s_gameTabButton setTitleColor:(showMenu ? [UIColor whiteColor] : [UIColor blackColor])
+                             forState:UIControlStateNormal];
     }
 }
 
 static void BO1SetEditModeUI(int on) {
     IOS_SetTouchEditMode(on);
+    // fix-16: per-button opacity — entering edit mode selects FIRE by
+    // default, so the Opacity slider has a target and shows FIRE's
+    // value immediately. Touching any other button re-selects it.
+    if (on && s_fireButton)
+        BO1SelectForEdit(s_fireButton, @"FIRE");
     if (s_editToggleButton)
         [s_editToggleButton setTitle:(on ? @"DONE" : @"EDIT") forState:UIControlStateNormal];
     // fix-12: the resolution toggle is only visible in edit mode.
@@ -890,6 +1586,11 @@ static void BO1SetEditModeUI(int on) {
     // kept for compatibility but hidden inside the panel's row.
     if (s_editPanel)
         s_editPanel.hidden = !on;
+    // fix-16: the Menu / Gameplay tabs are only visible in edit mode.
+    if (s_menuTabButton)
+        s_menuTabButton.hidden = !on;
+    if (s_gameTabButton)
+        s_gameTabButton.hidden = !on;
     // fix-12: the move stick is draggable in edit mode (its touch
     // handlers only act in edit mode), so enable interaction on it
     // while editing and pass touches through to BO1View in gameplay.
@@ -900,16 +1601,38 @@ static void BO1SetEditModeUI(int on) {
     UIColor *border = on
         ? [[UIColor yellowColor] colorWithAlphaComponent:0.9]
         : [[UIColor whiteColor] colorWithAlphaComponent:0.6];
-    UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton };
-    for (int i = 0; i < 6; ++i) {
+    // fix-16: the menu nav buttons get a yellow border in edit mode
+    // too, so it is obvious they can be moved.
+    UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton,
+                          s_aimButton, s_changeGunButton, s_grenadeButton,
+                          s_menuUpButton, s_menuDownButton, s_menuLeftButton, s_menuRightButton, s_menuEnterButton };
+    for (int i = 0; i < 14; ++i) {
         UIView *b = buttons[i];
         if (!b) continue;
         b.layer.borderColor = border.CGColor;
         b.layer.borderWidth = on ? 3 : 2;
     }
-    if (!on) {
+    if (on) {
+        // fix-16: entering edit mode — open the tab for the state we
+        // are in (Menu tab in a menu, Gameplay tab in play). The player
+        // can then switch tabs to edit the other set.
+        BO1SetEditTab(BO1IsInMenu());
+        // fix-26: edit open is already cheap — the panel (s_editPanel)
+        // is built once at launch and only unhidden here, BO1SetEditTab
+        // only flips hidden flags and colours, no new textures load —
+        // but the 13:07 test died right after edit opened while memory
+        // was already critical, so log the footprint at this exact
+        // moment: the next test's line proves whether edit itself
+        // spikes memory or merely arrived last.
+        IOS_DiagMemoryNote("edit: open");
+    } else {
+        // fix-16: DONE — save the layout, then give back the controls
+        // for the state we are actually in (menu controls in a menu,
+        // playing controls in gameplay). Forced, because the tab may
+        // have shown the other set while editing.
         BO1SaveButtonLayout();
         BO1SyncRunZone(); // a dragged Run button moves its sprint zone
+        IOS_UpdateButtonVisibility(1);
     }
     printf("bazomba controls: edit mode %s\n", on ? "ON (drag to move, pinch to resize, sliders below)" : "OFF (layout saved)");
     fflush(stdout);
@@ -923,15 +1646,37 @@ static void BO1SetEditModeUI(int on) {
 - (void)editToggleTapped {
     BO1SetEditModeUI(!IOS_TouchEditMode());
 }
+// fix-16: edit-mode tabs — switch which set of controls is shown for
+// editing (Menu = arrows + Enter, Gameplay = FIRE/A/Knife/Use/Run +
+// move stick). Works from either game state; DONE gives back the
+// controls for the state the player is actually in.
+- (void)menuTabTapped {
+    BO1SetEditTab(1);
+}
+- (void)gameTabTapped {
+    BO1SetEditTab(0);
+}
 - (void)opacityChanged:(UISlider *)slider {
-    BO1ApplyButtonOpacity(slider.value);
+    // fix-16: per-button opacity — the slider adjusts ONLY the button
+    // selected in edit mode (BO1SelectForEdit), not all of them. The
+    // save persists that button's own value under its own key.
+    if (s_editSelectedView)
+        s_editSelectedView.alpha = slider.value;
+    BO1SaveButtonLayout();
+}
+- (void)sizeChanged:(UISlider *)slider {
+    // fix-16: per-button Size slider — it resizes ONLY the button/stick
+    // selected in edit mode (BO1SelectForEdit), not all of them. The
+    // user asked for the stick on a size slider so he can make it
+    // SMALL (the pinch range was 100-220 and he wants smaller) — the
+    // slider goes down to 60 for the stick, 48 for a button. The save
+    // persists the new size (and, for the stick, its touch radius).
+    BO1SetSelectedSize(slider.value);
+    BO1SaveButtonLayout();
 }
 // fix-11: the edit panel's sliders. Size resizes every button at once;
 // sensitivity and move speed take effect live; the hide-stick toggle
 // flips the visible move stick (and the touch layer's grab behaviour).
-- (void)sizeChanged:(UISlider *)slider {
-    BO1ApplyButtonSize(slider.value);
-}
 - (void)sensitivityChanged:(UISlider *)slider {
     IOS_SetTouchSensitivity(slider.value);
 }
@@ -948,21 +1693,84 @@ static void BO1SetEditModeUI(int on) {
         s_moveStickView.hidden = !visible;
     BO1SaveButtonLayout();
 }
-// fix-12: resolution toggle. Flips between Native (812x375) and Sharp
-// (1624x750) and saves BO1Resolution. The new resolution applies on
-// the NEXT app launch (r_mode is latched at launch), so the button
-// title says so. Sharp is sharper but uses more memory.
+// fix-17: per-button Hide — hides/shows the SELECTED button (the one
+// the Opacity/Size sliders are pointing at). A hidden button disappears
+// from gameplay; in edit mode it still shows (so it can be selected
+// and unhidden). The flag is saved immediately (BO1SetButtonHidden).
+// The move stick has its own Hide/Show toggle and is not covered here.
+- (void)hideButtonTapped {
+    NSString *prefix = BO1PrefixForView(s_editSelectedView);
+    if (!prefix) return;
+    int hidden = !BO1ButtonHidden(prefix);
+    BO1SetButtonHidden(prefix, hidden);
+    // In edit mode the button stays visible (ghosted by the title);
+    // it only disappears once edit mode is left (DONE) and the game
+    // state is restored. Refresh the title now.
+    BO1UpdateHideButton();
+    printf("bazomba edit: %s %s (hidden=%d)\n", [s_editSelectedName UTF8String],
+           hidden ? "hidden" : "shown", hidden);
+    fflush(stdout);
+}
+// fix-17: refresh the Hide button's title for the current selection.
+// "Hide <name>" when the selected button is shown in gameplay,
+// "Show <name>" when it is hidden. The button is dimmed when nothing
+// hideable is selected (e.g. the move stick).
+static void BO1UpdateHideButton(void) {
+    if (!s_hideButton) return;
+    NSString *prefix = BO1PrefixForView(s_editSelectedView);
+    if (!prefix) {
+        [s_hideButton setTitle:@"Hide" forState:UIControlStateNormal];
+        s_hideButton.alpha = 0.4f;
+        return;
+    }
+    s_hideButton.alpha = 1.0f;
+    NSString *name = s_editSelectedName ? s_editSelectedName : @"button";
+    [s_hideButton setTitle:[NSString stringWithFormat:@"%@ %@", BO1ButtonHidden(prefix) ? @"Show" : @"Hide", name]
+                  forState:UIControlStateNormal];
+}
+// fix-17: the edit panel is draggable — the user asked to move it out
+// of the way to reach the controls underneath. Dragging the grip strip
+// at the top of the panel moves the whole panel; it is clamped to the
+// screen so it cannot be dragged off. The sliders and buttons keep
+// their own touches (the pan only starts on the grip strip).
+- (void)editPanelDragged:(UIPanGestureRecognizer *)pan {
+    if (!s_editPanel) return;
+    UIView *root = s_editPanel.superview;
+    if (!root) return;
+    CGPoint t = [pan translationInView:root];
+    CGPoint c = s_editPanel.center;
+    c.x += t.x; c.y += t.y;
+    // Clamp so the whole panel stays on screen.
+    CGFloat hw = s_editPanel.bounds.size.width / 2;
+    CGFloat hh = s_editPanel.bounds.size.height / 2;
+    CGFloat maxX = root.bounds.size.width, maxY = root.bounds.size.height;
+    if (c.x < hw) c.x = hw; if (c.x > maxX - hw) c.x = maxX - hw;
+    if (c.y < hh) c.y = hh; if (c.y > maxY - hh) c.y = maxY - hh;
+    s_editPanel.center = c;
+    [pan setTranslation:CGPointZero inView:root];
+}
+// fix-12: resolution toggle. Cycles Native (812x375) -> Balanced
+// (1218x562, 1.5x) -> Sharp (1624x750) and saves BO1Resolution. The
+// new resolution applies on the NEXT app launch (r_mode is latched
+// at launch), so the button title says so. Sharp is sharper but uses
+// more memory; Balanced looks fine and uses less RAM than Sharp.
 - (void)resolutionTapped {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger cur = [d integerForKey:@"BO1Resolution"];
-    NSInteger next = (cur == 1) ? 0 : 1;
+    // fix-30: three steps — Native 0 -> Balanced 2 -> Sharp 1 -> Native.
+    // Value 1 stays Sharp so anyone who already picked Sharp keeps it.
+    NSInteger next = (cur == 0) ? 2 : (cur == 2) ? 1 : 0;
     [d setInteger:next forKey:@"BO1Resolution"];
     [d synchronize];
     if (s_resButton)
-        [s_resButton setTitle:(next == 1 ? @"RES: Sharp *" : @"RES: Native")
+        [s_resButton setTitle:(next == 1 ? @"RES: Sharp *"
+                              : next == 2 ? @"RES: Balanced *"
+                              : @"RES: Native")
                      forState:UIControlStateNormal];
     printf("bazomba resolution: %s (applies on next launch)\n",
-           next == 1 ? "Sharp 1624x750" : "Native 812x375");
+           next == 1 ? "Sharp 1624x750"
+           : next == 2 ? "Balanced 1218x562"
+           : "Native 812x375");
     fflush(stdout);
 }
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
@@ -979,7 +1787,7 @@ static void BO1SetEditModeUI(int on) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-15\n");
+    printf("bazomba diag: build fix-30\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -1038,35 +1846,85 @@ static void BO1SetEditModeUI(int on) {
         60, screen.size.height - 270, 100, 100);
     CGRect escFrame = CGRectMake(
         screen.size.width - 80, screen.size.height - 355, 80, 80);
-    float savedOpacity = 1.0f;
-    BO1LoadButtonLayout(&fireFrame, &skipFrame, &savedOpacity,
+    // fix-17: AIM toggle (446,165, bottom row left of A), Change gun
+    // (446,45, top row left of USE), Grenade (170,105, left side right
+    // of RUN). All 110 pt like the other action buttons (Grenade 100
+    // like RUN). Draggable/resizable in edit mode like the rest.
+    CGRect aimFrame = CGRectMake(
+        screen.size.width - 366, screen.size.height - 210, 110, 110);
+    CGRect changeGunFrame = CGRectMake(
+        screen.size.width - 366, screen.size.height - 330, 110, 110);
+    CGRect grenadeFrame = CGRectMake(
+        170, screen.size.height - 270, 100, 100);
+    // fix-16: menu nav button defaults (same frames as fix-15); the
+    // saved layout overrides them when the player moved them.
+    CGRect menuUpFrame = CGRectMake(screen.size.width - 202, screen.size.height - 315, 80, 80);
+    CGRect menuLeftFrame = CGRectMake(screen.size.width - 282, screen.size.height - 235, 80, 80);
+    CGRect menuRightFrame = CGRectMake(screen.size.width - 122, screen.size.height - 235, 80, 80);
+    CGRect menuDownFrame = CGRectMake(screen.size.width - 202, screen.size.height - 155, 80, 80);
+    CGRect menuEnterFrame = CGRectMake(screen.size.width - 222, screen.size.height - 65, 120, 60);
+    // fix-28 (different phone sizes): clamp every default frame into
+    // the visible screen so no button can start off-screen on any
+    // iPhone size. The saved layout overrides these when present and
+    // has its own validation.
+    BO1ClampFrameToScreen(&fireFrame, screen.size.width, screen.size.height, "FIRE");
+    BO1ClampFrameToScreen(&skipFrame, screen.size.width, screen.size.height, "SKIP");
+    BO1ClampFrameToScreen(&knifeFrame, screen.size.width, screen.size.height, "KNIFE");
+    BO1ClampFrameToScreen(&useFrame, screen.size.width, screen.size.height, "USE");
+    BO1ClampFrameToScreen(&runFrame, screen.size.width, screen.size.height, "RUN");
+    BO1ClampFrameToScreen(&escFrame, screen.size.width, screen.size.height, "ESC");
+    BO1ClampFrameToScreen(&aimFrame, screen.size.width, screen.size.height, "AIM");
+    BO1ClampFrameToScreen(&changeGunFrame, screen.size.width, screen.size.height, "GUN");
+    BO1ClampFrameToScreen(&grenadeFrame, screen.size.width, screen.size.height, "NADE");
+    BO1ClampFrameToScreen(&menuUpFrame, screen.size.width, screen.size.height, "menuUp");
+    BO1ClampFrameToScreen(&menuDownFrame, screen.size.width, screen.size.height, "menuDown");
+    BO1ClampFrameToScreen(&menuLeftFrame, screen.size.width, screen.size.height, "menuLeft");
+    BO1ClampFrameToScreen(&menuRightFrame, screen.size.width, screen.size.height, "menuRight");
+    BO1ClampFrameToScreen(&menuEnterFrame, screen.size.width, screen.size.height, "menuEnter");
+    // fix-16: per-button opacity — each button's alpha is restored from
+    // its own saved key (BO1FireOpacity etc.), default 1.0. The old
+    // single savedOpacity / global apply is gone.
+    NSUserDefaults *layoutDefaults = [NSUserDefaults standardUserDefaults];
+    BO1LoadButtonLayout(&fireFrame, &skipFrame,
                         &knifeFrame, &useFrame, &runFrame,
                         &escFrame,
+                        &aimFrame, &changeGunFrame, &grenadeFrame,
+                        &menuUpFrame, &menuDownFrame,
+                        &menuLeftFrame, &menuRightFrame,
+                        &menuEnterFrame,
                         screen.size.width, screen.size.height);
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:fireFrame];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:fire];
     s_fireButton = fire;
+    BO1ApplySavedOpacity(fire, layoutDefaults, @"BO1Fire");
     BO1SkipButton *skip = [[BO1SkipButton alloc] initWithFrame:skipFrame];
     skip.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:skip];
     s_skipButton = skip;
+    BO1ApplySavedOpacity(skip, layoutDefaults, @"BO1Skip");
     // fix-11: Knife (melee, R3), Use (open doors, X), Run (sprint, L3).
     BO1ActionButton *knife = [[BO1ActionButton alloc] initWithFrame:knifeFrame
         title:@"KNIFE" color:[UIColor orangeColor] held:^(BOOL held) { IOS_SetButtonKnife(held ? 1 : 0); }];
     knife.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [knife setEditName:@"KNIFE"];
     [root addSubview:knife];
     s_knifeButton = knife;
+    BO1ApplySavedOpacity(knife, layoutDefaults, @"BO1Knife");
     BO1ActionButton *use = [[BO1ActionButton alloc] initWithFrame:useFrame
         title:@"USE" color:[UIColor blueColor] held:^(BOOL held) { IOS_SetButtonUse(held ? 1 : 0); }];
     use.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [use setEditName:@"USE"];
     [root addSubview:use];
     s_useButton = use;
+    BO1ApplySavedOpacity(use, layoutDefaults, @"BO1Use");
     BO1ActionButton *run = [[BO1ActionButton alloc] initWithFrame:runFrame
         title:@"RUN" color:[UIColor purpleColor] held:^(BOOL held) { IOS_SetButtonRun(held ? 1 : 0); }];
     run.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
+    [run setEditName:@"RUN"];
     [root addSubview:run];
     s_runButton = run;
+    BO1ApplySavedOpacity(run, layoutDefaults, @"BO1Run");
     // fix-12: ESC (pause in gameplay, back in menus). A tap sends one
     // Escape key (K_ESCAPE = 0x1B). Top-right in landscape (portrait
     // launch frame 295,457 — right-anchored, so it lands at 732,20).
@@ -1075,9 +1933,52 @@ static void BO1SetEditModeUI(int on) {
     // The frame is restored from the saved layout by BO1LoadButtonLayout.
     BO1ActionButton *esc = [[BO1ActionButton alloc] initWithFrame:escFrame
         title:@"ESC" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x1B); }];
-    esc.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    // fix-16: FlexibleTopMargin (NOT Bottom) — like every other right-side
+    // button. The old Bottom mask preserved the portrait top edge (y=457),
+    // which lands 82pt below the 375-tall landscape screen, so ESC was
+    // off-screen and invisible in menus (and gameplay). TopMargin keeps
+    // the bottom distance (275) and lands ESC at (732,20), top-right.
+    esc.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [esc setEditName:@"ESC"];
     [root addSubview:esc];
     s_escButton = esc;
+    BO1ApplySavedOpacity(esc, layoutDefaults, @"BO1Esc");
+    // fix-17: AIM toggle (aim down sights / scope, left trigger).
+    // Single tap: aim ON (sticky) until FIRE or RUN is released, or
+    // until AIM is tapped again. Double-tap (two taps within 300 ms):
+    // aim LOCKS on until AIM is tapped once to unlock. The button
+    // stays bright while aiming and brightest while locked
+    // (BO1UpdateAimButton), dim when off. The held block only acts on
+    // the press (held=YES); the release just re-applies the look
+    // (setHeld dimmed it). Teal so it stands out from the other
+    // buttons.
+    BO1ActionButton *aim = [[BO1ActionButton alloc] initWithFrame:aimFrame
+        title:@"AIM" color:[UIColor systemTealColor] held:^(BOOL held) {
+            if (held) IOS_AimTap();
+            BO1UpdateAimButton();
+        }];
+    aim.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [aim setEditName:@"AIM"];
+    [root addSubview:aim];
+    s_aimButton = aim;
+    BO1ApplySavedOpacity(aim, layoutDefaults, @"BO1Aim");
+    // fix-17: Change gun (weapon switch, gamepad Y) and Grenade (frag
+    // grenade, gamepad right shoulder). Tap buttons — held while the
+    // finger is on them, like Knife/Use/Run.
+    BO1ActionButton *changeGun = [[BO1ActionButton alloc] initWithFrame:changeGunFrame
+        title:@"GUN" color:[UIColor brownColor] held:^(BOOL held) { IOS_SetButtonChangeGun(held ? 1 : 0); }];
+    changeGun.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [changeGun setEditName:@"GUN"];
+    [root addSubview:changeGun];
+    s_changeGunButton = changeGun;
+    BO1ApplySavedOpacity(changeGun, layoutDefaults, @"BO1ChangeGun");
+    BO1ActionButton *grenade = [[BO1ActionButton alloc] initWithFrame:grenadeFrame
+        title:@"NADE" color:[UIColor systemGreenColor] held:^(BOOL held) { IOS_SetButtonGrenade(held ? 1 : 0); }];
+    grenade.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
+    [grenade setEditName:@"NADE"];
+    [root addSubview:grenade];
+    s_grenadeButton = grenade;
+    BO1ApplySavedOpacity(grenade, layoutDefaults, @"BO1Grenade");
     // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
     // tap-to-click did nothing (the engine ignores the synthetic mouse
     // event), so menus are navigated with real arrow/Enter keys. Each
@@ -1085,50 +1986,88 @@ static void BO1SetEditModeUI(int on) {
     // as ESC. D-pad on the right (landscape 812x375), Enter below it.
     // Key codes (src/ui/keycodes.h): up 0x9A, down 0x9B, left 0x9C,
     // right 0x9D, Enter 0x0D. 80 pt like ESC; Enter is a wide pill.
-    // Fixed layout (NOT in the saved edit-mode layout — menu-only,
-    // hidden in gameplay, so they never need moving/resizing).
-    // Frames use the same (W-A, H-B) pattern as the other buttons:
-    // landscape (lx, ly) = (812-A, 375-B).
-    CGRect upFrame = CGRectMake(screen.size.width - 202, screen.size.height - 315, 80, 80);
-    CGRect leftFrame = CGRectMake(screen.size.width - 282, screen.size.height - 235, 80, 80);
-    CGRect rightFrame = CGRectMake(screen.size.width - 122, screen.size.height - 235, 80, 80);
-    CGRect downFrame = CGRectMake(screen.size.width - 202, screen.size.height - 155, 80, 80);
-    CGRect enterFrame = CGRectMake(screen.size.width - 222, screen.size.height - 65, 120, 60);
+    // fix-16: the frames come from the saved layout (menuUpFrame etc.,
+    // loaded above) so the player can move them in edit mode; the
+    // defaults are the fix-15 positions.
+    CGRect upFrame = menuUpFrame;
+    CGRect leftFrame = menuLeftFrame;
+    CGRect rightFrame = menuRightFrame;
+    CGRect downFrame = menuDownFrame;
+    CGRect enterFrame = menuEnterFrame;
     BO1ActionButton *menuUp = [[BO1ActionButton alloc] initWithFrame:upFrame
         title:@"▲" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9A); }];
     menuUp.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [menuUp setEditName:@"Up"];
     [root addSubview:menuUp];
     s_menuUpButton = menuUp;
+    BO1ApplySavedOpacity(menuUp, layoutDefaults, @"BO1MenuUp");
     BO1ActionButton *menuLeft = [[BO1ActionButton alloc] initWithFrame:leftFrame
         title:@"◀" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9C); }];
     menuLeft.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [menuLeft setEditName:@"Left"];
     [root addSubview:menuLeft];
     s_menuLeftButton = menuLeft;
+    BO1ApplySavedOpacity(menuLeft, layoutDefaults, @"BO1MenuLeft");
     BO1ActionButton *menuRight = [[BO1ActionButton alloc] initWithFrame:rightFrame
         title:@"▶" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9D); }];
     menuRight.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [menuRight setEditName:@"Right"];
     [root addSubview:menuRight];
     s_menuRightButton = menuRight;
+    BO1ApplySavedOpacity(menuRight, layoutDefaults, @"BO1MenuRight");
     BO1ActionButton *menuDown = [[BO1ActionButton alloc] initWithFrame:downFrame
         title:@"▼" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x9B); }];
     menuDown.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [menuDown setEditName:@"Down"];
     [root addSubview:menuDown];
     s_menuDownButton = menuDown;
+    BO1ApplySavedOpacity(menuDown, layoutDefaults, @"BO1MenuDown");
     BO1ActionButton *menuEnter = [[BO1ActionButton alloc] initWithFrame:enterFrame
         title:@"ENTER" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x0D); }];
     menuEnter.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    // fix-16: ENTER is a wide pill (120x60) — pinch resizes it
+    // proportionally (handlePinch keeps the 2:1 shape), so it can be
+    // sized like every other button.
+    [menuEnter setEditName:@"Enter"];
     [root addSubview:menuEnter];
     s_menuEnterButton = menuEnter;
-    BO1ApplyButtonOpacity(savedOpacity);
+    BO1ApplySavedOpacity(menuEnter, layoutDefaults, @"BO1MenuEnter");
     // fix-11: visible move stick (base ring + knob), bottom-left. It is
     // passive (userInteractionEnabled = NO) so touches pass through to
     // BO1View, which feeds the touch layer. The knob is updated from the
     // touch events in BO1View.
-    CGRect stickFrame = CGRectMake(40, screen.size.height - 180, 140, 140);
+    // fix-16: the stick's size is restored from the saved layout
+    // (BO1MoveStickSize, diameter 100-220, default 140) and the touch
+    // layer's radius is set to match, so the deflection mapping
+    // follows the drawn base.
+    CGFloat stickSize = [layoutDefaults floatForKey:@"BO1MoveStickSize"];
+    if (stickSize < 60 || stickSize > 220) stickSize = 140;
+    CGRect stickFrame = CGRectMake(40, screen.size.height - 180, stickSize, stickSize);
     BO1MoveStickView *stick = [[BO1MoveStickView alloc] initWithFrame:stickFrame];
     stick.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:stick];
     s_moveStickView = stick;
+    IOS_SetMoveStickRadius(stickSize / 2);
+    BO1ApplySavedOpacity(stick, layoutDefaults, @"BO1MoveStick");
+    // fix-28: start hidden. The buttons were created visible and the
+    // first visibility check only ran on the 2 s timer, so BOTH sets
+    // flashed at launch. The per-frame check below reveals the right
+    // set as soon as the engine state settles.
+    s_fireButton.hidden = YES;
+    s_skipButton.hidden = YES;
+    s_knifeButton.hidden = YES;
+    s_useButton.hidden = YES;
+    s_runButton.hidden = YES;
+    s_escButton.hidden = YES;
+    s_aimButton.hidden = YES;
+    s_changeGunButton.hidden = YES;
+    s_grenadeButton.hidden = YES;
+    s_menuUpButton.hidden = YES;
+    s_menuDownButton.hidden = YES;
+    s_menuLeftButton.hidden = YES;
+    s_menuRightButton.hidden = YES;
+    s_menuEnterButton.hidden = YES;
+    s_moveStickView.hidden = YES;
     // Restore the saved move-stick centre/visibility and the touch
     // settings, or keep the defaults (centre 110,265 landscape).
     {
@@ -1136,12 +2075,50 @@ static void BO1SetEditModeUI(int on) {
         float mcx = [d floatForKey:@"BO1MoveStickCenterX"];
         float mcy = [d floatForKey:@"BO1MoveStickCenterY"];
         if (mcx > 0 && mcy > 0) {
-            // Saved centre is landscape; convert to the portrait-launch
-            // frame the same way the buttons are (left/bottom anchor).
+            // fix-25 (stick STILL missing in fix-23): the saved centre
+            // is in LANDSCAPE coords, and the app launches DIRECTLY in
+            // landscape (812x375 — every ios-diag log shows that at
+            // 0.0s), so the old "+437 portrait-launch" conversion was
+            // wrong: a saved (110,265) became (110,702), 327 px below
+            // the 375-tall screen. The stick was off-screen, not
+            // hidden. Fix-23's clamp didn't help — it clamped mcy
+            // BEFORE the +437. Only add the offset if the superview is
+            // actually portrait, and clamp the FINAL centre to the
+            // superview's real bounds so it can never leave the screen.
+            // fix-28 (different phone sizes): the +437 portrait offset
+            // was the 11 Pro's own (812 - 375). Compute it from the
+            // real screen: portrait height - landscape height. And the
+            // no-superview fallback was hardcoded 812x375 — use the
+            // real screen size instead, so the clamp is right on any
+            // iPhone. The touch layer gets the CLAMPED centre (was the
+            // raw saved values, which can disagree with the drawn
+            // stick on a different-size phone).
             CGFloat px = mcx;
-            CGFloat py = mcy + 437;
+            CGFloat py = mcy;
+            if (stick.superview
+                && stick.superview.bounds.size.width
+                       < stick.superview.bounds.size.height) {
+                CGFloat offset = MAX(stick.superview.bounds.size.width,
+                                     stick.superview.bounds.size.height)
+                               - MIN(stick.superview.bounds.size.width,
+                                     stick.superview.bounds.size.height);
+                py = mcy + offset;
+            }
+            CGFloat csw = 812, csh = 375;
+            if (stick.superview) {
+                csw = stick.superview.bounds.size.width;
+                csh = stick.superview.bounds.size.height;
+            } else {
+                CGRect sb = [UIScreen mainScreen].bounds;
+                csw = MAX(sb.size.width, sb.size.height);
+                csh = MIN(sb.size.width, sb.size.height);
+            }
+            if (px < 0) px = 0;
+            if (px > csw) px = csw;
+            if (py < 0) py = 0;
+            if (py > csh) py = csh;
             stick.center = CGPointMake(px, py);
-            IOS_SetMoveStickCenter(mcx, mcy);
+            IOS_SetMoveStickCenter((float)px, (float)py);
         } else {
             IOS_SetMoveStickCenter(110.0f, 265.0f);
         }
@@ -1184,7 +2161,9 @@ static void BO1SetEditModeUI(int on) {
         NSInteger cur = [d integerForKey:@"BO1Resolution"];
         UIButton *resBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         resBtn.frame = CGRectMake(84, 12, 130, 36);
-        [resBtn setTitle:(cur == 1 ? @"RES: Sharp *" : @"RES: Native")
+        [resBtn setTitle:(cur == 1 ? @"RES: Sharp *"
+                          : cur == 2 ? @"RES: Balanced *"
+                          : @"RES: Native")
                 forState:UIControlStateNormal];
         resBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
         [resBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -1195,42 +2174,111 @@ static void BO1SetEditModeUI(int on) {
         [root addSubview:resBtn];
         s_resButton = resBtn;
     }
+    // fix-16: edit-mode tabs — Menu / Gameplay, next to the RES button.
+    // Only visible in edit mode (toggled by BO1SetEditModeUI). Tapping
+    // one shows that set of controls for editing, even if the game is
+    // in the other state. The active tab is solid, the other faint
+    // (set by BO1SetEditTab).
+    {
+        UIButton *menuTab = [UIButton buttonWithType:UIButtonTypeSystem];
+        menuTab.frame = CGRectMake(222, 12, 70, 36);
+        [menuTab setTitle:@"MENU" forState:UIControlStateNormal];
+        menuTab.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        [menuTab setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        menuTab.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+        menuTab.layer.cornerRadius = 8;
+        menuTab.hidden = YES; // shown in edit mode
+        [menuTab addTarget:self action:@selector(menuTabTapped) forControlEvents:UIControlEventTouchUpInside];
+        [root addSubview:menuTab];
+        s_menuTabButton = menuTab;
+        UIButton *gameTab = [UIButton buttonWithType:UIButtonTypeSystem];
+        gameTab.frame = CGRectMake(300, 12, 90, 36);
+        [gameTab setTitle:@"GAMEPLAY" forState:UIControlStateNormal];
+        gameTab.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        [gameTab setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        gameTab.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+        gameTab.layer.cornerRadius = 8;
+        gameTab.hidden = YES; // shown in edit mode
+        [gameTab addTarget:self action:@selector(gameTabTapped) forControlEvents:UIControlEventTouchUpInside];
+        [root addSubview:gameTab];
+        s_gameTabButton = gameTab;
+    }
     // fix-11: the edit panel — a bottom strip (landscape) with four
     // labelled sliders and the move-stick hide/show toggle. It is only
     // visible in edit mode (BO1SetEditModeUI). The old lone opacity
     // slider was built from the portrait launch bounds (y=760, off the
     // 375-tall landscape screen) and never showed; the panel is built
     // from the landscape size and positioned with the bottom anchor so
-    // it lands on screen. Landscape frame (200,300,606,70): to the right
+    // it lands on screen. Landscape frame (200,286,606,84): to the right
     // of the move stick, below FIRE/A. Portrait-launch frame uses the
     // right/bottom anchor (right dist 6, bottom dist 5).
+    // fix-17: the panel is 14 pt taller than before (84 vs 70) for a
+    // drag grip strip at the top — the user asked to move the panel out
+    // of the way to reach the controls underneath it. The sliders and
+    // toggles shift down by 14 to make room.
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(
-        screen.size.width - 612, screen.size.height - 75, 606, 70)];
+        screen.size.width - 612, screen.size.height - 89, 606, 84)];
     panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
     panel.layer.cornerRadius = 10;
     panel.hidden = YES;
-    // Four slider groups side by side: label on top, slider below.
-    // Each group is 128 pt wide; the toggle takes the last 80 pt.
+    // fix-17: drag grip — a strip across the top of the panel. Dragging
+    // it moves the whole panel (editPanelDragged); the sliders and
+    // buttons keep their own touches.
+    UIView *grip = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 606, 14)];
+    grip.backgroundColor = [UIColor clearColor];
+    UILabel *gripLab = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 606, 14)];
+    gripLab.text = @"⋯ drag to move ⋯";
+    gripLab.textAlignment = NSTextAlignmentCenter;
+    gripLab.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.6];
+    gripLab.font = [UIFont systemFontOfSize:10];
+    [grip addSubview:gripLab];
+    UIPanGestureRecognizer *gripPan = [[UIPanGestureRecognizer alloc]
+        initWithTarget:self action:@selector(editPanelDragged:)];
+    [grip addGestureRecognizer:gripPan];
+    [panel addSubview:grip];
+    // fix-16: three slider groups side by side (the old global Size
+    // slider is GONE — it forced every button to one size, and the user
+    // wants per-button sizing. Size is pinch-only, one button at a time,
+    // and it works on the menu buttons too). Each group is 128 pt wide;
+    // the toggle takes the last 80 pt.
+    // fix-16: a FOURTH slider, Size — but per-button, like Opacity.
+    // It resizes ONLY the selected button/stick (BO1SelectForEdit), so
+    // the user can put the stick on a slider and make it SMALL (the
+    // pinch range was 100-220 and he wants smaller). The range switches
+    // with the selection: 48-160 for a button, 60-220 for the stick.
     NSArray<NSString *> *titles = @[@"Opacity", @"Size", @"Look", @"Speed"];
     for (int i = 0; i < 4; ++i) {
         CGFloat gx = 8 + i * 128;
-        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(gx, 4, 120, 16)];
+        // fix-17: shifted down 14 for the drag grip strip at the top.
+        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(gx, 18, 120, 16)];
         lab.text = titles[i];
         lab.textAlignment = NSTextAlignmentCenter;
         lab.textColor = [UIColor whiteColor];
         lab.font = [UIFont systemFontOfSize:11];
         [panel addSubview:lab];
-        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(gx, 22, 120, 30)];
-        sl.minimumValue = 0.15f; sl.maximumValue = 1.0f; sl.value = savedOpacity;
+        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(gx, 36, 120, 30)];
+        sl.minimumValue = 0.15f; sl.maximumValue = 1.0f; sl.value = 1.0f;
         if (i == 0) {
-            sl.minimumValue = 0.15f; sl.maximumValue = 1.0f; sl.value = savedOpacity;
+            // fix-16: per-button opacity — the label names the selected
+            // button ("Opacity — FIRE") and the slider starts at FIRE's
+            // alpha (FIRE is the default selection on entering edit mode).
+            sl.minimumValue = 0.15f; sl.maximumValue = 1.0f;
+            sl.value = s_fireButton ? (float)s_fireButton.alpha : 1.0f;
             [sl addTarget:self action:@selector(opacityChanged:) forControlEvents:UIControlEventValueChanged];
             s_opacitySlider = sl;
+            lab.text = @"Opacity — FIRE";
+            s_opacityLabel = lab;
         } else if (i == 1) {
+            // fix-16: per-button Size slider — the label names the
+            // selected button ("Size — FIRE") and the slider starts at
+            // FIRE's size (110). The range switches with the selection
+            // (48-160 button, 60-220 stick) in BO1SelectForEdit.
             sl.minimumValue = 48.0f; sl.maximumValue = 160.0f;
-            sl.value = (float)fireFrame.size.width;
+            sl.value = s_fireButton ? (float)MIN(s_fireButton.bounds.size.width, s_fireButton.bounds.size.height) : 110.0f;
             [sl addTarget:self action:@selector(sizeChanged:) forControlEvents:UIControlEventValueChanged];
             s_sizeSlider = sl;
+            lab.text = @"Size — FIRE";
+            s_sizeLabel = lab;
         } else if (i == 2) {
             sl.minimumValue = 0.25f; sl.maximumValue = 3.0f;
             sl.value = IOS_TouchSensitivity();
@@ -1244,8 +2292,11 @@ static void BO1SetEditModeUI(int on) {
         }
         [panel addSubview:sl];
     }
+    // fix-17: the right column holds TWO stacked toggles now — Hide
+    // stick on top, Hide <selected button> below it (per-button hide).
+    // Both 80 wide, 30 tall, shifted down 14 for the drag grip strip.
     UIButton *hideBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    hideBtn.frame = CGRectMake(8 + 4 * 128, 18, 80, 34);
+    hideBtn.frame = CGRectMake(8 + 4 * 128, 18, 80, 30);
     [hideBtn setTitle:(IOS_MoveStickVisible() ? @"Hide stick" : @"Show stick")
              forState:UIControlStateNormal];
     hideBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
@@ -1255,6 +2306,16 @@ static void BO1SetEditModeUI(int on) {
     [hideBtn addTarget:self action:@selector(hideStickTapped) forControlEvents:UIControlEventTouchUpInside];
     [panel addSubview:hideBtn];
     s_hideStickButton = hideBtn;
+    UIButton *hideOneBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    hideOneBtn.frame = CGRectMake(8 + 4 * 128, 50, 80, 30);
+    [hideOneBtn setTitle:@"Hide FIRE" forState:UIControlStateNormal];
+    hideOneBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+    [hideOneBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    hideOneBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+    hideOneBtn.layer.cornerRadius = 8;
+    [hideOneBtn addTarget:self action:@selector(hideButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:hideOneBtn];
+    s_hideButton = hideOneBtn;
     panel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:panel];
     s_editPanel = panel;
@@ -1264,6 +2325,29 @@ static void BO1SetEditModeUI(int on) {
     self.window.rootViewController = rootVC;
     [self.window makeKeyAndVisible];
 
+    // fix-18: force landscape. The plist + landscape-only VC should make
+    // the system rotate after the window is key, but on some launches
+    // (SideStore / LiveContainer) the app stays portrait — letterboxed
+    // with black bars on the sides and the status bar visible. Request
+    // landscape geometry explicitly once the window has a scene. This
+    // does NOT hand-swap the window frame (that double-applies the
+    // rotation and black-screens, see the comment at window creation);
+    // it asks the system to rotate the interface to landscape.
+    if (@available(iOS 16.0, *)) {
+        UIWindowScene *scene = (UIWindowScene *)self.window.windowScene;
+        if (scene) {
+            UIWindowSceneGeometryPreferencesIOS *prefs =
+                [[UIWindowSceneGeometryPreferencesIOS alloc]
+                    initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+            [scene requestGeometryUpdateWithPreferences:prefs
+                                          errorHandler:^(NSError *error) {
+                printf("bazomba orientation: geometry update failed: %s\n",
+                       [[error localizedDescription] UTF8String]);
+                fflush(stdout);
+            }];
+        }
+    }
+
     // Diagnostics: log the geometry + FIRE button now, again once the
     // rotation has settled (1 s), and on every orientation change
     // (0.5 s after, so the settled frame is captured). A 2 s timer
@@ -1271,17 +2355,31 @@ static void BO1SetEditModeUI(int on) {
     IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
                      (__bridge void *)gameView, (__bridge void *)gameView.layer);
     IOS_DiagFireButton((__bridge void *)fire);
+    IOS_DiagRunButton((__bridge void *)run, BO1ButtonHidden(@"BO1Run"));
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
                          (__bridge void *)gameView, (__bridge void *)gameView.layer);
         IOS_DiagFireButton((__bridge void *)fire);
+        IOS_DiagRunButton((__bridge void *)run, BO1ButtonHidden(@"BO1Run"));
     });
     [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) {
         (void)t;
         IOS_DiagTick();
-        IOS_UpdateButtonVisibility();
+        IOS_UpdateButtonVisibility(0);
         BO1SyncRunZone(); // keep the sprint zone on the Run button
+        // fix-29 (RUN still not working): the RUN diagnostic only ran
+        // at launch / 1 s / rotation, so it never showed the button's
+        // state during gameplay — log it every 2 s so the next test
+        // proves whether RUN is hidden, dimmed or untouchable in play.
+        IOS_DiagRunButton((__bridge void *)run, BO1ButtonHidden(@"BO1Run"));
+    }];
+    // fix-28: the 2 s timer is too slow for the controls — the switch
+    // lagged the menu by up to 2 s. Check visibility every 0.1 s; the
+    // function no-ops when nothing changed, so this costs nothing.
+    [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) {
+        (void)t;
+        IOS_UpdateButtonVisibility(0);
     }];
     // Baseline sample right away: the app has been dying in under 10 s,
     // so a 10 s first tick never fires and the memory trend is lost.
@@ -1297,6 +2395,7 @@ static void BO1SetEditModeUI(int on) {
                 IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
                                  (__bridge void *)gameView, (__bridge void *)gameView.layer);
                 IOS_DiagFireButton((__bridge void *)fire);
+                IOS_DiagRunButton((__bridge void *)run, BO1ButtonHidden(@"BO1Run"));
             });
         }];
 
@@ -1310,22 +2409,90 @@ static void BO1SetEditModeUI(int on) {
     // stretch). r_mode is latched at launch, so changing it needs an
     // app restart; the edit-panel button sets it and says so.
     static char cmdline[2048];
-    const char *resMode = "812x375";
+    // fix-17 (adaptive screen): the render size follows the REAL screen,
+    // read from UIScreen — Native = screen size in landscape points,
+    // Sharp = 2x. The 11 Pro is 812x375, so its values are unchanged
+    // (Native 812x375, Sharp 1624x750); a bigger phone gets its own
+    // size with no manual setting. r_mode is built from the same numbers
+    // so the engine's backbuffer matches the swapchain.
+    int scrW = 812, scrH = 375;
+    IOS_ScreenSize(&scrW, &scrH);
+    int resChoice = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"BO1Resolution"];
+    // fix-30 (Balanced resolution): three steps now — 0 Native (1.0x),
+    // 2 Balanced (1.5x), 1 Sharp (2.0x). Sharp eats RAM (bigger render
+    // targets) and Native looks bad, so Balanced sits in between: it
+    // looks fine and uses less RAM than Sharp. Value 1 stays Sharp so
+    // anyone who already picked Sharp keeps Sharp.
+    int rendW, rendH;
+    if (resChoice == 1) { rendW = scrW * 2; rendH = scrH * 2; }
+    else if (resChoice == 2) { rendW = (scrW * 3) / 2; rendH = (scrH * 3) / 2; }
+    else { rendW = scrW; rendH = scrH; }
+    static char resModeBuf[32];
+    snprintf(resModeBuf, sizeof(resModeBuf), "%dx%d", rendW, rendH);
+    const char *resMode = resModeBuf;
+    // fix-16 (resolution): the r_mode string alone did NOT change the
+    // picture — the DXVK horizon layer sizes the swapchain from
+    // IOS_DisplayRenderSize, which hardcoded 812x375, so Sharp was a
+    // dead toggle and the game always rendered at 812x375 (upscaled
+    // 3x to the screen = pixelated). Set the render size here too, so
+    // Sharp really renders at the 2x size. RAM cost of Sharp on the
+    // 11 Pro: the color + depth render targets go from ~2.4 MB
+    // (812x375) to ~9.7 MB (1624x750), about +7 MB — inside the
+    // user's ~10 MB budget. Applied on the next launch, like r_mode.
+    IOS_SetRenderSize(rendW, rendH);
+    // fix-17 (Sharp out of screen): the CAMetalLayer drawableSize was
+    // never set, so it defaulted to bounds x contentsScale (2436x1125
+    // on the 11 Pro) while the swapchain was 1624x750 — the two
+    // disagreed and Sharp rendered zoomed/cropped, with the menu
+    // background cut off on the right and bottom. Pin the drawable to
+    // the render size and the scale to the screen scale, so the
+    // swapchain and the layer agree exactly and UIKit scales the
+    // drawable to the view correctly.
+    // fix-19 CORRECTION: fix-17 pinned drawableSize to the render size
+    // but left contentsScale at the SCREEN scale (3.0). A drawable of
+    // W x H pixels with contentsScale 3.0 occupies only W/3 x H/3
+    // points, so Native (812x375) showed at 1/3 size and Sharp
+    // (1624x750) at 2/3 size, top-left — exactly the fix-18c
+    // screenshots. contentsScale must be the RENDER scale (1.0 Native,
+    // 2.0 Sharp) so the drawable fills the view. BO1View layoutSubviews
+    // re-pins both on every layout pass so it sticks.
     {
-        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-        if ([d integerForKey:@"BO1Resolution"] == 1) resMode = "1624x750";
+        CAMetalLayer *lyr = (CAMetalLayer *)gameView.layer;
+        lyr.drawableSize = CGSizeMake(rendW, rendH);
+        lyr.contentsScale = (CGFloat)rendW / (CGFloat)scrW;
+        printf("bazomba display: screen=%dx%d render=%dx%d drawable=%dx%d scale=%.1f\n",
+               scrW, scrH, rendW, rendH,
+               (int)lyr.drawableSize.width, (int)lyr.drawableSize.height,
+               (double)lyr.contentsScale);
+        fflush(stdout);
     }
     snprintf(cmdline, sizeof(cmdline),
         "allowdupe nodump "
         "+set r_mode %s +set r_picmip 2 "
         "+set r_shadows 1 +set r_shadowMapSize 512 "
         "+set r_aaSamples 1 +set r_aniso 2 +set r_postfx 0 "
+        // fix-28 (black faces): the PC fix for dark characters is
+        // r_allow_intz 0 + r_allow_null_rt 0. The lit-character shader
+        // samples the INTZ depth; under DXVK/MoltenVK that depth is
+        // wrong and lit faces go black. Test build — if water/mud
+        // regress, this gets scoped, not shipped.
+        // (Merged from ios fix-30: keep INTZ off here too — with it off
+        // the engine falls back to the R32F FLOAT_Z target, so the
+        // Metal backend does not need its INTZ depth-copy pass working
+        // for the first frame.)
+        "+set r_allow_intz 0 +set r_allow_null_rt 0 "
         "+set r_shaderPrecache 0 "
 #ifdef IOS_DXVK
         "+set bo1_vk_async 1 " // DXVK-only async-presentation dvar; the
                                // Metal backend has no such path.
 #endif
         "+set com_maxfps 30 +set r_vsync 1 "
+        // fix-17: loading screen / menu music — the saved profile had
+        // snd_menu_music at 0, so the loading screen and the menu were
+        // silent. Force it to full (1.0) so the loading songs and the
+        // menu theme music play. (The loading theme art itself already
+        // shows — the map poster — verified in the fix-16 recordings.)
+        "+set snd_menu_music 1 "
         "+set name \"player\"", resMode);
     printf("bazomba iOS starting (dir: %s)\n", s_gameDir);
     printf("command line: %s\n", cmdline);
@@ -1420,13 +2587,85 @@ static void BO1SetEditModeUI(int on) {
     return YES;
 }
 
-// Diagnostics: a clean background / terminate removes the "running"
-// marker, so the next launch can tell a foreground kill apart from a
-// clean exit. Without this, every launch would look abnormal (the game
-// never exits cleanly on its own).
+// fix-16: background / foreground — the game froze when the player
+// left the app (to send a message) and came back: stuck on the frame
+// where he left it. Root cause: the engine's frame loop (WinMain,
+// src/win32/win_main.cpp) only pauses when g_wv.isMinimized is set,
+// and nothing on iOS ever set it — the loop kept calling Com_Frame()
+// while backgrounded, into a Metal layer whose drawables were gone.
+// VID_AppActivate (src/win32/win_wndproc.cpp:492) is the engine's own
+// activation path (what Windows calls on WM_ACTIVATE): it sets
+// isMinimized (so the loop Sleeps instead of framing), clears key
+// states, and on activation touches memory + re-activates input.
+// Declared here (same signature as the header) so this ObjC++ file
+// does not have to pull in <Windows.h>.
 - (void)applicationDidEnterBackground:(UIApplication *)application {
     (void)application;
+    void VID_AppActivate(unsigned int activeState, int minimize);
+    VID_AppActivate(0, 1); // inactive + minimized: the frame loop pauses
+    printf("bazomba diag: app backgrounded (frame loop paused)\n");
+    fflush(stdout);
+    IOS_DiagNote("app backgrounded (frame loop paused)");
+    // Diagnostics: a clean background / terminate removes the "running"
+    // marker, so the next launch can tell a foreground kill apart from a
+    // clean exit. Without this, every launch would look abnormal (the game
+    // never exits cleanly on its own).
     IOS_DiagSessionEnd();
+}
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+    (void)application;
+    // fix-19 (background crash): re-pin the Metal drawable BEFORE the
+    // frame loop resumes. When the app returns from background the layer
+    // can hold a stale drawable; the first frame presenting into it
+    // crashes. layoutIfNeeded runs BO1View layoutSubviews synchronously,
+    // which re-pins drawableSize + contentsScale to the render size.
+    if (s_gameView) {
+        [s_gameView setNeedsLayout];
+        [s_gameView layoutIfNeeded];
+    }
+    void VID_AppActivate(unsigned int activeState, int minimize);
+    VID_AppActivate(1, 0); // active + not minimized: the frame loop resumes
+    printf("bazomba diag: app foregrounded (frame loop resumed)\n");
+    fflush(stdout);
+    IOS_DiagNote("app foregrounded (frame loop resumed)");
+}
+- (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
+    (void)application;
+    // fix-29 + fix-30 (memory-warning cleaner): iOS sends this shortly
+    // before jetsam-killing a memory-hungry app. Fix-21 only LOGGED it.
+    // Now it also frees memory — but NOT from the UIKit thread: the
+    // engine owns its pools and the render thread owns the textures, so
+    // the free is enqueued as the "ios_freeload" console command (the
+    // fix-23 pattern, Cbuf_AddText), and the engine runs it on its own
+    // thread. The cleaner checks for trash RAM — the "loadscreen" /
+    // "_load" images (dozens, ~1 MB each, the frontend's map
+    // thumbnails, dead weight in gameplay; they reload from disk on
+    // the next map load) — and frees them. fix-30 logs what the
+    // cleaner saw/matched/freed, so a 0 free is diagnosable instead
+    // of silent. Throttled to once per 5 s: iOS can send several
+    // warnings in a burst, and after the first free there is nothing
+    // left to free, so re-enqueueing would only spam the command
+    // queue and the log. The footprint is logged before the free;
+    // the freed amount is logged by the freeload itself
+    // ("saw N matched M freed K (X KB)") in ios-diag.log.
+    static CFAbsoluteTime s_lastMemWarnFree = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    printf("bazomba diag: MEMORY WARNING from iOS (jetsam risk)\n");
+    fflush(stdout);
+    IOS_DiagNote("MEMORY WARNING from iOS (jetsam risk)");
+    IOS_DiagMemoryNote("memwarn");
+    if (now - s_lastMemWarnFree < 5.0) {
+        printf("bazomba diag: memory warning throttled (%.1fs since last free)\n",
+               now - s_lastMemWarnFree);
+        fflush(stdout);
+        return;
+    }
+    s_lastMemWarnFree = now;
+    extern void Cbuf_AddText(int localClientNum, const char *text);
+    Cbuf_AddText(0, "ios_freeload\n");
+    printf("bazomba diag: memory warning — enqueued ios_freeload\n");
+    fflush(stdout);
+    IOS_DiagNote("memwarn: enqueued ios_freeload");
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
     (void)application;

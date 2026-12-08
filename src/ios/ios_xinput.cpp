@@ -6,6 +6,7 @@
 // look is drag-look via IOS_PollMouseDelta (ios_input.cpp), so a still
 // finger never keeps the aim moving.
 #include "ios_touch.h"
+#include "ios_gamecontroller.h"
 #include <universal/dvar.h>
 // fix-10 (link run 47714419998): include the engine headers instead of
 // hand-declaring the functions. The local declarations inside the
@@ -78,8 +79,15 @@ extern "C" DWORD XInputGetState(DWORD /*userIndex*/, XINPUT_STATE *state) {
     if (IOS_KnifeHeld()) buttons |= XINPUT_GAMEPAD_RIGHT_THUMB;
     if (IOS_UseHeld()) buttons |= XINPUT_GAMEPAD_X;
     if (IOS_SprintHeld()) buttons |= XINPUT_GAMEPAD_LEFT_THUMB;
+    // fix-17: Change gun (weapon switch, gamepad Y) and Grenade (frag,
+    // gamepad right shoulder). Same pattern as Knife/Use/Run.
+    if (IOS_ChangeGunHeld()) buttons |= XINPUT_GAMEPAD_Y;
+    if (IOS_GrenadeHeld()) buttons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
     state->Gamepad.wButtons = buttons;
-    state->Gamepad.bLeftTrigger = 0;
+    // fix-17: AIM toggle (aim down sights / scope) drives the left
+    // trigger — it was hardcoded to 0, so there was no way to aim at
+    // all. 255 while AIM is on (sticky or locked), 0 when it is off.
+    state->Gamepad.bLeftTrigger = IOS_AimHeld() ? 255 : 0;
     // FIRE: hold-to-fire — right trigger fully pulled while the FIRE
     // button is held, released the moment the finger lifts. The FIRE
     // finger is a separate touch, so move + drag-look keep working
@@ -89,6 +97,28 @@ extern "C" DWORD XInputGetState(DWORD /*userIndex*/, XINPUT_STATE *state) {
     state->Gamepad.sThumbLY = (SHORT)(my * 32767.0f);
     state->Gamepad.sThumbRX = 0;
     state->Gamepad.sThumbRY = 0;
+    // fix-28: physical controller (MFi/Xbox/PlayStation) merges into the
+    // same XInput state. Right stick drives look (the engine already
+    // translates it); a centered stick contributes nothing, so touch
+    // drag-look is unaffected when no controller is connected. Left
+    // stick: whichever input (touch or controller) is deflected further
+    // wins, so both work at once. Triggers take the max of touch/controller.
+    {
+        unsigned short gcButtons = 0;
+        float glx = 0, gly = 0, grx = 0, gry = 0;
+        unsigned char glt = 0, grt = 0;
+        if (IOS_GameControllerState(&gcButtons, &glx, &gly, &grx, &gry, &glt, &grt)) {
+            state->Gamepad.wButtons |= gcButtons;
+            if ((glx * glx + gly * gly) >= (mx * mx + my * my)) {
+                state->Gamepad.sThumbLX = (SHORT)(glx * 32767.0f);
+                state->Gamepad.sThumbLY = (SHORT)(gly * 32767.0f);
+            }
+            state->Gamepad.sThumbRX = (SHORT)(grx * 32767.0f);
+            state->Gamepad.sThumbRY = (SHORT)(gry * 32767.0f);
+            if (glt > state->Gamepad.bLeftTrigger) state->Gamepad.bLeftTrigger = glt;
+            if (grt > state->Gamepad.bRightTrigger) state->Gamepad.bRightTrigger = grt;
+        }
+    }
     return 0; // ERROR_SUCCESS
 }
 

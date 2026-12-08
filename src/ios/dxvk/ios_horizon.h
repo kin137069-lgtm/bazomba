@@ -60,6 +60,9 @@ static inline BOOL CloseHandle(HANDLE) { return FALSE; }
 static inline BOOL IsWindow(HWND) { return TRUE; }
 // Render size (812x375 panel size, src/ios/ios_display.cpp).
 extern "C" void IOS_DisplayRenderSize(int *width, int *height);
+// fix-17 (adaptive screen): real screen size in landscape points
+// (src/ios/ios_main.mm).
+extern "C" void IOS_ScreenSize(int *width, int *height);
 static inline BOOL GetWindowRect(HWND,RECT *r) {
     int w = 812, h = 375;
     IOS_DisplayRenderSize(&w, &h);
