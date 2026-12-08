@@ -162,6 +162,13 @@ endif()
 # Xcode compiles the .storyboard with ibtool into the bundle; the plist
 # names it via UILaunchStoryboardName. Added after the sanitized-source
 # block so no C compile options are set on the storyboard resource.
+# fix-18c: target_sources alone did NOT put the storyboard in the bundle
+# (the fix-18b IPA had the plist key but no LaunchScreen.storyboardc —
+# verified by unzipping it). MACOSX_PACKAGE_LOCATION Resources is what
+# makes the Xcode generator place the file in the bundle, where ibtool
+# compiles it.
+set_source_files_properties("${IOS_DIR}/LaunchScreen.storyboard" PROPERTIES
+    MACOSX_PACKAGE_LOCATION "Resources")
 target_sources(${BIN_NAME} PRIVATE "${IOS_DIR}/LaunchScreen.storyboard")
 
 # Renderer: DXVK Sarek d3d9 -> Vulkan -> static MoltenVK -> Metal.

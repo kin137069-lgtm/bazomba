@@ -1588,7 +1588,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-16\n");
+    printf("bazomba diag: build fix-18\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
