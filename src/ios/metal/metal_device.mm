@@ -9,7 +9,7 @@
 // Cross-module contracts (declared locally here; implemented elsewhere):
 //   - Metal_CompileShader(sh, device) ......... metal_shader.mm
 //     (2-arg form; verified present in the working tree, along with
-//     vertex_main/fragment_main and [[buffer(30)]]/[[buffer(31)]] —
+//     vertex_main/fragment_main and [[buffer(30)]]/[[buffer(29)]] —
 //     the binding contract below matches the translator's header.)
 //   - Metal_InitSurfaceTexture(surf, device) .. metal_target.mm
 //   - Metal_BeginRenderPass(state, clear) ..... metal_target.mm
@@ -34,7 +34,7 @@
 //     alphaTestFunc = ALPHATESTENABLE ? ALPHAFUNC : 0, alphaRef =
 //     (ALPHAREF & 0xFF) / 255.0f. Bound from the constant ring.
 //   - Vertex-shader constants ............... [[buffer(30)]]
-//   - Pixel-shader constants ................ [[buffer(31)]]
+//   - Pixel-shader constants ................ [[buffer(29)]]
 //   - Pixel textures/samplers ............... [[texture/sampler(0..15)]]
 //   - Vertex textures/samplers .............. [[texture/sampler(16..19)]]
 //   Vertex attribute locations come from NX_ShaderAttribLocation
@@ -108,7 +108,11 @@ namespace {
 // Constants (see the file header for the binding contract)
 // ---------------------------------------------------------------------------
 constexpr unsigned kVSConstBufferIndex = 30; // [[buffer(30)]] — VS float4 consts
-constexpr unsigned kPSConstBufferIndex = 31; // [[buffer(31)]] — PS float4 consts
+constexpr unsigned kPSConstBufferIndex = 29; // [[buffer(29)]] — PS float4 consts
+// NOTE: Metal buffer indices are 0..30; 31 was out of bounds and made
+// every constant-using pixel shader fail to compile ('buffer' attribute
+// parameter is out of bounds). 29 is free (streams 0..2, uniforms 3,
+// VS consts 30) and adjacent to the VS constants.
 constexpr unsigned kConstRingSlots = 3;      // one slot per frame in flight
 // 1 MB per slot. Sizing: the MSL declares constants as POINTERS
 // (constant float4 *vsc [[buffer(30)]]), so each upload must carry
@@ -919,7 +923,7 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
 // Ring of 3 x 1 MB shared buffers, one slot per frame in flight.
 //
 // The MSL declares constants as POINTERS (constant float4 *vsc
-// [[buffer(30)]] / *psc [[buffer(31)]]), so the bound buffer MUST
+// [[buffer(30)]] / *psc [[buffer(29)]]), so the bound buffer MUST
 // contain registers [0, maxConst] starting at the bound offset — the
 // shader indexes vsc[N] by absolute register number. A dirty-range
 // sub-buffer would shift every index and read the wrong registers.
@@ -1492,7 +1496,7 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
         [enc setScissorRect:sr];
     }
     Metal_UploadConstants(state, true);  // VS consts -> [[buffer(30)]]
-    Metal_UploadConstants(state, false); // PS consts -> [[buffer(31)]]
+    Metal_UploadConstants(state, false); // PS consts -> [[buffer(29)]]
     Metal_BindShaderUniforms(state);     // uniforms -> [[buffer(3)]] (both stages)
     Metal_BindTexturesAndSamplers(state);
     return true;

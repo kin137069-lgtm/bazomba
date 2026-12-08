@@ -29,7 +29,7 @@
 //                    [[stage_in]]; its `position` member is the fragment
 //                    coordinate (gl_FragCoord equivalent) used for vPos.
 //   Constants:       constant float4 *vsc [[buffer(30)]] (VS)
-//                    constant float4 *psc [[buffer(31)]] (PS)
+//                    constant float4 *psc [[buffer(29)]] (PS)
 //                    Pointer (not a fixed array): the draws agent sizes the
 //                    buffer from sh->maxConst ((maxConst+1)*16 B, 4 KB when
 //                    relative addressing is used, maxConst == 255). Omitted
@@ -643,7 +643,7 @@ char *Metal_TranslateD3D9ShaderToMSL(const DWORD *tok, unsigned tokenCount, MslS
     }
     if (c.isPixel) {
         o << "fragment fragment_out fragment_main(vertex_out v [[stage_in]]";
-        if (c.usedConst) o << ",\n    constant float4 *psc [[buffer(31)]]";
+        if (c.usedConst) o << ",\n    constant float4 *psc [[buffer(29)]]";
         o << ",\n    constant shader_uniforms &u [[buffer(3)]]";
         for (int sN : c.samplers) {
             int dim = c.samplerDim.count(sN) ? c.samplerDim.at(sN) : 2;
