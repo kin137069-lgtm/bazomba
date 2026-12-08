@@ -162,7 +162,17 @@ void IOS_LastSettingsString(char *buf, size_t size) {
 }
 
 void IOS_LogSettingsMode(void) {
-    const char *map = IOS_DvarString("sv_mapname", "?");
+    // fix-24: the map name comes from "mapname", NOT "sv_mapname".
+    // fix-23 read sv_mapname, which is EMPTY during gameplay (67 settings
+    // lines across two fix-23 crash logs show map= / map=?), so the
+    // ios_freeload trigger never fired and fix-23 freed nothing. The
+    // engine sets "mapname" (Dvar_SetStringByName in cl_cgame_mp.cpp and
+    // read in cg_scr_main.cpp, splitscreen.cpp, etc). Fall back to
+    // sv_mapname if mapname is empty/unset, so either dvar works.
+    const char *map = IOS_DvarString("mapname", "?");
+    if (map[0] == '\0' || strcmp(map, "?") == 0) {
+        map = IOS_DvarString("sv_mapname", "?");
+    }
     int zombie = IOS_DvarBool("zombiemode", 0);
     int shadows = IOS_DvarBool("sm_enable", 0);
     int picmip = IOS_DvarInt("r_picmip", -1);
