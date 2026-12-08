@@ -4,6 +4,13 @@
 // C++ classes -- no COM), with numerically-exact enums/constants/HRESULTs
 // because the decompiled code casts raw ints to these types and compares
 // raw HRESULT values. NX_DXVK forwards these handles to native DXVK objects.
+//
+// NOTE on BOOL: the D3D9 API spells several parameters/fields BOOL, but
+// BOOL is `int` in Win32/C++ TUs and `bool` in the iOS SDK's objc.h, so
+// its meaning differs between the engine (.cpp) and Metal (.mm) TUs.
+// The ABI-visible spots below therefore spell `int` explicitly —
+// identical to BOOL in every .cpp TU (DXVK bridge ABI unchanged) and the
+// same type in .mm TUs. Do NOT spell them BOOL.
 #ifndef NX_COMPAT_D3D9_H
 #define NX_COMPAT_D3D9_H
 
@@ -553,8 +560,8 @@ typedef struct _D3DPRESENT_PARAMETERS_ {
     DWORD               MultiSampleQuality;
     D3DSWAPEFFECT       SwapEffect;
     HWND                hDeviceWindow;
-    BOOL                Windowed;
-    BOOL                EnableAutoDepthStencil;
+    int                 Windowed;
+    int                 EnableAutoDepthStencil;
     D3DFORMAT           AutoDepthStencilFormat;
     DWORD               Flags;
     UINT                FullScreen_RefreshRateInHz;
@@ -801,7 +808,7 @@ public:
     HRESULT CheckDepthStencilMatch(UINT adapter, D3DDEVTYPE devType, D3DFORMAT adapterFormat,
                                    D3DFORMAT renderTargetFormat, D3DFORMAT depthStencilFormat);
     HRESULT CheckDeviceMultiSampleType(UINT adapter, D3DDEVTYPE devType, D3DFORMAT surfaceFormat,
-                                       BOOL windowed, D3DMULTISAMPLE_TYPE multiSampleType, DWORD *qualityLevels);
+                                       int windowed, D3DMULTISAMPLE_TYPE multiSampleType, DWORD *qualityLevels);
     HMONITOR GetAdapterMonitor(UINT adapter);
     HRESULT GetDeviceCaps(UINT adapter, D3DDEVTYPE devType, D3DCAPS9 *caps);
     HRESULT CreateDevice(UINT adapter, D3DDEVTYPE devType, HWND focusWindow, DWORD behaviorFlags,
@@ -903,9 +910,9 @@ public:
     HRESULT CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool,
                               IDirect3DIndexBuffer9 **ib, HANDLE *sharedHandle);
     HRESULT CreateRenderTarget(UINT width, UINT height, D3DFORMAT format, D3DMULTISAMPLE_TYPE multiSample,
-                               DWORD multiSampleQuality, BOOL lockable, IDirect3DSurface9 **surface, HANDLE *sharedHandle);
+                               DWORD multiSampleQuality, int lockable, IDirect3DSurface9 **surface, HANDLE *sharedHandle);
     HRESULT CreateDepthStencilSurface(UINT width, UINT height, D3DFORMAT format, D3DMULTISAMPLE_TYPE multiSample,
-                                      DWORD multiSampleQuality, BOOL discard, IDirect3DSurface9 **surface, HANDLE *sharedHandle);
+                                      DWORD multiSampleQuality, int discard, IDirect3DSurface9 **surface, HANDLE *sharedHandle);
     HRESULT CreateOffscreenPlainSurface(UINT width, UINT height, D3DFORMAT format, D3DPOOL pool,
                                         IDirect3DSurface9 **surface, HANDLE *sharedHandle);
     HRESULT CreateVertexDeclaration(const D3DVERTEXELEMENT9 *elements, IDirect3DVertexDeclaration9 **decl);

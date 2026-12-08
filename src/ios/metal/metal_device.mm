@@ -1789,7 +1789,7 @@ HRESULT IDirect3DDevice9::CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT 
 }
 
 HRESULT IDirect3DDevice9::CreateRenderTarget(UINT width, UINT height, D3DFORMAT format, D3DMULTISAMPLE_TYPE multiSample,
-                                             DWORD multiSampleQuality, BOOL lockable, IDirect3DSurface9 **surface, HANDLE *sharedHandle)
+                                             DWORD multiSampleQuality, int lockable, IDirect3DSurface9 **surface, HANDLE *sharedHandle)
 {
     (void)multiSample; (void)multiSampleQuality; (void)lockable; (void)sharedHandle;
     if (!surface || width == 0 || height == 0)
@@ -1808,7 +1808,7 @@ HRESULT IDirect3DDevice9::CreateRenderTarget(UINT width, UINT height, D3DFORMAT 
 }
 
 HRESULT IDirect3DDevice9::CreateDepthStencilSurface(UINT width, UINT height, D3DFORMAT format, D3DMULTISAMPLE_TYPE multiSample,
-                                                    DWORD multiSampleQuality, BOOL discard, IDirect3DSurface9 **surface, HANDLE *sharedHandle)
+                                                    DWORD multiSampleQuality, int discard, IDirect3DSurface9 **surface, HANDLE *sharedHandle)
 {
     (void)multiSample; (void)multiSampleQuality; (void)discard; (void)sharedHandle;
     if (!surface || width == 0 || height == 0)

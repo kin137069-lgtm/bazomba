@@ -37,7 +37,12 @@
 
 // The D3D9 facade (kisak_d3d9 namespace when NX_DXVK is defined — it MUST
 // stay defined for Metal builds, see DESIGN.md §7).
-#define NX_DXVK_BRIDGE
+// NOTE: do NOT define NX_DXVK_BRIDGE here. d3d9.h suppresses its
+// `using namespace kisak_d3d9;` when that macro is defined (bridge
+// convention — the bridge qualifies names explicitly), and this backend
+// uses the D3D9 names unqualified, like the engine. Defining it broke the
+// Phase 1 CI build (run 47963392878): every D3DFORMAT/IDirect3D* use in
+// this header was an unknown type.
 #include "../compat/d3d9.h"
 
 // ---------------------------------------------------------------------------

@@ -17,7 +17,19 @@
 // ===========================================================================
 // Base types
 // ===========================================================================
+// BOOL is `int` in Win32, but the iOS SDK's objc.h defines it as `bool`
+// in Objective-C++ TUs, and a second typedef to a different type is a
+// hard error (this bit the Metal backend: metal_internal.h imports
+// Foundation). Match the SDK there — a typedef to the *same* type is
+// legal, so whichever header comes first the second is a no-op. The D3D9
+// facade spells its ABI-visible BOOLs as `int` in d3d9.h, so nothing in
+// the Metal backend depends on BOOL being int in these TUs. Plain C/C++
+// TUs (engine, DXVK bridge) keep `int`.
+#if defined(__OBJC__) && defined(__OBJC_BOOL_IS_BOOL) && __OBJC_BOOL_IS_BOOL
+typedef bool           BOOL;
+#else
 typedef int            BOOL;
+#endif
 typedef unsigned char  BYTE;
 typedef unsigned char  byte;   // rpcndr.h's, which windows.h pulls in on the PC
 typedef unsigned short WORD;

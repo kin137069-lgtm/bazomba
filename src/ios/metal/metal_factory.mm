@@ -334,7 +334,7 @@ HRESULT IDirect3D9::CheckDepthStencilMatch(UINT adapter, D3DDEVTYPE devType, D3D
 }
 
 HRESULT IDirect3D9::CheckDeviceMultiSampleType(UINT adapter, D3DDEVTYPE devType, D3DFORMAT surfaceFormat,
-                                               BOOL windowed, D3DMULTISAMPLE_TYPE multiSampleType, DWORD *qualityLevels)
+                                               int windowed, D3DMULTISAMPLE_TYPE multiSampleType, DWORD *qualityLevels)
 {
     (void)adapter; (void)devType; (void)surfaceFormat; (void)windowed;
     // MSAA is forced off on iOS (DESIGN.md §1b; R_SetupAntiAliasing sets
