@@ -384,7 +384,7 @@ MetalClearParams s_pendingClearParams;
 IDirect3DSurface9 *s_pendingClearRT = nullptr;
 IDirect3DSurface9 *s_pendingClearDS = nullptr;
 
-// Frame bookkeeping (diag log every 600 frames).
+// Frame bookkeeping (diag log every 60 frames).
 unsigned s_frameIndex = 0;
 unsigned s_frameDraws = 0;
 unsigned s_frameSkipped = 0;
@@ -1259,7 +1259,8 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // End-of-frame bookkeeping (called from Metal_Present after commit):
 // advance the constant ring, reset per-frame counters, drop any
 // un-applied pending clear, and log a one-line frame summary every
-// 600 frames.
+// 60 frames (once per second at 60 fps — the 600-frame interval never
+// surfaced in device logs).
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
 {
     (void)state;
@@ -1270,7 +1271,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     s_psOffsetValid = false;
     s_uniformsOffsetValid = false;
     ++s_frameIndex;
-    if (s_frameIndex % 600 == 0) {
+    if (s_frameIndex % 60 == 0) {
         Metal_Log("frame %u: draws=%u skipped=%u pipelines=%zu constOverflow=%u",
                   s_frameIndex, s_frameDraws, s_frameSkipped,
                   s_pipelineCache.size(), s_constOverflowCount);
@@ -1417,21 +1418,38 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
 // Full per-draw setup: pass + pipeline + depth-stencil + encoder state
 // (cull/winding/depth-bias/blend-color/viewport/scissor) + constants +
 // textures/samplers. Returns false when the draw must be skipped
-// (counted in s_frameSkipped by the caller).
+// (counted in s_frameSkipped by the caller). The first failure of each
+// step is logged once per session so the log names the blocker instead
+// of silently counting skips.
 bool Metal_SetupDrawState(MetalDeviceState *state)
 {
     if (!state)
         return false;
     Metal_EnsureStateDefaults(state);
     if (!Metal_EnsureRenderPass(state)) {
+        static bool loggedPass = false;
+        if (!loggedPass) {
+            loggedPass = true;
+            Metal_Log("draw: skipping draws — no render pass (no render target / no drawable)");
+        }
         ++s_frameSkipped;
         return false;
     }
     if (!Metal_EnsurePipeline(state)) {
+        static bool loggedPipeline = false;
+        if (!loggedPipeline) {
+            loggedPipeline = true;
+            Metal_Log("draw: skipping draws — no pipeline (shader failed to compile or no vertex declaration; see earlier pipeline: logs)");
+        }
         ++s_frameSkipped;
         return false;
     }
     if (!Metal_EnsureDepthStencil(state)) {
+        static bool loggedDepthStencil = false;
+        if (!loggedDepthStencil) {
+            loggedDepthStencil = true;
+            Metal_Log("draw: skipping draws — depth-stencil state could not be created");
+        }
         ++s_frameSkipped;
         return false;
     }
