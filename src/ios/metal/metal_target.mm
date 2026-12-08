@@ -1,43 +1,484 @@
-// metal_target.mm — render targets / depth stencil / StretchRect helpers
-// for the native Metal backend (Phase 1 skeleton: no-op pass markers only).
+// metal_target.mm — render targets / depth stencil / StretchRect /
+// readback / INTZ depth-copy for the native Metal backend (Phase 1
+// resources: real RT/depth handling).
 //
-// INTZ / RESZ design (DESIGN.md §4 — to be implemented next, by the
-// resources agent):
+// Cross-module entry points defined here (the draws agent declares them
+// locally in metal_device.mm and calls them from the device-method
+// stubs there — the device methods themselves live in metal_device.mm,
+// which this file must not edit):
+//   void Metal_InitSurfaceTexture(MetalSurface *surf, id<MTLDevice> device);
+//   HRESULT Metal_StretchRect(MetalDeviceState *state,
+//       kisak_d3d9::IDirect3DSurface9 *src, const RECT *srcRect,
+//       kisak_d3d9::IDirect3DSurface9 *dst, const RECT *dstRect,
+//       kisak_d3d9::D3DTEXTUREFILTERTYPE filter);
+//   HRESULT Metal_GetRenderTargetData(MetalDeviceState *state,
+//       kisak_d3d9::IDirect3DSurface9 *renderTarget,
+//       kisak_d3d9::IDirect3DSurface9 *destSurface);
+//   void Metal_BeginRenderPass(MetalDeviceState *state,
+//                              const MetalClearParams *clear); // null = no clear
+//   void Metal_EndRenderPass(MetalDeviceState *state);
+//   void Metal_ResolveDepthCopy(MetalDeviceState *state);
+//   id<MTLTexture> Metal_DepthCopyTexture(MetalDeviceState *state);
+//
+// INTZ / RESZ design (DESIGN.md §4):
 //   The engine creates a depth texture with FourCC INTZ and samples the
 //   depth buffer (R_RENDERTARGET_FLOAT_Z). R_ResolveIntZ_PC() early-returns
-//   on DXVK (if (g_nxIntZDepthBuffer) return;) — the current iOS build never
-//   resolves depth; it samples the live depth texture directly. A native
-//   port cannot copy that behaviour: Metal forbids sampling a depth texture
-//   bound as the depth attachment in the same pass, and forbids a texture
-//   being both render-target and shader-read in one pass.
-//   Fix: a MTLTexture with depth32Float format, usage = renderTarget |
-//   shaderRead, plus an EXPLICIT depth-copy pass between the lit pass and
-//   the post-FX passes that sample depth (DoF, distortion, god-rays). The
-//   frame must be split into more render passes than the D3D9 code implies.
-//   The POINTSIZE = 0x7fa05000 magic-value resolve trigger + the dummy
-//   POINTLIST draws + the NVAPI StretchRect resolve path must be recognised
-//   and replaced, not transliterated. If INTZ is unavailable the engine
-//   falls back to an R32F FLOAT_Z target — the backend reports INTZ as
-//   available (CheckDeviceFormat, metal_factory.mm) and implements it, or
-//   the fallback path runs (shadows off / tech type 3).
-//   The nvintz technique variants (80-114) exist precisely because shadows
-//   interact with the IntZ path — killing IntZ changes which variants are
-//   valid; decide from the census + a shadow test scene whether to remap
-//   them to non-nvintz counterparts or keep them fed by the copy pass.
+//   on DXVK — the current iOS build never resolves depth; it samples the
+//   live depth texture directly. A native port cannot copy that behaviour:
+//   Metal forbids sampling a depth texture bound as the depth attachment
+//   in the same pass, and forbids a texture being both render-target and
+//   shader-read in one pass.
+//   Fix implemented here: Metal_ResolveDepthCopy copies the current depth
+//   attachment into a separate shader-readable depth texture (same format
+//   and size, usage shaderRead only) via a blit encoder, and
+//   Metal_DepthCopyTexture returns that copy for binding.
+//   CONTRACT (draws agent): call Metal_ResolveDepthCopy between the lit
+//   pass and the first post-FX pass that samples depth (DoF, distortion,
+//   god-rays), and bind the COPIED texture from Metal_DepthCopyTexture —
+//   never the live depth attachment — in the depth-sampling shaders.
+//   The copy texture lives in a file-static here, keyed by
+//   (device, width, height, pixelFormat); one copy texture per size.
+//   The nvintz technique variants (80-114) exist precisely because
+//   shadows interact with the IntZ path — killing IntZ changes which
+//   variants are valid; decide from the census + a shadow test scene
+//   whether to remap them to non-nvintz counterparts or keep them fed
+//   by the copy pass.
+//
+// StretchRect note (DXVK lesson): the engine's resolves are hot, and
+// DXVK needed a preferFbColorCopy patch for them — a draw-based resolve
+// is preferable long-term. This file implements the blit-encoder copy
+// first (correct for same-format, same-size copies); if profiling shows
+// the blit resolves on the hot path, replace them with a fullscreen-quad
+// draw resolve in the draws agent, not here.
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
 #include "metal_internal.h"
 
-// Begin a render pass against the device state's current (colour, depth)
-// pair. Phase 1 stub: no encoder is created yet.
-void Metal_BeginRenderPass(MetalDeviceState *state)
+// ---------------------------------------------------------------------------
+// Render-pass clear parameters (passed to Metal_BeginRenderPass).
+// The draws agent's Clear() stashes these and hands them to the next
+// BeginRenderPass; a null pointer means "no clear, load existing".
+// ---------------------------------------------------------------------------
+struct MetalClearParams {
+    bool clearColor = false;
+    float clearColorValue[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    bool clearDepth = false;
+    float clearDepthValue = 1.0f;
+    bool clearStencil = false;
+    uint32_t clearStencilValue = 0;
+};
+
+namespace {
+
+// The depth-copy texture for the INTZ resolve (see header comment).
+// One entry: recreated whenever (device, size, format) changes.
+struct DepthCopyEntry {
+    id<MTLDevice> device = nil;
+    id<MTLTexture> tex = nil;
+    unsigned width = 0, height = 0;
+    MTLPixelFormat format = MTLPixelFormatInvalid;
+};
+DepthCopyEntry s_depthCopy;
+
+// End the active render encoder, if any. A blit encoder cannot run
+// while a render encoder is active on the same command buffer.
+void Metal_EndEncoder(MetalDeviceState *state)
 {
-    (void)state;
+    if (state && state->encoder) {
+        [state->encoder endEncoding];
+        state->encoder = nil;
+    }
 }
 
-// End the current render pass. Phase 1 stub: no encoder is active yet.
+// Get a command buffer to encode a blit into: the state's current one
+// when it exists (ordering preserved), else a fresh one. Returns null
+// when there is no queue. *own is set true when the caller owns the
+// buffer and must commit it.
+id<MTLCommandBuffer> Metal_BlitCmdBuf(MetalDeviceState *state, bool *own)
+{
+    *own = false;
+    if (!state || !state->queue)
+        return nil;
+    Metal_EndEncoder(state);
+    if (state->cmdBuf)
+        return state->cmdBuf;
+    id<MTLCommandBuffer> cmdBuf = [state->queue commandBuffer];
+    if (cmdBuf)
+        *own = true;
+    return cmdBuf;
+}
+
+bool Metal_PixelFormatHasStencil(MTLPixelFormat fmt)
+{
+    return fmt == MTLPixelFormatDepth24Unorm_Stencil8 ||
+           fmt == MTLPixelFormatDepth32Float_Stencil8;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Render-target / depth texture creation
+// ---------------------------------------------------------------------------
+// Create the MTLTexture for a surface (called by the draws agent's
+// CreateRenderTarget / CreateDepthStencilSurface /
+// CreateOffscreenPlainSurface after filling surf->device, or lazily here
+// from the passed device). RT colour textures and depth textures use
+// Private storage (depth textures MUST be Private on iOS) with
+// renderTarget|shaderRead usage, so the texture can later be sampled
+// (the engine unbinds an RT before sampling it — its own feedback-loop
+// guard). Offscreen plain surfaces get the same treatment; CPU writes
+// to them go through the surface-lock upload path in metal_texture.mm.
+void Metal_InitSurfaceTexture(MetalSurface *surf, id<MTLDevice> device)
+{
+    if (!surf || surf->tex)
+        return;
+    if (!device)
+        device = surf->device;
+    if (!device) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("Metal_InitSurfaceTexture: no device for %ux%u surface", surf->width, surf->height);
+        }
+        return;
+    }
+    const MTLPixelFormat fmt = Metal_PixelFormatForD3D(surf->format, false);
+    if (fmt == MTLPixelFormatInvalid) {
+        Metal_Log("Metal_InitSurfaceTexture: no Metal format for D3D format %u (%ux%u)",
+                  unsigned(surf->format), surf->width, surf->height);
+        return;
+    }
+    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+    desc.textureType = MTLTextureType2D;
+    desc.pixelFormat = fmt;
+    desc.width = std::max(1u, surf->width);
+    desc.height = std::max(1u, surf->height);
+    desc.mipmapLevelCount = 1;
+    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModePrivate;
+    desc.cpuCacheMode = MTLCPUCacheModeDefaultCache;
+    id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
+    if (!tex) {
+        Metal_Log("Metal_InitSurfaceTexture: newTextureWithDescriptor failed for D3D format %u (%ux%u)",
+                  unsigned(surf->format), surf->width, surf->height);
+        return;
+    }
+    surf->tex = tex;
+    surf->device = device;
+}
+
+// ---------------------------------------------------------------------------
+// Render passes
+// ---------------------------------------------------------------------------
+// Begin a render pass against the device state's current (colour, depth)
+// pair. Ends any current encoder first; creates a fresh command buffer
+// when state->cmdBuf is nil. The colour target comes from
+// state->renderTarget (falling back to the current drawable texture when
+// the target surface has no texture yet — the backbuffer case); the
+// depth target from state->depthStencil. With no colour texture at all
+// the function logs and leaves state->encoder nil; draws must check
+// that before encoding. Clear values come from `clear` (null = load).
+void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clear)
+{
+    if (!state || !state->queue)
+        return;
+    Metal_EndEncoder(state);
+    if (!state->cmdBuf) {
+        state->cmdBuf = [state->queue commandBuffer];
+        if (!state->cmdBuf)
+            return;
+        state->cmdBuf.label = @"MetalFrame";
+    }
+    id<MTLTexture> colorTex = nil;
+    if (state->renderTarget) {
+        MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
+        if (rt)
+            colorTex = rt->tex;
+    }
+    if (!colorTex && state->drawable)
+        colorTex = state->drawable.texture;
+    if (!colorTex) {
+        Metal_Log("Metal_BeginRenderPass: no colour texture (no render target, no drawable)");
+        return;
+    }
+    MTLRenderPassDescriptor *desc = [MTLRenderPassDescriptor renderPassDescriptor];
+    desc.colorAttachments[0].texture = colorTex;
+    desc.colorAttachments[0].loadAction = (clear && clear->clearColor) ? MTLLoadActionClear : MTLLoadActionLoad;
+    if (clear && clear->clearColor)
+        desc.colorAttachments[0].clearColor = MTLClearColorMake(clear->clearColorValue[0], clear->clearColorValue[1],
+                                                                clear->clearColorValue[2], clear->clearColorValue[3]);
+    desc.colorAttachments[0].storeAction = MTLStoreActionStore;
+    if (state->depthStencil) {
+        MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);
+        if (ds && ds->tex) {
+            desc.depthAttachment.texture = ds->tex;
+            desc.depthAttachment.loadAction = (clear && clear->clearDepth) ? MTLLoadActionClear : MTLLoadActionLoad;
+            if (clear && clear->clearDepth)
+                desc.depthAttachment.clearDepth = clear->clearDepthValue;
+            desc.depthAttachment.storeAction = MTLStoreActionStore;
+            if (Metal_PixelFormatHasStencil(ds->tex.pixelFormat)) {
+                desc.stencilAttachment.texture = ds->tex;
+                desc.stencilAttachment.loadAction = (clear && clear->clearStencil) ? MTLLoadActionClear : MTLLoadActionLoad;
+                if (clear && clear->clearStencil)
+                    desc.stencilAttachment.clearStencil = clear->clearStencilValue;
+                desc.stencilAttachment.storeAction = MTLStoreActionStore;
+            }
+        }
+    }
+    id<MTLRenderCommandEncoder> encoder = [state->cmdBuf renderCommandEncoderWithDescriptor:desc];
+    if (!encoder) {
+        Metal_Log("Metal_BeginRenderPass: renderCommandEncoderWithDescriptor returned nil");
+        return;
+    }
+    state->encoder = encoder;
+}
+
+// End the current render pass. No-op when no encoder is active. Does
+// NOT commit the command buffer — Present owns the commit.
 void Metal_EndRenderPass(MetalDeviceState *state)
 {
-    (void)state;
+    Metal_EndEncoder(state);
+}
+
+// ---------------------------------------------------------------------------
+// StretchRect / GetRenderTargetData (called from the device-method stubs
+// in metal_device.mm by the draws agent)
+// ---------------------------------------------------------------------------
+HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9 *src, const RECT *srcRect,
+                          kisak_d3d9::IDirect3DSurface9 *dst, const RECT *dstRect,
+                          kisak_d3d9::D3DTEXTUREFILTERTYPE filter)
+{
+    (void)filter; // blit copy has no filtering; a filtered resolve needs the draw path
+    if (!state)
+        return D3DERR_INVALIDCALL;
+    MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(src);
+    MetalSurface *dstSurf = Metal_Unwrap<MetalSurface>(dst);
+    if (!srcSurf || !dstSurf || !srcSurf->tex || !dstSurf->tex)
+        return D3DERR_INVALIDCALL;
+    if (srcSurf->isDepth || dstSurf->isDepth || Metal_FormatIsDepth(srcSurf->format) ||
+        Metal_FormatIsDepth(dstSurf->format)) {
+        Metal_Log("StretchRect: depth source/destination is illegal for a blit copy");
+        return D3DERR_INVALIDCALL;
+    }
+    if (srcSurf->tex.pixelFormat != dstSurf->tex.pixelFormat) {
+        Metal_Log("StretchRect: format mismatch (src %u, dst %u) — blit copy needs identical formats",
+                  unsigned(srcSurf->tex.pixelFormat), unsigned(dstSurf->tex.pixelFormat));
+        return D3DERR_INVALIDCALL;
+    }
+    const unsigned srcW = srcRect ? (unsigned)(srcRect->right - srcRect->left) : srcSurf->width;
+    const unsigned srcH = srcRect ? (unsigned)(srcRect->bottom - srcRect->top) : srcSurf->height;
+    const unsigned dstW = dstRect ? (unsigned)(dstRect->right - dstRect->left) : dstSurf->width;
+    const unsigned dstH = dstRect ? (unsigned)(dstRect->bottom - dstRect->top) : dstSurf->height;
+    if (srcW != dstW || srcH != dstH) {
+        // A blit copy cannot scale. The engine's resolves are same-size
+        // copies; a scaled copy needs the draw-based resolve (draws
+        // agent) — report it rather than silently copying the wrong rect.
+        Metal_Log("StretchRect: size mismatch %ux%u -> %ux%u, blit copy cannot scale", srcW, srcH, dstW, dstH);
+        return D3DERR_INVALIDCALL;
+    }
+    const unsigned srcX = srcRect ? (unsigned)srcRect->left : 0;
+    const unsigned srcY = srcRect ? (unsigned)srcRect->top : 0;
+    const unsigned dstX = dstRect ? (unsigned)dstRect->left : 0;
+    const unsigned dstY = dstRect ? (unsigned)dstRect->top : 0;
+    bool own = false;
+    id<MTLCommandBuffer> cmdBuf = Metal_BlitCmdBuf(state, &own);
+    if (!cmdBuf)
+        return D3DERR_INVALIDCALL;
+    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    if (!blit)
+        return D3DERR_INVALIDCALL;
+    [blit copyFromTexture:srcSurf->tex
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(srcX, srcY, 0)
+               sourceSize:MTLSizeMake(srcW, srcH, 1)
+                toTexture:dstSurf->tex
+         destinationSlice:0
+         destinationLevel:0
+        destinationOrigin:MTLOriginMake(dstX, dstY, 0)];
+    [blit endEncoding];
+    if (own)
+        [cmdBuf commit];
+    return D3D_OK;
+}
+
+HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9 *renderTarget,
+                                  kisak_d3d9::IDirect3DSurface9 *destSurface)
+{
+    if (!state)
+        return D3DERR_INVALIDCALL;
+    MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(renderTarget);
+    MetalSurface *dstSurf = Metal_Unwrap<MetalSurface>(destSurface);
+    if (!srcSurf || !dstSurf || !srcSurf->tex)
+        return D3DERR_INVALIDCALL;
+    if (srcSurf->isDepth || Metal_FormatIsDepth(srcSurf->format)) {
+        Metal_Log("GetRenderTargetData: depth source is not readable");
+        return D3DERR_INVALIDCALL;
+    }
+    id<MTLDevice> device = srcSurf->device;
+    if (!device)
+        device = state->device;
+    if (!device)
+        device = MTLCreateSystemDefaultDevice();
+    if (!device || !state->queue)
+        return D3DERR_INVALIDCALL;
+    const unsigned w = srcSurf->tex.width;
+    const unsigned h = srcSurf->tex.height;
+    // Staging texture: shared storage so getBytes can read it on the CPU.
+    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+    desc.textureType = MTLTextureType2D;
+    desc.pixelFormat = srcSurf->tex.pixelFormat;
+    desc.width = w;
+    desc.height = h;
+    desc.mipmapLevelCount = 1;
+    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> staging = [device newTextureWithDescriptor:desc];
+    if (!staging)
+        return E_OUTOFMEMORY;
+    // Flush: encode the blit into the state's current command buffer
+    // when one exists (ordering — the render work that produced the
+    // source must execute first), then commit + wait for it. The
+    // state's cmdBuf is consumed by this flush and set to nil; the
+    // draws agent's BeginRenderPass / Present must create a fresh
+    // command buffer when state->cmdBuf is nil.
+    Metal_EndEncoder(state);
+    id<MTLCommandBuffer> cmdBuf = state->cmdBuf;
+    bool own = false;
+    if (!cmdBuf) {
+        cmdBuf = [state->queue commandBuffer];
+        own = true;
+    }
+    if (!cmdBuf)
+        return D3DERR_INVALIDCALL;
+    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    if (!blit)
+        return D3DERR_INVALIDCALL;
+    [blit copyFromTexture:srcSurf->tex
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(w, h, 1)
+                toTexture:staging
+         destinationSlice:0
+         destinationLevel:0
+        destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+    [cmdBuf commit];
+    if (!own)
+        state->cmdBuf = nil;
+    [cmdBuf waitUntilCompleted];
+    // Copy into the destination surface's persistent readback buffer.
+    // LockRect on the dest surface returns this buffer (not a fresh
+    // malloc), so the pixels survive UnlockRect for the engine to read.
+    const unsigned pitch = Metal_RowPitchForLevel(srcSurf->format, w);
+    const size_t size = (size_t)pitch * h;
+    void *bits = std::malloc(size ? size : 1);
+    if (!bits)
+        return E_OUTOFMEMORY;
+    [staging getBytes:bits
+          bytesPerRow:pitch
+           fromRegion:MTLRegionMake2D(0, 0, w, h)
+          mipmapLevel:0];
+    std::free(dstSurf->readbackBits);
+    dstSurf->readbackBits = bits;
+    dstSurf->readbackSize = size;
+    dstSurf->readbackPitch = pitch;
+    return D3D_OK;
+}
+
+// ---------------------------------------------------------------------------
+// INTZ depth-copy pass
+// ---------------------------------------------------------------------------
+// Copy the current depth attachment into the shader-readable depth-copy
+// texture (same format/size, usage shaderRead only). Call between the
+// lit pass and the first post-FX pass that samples depth. The copy is
+// encoded into the state's current command buffer when one exists, else
+// a fresh buffer committed immediately — either way it is ordered after
+// the depth-producing pass and before any later pass that samples the
+// copy. No-op (with a one-time log) when no depth surface is bound.
+void Metal_ResolveDepthCopy(MetalDeviceState *state)
+{
+    if (!state)
+        return;
+    MetalSurface *ds = state->depthStencil ? Metal_Unwrap<MetalSurface>(state->depthStencil) : nullptr;
+    if (!ds || !ds->tex) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("Metal_ResolveDepthCopy: no depth surface bound, nothing to copy");
+        }
+        return;
+    }
+    id<MTLTexture> srcTex = ds->tex;
+    const unsigned w = (unsigned)srcTex.width;
+    const unsigned h = (unsigned)srcTex.height;
+    const MTLPixelFormat fmt = srcTex.pixelFormat;
+    id<MTLDevice> device = ds->device;
+    if (!device)
+        device = state->device;
+    if (!device || !state->queue)
+        return;
+    if (!s_depthCopy.tex || s_depthCopy.device != device || s_depthCopy.width != w ||
+        s_depthCopy.height != h || s_depthCopy.format != fmt) {
+        MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+        desc.textureType = MTLTextureType2D;
+        desc.pixelFormat = fmt;
+        desc.width = w;
+        desc.height = h;
+        desc.mipmapLevelCount = 1;
+        // Shader-read only: this texture is never a render target.
+        // ShaderWrite is included so the blit copy destination is
+        // unambiguous to validation. The format matches the source
+        // exactly so the blit copy is legal (depth blits require
+        // identical formats).
+        desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        desc.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> copyTex = [device newTextureWithDescriptor:desc];
+        if (!copyTex) {
+            Metal_Log("Metal_ResolveDepthCopy: could not create depth-copy texture %ux%u fmt %u", w, h, unsigned(fmt));
+            return;
+        }
+        s_depthCopy.device = device;
+        s_depthCopy.tex = copyTex;
+        s_depthCopy.width = w;
+        s_depthCopy.height = h;
+        s_depthCopy.format = fmt;
+    }
+    bool own = false;
+    id<MTLCommandBuffer> cmdBuf = Metal_BlitCmdBuf(state, &own);
+    if (!cmdBuf)
+        return;
+    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    if (!blit)
+        return;
+    [blit copyFromTexture:srcTex
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(w, h, 1)
+                toTexture:s_depthCopy.tex
+         destinationSlice:0
+         destinationLevel:0
+        destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+    if (own)
+        [cmdBuf commit];
+}
+
+// The depth-copy texture produced by the last Metal_ResolveDepthCopy
+// call (nil if none yet, or if the device does not match). Bind THIS
+// texture in depth-sampling shaders — never the live depth attachment.
+id<MTLTexture> Metal_DepthCopyTexture(MetalDeviceState *state)
+{
+    if (!state || !s_depthCopy.tex)
+        return nil;
+    if (state->device && s_depthCopy.device != state->device)
+        return nil;
+    return s_depthCopy.tex;
 }

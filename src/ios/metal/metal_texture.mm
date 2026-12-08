@@ -1,11 +1,34 @@
 // metal_texture.mm — textures / cubes / volumes / surfaces for the native
-// Metal backend (Phase 1 skeleton: format mapping + Lock/Unlock discipline
-// with malloc'd staging that is dropped on Unlock, per the fix-7 leak plug;
-// no MTLTexture is created yet — the resources agent does the upload).
+// Metal backend (Phase 1 resources: real texture upload).
+//
+// Upload discipline (fix-7 leak plug): LockRect/LockBox allocate a CPU
+// staging buffer; UnlockRect/UnlockBox create the MTLTexture on first
+// unlock (MTLStorageModeShared for sampled textures) and push the bytes
+// in with replaceRegion, then FREE the staging buffer. No persistent CPU
+// shadow copy is kept for D3DPOOL_MANAGED textures.
+//
+// DXT fallback: DXT1/3/5 bytes are NOT valid ASTC — they are CPU-decoded
+// with the tree's ios_decode_bc (src/ios/ios_bc_decode.{h,cpp}, already
+// used by r_image.cpp / r_image_load_obj.cpp) to BGRA8 and uploaded as
+// MTLPixelFormatBGRA8Unorm. All shipped textures are pre-transcoded to
+// ASTC, so this path is rare, but it is correct, not garbage. DXT2 is
+// treated as BC2 and DXT4 as BC3 (the premultiplied-alpha distinction is
+// lost; neither format arrives per the Phase 0 census).
+//
+// sRGB: the facade stores no sRGB flag at CreateTexture time, and the
+// per-sampler D3DSAMP_SRGBTEXTURE state is applied at draw time, so
+// textures are created with the _LDR variant (ASTC_4x4_LDR, BGRA8Unorm).
+// If a texture ever needs sRGB sampling, the format must be chosen at
+// creation — open question for the draws/shader agent, NOT silently
+// changed here.
 //
 // Owns the format-mapping helpers declared in metal_internal.h:
 //   Metal_PixelFormatForD3D / Metal_FormatIsDepth / Metal_FormatIsCompressed
 //   / Metal_FormatBlockBytes / Metal_RowPitchForLevel.
+// Also defines Metal_TextureEnsureGPU (declared locally by its callers in
+// metal_device.mm / metal_target.mm): creates the MTLTexture for a
+// texture that was never locked (e.g. the INTZ depth texture, or a
+// render-target texture the engine renders into without locking).
 
 #include <windows.h>
 
@@ -16,11 +39,26 @@
 #include <unordered_map>
 
 #include "metal_internal.h"
+#include "../ios_bc_decode.h"
 
 namespace {
 
 // MAKEFOURCC('I','N','T','Z') — depth-as-texture (also in metal_factory.mm).
 constexpr D3DFORMAT kFormatINTZ = (D3DFORMAT)1515474505;
+
+bool Metal_IsDXTFormat(D3DFORMAT fmt)
+{
+    switch (fmt) {
+    case D3DFMT_DXT1:
+    case D3DFMT_DXT2:
+    case D3DFMT_DXT3:
+    case D3DFMT_DXT4:
+    case D3DFMT_DXT5:
+        return true;
+    default:
+        return false;
+    }
+}
 
 // Bytes per pixel for uncompressed formats (0 = compressed / unknown).
 unsigned Metal_BytesPerPixel(D3DFORMAT fmt)
@@ -64,7 +102,55 @@ unsigned Metal_BytesPerPixel(D3DFORMAT fmt)
     }
 }
 
+// The Metal format the texture is actually created with. For DXT and
+// R8G8B8 this is NOT Metal_PixelFormatForD3D's raw mapping — those
+// formats are converted on upload (DXT -> BGRA8 via ios_decode_bc,
+// R8G8B8 -> BGRA8 with A=255) and the texture holds the converted data.
+MTLPixelFormat Metal_EffectivePixelFormat(D3DFORMAT fmt)
+{
+    if (Metal_IsDXTFormat(fmt))
+        return MTLPixelFormatBGRA8Unorm; // decoded upload format (see above)
+    if (fmt == D3DFMT_R8G8B8)
+        return MTLPixelFormatBGRA8Unorm; // expanded on upload, A=255
+    return Metal_PixelFormatForD3D(fmt, false);
+}
+
+// Lazily-created shared command queue for the (rare) blit path used when
+// uploading into a Private-storage texture (render targets / depth).
+// Single device in practice; recreated if the device pointer changes.
+id<MTLCommandQueue> s_uploadQueue = nil;
+id<MTLDevice> s_uploadQueueDevice = nil;
+
+id<MTLCommandQueue> Metal_UploadQueue(id<MTLDevice> device)
+{
+    if (!device)
+        return nil;
+    if (!s_uploadQueue || s_uploadQueueDevice != device) {
+        s_uploadQueue = [device newCommandQueue];
+        s_uploadQueueDevice = device;
+    }
+    return s_uploadQueue;
+}
+
 } // namespace
+
+// Destructors declared in metal_internal.h: free ONLY the CPU staging
+// mallocs. MTL objects are ARC-released when the struct is deleted
+// (nxDestroy deletes the struct).
+MetalTexture::~MetalTexture()
+{
+    std::free(staging);
+    staging = nullptr;
+    stagingSize = 0;
+}
+
+MetalSurface::~MetalSurface()
+{
+    std::free(readbackBits);
+    readbackBits = nullptr;
+    readbackSize = 0;
+    readbackPitch = 0;
+}
 
 // ---------------------------------------------------------------------------
 // Format mapping (global scope — declared in metal_internal.h)
@@ -79,8 +165,8 @@ MTLPixelFormat Metal_PixelFormatForD3D(D3DFORMAT fmt, bool srgb)
     case D3DFMT_X8B8G8R8:
         return srgb ? MTLPixelFormatRGBA8Unorm_sRGB : MTLPixelFormatRGBA8Unorm;
     case D3DFMT_R8G8B8:
-        // No 24-bit RGB in Metal; the resources agent expands to BGRA8 on
-        // upload (the staging pitch stays the D3D w*3 pitch).
+        // No 24-bit RGB in Metal; expanded to BGRA8 on upload (A=255).
+        // The staging pitch stays the D3D w*3 pitch.
         return MTLPixelFormatBGRA8Unorm;
     case D3DFMT_R5G6B5:
         return MTLPixelFormatB5G6R5Unorm;
@@ -116,12 +202,10 @@ MTLPixelFormat Metal_PixelFormatForD3D(D3DFORMAT fmt, bool srgb)
     case D3DFMT_DXT3:
     case D3DFMT_DXT4:
     case D3DFMT_DXT5:
-        // Un-transcoded BC never arrives (build-time ASTC transcode), but
-        // if it does, the block size matches ASTC 4x4; the bytes are NOT
-        // valid ASTC, so this is a size placeholder only — the resources
-        // agent must CPU-decode these to RGBA8. Logged loudly.
-        Metal_Log("format %u (DXT) mapped to ASTC_4x4 size placeholder — CPU decode needed", unsigned(fmt));
-        return MTLPixelFormatASTC_4x4_LDR;
+        // DXT bytes are NOT valid ASTC and are never uploaded as such.
+        // They are CPU-decoded to BGRA8 at UnlockRect (ios_decode_bc),
+        // so the Metal format the bytes end up in is BGRA8Unorm.
+        return MTLPixelFormatBGRA8Unorm;
     case D3DFMT_ASTC4X4:
         return srgb ? MTLPixelFormatASTC_4x4_sRGB : MTLPixelFormatASTC_4x4_LDR;
     case D3DFMT_D16:
@@ -204,15 +288,223 @@ unsigned Metal_RowPitchForLevel(D3DFORMAT fmt, unsigned w)
 namespace kisak_d3d9 {
 namespace {
 
-// Surface locks: MetalSurface has no CPU staging fields (shared-contract
-// header), so locked surface buffers live in this map until UnlockRect.
-// NOTE: a surface destroyed while locked leaks its staging buffer — the
-// engine always unlocks before releasing, so this is a Phase 1 caveat,
-// not a live path.
+// ---------------------------------------------------------------------------
+// Upload internals (file-local)
+// ---------------------------------------------------------------------------
+
+// Create the MTLTexture for a texture that has none yet. Sampled textures
+// use Shared storage so replaceRegion is cheap; render-target / depth
+// textures use Private storage (depth textures MUST be Private on iOS).
+// Callers: UnlockRect/UnlockBox (first unlock) and Metal_TextureEnsureGPU
+// (textures never locked, e.g. INTZ depth, RT textures).
+// Declared here for the facade methods below; the global
+// Metal_TextureEnsureGPU wraps it for cross-module callers.
+bool Metal_CreateGPUTexture(MetalTexture *tex)
+{
+    if (tex->tex)
+        return true;
+    id<MTLDevice> device = tex->device;
+    if (!device) {
+        // Draws agent fills tex->device at CreateTexture time; fall back
+        // to the system default device (same physical GPU on iOS) so an
+        // unfilled field degrades to working instead of crashing.
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("MetalTexture: device field unset at upload, using MTLCreateSystemDefaultDevice() fallback");
+        }
+        device = MTLCreateSystemDefaultDevice();
+        if (!device)
+            return false;
+        tex->device = device;
+    }
+    const MTLPixelFormat fmt = Metal_EffectivePixelFormat(tex->format);
+    if (fmt == MTLPixelFormatInvalid) {
+        Metal_Log("MetalTexture: no Metal format for D3D format %u (%ux%u)", unsigned(tex->format), tex->width, tex->height);
+        return false;
+    }
+    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+    if (tex->faces == 6) {
+        desc.textureType = MTLTextureTypeCube;
+    } else if (tex->depth > 1) {
+        desc.textureType = MTLTextureType3D;
+    } else {
+        desc.textureType = MTLTextureType2D;
+    }
+    desc.pixelFormat = fmt;
+    desc.width = std::max(1u, tex->width);
+    desc.height = std::max(1u, tex->height);
+    if (tex->depth > 1)
+        desc.depth = tex->depth;
+    desc.mipmapLevelCount = std::max(1u, tex->levels);
+    desc.usage = MTLTextureUsageShaderRead;
+    const bool isTarget = tex->isRenderTarget || tex->isDepthStencil || Metal_FormatIsDepth(tex->format);
+    if (isTarget)
+        desc.usage |= MTLTextureUsageRenderTarget;
+    // Depth textures must be Private on iOS; RT colour textures are
+    // Private too (GPU-only — CPU writes go through the blit path in
+    // Metal_UploadRegion). Sampled textures stay Shared for cheap
+    // replaceRegion uploads.
+    desc.storageMode = isTarget ? MTLStorageModePrivate : MTLStorageModeShared;
+    desc.cpuCacheMode = MTLCPUCacheModeDefaultCache;
+    id<MTLTexture> mtl = [device newTextureWithDescriptor:desc];
+    if (!mtl) {
+        Metal_Log("MetalTexture: newTextureWithDescriptor failed for D3D format %u (%ux%u levels=%u)", unsigned(tex->format), tex->width, tex->height, tex->levels);
+        return false;
+    }
+    tex->tex = mtl;
+    tex->gpuCreated = true;
+    return true;
+}
+
+// Convert one 2D slice of D3D staging bytes into upload-ready bytes.
+// Returns the pointer to upload (== src when no conversion) and sets
+// outPitch / outBytesPerImage. *outTemp is malloc'd converted data when
+// non-null (caller frees it); null when no conversion was needed.
+// w/h are this mip level's dimensions; srcRowPitch is the staging pitch.
+const void *Metal_PrepareSliceBytes(D3DFORMAT fmt, const void *src, unsigned w, unsigned h,
+                                    unsigned srcRowPitch, unsigned *outPitch,
+                                    size_t *outBytesPerImage, void **outTemp)
+{
+    *outTemp = nullptr;
+    if (Metal_IsDXTFormat(fmt)) {
+        // DXT -> BGRA8 via the tree's BC decoder (ios_decode_bc).
+        const int bcFormat = (fmt == D3DFMT_DXT1) ? IOS_BC1
+                             : (fmt == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
+        uint8_t *decoded = (uint8_t *)std::malloc((size_t)w * h * 4);
+        if (!decoded)
+            return nullptr;
+        ios_decode_bc((const uint8_t *)src, w, h, bcFormat, decoded);
+        *outTemp = decoded;
+        *outPitch = w * 4;
+        *outBytesPerImage = (size_t)w * h * 4;
+        return decoded;
+    }
+    if (fmt == D3DFMT_R8G8B8) {
+        // 24-bit BGR -> BGRA8, A=255.
+        uint8_t *expanded = (uint8_t *)std::malloc((size_t)w * h * 4);
+        if (!expanded)
+            return nullptr;
+        const uint8_t *s = (const uint8_t *)src;
+        uint8_t *d = expanded;
+        for (unsigned i = 0; i < w * h; ++i) {
+            d[0] = s[0];
+            d[1] = s[1];
+            d[2] = s[2];
+            d[3] = 255;
+            s += 3;
+            d += 4;
+        }
+        *outTemp = expanded;
+        *outPitch = w * 4;
+        *outBytesPerImage = (size_t)w * h * 4;
+        return expanded;
+    }
+    if (Metal_FormatIsCompressed(fmt)) {
+        const unsigned blockRows = std::max(1u, (h + 3) / 4);
+        *outPitch = srcRowPitch;
+        *outBytesPerImage = (size_t)srcRowPitch * blockRows;
+        return src;
+    }
+    *outPitch = srcRowPitch;
+    *outBytesPerImage = (size_t)srcRowPitch * h;
+    return src;
+}
+
+// Push one slice (2D level, cube face, or one z-slice of a 3D level) into
+// an existing MTLTexture. Shared textures take replaceRegion directly;
+// Private textures (RT/depth) take a temp shared texture + blit copy,
+// committed synchronously (rare path — RT/depth textures are not
+// CPU-uploaded in the hot path).
+bool Metal_UploadRegion(MetalTexture *tex, unsigned level, unsigned slice,
+                        unsigned w, unsigned h, unsigned z, unsigned depth,
+                        const void *bytes, unsigned rowPitch, size_t bytesPerImage)
+{
+    id<MTLTexture> dst = tex->tex;
+    if (!dst || !bytes)
+        return false;
+    if (dst.storageMode == MTLStorageModeShared) {
+        [dst replaceRegion:MTLRegionMake3D(0, 0, z, w, h, depth)
+             mipmapLevel:level
+                   slice:slice
+               withBytes:bytes
+             bytesPerRow:rowPitch
+           bytesPerImage:bytesPerImage];
+        return true;
+    }
+    // Private target: stage through a temp shared texture, then blit.
+    id<MTLDevice> device = tex->device;
+    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+    desc.textureType = dst.textureType;
+    desc.pixelFormat = dst.pixelFormat;
+    desc.width = std::max(1u, w);
+    desc.height = std::max(1u, h);
+    if (dst.textureType == MTLTextureType3D)
+        desc.depth = std::max(1u, depth);
+    desc.mipmapLevelCount = 1;
+    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tmp = [device newTextureWithDescriptor:desc];
+    if (!tmp)
+        return false;
+    [tmp replaceRegion:MTLRegionMake3D(0, 0, 0, w, h, depth)
+         mipmapLevel:0
+               slice:0
+           withBytes:bytes
+         bytesPerRow:rowPitch
+       bytesPerImage:bytesPerImage];
+    id<MTLCommandQueue> queue = Metal_UploadQueue(device);
+    if (!queue)
+        return false;
+    id<MTLCommandBuffer> cmdBuf = [queue commandBuffer];
+    if (!cmdBuf)
+        return false;
+    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    [blit copyFromTexture:tmp
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(w, h, depth)
+                toTexture:dst
+         destinationSlice:slice
+         destinationLevel:level
+        destinationOrigin:MTLOriginMake(0, 0, z)];
+    [blit endEncoding];
+    [cmdBuf commit];
+    [cmdBuf waitUntilCompleted];
+    return true;
+}
+
+// Upload one locked 2D/cube level (or one z-slice of a volume level) from
+// staging bytes. Handles DXT decode / R8G8B8 expansion internally.
+bool Metal_UploadSlice(MetalTexture *tex, unsigned level, unsigned face,
+                       unsigned w, unsigned h, const void *stagingBytes, unsigned stagingPitch)
+{
+    unsigned pitch = 0;
+    size_t bytesPerImage = 0;
+    void *temp = nullptr;
+    const void *bytes = Metal_PrepareSliceBytes(tex->format, stagingBytes, w, h, stagingPitch,
+                                                &pitch, &bytesPerImage, &temp);
+    if (!bytes) {
+        std::free(temp);
+        return false;
+    }
+    const bool ok = Metal_UploadRegion(tex, level, face, w, h, 0, 1, bytes, pitch, bytesPerImage);
+    std::free(temp);
+    return ok;
+}
+
+// Surface locks: MetalSurface has no CPU staging fields for locks, so
+// locked surface buffers live in this map until UnlockRect. A lock whose
+// bits point at the surface's persistent readback buffer (owned=false)
+// is NOT freed on unlock — the readback buffer survives for the next
+// LockRect. The MetalSurface destructor frees readbackBits, so a surface
+// destroyed while locked no longer leaks (Phase 1 caveat fixed).
 struct SurfaceLock {
     void *bits;
     size_t size;
     unsigned pitch;
+    bool owned; // true = malloc'd here, free on unlock
 };
 std::unordered_map<MetalSurface *, SurfaceLock> s_surfaceLocks;
 std::mutex s_surfaceLocksMutex;
@@ -244,14 +536,97 @@ HRESULT Metal_TextureLock(MetalTexture *tex, unsigned level, unsigned face, unsi
     return D3D_OK;
 }
 
-void Metal_TextureUnlock(MetalTexture *tex)
+// Upload staging into the GPU texture (creating it on first unlock),
+// then free the staging buffer (fix-7 leak plug). Returns D3D_OK on
+// success; staging is freed on every path so the texture never stays
+// locked after an unlock attempt.
+HRESULT Metal_TextureUnlock(MetalTexture *tex)
 {
-    // Phase 1 stub: drop the staging buffer (fix-7 leak plug — no
-    // persistent CPU shadow copy for MANAGED textures). The resources
-    // agent uploads the bytes into the MTLTexture here.
-    std::free(tex->staging);
+    const unsigned level = tex->stagingLevel;
+    const unsigned face = tex->stagingFace;
+    const unsigned w = std::max(1u, tex->width >> level);
+    const unsigned h = std::max(1u, tex->height >> level);
+    void *staging = tex->staging;
+    const unsigned pitch = tex->stagingRowPitch;
+    // Clear staging fields first: the texture is unlocked whatever
+    // happens below (a failed upload must not wedge the one-lock guard).
     tex->staging = nullptr;
     tex->stagingSize = 0;
+    tex->stagingRowPitch = 0;
+    if (Metal_FormatIsDepth(tex->format)) {
+        // Depth textures are never CPU-uploaded; a lock/unlock pair on
+        // one is a no-op for the GPU (staging is dropped).
+        std::free(staging);
+        return D3D_OK;
+    }
+    if (!Metal_CreateGPUTexture(tex)) {
+        std::free(staging);
+        return D3DERR_INVALIDCALL;
+    }
+    const bool ok = Metal_UploadSlice(tex, level, face, w, h, staging, pitch);
+    std::free(staging);
+    return ok ? D3D_OK : D3DERR_INVALIDCALL;
+}
+
+} // namespace
+
+// Create the MTLTexture for a texture that was never locked (INTZ depth
+// texture, render-target texture the engine renders into without
+// locking). Declared locally by callers (metal_device.mm draws agent,
+// metal_target.mm). Returns false if no Metal format / no device.
+bool Metal_TextureEnsureGPU(MetalTexture *tex)
+{
+    if (!tex)
+        return false;
+    return kisak_d3d9::Metal_CreateGPUTexture(tex);
+}
+
+namespace kisak_d3d9 {
+namespace {
+
+// Upload a locked surface's staging into its GPU texture, if it has one:
+//  - parent texture (GetSurfaceLevel/GetCubeMapSurface): the parent's
+//    level/face, with the same DXT/R8G8B8 conversion as texture unlocks.
+//  - standalone surface with tex (RT/depth surface): the surface's own
+//    texture at level 0. Depth surfaces are skipped (never CPU-written).
+//  - standalone surface without tex (offscreen plain / readback dest):
+//    CPU-only, nothing to upload.
+void Metal_SurfaceUpload(MetalSurface *surf, void *bits, unsigned pitch)
+{
+    if (surf->parentTexture) {
+        MetalTexture *parent = surf->parentTexture;
+        if (Metal_FormatIsDepth(parent->format))
+            return;
+        if (!Metal_CreateGPUTexture(parent))
+            return;
+        const unsigned w = surf->width;
+        const unsigned h = surf->height;
+        unsigned upPitch = 0;
+        size_t bytesPerImage = 0;
+        void *temp = nullptr;
+        const void *bytes = Metal_PrepareSliceBytes(parent->format, bits, w, h, pitch,
+                                                    &upPitch, &bytesPerImage, &temp);
+        if (!bytes) {
+            std::free(temp);
+            return;
+        }
+        Metal_UploadRegion(parent, surf->parentLevel, surf->parentFace, w, h, 0, 1,
+                           bytes, upPitch, bytesPerImage);
+        std::free(temp);
+        return;
+    }
+    if (surf->tex && !surf->isDepth) {
+        // Standalone RT surface: upload as a 1-level texture-like target.
+        // Build a throwaway MetalTexture view of the surface texture so
+        // the Private-storage blit path is reused.
+        MetalTexture tmp;
+        tmp.tex = surf->tex;
+        tmp.format = surf->format;
+        tmp.device = surf->device;
+        tmp.isRenderTarget = true;
+        Metal_UploadRegion(&tmp, 0, 0, surf->width, surf->height, 0, 1,
+                           bits, pitch, (size_t)pitch * surf->height);
+    }
 }
 
 } // namespace
@@ -265,6 +640,17 @@ HRESULT IDirect3DSurface9::LockRect(D3DLOCKED_RECT *lockedRect, const RECT *rect
     MetalSurface *surf = Metal_Unwrap<MetalSurface>(this);
     if (!surf || !lockedRect)
         return D3DERR_INVALIDCALL;
+    std::lock_guard<std::mutex> lock(s_surfaceLocksMutex);
+    if (s_surfaceLocks.count(surf))
+        return D3DERR_INVALIDCALL; // already locked
+    if (surf->readbackBits) {
+        // Readback destination (Metal_GetRenderTargetData): hand back the
+        // persistent buffer; UnlockRect must NOT free it.
+        s_surfaceLocks[surf] = SurfaceLock{surf->readbackBits, surf->readbackSize, surf->readbackPitch, false};
+        lockedRect->Pitch = (INT)surf->readbackPitch;
+        lockedRect->pBits = surf->readbackBits;
+        return D3D_OK;
+    }
     const unsigned pitch = Metal_RowPitchForLevel(surf->format, surf->width);
     size_t size;
     if (Metal_FormatIsCompressed(surf->format)) {
@@ -276,14 +662,7 @@ HRESULT IDirect3DSurface9::LockRect(D3DLOCKED_RECT *lockedRect, const RECT *rect
     void *bits = std::malloc(size ? size : 1);
     if (!bits)
         return E_OUTOFMEMORY;
-    {
-        std::lock_guard<std::mutex> lock(s_surfaceLocksMutex);
-        if (s_surfaceLocks.count(surf)) {
-            std::free(bits);
-            return D3DERR_INVALIDCALL; // already locked
-        }
-        s_surfaceLocks[surf] = SurfaceLock{bits, size, pitch};
-    }
+    s_surfaceLocks[surf] = SurfaceLock{bits, size, pitch, true};
     lockedRect->Pitch = (INT)pitch;
     lockedRect->pBits = bits;
     return D3D_OK;
@@ -294,12 +673,25 @@ HRESULT IDirect3DSurface9::UnlockRect()
     MetalSurface *surf = Metal_Unwrap<MetalSurface>(this);
     if (!surf)
         return D3DERR_INVALIDCALL;
-    std::lock_guard<std::mutex> lock(s_surfaceLocksMutex);
-    auto it = s_surfaceLocks.find(surf);
-    if (it == s_surfaceLocks.end())
-        return D3DERR_INVALIDCALL; // not locked
-    std::free(it->second.bits);
-    s_surfaceLocks.erase(it);
+    void *bits = nullptr;
+    unsigned pitch = 0;
+    bool owned = false;
+    {
+        std::lock_guard<std::mutex> lock(s_surfaceLocksMutex);
+        auto it = s_surfaceLocks.find(surf);
+        if (it == s_surfaceLocks.end())
+            return D3DERR_INVALIDCALL; // not locked
+        bits = it->second.bits;
+        pitch = it->second.pitch;
+        owned = it->second.owned;
+        s_surfaceLocks.erase(it);
+    }
+    // A surface with a GPU texture (or a parent texture) takes the CPU
+    // writes; a CPU-only surface just drops its staging buffer.
+    if (owned)
+        Metal_SurfaceUpload(surf, bits, pitch);
+    if (owned)
+        std::free(bits);
     return D3D_OK;
 }
 
@@ -312,7 +704,7 @@ HRESULT IDirect3DSurface9::GetDesc(D3DSURFACE_DESC *desc)
         return D3DERR_INVALIDCALL;
     desc->Format = surf->format;
     desc->Type = D3DRTYPE_SURFACE;
-    desc->Usage = 0; // not stored on MetalSurface (Phase 1 stub)
+    desc->Usage = surf->usage;
     desc->Pool = D3DPOOL_DEFAULT;
     desc->MultiSampleType = D3DMULTISAMPLE_NONE;
     desc->MultiSampleQuality = 0;
@@ -351,7 +743,8 @@ HRESULT IDirect3DTexture9::LockRect(UINT level, D3DLOCKED_RECT *lockedRect, cons
     if (rect && !Metal_FormatIsCompressed(tex->format)) {
         // D3D returns the sub-rect's top-left; pitch stays the full width.
         // The engine locks full levels (rect == nullptr), so this is
-        // defensive only.
+        // defensive only. Staging still holds the full level, so the
+        // unlock uploads the whole level including the sub-rect writes.
         const unsigned bpp = Metal_BytesPerPixel(tex->format);
         lockedRect->pBits = (BYTE *)bits + (size_t)rect->top * pitch + (size_t)rect->left * bpp;
     }
@@ -363,8 +756,7 @@ HRESULT IDirect3DTexture9::UnlockRect(UINT level)
     MetalTexture *tex = Metal_Unwrap<MetalTexture>(this);
     if (!tex || !tex->staging || tex->stagingLevel != level)
         return D3DERR_INVALIDCALL;
-    Metal_TextureUnlock(tex);
-    return D3D_OK;
+    return Metal_TextureUnlock(tex);
 }
 
 HRESULT IDirect3DTexture9::GetSurfaceLevel(UINT level, IDirect3DSurface9 **surface)
@@ -381,8 +773,29 @@ HRESULT IDirect3DTexture9::GetSurfaceLevel(UINT level, IDirect3DSurface9 **surfa
     native->width = std::max(1u, tex->width >> level);
     native->height = std::max(1u, tex->height >> level);
     native->isDepth = Metal_FormatIsDepth(tex->format);
-    // Phase 1 stub: tex is nil — the resources agent links this surface
-    // to the texture's MTLTexture level.
+    native->device = tex->device;
+    native->usage = tex->usage;
+    native->parentTexture = tex;
+    native->parentLevel = level;
+    native->parentFace = 0;
+    // Link the surface to the texture's GPU texture. Level 0 shares the
+    // texture itself; deeper levels get a 1-level texture view. If the
+    // texture was never uploaded, try creating the GPU texture now
+    // (uninitialised contents — the engine fills it before sampling).
+    // A nil tex here is not fatal: the draws agent calls
+    // Metal_TextureEnsureGPU before binding.
+    if (!tex->tex)
+        Metal_CreateGPUTexture(tex);
+    if (tex->tex) {
+        if (level == 0) {
+            native->tex = tex->tex;
+        } else {
+            native->tex = [tex->tex newTextureViewWithPixelFormat:tex->tex.pixelFormat
+                                                        textureType:MTLTextureType2D
+                                                             levels:NSMakeRange(level, 1)
+                                                             slices:NSMakeRange(0, tex->faces)];
+        }
+    }
     return Metal_Wrap(native, surface);
 }
 
@@ -407,7 +820,7 @@ HRESULT IDirect3DTexture9::GetLevelDesc(UINT level, D3DSURFACE_DESC *desc)
 HRESULT IDirect3DTexture9::AddDirtyRect(const RECT *dirtyRect)
 {
     (void)dirtyRect;
-    return D3D_OK; // Phase 1 stub.
+    return D3D_OK; // No dirty tracking: every unlock uploads the level.
 }
 
 // ---------------------------------------------------------------------------
@@ -436,8 +849,7 @@ HRESULT IDirect3DCubeTexture9::UnlockRect(D3DCUBEMAP_FACES face, UINT level)
     MetalTexture *tex = Metal_Unwrap<MetalTexture>(this);
     if (!tex || !tex->staging || tex->stagingLevel != level || tex->stagingFace != (unsigned)face)
         return D3DERR_INVALIDCALL;
-    Metal_TextureUnlock(tex);
-    return D3D_OK;
+    return Metal_TextureUnlock(tex);
 }
 
 HRESULT IDirect3DCubeTexture9::GetLevelDesc(UINT level, D3DSURFACE_DESC *desc)
@@ -463,15 +875,32 @@ HRESULT IDirect3DCubeTexture9::GetCubeMapSurface(D3DCUBEMAP_FACES face, UINT lev
 {
     if (!surface)
         return D3DERR_INVALIDCALL;
-    *surface = nullptr;
-    // Phase 1 stub: declared, never called (DESIGN §1b). D3D_OK with a null
-    // surface; the resources agent wires it to the cube face slice.
-    static bool logged = false;
-    if (!logged) {
-        logged = true;
-        Metal_Log("GetCubeMapSurface: Phase 1 stub (face=%d level=%u)", (int)face, level);
+    MetalTexture *tex = Metal_Unwrap<MetalTexture>(this);
+    if (!tex || level >= tex->levels || (unsigned)face >= 6)
+        return D3DERR_INVALIDCALL;
+    MetalSurface *native = new(std::nothrow) MetalSurface;
+    if (!native)
+        return E_OUTOFMEMORY;
+    native->format = tex->format;
+    const unsigned edge = std::max(1u, tex->width >> level);
+    native->width = edge;
+    native->height = edge;
+    native->isDepth = Metal_FormatIsDepth(tex->format);
+    native->device = tex->device;
+    native->usage = tex->usage;
+    native->parentTexture = tex;
+    native->parentLevel = level;
+    native->parentFace = (unsigned)face;
+    if (!tex->tex)
+        Metal_CreateGPUTexture(tex);
+    if (tex->tex) {
+        // One face of one mip as a 2D view.
+        native->tex = [tex->tex newTextureViewWithPixelFormat:tex->tex.pixelFormat
+                                                    textureType:MTLTextureType2D
+                                                         levels:NSMakeRange(level, 1)
+                                                         slices:NSMakeRange((unsigned)face, 1)];
     }
-    return D3D_OK;
+    return Metal_Wrap(native, surface);
 }
 
 // ---------------------------------------------------------------------------
@@ -517,8 +946,50 @@ HRESULT IDirect3DVolumeTexture9::UnlockBox(UINT level)
     MetalTexture *tex = Metal_Unwrap<MetalTexture>(this);
     if (!tex || !tex->staging || tex->stagingLevel != level)
         return D3DERR_INVALIDCALL;
-    Metal_TextureUnlock(tex);
-    return D3D_OK;
+    const unsigned w = std::max(1u, tex->width >> level);
+    const unsigned h = std::max(1u, tex->height >> level);
+    const unsigned d = std::max(1u, tex->depth >> level);
+    void *staging = tex->staging;
+    const unsigned rowPitch = tex->stagingRowPitch;
+    tex->staging = nullptr;
+    tex->stagingSize = 0;
+    tex->stagingRowPitch = 0;
+    if (Metal_FormatIsDepth(tex->format)) {
+        std::free(staging);
+        return D3D_OK;
+    }
+    if (!Metal_CreateGPUTexture(tex)) {
+        std::free(staging);
+        return D3DERR_INVALIDCALL;
+    }
+    // Slice pitch in the staging buffer (same formula as LockBox).
+    unsigned slicePitch;
+    if (Metal_FormatIsCompressed(tex->format)) {
+        const unsigned blockRows = std::max(1u, (h + 3) / 4);
+        slicePitch = rowPitch * blockRows;
+    } else {
+        slicePitch = rowPitch * h;
+    }
+    // Upload slice by slice (z = slice, depth = 1): DXT volumes decode
+    // per slice, and the blit path wants per-slice regions anyway.
+    bool ok = true;
+    for (unsigned z = 0; z < d && ok; ++z) {
+        const void *sliceBytes = (const uint8_t *)staging + (size_t)z * slicePitch;
+        unsigned pitch = 0;
+        size_t bytesPerImage = 0;
+        void *temp = nullptr;
+        const void *bytes = Metal_PrepareSliceBytes(tex->format, sliceBytes, w, h, rowPitch,
+                                                    &pitch, &bytesPerImage, &temp);
+        if (!bytes) {
+            std::free(temp);
+            ok = false;
+            break;
+        }
+        ok = Metal_UploadRegion(tex, level, 0, w, h, z, 1, bytes, pitch, bytesPerImage);
+        std::free(temp);
+    }
+    std::free(staging);
+    return ok ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
 HRESULT IDirect3DVolumeTexture9::GetLevelDesc(UINT level, D3DVOLUME_DESC *desc)

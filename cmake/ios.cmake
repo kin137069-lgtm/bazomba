@@ -95,7 +95,10 @@ target_compile_definitions(${BIN_NAME} PUBLIC
     # TRAP: NX_DXVK must stay defined for Metal builds too — the Metal
     # backend implements the same facade (DESIGN.md §7). The define follows
     # the OR of the two renderer options, not IOS_DXVK alone.
-    $<BOOL:$<OR:${IOS_DXVK},${IOS_METAL}>>:NX_DXVK
+    # NOTE: $<OR> needs 0/1 operands — the options expand to OFF/ON, so each
+    # side is wrapped in $<BOOL:> first (a bare $<OR:${IOS_DXVK},${IOS_METAL}>
+    # fails configure with "Parameters to $<OR> must resolve to '0' or '1'").
+    $<$<OR:$<BOOL:${IOS_DXVK}>,$<BOOL:${IOS_METAL}>>:NX_DXVK>
     $<$<BOOL:${IOS_DXVK}>:IOS_DXVK>
     $<$<BOOL:${IOS_METAL}>:IOS_METAL>
     OPENBLOPS_OFFLINE_MENUS

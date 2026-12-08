@@ -1,32 +1,1124 @@
-// metal_shader.mm — DXBC -> MSL translator entry point for the native Metal
-// backend (Phase 1 skeleton: the entry stub only).
+// metal_shader.mm — DXBC -> MSL translator + on-device compile + persistent
+// cache for the native Metal backend.
 //
-// IDirect3DVertexShader9 / IDirect3DPixelShader9 declare no methods, so
-// there is nothing to define for them here; creation lives in
-// metal_device.mm (CreateVertexShader / CreatePixelShader), which fills a
-// MetalShader with the borrowed DXBC bytecode.
+// Retarget of src/nx/nx_d3d9_shader.cpp (DXBC -> GLSL ES 3.00, proven
+// against this engine's real shaders) to Metal Shading Language 2.4.
+// The token walk, opcode semantics, source modifiers, relative addressing
+// (c[a0.x+N] bone matrices), texld flavours, alpha test and half-pixel
+// handling are copied from that translator; only the emission is MSL.
+// Do NOT edit src/nx/nx_d3d9_shader.cpp — the Switch null backend uses it.
 //
-// Next (impl-shaders agent): retarget the in-tree translator
-// (src/nx/nx_d3d9_shader.cpp — COPY it into src/ios/metal/, do not break
-// the null/GL backend that also uses it) to emit MSL instead of GLSL, fill
-// MetalShader::mslSource + reflection (constMask / samplerMask / samplerDim
-// / maxConst / usesRelativeAddressing / unknownOps), compile on-device via
-// MTLDevice newLibraryWithSource: with a persistent cache under
-// Metal_CacheDir(), and make Metal_CompileShader below return true on
-// success. Census (Phase 0) says the opcode set is small (25 VS / 34 PS
-// distinct opcodes, 0 unknown, 0 malformed across ~7,700 shaders) — volume,
-// not complexity, is the challenge; translate once, cache forever.
+// Census (Phase 0, Campaign): distinct vs=984 ps=6088 (~7,700 shaders),
+// 0 malformed, 0 unknown ops, 25 vs / 34 ps distinct opcodes. The
+// translator below covers every opcode the census saw; anything else is
+// counted in unknownOps and logged loudly (the correctness canary).
+//
+// --- MSL binding contract (reconciled with the draws agent) ----------------
+//   Function names:  vertex_main (VS), fragment_main (PS) — fixed, the
+//                    draws agent looks them up by name.
+//   Vertex inputs:   struct vertex_in { float4 <name> [[attribute(N)]] }
+//                    N = NX_ShaderAttribLocation usage/usageIndex -> location
+//                    (values IDENTICAL to nx_d3d9_shader.cpp; the draws
+//                    agent copies the same table for its vertex descriptor).
+//                    All inputs are float4; the descriptor must supply
+//                    4-component formats (normalized for COLOR/BLENDINDICES).
+//   Varyings:        struct vertex_out { float4 position [[position]];
+//                    float4 v_<USAGE><i> [[user(locK)]] ... } — K from a
+//                    canonical (usage,index) order, identical in VS and PS,
+//                    so the two stages agree. The PS reads the struct via
+//                    [[stage_in]]; its `position` member is the fragment
+//                    coordinate (gl_FragCoord equivalent) used for vPos.
+//   Constants:       constant float4 *vsc [[buffer(30)]] (VS)
+//                    constant float4 *psc [[buffer(31)]] (PS)
+//                    Pointer (not a fixed array): the draws agent sizes the
+//                    buffer from sh->maxConst ((maxConst+1)*16 B, 4 KB when
+//                    relative addressing is used, maxConst == 255). Omitted
+//                    entirely when the shader reads no constants.
+//   Uniforms:        constant shader_uniforms &u [[buffer(3)]] (both stages)
+//                      struct shader_uniforms { float2 halfPixel;
+//                                               int alphaTestFunc;
+//                                               float alphaRef; };  // 16 B
+//                    The draws agent binds 16 B at buffer(3) for every draw:
+//                      halfPixel = (-1/W, 1/H) of the viewport (same value
+//                      as the null backend's nxHalfPixel);
+//                      alphaTestFunc = D3DRS_ALPHATESTENABLE ?
+//                                      D3DRS_ALPHAFUNC : 0 (D3DCMP_*),
+//                      alphaRef = (D3DRS_ALPHAREF & 0xFF) / 255.0f.
+//   Textures:        PS: texture2d<float> sN [[texture(N)]] (N = 0..15)
+//                    VS: texture2d<float> svN [[texture(16+N)]] (N = 0..3)
+//                    Cube -> texturecube<float>, volume -> texture3d<float>.
+//   Samplers:        sampler sN_sampler [[sampler(N)]] /
+//                    sampler svN_sampler [[sampler(16+N)]], matching the
+//                    texture indices.
+//   Alpha test:      epilogue discard_fragment() on uAlphaTestFunc/uAlphaRef
+//                    (D3DCMP_*), exactly as the GLSL translator does.
+//   Half-pixel:      out.position.xy += u.halfPixel * out.position.w.
+//                    Metal clip space matches D3D9 (z in [0,1]) — the
+//                    GLSL-only z-remap and y-flip are DELETED, not translated.
+//                    The SIGN of halfPixel is unverified on Metal: the
+//                    literal copy of the null-backend value (-1/W, 1/H)
+//                    reproduces the GLSL path's net window-space shift, but
+//                    the D3D9-exact value may be (+1/W, -1/H) — the sign
+//                    lives in the uniform, not in this translator, so the
+//                    device test can flip it without touching this file.
+//                    VERIFY against a known 2D draw (DESIGN.md §3 risk 3).
+//   Depth output:    oDepth -> fragment_out.depth [[depth(any)]].
+//   vFace:           bool frontFacing [[front_facing]] (only when used).
+//
+// --- Persistent cache ------------------------------------------------------
+//   Source files (REQUIRED durable cache — must work):
+//     <Metal_CacheDir()>/msl1-<16 hex FNV-1a>-vs.metal
+//     <Metal_CacheDir()>/msl1-<16 hex FNV-1a>-ps.metal
+//     Key = FNV-1a 64-bit over the token stream (incl. the version DWORD)
+//     + the stage bit; "msl1" is the translator version tag — bump it to
+//     invalidate every cached source at once.
+//   Compiled libraries (best-effort): one MTLBinaryArchive per session,
+//     <Metal_CacheDir()>/pipelines-msl1.metallibarchive, loaded lazily
+//     once, added to after each source compile, serialized throttled
+//     (only if >5 s since the last serialize) or on Metal_FlushShaderCache().
+//     Any archive failure falls back to the source path and NEVER breaks
+//     the build or the shader path.
+//   Compile is SYNCHRONOUS on first use (Phase 1); the render thread
+//   blocks — expected, async compilation is a later phase.
+//
+// --- Bytecode ownership ----------------------------------------------------
+//   CreateVertexShader/CreatePixelShader store a BORROWED loadDef pointer.
+//   Metal_CompileShader mallocs its own copy of the token stream, stores it
+//   in sh->bytecode (+ sh->bytecodeSize in DWORDs), and frees any previous
+//   owned copy on re-compile. Ownership is tracked in a file-static set
+//   (the header cannot be edited — see report). Metal_FreeShader() frees
+//   the owned copy + mslSource; the coordinator should wire it into the
+//   shader destroy path (one line in metal_internal.h's nxDestroy lambda),
+//   otherwise the ~4 KB/shader copy leaks when a shader is destroyed
+//   (bounded: ~28 MB worst case per full zone cycle, shaders normally live
+//   for the session).
+//
+// --- Reflection ------------------------------------------------------------
+//   Filled into MetalShader from the translation: constMask (bit N: const
+//   register N is read), samplerMask, samplerDim, maxConst,
+//   usesRelativeAddressing, unknownOps. NOTE: MetalShader::samplerDim uses
+//   the header's encoding (0=unknown, 1=2D, 2=cube, 3=volume), NOT the
+//   translator's D3DSTT values (2=2D, 3=cube, 4=volume) — the mapping
+//   happens in Metal_FillReflection below. The draws agent reads the
+//   header encoding.
 
 #include <windows.h>
 
 #include "metal_internal.h"
 
-// Translate + compile one shader. Phase 1 stub: always "not compiled yet".
-// The draws agent must not call this expecting a pipeline until the
-// translator lands; CreateVertexShader/CreatePixelShader leave compiled
-// false and the draw path must skip uncompiled shaders.
-bool Metal_CompileShader(MetalShader *sh)
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <string>
+#include <unordered_set>
+
+namespace {
+
+// --- DX9 bytecode constants (documented format) ---
+enum {  // opcodes (token & 0xFFFF) -- D3DSIO_*
+    OP_MOV = 1, OP_ADD = 2, OP_SUB = 3, OP_MAD = 4, OP_MUL = 5, OP_RCP = 6, OP_RSQ = 7,
+    OP_DP3 = 8, OP_DP4 = 9, OP_MIN = 10, OP_MAX = 11, OP_SLT = 12, OP_SGE = 13,
+    OP_EXP = 14, OP_LOG = 15, OP_LRP = 18, OP_FRC = 19,
+    OP_CALL = 25, OP_CALLNZ = 26, OP_LOOP = 27, OP_RET = 28, OP_ENDLOOP = 29, OP_LABEL = 30,
+    OP_POW = 32, OP_ABS = 35, OP_NRM = 36, OP_SINCOS = 37,
+    OP_REP = 38, OP_ENDREP = 39, OP_IF = 40, OP_IFC = 41, OP_ELSE = 42, OP_ENDIF = 43,
+    OP_BREAK = 44, OP_BREAKC = 45, OP_MOVA = 46, OP_DEFB = 47, OP_DEFI = 48,
+    OP_TEXKILL = 65, OP_TEXLD = 66, OP_CMP = 88, OP_DP2ADD = 90, OP_SETP = 94,
+    OP_DSX = 91, OP_DSY = 92, OP_TEXLDD = 93, OP_TEXLDL = 95,
+    OP_DCL = 31, OP_DEF = 81, OP_COMMENT = 0xFFFE, OP_END = 0xFFFF,
+};
+enum {  // register types
+    RT_TEMP = 0, RT_INPUT = 1, RT_CONST = 2, RT_TEXTURE = 3, RT_RASTOUT = 4,
+    RT_ATTROUT = 5, RT_OUTPUT = 6, RT_COLOROUT = 8, RT_DEPTHOUT = 9, RT_SAMPLER = 10,
+    RT_MISCTYPE = 17,   // ps_3.0 vPos (reg 0 = pixel position) / vFace (reg 1)
+};
+
+struct Operand { int type, reg, swizzle, writemask, mod, dmod;
+                 bool rel = false; int relComp = 0; };  // c[a0.<relComp> + reg]
+
+Operand decodeParam(DWORD t) {
+    Operand o;
+    o.reg       = (int)(t & 0x7FF);
+    o.type      = (int)(((t >> 28) & 0x7) | ((t & 0x1800) >> 8));
+    o.writemask = (int)((t >> 16) & 0xF);
+    o.swizzle   = (int)((t >> 16) & 0xFF);
+    o.mod       = (int)((t >> 24) & 0xF);   // source modifier (D3DSPSM_*)
+    o.dmod      = (int)((t >> 20) & 0xF);   // dest modifier (_sat = bit 0)
+    return o;
+}
+
+// Decode one parameter at tok[off], knowing `avail` DWORDs remain in this
+// instruction. Returns DWORDs consumed, or -1 when the parameter (incl. a
+// relative-addressing address token) overruns the instruction. The GLSL
+// translator's decodeParamRel has no bound; this one cannot read past the
+// end of the owned token copy.
+int decodeParamRelChecked(const DWORD *tok, int off, int avail, Operand &o) {
+    if (off >= avail) return -1;
+    o = decodeParam(tok[off]);
+    if (tok[off] & 0x2000) {                  // D3DSHADER_ADDRMODE_RELATIVE
+        if (off + 1 >= avail) return -1;
+        Operand a = decodeParam(tok[off + 1]); // address token: a0 (or aL) + swizzle
+        o.rel = true;
+        o.relComp = a.swizzle & 0x3;          // .x/.y/.z/.w of the address register
+        return 2;
+    }
+    return 1;
+}
+
+const char *kComp = "xyzw";
+
+std::string maskStr(int m) {  // dest write-mask, e.g. 0b0111 -> ".xyz"
+    if (m == 0xF || m == 0) return "";
+    std::string s = ".";
+    for (int i = 0; i < 4; ++i) if (m & (1 << i)) s += kComp[i];
+    return s;
+}
+
+std::string swizStr(int sw) {  // src swizzle as a 4-component selector, "" if identity
+    if (sw == 0xE4) return "";  // .xyzw
+    std::string s = ".";
+    for (int i = 0; i < 4; ++i) s += kComp[(sw >> (i * 2)) & 0x3];
+    return s;
+}
+
+// What the compile path needs to know about a translated shader besides its
+// text (NxShaderInfo-equivalent, plus MetalShader fields and the defensive
+// VS-only-op flags).
+struct MslShaderInfo {
+    bool isPixel = false;
+    unsigned version = 0;               // e.g. 0x0300 for vs_3_0 / ps_3_0
+    uint32_t samplerMask = 0;           // bit N: the shader samples sN / svN
+    unsigned char samplerDim[20] = {};  // per sampler: D3DSTT 2=2D, 3=cube, 4=volume
+    unsigned unknownOps = 0;            // opcodes the translator skipped; nonzero = output is suspect
+    unsigned firstUnknownOp = 0;        // the first of them, for the report
+    uint32_t constMask[8] = {};         // bit N: the shader reads constant register N
+    unsigned maxConst = 0;              // highest const register referenced (0 when none)
+    bool usesRelativeAddressing = false;
+    bool derivInVS = false;             // dsx/dsy in a vertex shader (emitted as 0)
+    bool texkillInVS = false;           // texkill in a vertex shader (skipped)
+    bool texlddInVS = false;            // texldd in a vertex shader (gradients dropped)
+    bool usedFace = false;              // vFace referenced
+    bool usedVPos = false;              // vPos referenced
+};
+
+struct Ctx {
+    bool isPixel = false;
+    const char *cArr() const { return isPixel ? "psc" : "vsc"; }
+    std::map<int, std::pair<int,int>> inputs;   // reg -> (usage, usageIndex)
+    std::map<int, std::pair<int,int>> outputs;  // reg -> (usage, usageIndex)  (vertex)
+    std::set<int> samplers;
+    std::map<int, int> samplerDim;   // sampler reg -> D3DSTT: 2=2D, 3=CUBE, 4=VOLUME
+    std::map<int, float[4]> defs;
+    std::map<int, int> idefs;                   // DEFI integer constant reg -> count (.x)
+    std::set<int> usedTemps;
+    bool usedConst = false;
+    bool usedA0    = false;   // MOVA / relative addressing: declare int4 a0
+    bool usedSink  = false;   // a destination with no MSL name: write nxSink
+    bool usedDepth = false;   // oDepth: nxDepth.x goes to out.depth
+    bool usedFace  = false;   // vFace: needs bool frontFacing [[front_facing]]
+    bool usedVPos  = false;   // vPos: reads v.position (fragment coordinate)
+    bool derivInVS = false;
+    bool texkillInVS = false;
+    bool texlddInVS = false;
+    bool usesRelAddr = false;
+    int  maxConst  = -1;      // highest runtime-constant register referenced
+    uint32_t constMask[8] = {};   // bit N: the shader reads register N (all of them under relative addressing)
+    unsigned unknownOps = 0, firstUnknownOp = 0;
+};
+
+// D3DDECLUSAGE -> a stable varying name shared between the vs and ps stages.
+std::string varyingName(int usage, int index) {
+    static const char *u[] = {"POSITION","BLENDW","BLENDI","NORMAL","PSIZE","TEXCOORD",
+                              "TANGENT","BINORMAL","TESSFACTOR","POSITIONT","COLOR","FOG",
+                              "DEPTH","SAMPLE"};
+    std::ostringstream s;
+    s << "v_" << (usage >= 0 && usage < 14 ? u[usage] : "X") << index;
+    return s.str();
+}
+
+// Canonical [[user(locN)]] for a varying, from a FIXED (usage, index) order.
+// Both stages call this with the same (usage, index), so a VS output and the
+// PS input that consumes it always get the same location. POSITION is
+// [[position]], never a user() varying. -1 when the pair has no location.
+int varyingLocation(int usage, int index) {
+    static const int kOrder[][2] = {
+        {D3DDECLUSAGE_TEXCOORD,0},{D3DDECLUSAGE_TEXCOORD,1},{D3DDECLUSAGE_TEXCOORD,2},
+        {D3DDECLUSAGE_TEXCOORD,3},{D3DDECLUSAGE_TEXCOORD,4},{D3DDECLUSAGE_TEXCOORD,5},
+        {D3DDECLUSAGE_TEXCOORD,6},{D3DDECLUSAGE_TEXCOORD,7},{D3DDECLUSAGE_TEXCOORD,8},
+        {D3DDECLUSAGE_COLOR,0},{D3DDECLUSAGE_COLOR,1},
+        {D3DDECLUSAGE_NORMAL,0},{D3DDECLUSAGE_TANGENT,0},{D3DDECLUSAGE_BINORMAL,0},
+        {D3DDECLUSAGE_BLENDWEIGHT,0},{D3DDECLUSAGE_BLENDINDICES,0},
+        {D3DDECLUSAGE_FOG,0},{D3DDECLUSAGE_DEPTH,0},{D3DDECLUSAGE_PSIZE,0},
+        {D3DDECLUSAGE_TESSFACTOR,0},{D3DDECLUSAGE_SAMPLE,0},
+    };
+    for (unsigned i = 0; i < sizeof(kOrder) / sizeof(kOrder[0]); ++i)
+        if (kOrder[i][0] == usage && kOrder[i][1] == index) return (int)i;
+    return -1;
+}
+
+// ---- Canonical vertex-attribute mapping -----------------------------------
+//
+// COPIED VERBATIM from src/nx/nx_d3d9_shader.cpp (NX_ShaderAttribLocation /
+// NX_ShaderAttribName): one generic attribute location per (usage,
+// usageIndex). The draws agent copies the same table for its vertex
+// descriptor, so these values MUST stay identical to the original.
+int attribLocation(int usage, int usageIndex) {
+    switch (usage) {
+        case D3DDECLUSAGE_POSITION:
+        case D3DDECLUSAGE_POSITIONT:   return usageIndex == 0 ? 0 : -1;
+        case D3DDECLUSAGE_BLENDWEIGHT: return usageIndex == 0 ? 1 : -1;
+        case D3DDECLUSAGE_BLENDINDICES:return usageIndex == 0 ? 2 : -1;
+        case D3DDECLUSAGE_NORMAL:      return usageIndex == 0 ? 3 : -1;
+        case D3DDECLUSAGE_TANGENT:     return usageIndex == 0 ? 4 : -1;
+        case D3DDECLUSAGE_COLOR:       return usageIndex <= 1 ? 5 + usageIndex : -1;   // COLOR0..1  -> 5,6
+        case D3DDECLUSAGE_TEXCOORD:    return usageIndex <= 8 ? 7 + usageIndex : -1;   // TEXCOORD0..8 -> 7..15
+        default:                       return -1;
+    }
+}
+
+std::string attribName(int usage, int usageIndex) {
+    char buf[32];
+    switch (usage) {
+        case D3DDECLUSAGE_POSITION:
+        case D3DDECLUSAGE_POSITIONT:    snprintf(buf, sizeof(buf), "aPos"); return buf;
+        case D3DDECLUSAGE_BLENDWEIGHT:  snprintf(buf, sizeof(buf), "aBlendWeight"); return buf;
+        case D3DDECLUSAGE_BLENDINDICES: snprintf(buf, sizeof(buf), "aBlendIndices"); return buf;
+        case D3DDECLUSAGE_NORMAL:       snprintf(buf, sizeof(buf), "aNormal"); return buf;
+        case D3DDECLUSAGE_TANGENT:      snprintf(buf, sizeof(buf), "aTangent"); return buf;
+        case D3DDECLUSAGE_COLOR:        snprintf(buf, sizeof(buf), "aColor%d", usageIndex); return buf;
+        case D3DDECLUSAGE_TEXCOORD:     snprintf(buf, sizeof(buf), "aTexCoord%d", usageIndex); return buf;
+        default:                        snprintf(buf, sizeof(buf), "aUsage%d_%d", usage, usageIndex); return buf;
+    }
+}
+
+std::string regName(Ctx &c, const Operand &o, bool isDest) {
+    switch (o.type) {
+        case RT_TEMP:    c.usedTemps.insert(o.reg); { std::ostringstream s; s << "r" << o.reg; return s.str(); }
+        case RT_CONST:
+            if (o.rel) {
+                // c[a0.<comp> + N]: the runtime index can reach any register, so the
+                // buffer must span all 256 (the draws agent sizes it from maxConst).
+                c.usedConst = true; c.usedA0 = true; c.usesRelAddr = true; c.maxConst = 255;
+                for (uint32_t &m : c.constMask) m = ~0u;
+                std::ostringstream s;
+                s << c.cArr() << "[clamp(a0." << kComp[o.relComp] << " + " << o.reg << ", 0, 255)]";
+                return s.str();
+            }
+            if (c.defs.count(o.reg)) { std::ostringstream s; s << "c" << o.reg << "_def"; return s.str(); }
+            c.usedConst = true; if (o.reg > c.maxConst) c.maxConst = o.reg;
+            if (o.reg >= 0 && o.reg < 256) c.constMask[o.reg >> 5] |= 1u << (o.reg & 31);
+            { std::ostringstream s; s << c.cArr() << "[" << o.reg << "]"; return s.str(); }
+        case RT_INPUT:
+            if (c.isPixel) { auto it = c.inputs.find(o.reg);
+                             return it != c.inputs.end() ? "v." + varyingName(it->second.first, it->second.second) : "float4(0.0)"; }
+            else { auto it = c.inputs.find(o.reg);
+                   if (it == c.inputs.end()) return "float4(0.0, 0.0, 0.0, 1.0)"; // undeclared input
+                   if (attribLocation(it->second.first, it->second.second) < 0)
+                       return "float4(0.0, 0.0, 0.0, 1.0)"; // no attribute location: GL reads (0,0,0,1)
+                   // D3DCOLOR is BGRA in memory (0xAARRGGBB little-endian bytes
+                   // B,G,R,A) and the vertex descriptor presents it as
+                   // UChar4Normalized, so the shader would otherwise see
+                   // (B,G,R,A). The GL path got the reorder free via GL_BGRA;
+                   // Metal has no BGRA vertex format, so swizzle here — the
+                   // single point every color read flows through (regName).
+                   // The PS reads the already-corrected varying, so it needs
+                   // no change. (Coordinator fix, draws-agent report 2026-12-08.)
+                   if (it->second.first == D3DDECLUSAGE_COLOR)
+                       return "vin." + attribName(it->second.first, it->second.second) + ".bgra";
+                   return "vin." + attribName(it->second.first, it->second.second); }
+        case RT_OUTPUT: {
+            auto it = c.outputs.find(o.reg);
+            if (it != c.outputs.end()) {
+                if (it->second.first == D3DDECLUSAGE_POSITION || it->second.first == D3DDECLUSAGE_POSITIONT)
+                    return "out.position";
+                return "out." + varyingName(it->second.first, it->second.second);
+            }
+            if (o.reg == 0) return "out.position";
+            break;
+        }
+        case RT_RASTOUT:  return "out.position";
+        case RT_COLOROUT:
+            // Only render target 0 is bound here; a second colour written to the same
+            // output would overwrite the first.
+            if (o.reg == 0) return "out.color";
+            break;
+        case RT_DEPTHOUT: c.usedDepth = true; return "nxDepth";
+        case RT_SAMPLER:  { std::ostringstream s; s << (c.isPixel ? "s" : "sv") << o.reg; return s.str(); }
+        case RT_MISCTYPE: // vPos (pixel position) / vFace (front-facing)
+            if (o.reg == 1) { c.usedFace = true; return "float4(frontFacing ? 1.0 : -1.0)"; }
+            c.usedVPos = true;
+            return "float4(v.position.xy - float2(0.5), v.position.z, v.position.w)";
+        default: break;
+    }
+    if (isDest) { c.usedSink = true; return "nxSink"; }
+    return "float4(0.0)";
+}
+
+// Apply a D3DSPSM_* source modifier (bias/sign/x2 etc. expand packed normals).
+std::string applyMod(const std::string &e, int mod) {
+    switch (mod) {
+        case 1:  return "(-" + e + ")";                 // negate
+        case 2:  return "(" + e + " - 0.5)";            // bias
+        case 3:  return "(-(" + e + " - 0.5))";         // bias-negate
+        case 4:  return "(2.0*(" + e + ") - 1.0)";      // sign / _bx2
+        case 5:  return "(-(2.0*(" + e + ") - 1.0))";   // _bx2 negate
+        case 6:  return "(1.0 - " + e + ")";            // complement
+        case 7:  return "(2.0*(" + e + "))";            // _x2
+        case 8:  return "(-2.0*(" + e + "))";           // _x2 negate
+        case 11: return "abs(" + e + ")";               // abs
+        case 12: return "(-abs(" + e + "))";            // abs-negate
+        default: return e;                              // none / unsupported (dz,dw,not)
+    }
+}
+
+std::string srcExpr(Ctx &c, const Operand &o) {
+    return applyMod(regName(c, o, false) + swizStr(o.swizzle), o.mod);
+}
+
+std::string samplerTextureType(int dim) {
+    return dim == 4 ? "texture3d<float>" : dim == 3 ? "texturecube<float>" : "texture2d<float>";
+}
+
+// Emit one instruction as `dst<mask> = (<expr>)<mask>;`.
+void emitInstr(Ctx &c, int op, const Operand *src, int nsrc, const Operand &dst,
+               std::ostringstream &body, const std::string &ind, int ctrl = 0) {
+    auto s = [&](int i) { return srcExpr(c, src[i]); };
+    // TEXKILL discards the fragment when any of the tested register's xyz < 0; it has
+    // no destination, so handle it before the dst<mask>= path below. discard_fragment()
+    // does not exist in a vertex function — a VS texkill is invalid DXBC and is skipped.
+    if (op == OP_TEXKILL) {
+        if (c.isPixel)
+            body << ind << "if (any((" << regName(c, dst, false) << ").xyz < float3(0.0))) discard_fragment();\n";
+        else
+            c.texkillInVS = true;
+        return;
+    }
+    // MOVA loads the address register a0 (round-to-nearest per D3D9 spec); a0 then
+    // drives relative constant addressing (bone-matrix indexing in skinned meshes).
+    if (op == OP_MOVA) {
+        c.usedA0 = true;
+        std::string m = maskStr(dst.writemask);
+        body << ind << "a0" << m << " = int4(floor(" << s(0) << " + 0.5))" << m << ";\n";
+        return;
+    }
+    std::string expr;
+    switch (op) {
+        case OP_MOV:   expr = s(0); break;
+        case OP_ADD:   expr = s(0) + " + " + s(1); break;
+        case OP_SUB:   expr = s(0) + " - " + s(1); break;
+        case OP_MUL:   expr = s(0) + " * " + s(1); break;
+        case OP_MAD:   expr = s(0) + " * " + s(1) + " + " + s(2); break;
+        case OP_LRP:   expr = "mix(" + s(2) + ", " + s(1) + ", " + s(0) + ")"; break;  // dst = src2 + src0*(src1-src2)
+        case OP_MIN:   expr = "min(" + s(0) + ", " + s(1) + ")"; break;
+        case OP_MAX:   expr = "max(" + s(0) + ", " + s(1) + ")"; break;
+        case OP_FRC:   expr = "fract(" + s(0) + ")"; break;
+        case OP_ABS:   expr = "abs(" + s(0) + ")"; break;
+        case OP_SLT:   expr = "select(float4(0.0), float4(1.0), (" + s(0) + " < " + s(1) + "))"; break;
+        case OP_SGE:   expr = "select(float4(0.0), float4(1.0), (" + s(0) + " >= " + s(1) + "))"; break;
+        case OP_CMP:   expr = "select(" + s(2) + ", " + s(1) + ", (" + s(0) + " >= float4(0.0)))"; break;  // src0>=0 ? src1 : src2
+        case OP_RCP:   expr = "float4(1.0 / (" + s(0) + ").x)"; break;
+        case OP_RSQ:   expr = "float4(rsqrt((" + s(0) + ").x))"; break;
+        case OP_EXP:   expr = "float4(exp2((" + s(0) + ").x))"; break;
+        case OP_LOG:   expr = "float4(log2(abs((" + s(0) + ").x)))"; break;
+        case OP_POW:   expr = "float4(pow(abs((" + s(0) + ").x), (" + s(1) + ").x))"; break;
+        case OP_NRM:   expr = "float4(normalize((" + s(0) + ").xyz), 0.0)"; break;
+        case OP_SINCOS:expr = "float4(cos((" + s(0) + ").x), sin((" + s(0) + ").x), 0.0, 0.0)"; break;
+        case OP_DP3:   expr = "float4(dot((" + s(0) + ").xyz, (" + s(1) + ").xyz))"; break;
+        case OP_DP4:   expr = "float4(dot(" + s(0) + ", " + s(1) + "))"; break;
+        case OP_DP2ADD:expr = "float4(dot((" + s(0) + ").xy, (" + s(1) + ").xy) + (" + s(2) + ").x)"; break;
+        // Screen-space partial derivatives (mip selection, distance detail).
+        // dfdx/dfdy are fragment-only in MSL; a VS using them gets 0 (invalid DXBC).
+        case OP_DSX:   if (c.isPixel) expr = "dfdx(" + s(0) + ")"; else { expr = "float4(0.0)"; c.derivInVS = true; } break;
+        case OP_DSY:   if (c.isPixel) expr = "dfdy(" + s(0) + ")"; else { expr = "float4(0.0)"; c.derivInVS = true; } break;
+        case OP_TEXLD: {
+            // The instruction-token control bits select the texld flavour:
+            // 1 = texldp (projective divide), 2 = texldb (bias in .w).
+            std::string samp = regName(c, src[1], false);
+            int sreg = src[1].reg;
+            int dim = c.samplerDim.count(sreg) ? c.samplerDim.at(sreg) : 2;
+            std::string coord = "(" + s(0) + ")";
+            std::string comp = (dim == 3 || dim == 4) ? ".xyz" : ".xy";
+            if (ctrl == 1) {
+                expr = samp + ".sample(" + samp + "_sampler, " + coord + comp + " / " + coord + ".w)";
+            } else if (ctrl == 2 && c.isPixel) {
+                expr = samp + ".sample(" + samp + "_sampler, " + coord + comp + ", bias(" + coord + ".w))";
+            } else {
+                expr = samp + ".sample(" + samp + "_sampler, " + coord + comp + ")";
+            }
+            break;
+        }
+        case OP_TEXLDL: {
+            // Explicit-LOD sample: the LOD rides in coord .w (CoD blurs reflections by
+            // gloss through it).
+            std::string samp = regName(c, src[1], false);
+            int sreg2 = src[1].reg;
+            int dim = c.samplerDim.count(sreg2) ? c.samplerDim.at(sreg2) : 2;
+            std::string coord = "(" + s(0) + ")";
+            std::string comp = (dim == 3 || dim == 4) ? ".xyz" : ".xy";
+            expr = samp + ".sample(" + samp + "_sampler, " + coord + comp + ", level(" + coord + ".w))";
+            break;
+        }
+        case OP_TEXLDD: {
+            // Explicit-gradient sample (ddx/ddy in src[2]/src[3]). Gradient
+            // options are fragment-only in MSL; a VS gets a plain sample.
+            std::string samp = regName(c, src[1], false);
+            int sreg2 = src[1].reg;
+            int dim = c.samplerDim.count(sreg2) ? c.samplerDim.at(sreg2) : 2;
+            std::string coord = "(" + s(0) + ")";
+            std::string comp = (dim == 3 || dim == 4) ? ".xyz" : ".xy";
+            if (nsrc >= 4 && c.isPixel) {
+                std::string gradFn = dim == 3 ? "gradientcube" : dim == 4 ? "gradient3d" : "gradient2d";
+                expr = samp + ".sample(" + samp + "_sampler, " + coord + comp + ", " + gradFn +
+                       "((" + srcExpr(c, src[2]) + ")" + comp + ", (" + srcExpr(c, src[3]) + ")" + comp + "))";
+            } else {
+                if (nsrc >= 4 && !c.isPixel) c.texlddInVS = true;
+                expr = samp + ".sample(" + samp + "_sampler, " + coord + comp + ")";
+            }
+            break;
+        }
+        default:
+            if (!c.unknownOps++) c.firstUnknownOp = (unsigned)op;
+            return;
+    }
+    std::string dn = regName(c, dst, true);
+    std::string m  = maskStr(dst.writemask);
+    if (dst.dmod & 1) expr = "clamp(" + expr + ", 0.0, 1.0)";   // _sat: clamp result to [0,1]
+    body << ind << dn << m << " = (" << expr << ")" << m << ";\n";
+}
+
+// Translate one DXBC token stream to MSL 2.4. `tok` is an owned copy of
+// `tokenCount` DWORDs (version DWORD + instructions + END). Returns a
+// malloc'd, NUL-terminated MSL source (free() it), or NULL when the stream
+// is not one the translator can read at all. Fills `info` on success.
+// Never reads past tok[tokenCount].
+char *Metal_TranslateD3D9ShaderToMSL(const DWORD *tok, unsigned tokenCount, MslShaderInfo *info)
 {
-    (void)sh;
-    return false;
+    if (!tok || tokenCount < 2)
+        return nullptr;
+    Ctx c;
+    DWORD ver = *tok++;
+    if ((ver >> 16) != 0xFFFF && (ver >> 16) != 0xFFFE)
+        return nullptr;   // not a shader token stream
+    c.isPixel = (ver >> 16) == 0xFFFF;
+    const DWORD *end = tok + (tokenCount - 1); // tok now points past the version DWORD
+
+    std::ostringstream body;
+    int indent = 1, loopId = 0;
+    auto ind = [](int n) { return std::string(2 * (n < 1 ? 1 : n), ' '); };
+    // D3DSHADER_COMPARISON (ctrl): 1 GT, 2 EQ, 3 GE, 4 LT, 5 NE, 6 LE.
+    auto cmpStr = [&](int cc, const Operand &a, const Operand &b) {
+        static const char *ops[] = { ">", ">", "==", ">=", "<", "!=", "<=" };
+        const char *o = (cc >= 1 && cc <= 6) ? ops[cc] : ">";
+        return "(" + srcExpr(c, a) + ").x " + o + " (" + srcExpr(c, b) + ").x";
+    };
+    for (;;) {
+        if (tok >= end)
+            return nullptr;   // ran off the end without an END token
+        DWORD t = *tok++;
+        int op = (int)(t & 0xFFFF);
+        if (op == OP_END) break;
+        if (op == OP_COMMENT) {
+            unsigned skip = (t >> 16) & 0x7FFF;
+            if ((unsigned)(end - tok) < skip) return nullptr;
+            tok += skip;
+            continue;
+        }
+        int len  = (int)((t >> 24) & 0xF);
+        int ctrl = (int)((t >> 16) & 0xFF);   // comparison field for IFC/BREAKC
+        if (tok + len > end)
+            return nullptr;   // malformed: instruction overruns the stream
+
+        if (op == OP_DCL) {
+            if (len < 2) return nullptr;
+            DWORD usageTok = *tok;
+            Operand reg = decodeParam(tok[1]);
+            tok += len;
+            if (reg.type == RT_SAMPLER) {
+                c.samplers.insert(reg.reg);
+                // dcl_2d/dcl_cube/dcl_volume: texture type in usage token bits 27..30.
+                // Typing every sampler texture2d breaks the volume and cube lookups.
+                c.samplerDim[reg.reg] = (int)((usageTok >> 27) & 0xF);
+            }
+            else {
+                int usage = (int)(usageTok & 0x1F);
+                int index = (int)((usageTok >> 16) & 0xF);
+                if (reg.type == RT_INPUT)       c.inputs[reg.reg]  = {usage, index};
+                else if (reg.type == RT_OUTPUT) c.outputs[reg.reg] = {usage, index};
+            }
+            continue;
+        }
+        if (op == OP_DEF) {
+            if (len < 5) return nullptr;
+            Operand reg = decodeParam(tok[0]);
+            float f[4]; std::memcpy(f, &tok[1], sizeof(f));
+            std::memcpy(c.defs[reg.reg], f, sizeof(f));
+            tok += len; continue;
+        }
+        if (op == OP_DEFI) { if (len < 2) return nullptr; Operand reg = decodeParam(tok[0]); c.idefs[reg.reg] = (int)tok[1]; tok += len; continue; }
+        if (op == OP_DEFB || op == OP_LABEL || op == OP_CALL || op == OP_CALLNZ ||
+            op == OP_RET  || op == OP_SETP) {
+            if (op != OP_DEFB && !c.unknownOps++) c.firstUnknownOp = (unsigned)op;
+            tok += len; continue;
+        }
+
+        // Structured control flow. (Dropping IF/ELSE/ENDIF would run both branches.)
+        if (op == OP_ELSE)    { if (indent > 1) --indent; body << ind(indent) << "} else {\n"; ++indent; tok += len; continue; }
+        if (op == OP_ENDIF || op == OP_ENDREP || op == OP_ENDLOOP) { if (indent > 1) --indent; body << ind(indent) << "}\n"; tok += len; continue; }
+        if (op == OP_BREAK)   { body << ind(indent) << "break;\n"; tok += len; continue; }
+        if (op == OP_IF)      { if (len < 1) return nullptr; Operand a = decodeParam(tok[0]); body << ind(indent) << "if (bool((" << srcExpr(c, a) << ").x)) {\n"; ++indent; tok += len; continue; }
+        if (op == OP_IFC)     { if (len < 2) return nullptr; Operand a = decodeParam(tok[0]), b = decodeParam(tok[1]); body << ind(indent) << "if (" << cmpStr(ctrl, a, b) << ") {\n"; ++indent; tok += len; continue; }
+        if (op == OP_BREAKC)  { if (len < 2) return nullptr; Operand a = decodeParam(tok[0]), b = decodeParam(tok[1]); body << ind(indent) << "if (" << cmpStr(ctrl, a, b) << ") break;\n"; tok += len; continue; }
+        if (op == OP_REP || op == OP_LOOP) {
+            if (len < 1) return nullptr;
+            Operand cnt = decodeParam(tok[0]);
+            int n = 4; auto di = c.idefs.find(cnt.reg); if (di != c.idefs.end() && di->second > 0) n = di->second;
+            int id = loopId++;
+            body << ind(indent) << "for (int aL" << id << " = 0; aL" << id << " < " << n << "; ++aL" << id << ") {\n";
+            ++indent; tok += len; continue;
+        }
+
+        // Arithmetic / sample: dst then sources, decoded sequentially -- a parameter
+        // with the relative-addressing bit consumes an extra address token.
+        if (len < 1) return nullptr;
+        Operand dst;
+        int k = decodeParamRelChecked(tok, 0, len, dst);
+        if (k < 0) return nullptr;
+        Operand src[4];                      // texldd carries 4 sources (coords, sampler, ddx, ddy)
+        int nsrc = 0;
+        while (k < len && nsrc < 4) {
+            int used = decodeParamRelChecked(tok, k, len, src[nsrc]);
+            if (used < 0) return nullptr;
+            k += used;
+            ++nsrc;
+        }
+        tok += len;
+        emitInstr(c, op, src, nsrc, dst, body, ind(indent), ctrl);
+    }
+
+    std::ostringstream o;
+    o << "// bazomba DXBC -> MSL, tag msl1\n";
+    o << "#include <metal_stdlib>\nusing namespace metal;\n\n";
+    // One 16-byte uniform block, bound at [[buffer(3)]] by the draws agent
+    // for every draw (see the file header for the layout and the values).
+    o << "struct shader_uniforms {\n  float2 halfPixel;\n  int alphaTestFunc;\n  float alphaRef;\n};\n\n";
+    if (!c.isPixel) {
+        o << "struct vertex_in {\n";
+        for (auto &in : c.inputs) {
+            int loc = attribLocation(in.second.first, in.second.second);
+            if (loc < 0) continue; // no attribute location: reads as (0,0,0,1) in the body
+            o << "  float4 " << attribName(in.second.first, in.second.second) << " [[attribute(" << loc << ")]];\n";
+        }
+        o << "};\n\n";
+    }
+    // vertex_out is shared by both stages: the VS writes it, the PS reads it
+    // via [[stage_in]]; `position` in the PS is the fragment coordinate.
+    o << "struct vertex_out {\n";
+    o << "  float4 position [[position]];\n";
+    if (!c.isPixel) {
+        for (auto &ou : c.outputs) {
+            if (ou.second.first == D3DDECLUSAGE_POSITION || ou.second.first == D3DDECLUSAGE_POSITIONT)
+                continue;
+            int loc = varyingLocation(ou.second.first, ou.second.second);
+            if (loc < 0) continue;
+            o << "  float4 " << varyingName(ou.second.first, ou.second.second) << " [[user(loc" << loc << ")]];\n";
+        }
+    } else {
+        for (auto &in : c.inputs) {
+            int loc = varyingLocation(in.second.first, in.second.second);
+            if (loc < 0) continue;
+            o << "  float4 " << varyingName(in.second.first, in.second.second) << " [[user(loc" << loc << ")]];\n";
+        }
+    }
+    o << "};\n\n";
+    if (c.isPixel) {
+        o << "struct fragment_out {\n  float4 color [[color(0)]];\n";
+        if (c.usedDepth) o << "  float depth [[depth(any)]];\n";
+        o << "};\n\n";
+    }
+    if (c.isPixel) {
+        o << "fragment fragment_out fragment_main(vertex_out v [[stage_in]]";
+        if (c.usedConst) o << ",\n    constant float4 *psc [[buffer(31)]]";
+        o << ",\n    constant shader_uniforms &u [[buffer(3)]]";
+        for (int sN : c.samplers) {
+            int dim = c.samplerDim.count(sN) ? c.samplerDim.at(sN) : 2;
+            o << ",\n    " << samplerTextureType(dim) << " s" << sN << " [[texture(" << sN << ")]]";
+            o << ",\n    sampler s" << sN << "_sampler [[sampler(" << sN << ")]]";
+        }
+        if (c.usedFace) o << ",\n    bool frontFacing [[front_facing]]";
+        o << ") {\n";
+        o << "  fragment_out out = {};\n";
+    } else {
+        o << "vertex vertex_out vertex_main(vertex_in vin [[stage_in]]";
+        if (c.usedConst) o << ",\n    constant float4 *vsc [[buffer(30)]]";
+        o << ",\n    constant shader_uniforms &u [[buffer(3)]]";
+        for (int sN : c.samplers) {
+            int dim = c.samplerDim.count(sN) ? c.samplerDim.at(sN) : 2;
+            int texIdx = 16 + sN; // vertex samplers live at texture/sampler 16..19
+            o << ",\n    " << samplerTextureType(dim) << " sv" << sN << " [[texture(" << texIdx << ")]]";
+            o << ",\n    sampler sv" << sN << "_sampler [[sampler(" << texIdx << ")]]";
+        }
+        o << ") {\n";
+        o << "  vertex_out out = {};\n";
+    }
+    for (int r : c.usedTemps) o << "  float4 r" << r << " = float4(0.0);\n";
+    if (c.usedA0)    o << "  int4 a0 = int4(0);\n";
+    if (c.usedSink)  o << "  float4 nxSink = float4(0.0);\n";
+    if (c.usedDepth) o << (c.isPixel ? "  float4 nxDepth = float4(v.position.z);\n" : "  float4 nxDepth = float4(0.0);\n");
+    for (auto &d : c.defs) {
+        // %.9g round-trips a float exactly; the ostream default of 6 digits does not.
+        char v[4][32];
+        for (int i = 0; i < 4; ++i) {
+            float f = d.second[i];
+            if (std::isnan(f)) snprintf(v[i], sizeof(v[i]), "NAN");
+            else if (std::isinf(f)) snprintf(v[i], sizeof(v[i]), f > 0 ? "INFINITY" : "(-INFINITY)");
+            else {
+                snprintf(v[i], sizeof(v[i]), "%.9g", f);
+                // An MSL float literal needs a '.' or exponent; "1" alone is an int.
+                if (!strpbrk(v[i], ".eEn")) strcat(v[i], ".0");
+            }
+        }
+        o << "  const float4 c" << d.first << "_def = float4(" << v[0] << ", " << v[1]
+          << ", " << v[2] << ", " << v[3] << ");\n";
+    }
+    o << body.str();
+    if (!c.isPixel) {
+        // Metal clip space matches D3D9 (z in [0,1]): NO z-remap, NO y-flip.
+        // The half-pixel offset is kept, exactly as the GLSL translator
+        // applies it (see the file header: the sign lives in the uniform
+        // and is verified against a known 2D draw).
+        o << "  out.position.xy += u.halfPixel * out.position.w;\n";
+    } else {
+        if (c.usedDepth) o << "  out.depth = nxDepth.x;\n";
+        // D3DCMP_*: 1=NEVER 2=LESS 3=EQUAL 4=LEQUAL 5=GREATER 6=NOTEQUAL 7=GEQUAL 8=ALWAYS.
+        // Discard when the test fails; uAlphaTestFunc == 0 disables it.
+        o << "  if (u.alphaTestFunc != 0) {\n"
+          << "    float aT = out.color.a; bool passA = true;\n"
+          << "    if      (u.alphaTestFunc == 1) passA = false;\n"
+          << "    else if (u.alphaTestFunc == 2) passA = (aT <  u.alphaRef);\n"
+          << "    else if (u.alphaTestFunc == 3) passA = (aT == u.alphaRef);\n"
+          << "    else if (u.alphaTestFunc == 4) passA = (aT <= u.alphaRef);\n"
+          << "    else if (u.alphaTestFunc == 5) passA = (aT >  u.alphaRef);\n"
+          << "    else if (u.alphaTestFunc == 6) passA = (aT != u.alphaRef);\n"
+          << "    else if (u.alphaTestFunc == 7) passA = (aT >= u.alphaRef);\n"
+          << "    if (!passA) discard_fragment();\n"
+          << "  }\n";
+    }
+    o << "  return out;\n}\n";
+
+    if (info) {
+        *info = MslShaderInfo{};
+        info->isPixel = c.isPixel;
+        info->version = ver & 0xFFFF;
+        for (int sN : c.samplers) {
+            if (sN < 0 || sN >= 20) continue;
+            info->samplerMask |= 1u << sN;
+            info->samplerDim[sN] = (unsigned char)(c.samplerDim.count(sN) ? c.samplerDim.at(sN) : 2);
+        }
+        info->unknownOps = c.unknownOps;
+        info->firstUnknownOp = c.firstUnknownOp;
+        info->maxConst = c.maxConst < 0 ? 0 : (unsigned)c.maxConst;
+        info->usesRelativeAddressing = c.usesRelAddr;
+        info->derivInVS = c.derivInVS;
+        info->texkillInVS = c.texkillInVS;
+        info->texlddInVS = c.texlddInVS;
+        info->usedFace = c.usedFace;
+        info->usedVPos = c.usedVPos;
+        memcpy(info->constMask, c.constMask, sizeof(info->constMask));
+    }
+    std::string out = o.str();
+    char *ret = (char *)malloc(out.size() + 1);
+    if (ret)
+        memcpy(ret, out.c_str(), out.size() + 1);
+    return ret;
+}
+
+// ---------------------------------------------------------------------------
+// Cache + compile.
+// ---------------------------------------------------------------------------
+
+// FNV-1a 64-bit, the cache-key hash.
+uint64_t Metal_Fnv1a(const void *data, size_t len, uint64_t h = 14695981039346656037ull) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < len; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+const char *kMetalShaderCacheTag = "msl1";
+
+// Walk the token stream to the END token (same advance logic as the census
+// walker / translator: opcode = token & 0xFFFF, length = (token>>24)&0xF
+// DWORDs after the opcode token, COMMENT skip, END stop). Returns the DWORD
+// count INCLUDING the END token, or 0 when no END appears within 1M DWORDs
+// (malformed stream — the census found 0 of these across ~7,700 shaders).
+// The caller must own a buffer the walk can read; real streams end within
+// ~1K DWORDs, so the 1M bound is a backstop, not a size to rely on.
+unsigned Metal_ShaderTokenCount(const DWORD *tok) {
+    if (!tok) return 0;
+    DWORD ver = tok[0];
+    if ((ver >> 16) != 0xFFFF && (ver >> 16) != 0xFFFE) return 0;
+    unsigned i = 1; // past the version DWORD
+    while (i < (1u << 20)) {
+        DWORD t = tok[i];
+        unsigned op = t & 0xFFFF;
+        if (op == OP_END) return i + 1; // include END
+        if (op == OP_COMMENT) { i += 1 + ((t >> 16) & 0x7FFF); continue; }
+        i += 1 + ((t >> 24) & 0xF);
+    }
+    return 0;
+}
+
+void Metal_CachePath(char *out, size_t outSize, uint64_t hash, bool isPixel) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/%s-%016llx-%s.metal", dir ? dir : "",
+             kMetalShaderCacheTag, (unsigned long long)hash, isPixel ? "ps" : "vs");
+}
+
+void Metal_ArchivePath(char *out, size_t outSize) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/pipelines-%s.metallibarchive", dir ? dir : "",
+             kMetalShaderCacheTag);
+}
+
+char *Metal_ReadFile(const char *path, size_t *outLen) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return nullptr;
+    size_t cap = 4096, len = 0;
+    char *buf = (char *)malloc(cap + 1);
+    if (!buf) { fclose(f); return nullptr; }
+    for (;;) {
+        if (len == cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap + 1);
+            if (!nb) { free(buf); fclose(f); return nullptr; }
+            buf = nb;
+        }
+        size_t r = fread(buf + len, 1, cap - len, f);
+        if (r == 0) break;
+        len += r;
+    }
+    fclose(f);
+    buf[len] = '\0';
+    if (outLen) *outLen = len;
+    return buf;
+}
+
+bool Metal_WriteFile(const char *path, const char *data, size_t len) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    size_t w = fwrite(data, 1, len, f);
+    int rc = fclose(f);
+    return w == len && rc == 0;
+}
+
+// Owned bytecode copies: sh->bytecode is replaced by the owned copy, and
+// the set tells Metal_FreeShader / a re-compile which pointers are ours
+// (the original loadDef pointer is borrowed and must never be free()d).
+std::unordered_set<const DWORD *> g_ownedBytecode;
+
+// Binary archive (best-effort compiled-library cache) + its library, kept
+// for the session. The library is a snapshot of the archive file as loaded;
+// functions added to the archive during this session are invisible to it,
+// which is fine — we already hold those functions from their source
+// compiles and never need to look them up again this session.
+id<MTLBinaryArchive> g_archive = nil;
+id<MTLDevice> g_archiveDevice = nil;
+id<MTLLibrary> g_archiveLibrary = nil;
+std::chrono::steady_clock::time_point g_lastArchiveSerialize =
+    std::chrono::steady_clock::time_point::min();
+
+// One mutex for the whole compile path: the archive object, the serialize
+// timestamp and the owned-bytecode set are all session-global. Shader
+// creation is render-thread-only, so this never contends in practice.
+std::mutex g_shaderMutex;
+
+// Load (or create) the session archive for this device. Caller holds
+// g_shaderMutex. Returns nil on any failure — the source path carries on.
+id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
+    if (g_archive && g_archiveDevice == device) return g_archive;
+    g_archive = nil;
+    g_archiveDevice = nil;
+    g_archiveLibrary = nil;
+    const char *dir = Metal_CacheDir();
+    if (!dir || !*dir || !device) return nil;
+    char path[1024];
+    Metal_ArchivePath(path, sizeof(path));
+    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+    MTLBinaryArchiveDescriptor *desc = [[MTLBinaryArchiveDescriptor alloc] init];
+    desc.url = url;
+    NSError *err = nil;
+    id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+    if (!archive) {
+        // Missing or corrupt archive file: remove it and start fresh.
+        // (A missing file normally loads as an empty archive; this path is
+        // for a corrupt/stale file, or a missing cache directory.)
+        [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
+        err = nil;
+        archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+        if (!archive) {
+            Metal_Log("shader cache: binary archive unavailable (%s)",
+                      err ? [[err localizedDescription] UTF8String] : "unknown error");
+            return nil;
+        }
+    }
+    g_archive = archive;
+    g_archiveDevice = device;
+    return g_archive;
+}
+
+// The library built from the session archive, created once (lazily) and
+// reused for every archive lookup. Caller holds g_shaderMutex.
+id<MTLLibrary> Metal_ArchiveLibrary(id<MTLDevice> device) {
+    if (g_archiveLibrary && g_archiveDevice == device) return g_archiveLibrary;
+    id<MTLBinaryArchive> archive = Metal_GetArchive(device);
+    if (!archive) return nil;
+    NSError *err = nil;
+    id<MTLLibrary> lib = [device newLibraryWithBinaryArchive:archive error:&err];
+    if (!lib) {
+        Metal_Log("shader cache: newLibraryWithBinaryArchive failed (%s)",
+                  err ? [[err localizedDescription] UTF8String] : "unknown error");
+        return nil;
+    }
+    g_archiveLibrary = lib;
+    return lib;
+}
+
+// Serialize the session archive to disk, throttled to one write per 5 s
+// unless forced (Metal_FlushShaderCache). Caller holds g_shaderMutex.
+// Best-effort: a failure is logged and the source cache still works.
+void Metal_MaybeSerializeArchive(bool force) {
+    if (!g_archive) return;
+    auto now = std::chrono::steady_clock::now();
+    if (!force && now - g_lastArchiveSerialize < std::chrono::seconds(5)) return;
+    char path[1024];
+    Metal_ArchivePath(path, sizeof(path));
+    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+    NSError *err = nil;
+    if (![g_archive serializeToURL:url error:&err]) {
+        Metal_Log("shader cache: archive serialize failed (%s)",
+                  err ? [[err localizedDescription] UTF8String] : "unknown error");
+        return;
+    }
+    g_lastArchiveSerialize = now;
+}
+
+// Fill MetalShader reflection from the translator info. samplerDim is
+// mapped from the translator's D3DSTT values (2=2D, 3=cube, 4=volume) to
+// the header's encoding (1=2D, 2=cube, 3=volume) — see the file header.
+void Metal_FillReflection(MetalShader *sh, const MslShaderInfo *info) {
+    memcpy(sh->constMask, info->constMask, sizeof(sh->constMask));
+    sh->samplerMask = info->samplerMask;
+    memset(sh->samplerDim, 0, sizeof(sh->samplerDim));
+    for (int s = 0; s < 20; ++s) {
+        unsigned d = info->samplerDim[s];
+        sh->samplerDim[s] = d == 4 ? 3 : d == 3 ? 2 : d == 2 ? 1 : 0;
+    }
+    sh->maxConst = info->maxConst;
+    sh->usesRelativeAddressing = info->usesRelativeAddressing;
+    sh->unknownOps = info->unknownOps;
+}
+
+void Metal_LogShaderWarnings(uint64_t hash, MetalShader *sh, const MslShaderInfo *info) {
+    if (info->unknownOps > 0)
+        Metal_Log("shader %016llx: WARNING unknownOps=%u firstUnknown=%u (%s) — output is suspect",
+                  (unsigned long long)hash, info->unknownOps, info->firstUnknownOp,
+                  sh->isPixel ? "ps" : "vs");
+    if (info->derivInVS)
+        Metal_Log("shader %016llx: WARNING dsx/dsy in vertex shader (emitted as 0)", (unsigned long long)hash);
+    if (info->texkillInVS)
+        Metal_Log("shader %016llx: WARNING texkill in vertex shader (skipped)", (unsigned long long)hash);
+    if (info->texlddInVS)
+        Metal_Log("shader %016llx: WARNING texldd in vertex shader (gradients dropped)", (unsigned long long)hash);
+}
+
+} // namespace
+
+// Translate + compile one shader (synchronous, Phase 1). The draws agent
+// calls this with the device the shader will run on; CreateVertexShader /
+// CreatePixelShader leave compiled=false until this runs.
+//
+// Steps: (a) own a copy of the token stream, (b) FNV-1a cache key,
+// (c) binary-archive lookup (best-effort), (d) MSL source-cache hit or
+// translate + write, (e) Metal source compile, (f) add the compiled
+// function to the archive (best-effort, throttled serialize).
+// Returns true with sh->library/function filled and compiled=true on
+// success; on any failure sets compileFailed=true and returns false.
+// Never crashes on a bad shader.
+bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
+{
+    if (!sh || !sh->bytecode || !device) return false;
+    if (sh->compiled && sh->function) return true; // already compiled
+
+    std::lock_guard<std::mutex> lock(g_shaderMutex);
+    if (sh->compiled && sh->function) return true; // compiled while waiting
+
+    // (a) Own a copy of the token stream (the loadDef pointer is borrowed
+    // and may not outlive the shader). Free any previous owned copy.
+    unsigned tokenCount = Metal_ShaderTokenCount(sh->bytecode);
+    if (tokenCount == 0) {
+        Metal_Log("shader compile: malformed token stream (no END within 1M DWORDs)");
+        sh->compileFailed = true;
+        return false;
+    }
+    auto ownedIt = g_ownedBytecode.find(sh->bytecode);
+    if (ownedIt != g_ownedBytecode.end()) {
+        free((void *)sh->bytecode);
+        g_ownedBytecode.erase(ownedIt);
+    }
+    DWORD *copy = (DWORD *)malloc(tokenCount * sizeof(DWORD));
+    if (!copy) {
+        Metal_Log("shader compile: out of memory for %u-DWORD copy", tokenCount);
+        sh->compileFailed = true;
+        return false;
+    }
+    memcpy(copy, sh->bytecode, tokenCount * sizeof(DWORD));
+    sh->bytecode = copy;
+    sh->bytecodeSize = tokenCount;
+    g_ownedBytecode.insert(copy);
+
+    // (b) Cache key: FNV-1a over the token stream (version DWORD included)
+    // plus the stage bit, under the "msl1" translator version tag.
+    uint64_t hash = Metal_Fnv1a(copy, tokenCount * sizeof(DWORD));
+    uint8_t stage = sh->isPixel ? 1 : 0;
+    hash = Metal_Fnv1a(&stage, 1, hash);
+    const char *fnName = sh->isPixel ? "fragment_main" : "vertex_main";
+
+    // (c) Binary archive (best-effort): a hit skips the Metal compile.
+    // Reflection still comes from a (cheap, CPU-only) translation.
+    id<MTLLibrary> archiveLib = Metal_ArchiveLibrary(device);
+    if (archiveLib) {
+        id<MTLFunction> fn = [archiveLib newFunctionWithName:[NSString stringWithUTF8String:fnName]];
+        if (fn) {
+            MslShaderInfo info;
+            char *msl = Metal_TranslateD3D9ShaderToMSL(copy, tokenCount, &info);
+            if (msl) {
+                free(sh->mslSource);
+                sh->mslSource = msl;
+                Metal_FillReflection(sh, &info);
+                Metal_LogShaderWarnings(hash, sh, &info);
+                sh->library = archiveLib;
+                sh->function = fn;
+                sh->compiled = true;
+                sh->compileFailed = false;
+                return true;
+            }
+            // Translation failed on an archive hit: fall through to the
+            // source path, which fails the same way (keeps the invariant
+            // "translation failure = compile failure").
+            Metal_Log("shader %016llx: archive hit but translation failed, falling through",
+                      (unsigned long long)hash);
+        }
+    }
+
+    // (d) MSL source cache: hit -> load the source; miss -> translate and
+    // write it. Either way the translation also yields the reflection.
+    char path[1024];
+    Metal_CachePath(path, sizeof(path), hash, sh->isPixel);
+    char *msl = Metal_ReadFile(path, nullptr);
+    MslShaderInfo info;
+    if (msl) {
+        char *fresh = Metal_TranslateD3D9ShaderToMSL(copy, tokenCount, &info);
+        if (!fresh) {
+            Metal_Log("shader %016llx: cached source present but translation failed",
+                      (unsigned long long)hash);
+            free(msl);
+            sh->compileFailed = true;
+            return false;
+        }
+        free(fresh); // the cached source is authoritative for the compile
+    } else {
+        msl = Metal_TranslateD3D9ShaderToMSL(copy, tokenCount, &info);
+        if (!msl) {
+            Metal_Log("shader %016llx: translation failed", (unsigned long long)hash);
+            sh->compileFailed = true;
+            return false;
+        }
+        if (!Metal_WriteFile(path, msl, strlen(msl)))
+            Metal_Log("shader %016llx: source-cache write failed (continuing)",
+                      (unsigned long long)hash);
+    }
+
+    free(sh->mslSource);
+    sh->mslSource = msl;
+    Metal_FillReflection(sh, &info);
+    Metal_LogShaderWarnings(hash, sh, &info);
+
+    // (e) Compile the MSL source. fastMathEnabled = NO: the translation
+    // must be faithful, no opcode shortcuts that change output.
+    MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+    opts.languageVersion = MTLLanguageVersion2_4;
+    opts.fastMathEnabled = NO;
+    NSError *err = nil;
+    NSString *src = [NSString stringWithUTF8String:msl];
+    id<MTLLibrary> lib = [device newLibraryWithSource:src options:opts error:&err];
+    if (!lib) {
+        Metal_Log("shader %016llx: Metal compile failed: %s\n  msl[0:200]: %.200s",
+                  (unsigned long long)hash,
+                  err ? [[err localizedDescription] UTF8String] : "unknown error", msl);
+        sh->compileFailed = true;
+        return false;
+    }
+    id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:fnName]];
+    if (!fn) {
+        Metal_Log("shader %016llx: compiled library has no %s function",
+                  (unsigned long long)hash, fnName);
+        sh->compileFailed = true;
+        return false;
+    }
+    sh->library = lib;
+    sh->function = fn;
+    sh->compiled = true;
+    sh->compileFailed = false;
+
+    // (f) Add the compiled function to the binary archive (best-effort) and
+    // serialize throttled. An archive failure never fails the shader.
+    id<MTLBinaryArchive> archive = Metal_GetArchive(device);
+    if (archive) {
+        MTLFunctionDescriptor *fd = [[MTLFunctionDescriptor alloc] init];
+        fd.name = [NSString stringWithUTF8String:fnName];
+        NSError *aerr = nil;
+        if ([archive addFunctionWithDescriptor:fd library:lib error:&aerr]) {
+            Metal_MaybeSerializeArchive(false);
+        } else {
+            Metal_Log("shader %016llx: archive add failed (%s)",
+                      (unsigned long long)hash,
+                      aerr ? [[aerr localizedDescription] UTF8String] : "unknown error");
+        }
+    }
+    return true;
+}
+
+// Force the session binary archive to disk now (e.g. on shutdown / zone
+// unload). Best-effort; a failure is logged and harmless.
+void Metal_FlushShaderCache(void)
+{
+    std::lock_guard<std::mutex> lock(g_shaderMutex);
+    Metal_MaybeSerializeArchive(true);
+}
+
+// Free the resources Metal_CompileShader owns for a shader: the owned
+// bytecode copy (if any) and the MSL source. Call this when the MetalShader
+// is destroyed; without it the ~4 KB/shader bytecode copy leaks per shader
+// (see the file header). The Obj-C library/function are __strong struct
+// fields under ARC and release with the struct; this only nils the pointers.
+void Metal_FreeShader(MetalShader *sh)
+{
+    if (!sh) return;
+    std::lock_guard<std::mutex> lock(g_shaderMutex);
+    auto it = g_ownedBytecode.find(sh->bytecode);
+    if (it != g_ownedBytecode.end()) {
+        free((void *)sh->bytecode);
+        g_ownedBytecode.erase(it);
+    }
+    free(sh->mslSource);
+    sh->mslSource = nullptr;
+    sh->bytecode = nullptr;
+    sh->bytecodeSize = 0;
+    sh->library = nil;
+    sh->function = nil;
 }

@@ -1,16 +1,58 @@
-// metal_device.mm — IDirect3DDevice9 for the native Metal backend (Phase 1
-// skeleton: every method defined, returning D3D_OK / sensible defaults; no
-// GPU work is encoded yet — the draws agent fills in the draw/state paths).
+// metal_device.mm — IDirect3DDevice9 for the native Metal backend.
 //
-// Also owns: Metal_DeviceState() (the accessor declared in metal_internal.h),
-// IDirect3DResource9::{SetPriority,PreLoad},
-// IDirect3DVertexDeclaration9::GetDeclaration, and the creation-parameters
-// map behind GetCreationParameters (MetalDeviceState has no field for them).
+// Real draws + state + swapchain wiring (impl-draws-present agent,
+// DESIGN.md §1a, §4, §5, §6). The state cache recorded by the Phase 1
+// skeleton is kept; the setters now invalidate the cached pipeline when
+// they change pipeline inputs (pipelineKey = 0 is the dirty marker — a
+// real key is never 0, keys are FNV-1a hashes OR-ed with 1).
+//
+// Cross-module contracts (declared locally here; implemented elsewhere):
+//   - Metal_CompileShader(sh, device) ......... metal_shader.mm
+//     (2-arg form; verified present in the working tree, along with
+//     vertex_main/fragment_main and [[buffer(30)]]/[[buffer(31)]] —
+//     the binding contract below matches the translator's header.)
+//   - Metal_InitSurfaceTexture(surf, device) .. metal_target.mm
+//   - Metal_BeginRenderPass(state, clear) ..... metal_target.mm
+//     (takes MetalClearParams*; null = no clear, load existing. The
+//     struct is defined identically here and in metal_target.mm —
+//     keep the two definitions in sync.)
+//   - Metal_EndRenderPass(state) .............. metal_target.mm
+//   - Metal_ResolveDepthCopy(state) ........... metal_target.mm
+//   - Metal_DepthCopyTexture(state) ........... metal_target.mm
+//   - Metal_TextureEnsureGPU(tex) ............. metal_texture.mm
+//   - Metal_StretchRect / Metal_GetRenderTargetData (state, ...)
+//                                               metal_target.mm
+//   - Metal_SetDrawableSize(state) ............ metal_present.mm
+//   - Metal_BackbufferSurface(state) .......... metal_present.mm
+//
+// Binding contract (must match the shaders agent's translator):
+//   - Vertex buffers (streams 0-2) .......... [[buffer(0..2)]]
+//   - Per-draw uniforms (halfPixel/alphaTest)  [[buffer(3)]] (both stages)
+//     struct shader_uniforms { float2 halfPixel; int alphaTestFunc;
+//                              float alphaRef; };  // 16 B, from the
+//     translator's header: halfPixel = (-1/W, 1/H) of the viewport,
+//     alphaTestFunc = ALPHATESTENABLE ? ALPHAFUNC : 0, alphaRef =
+//     (ALPHAREF & 0xFF) / 255.0f. Bound from the constant ring.
+//   - Vertex-shader constants ............... [[buffer(30)]]
+//   - Pixel-shader constants ................ [[buffer(31)]]
+//   - Pixel textures/samplers ............... [[texture/sampler(0..15)]]
+//   - Vertex textures/samplers .............. [[texture/sampler(16..19)]]
+//   Vertex attribute locations come from NX_ShaderAttribLocation
+//   (copied from src/nx/nx_d3d9_shader.cpp — same table the shaders
+//   agent uses). The vertex descriptor's buffer indices (streams 0-2)
+//   share the function-argument index space with the constants, so
+//   constants live at 30/31, above the stream count.
+//   D3D front faces are clockwise: the encoder gets
+//   frontFacingWinding = Clockwise (no Y-flip anywhere in this port).
+//   Viewport/scissor origins are top-left in both D3D9 and Metal.
 
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <dispatch/dispatch.h>
+#include <list>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -25,11 +67,225 @@ void Metal_FillDeviceCaps(UINT adapter, D3DCAPS9 *caps);
 // Present agent (defined in metal_present.mm).
 HRESULT Metal_Present(MetalDeviceState *state);
 
+// Present helpers (defined in metal_present.mm).
+void Metal_SetDrawableSize(MetalDeviceState *state);
+MetalSurface *Metal_BackbufferSurface(MetalDeviceState *state);
+
 // The texture set lives in metal_factory.mm; this forward declaration keeps
 // the shared-contract header change to the coordinator-authorized items only.
 std::unordered_set<const void *> &Metal_TextureSet();
 
+// --- Cross-module entry points (see the file header for owners) --------
+bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device);
+void Metal_InitSurfaceTexture(MetalSurface *surf, id<MTLDevice> device);
+void Metal_ResolveDepthCopy(MetalDeviceState *state);
+id<MTLTexture> Metal_DepthCopyTexture(MetalDeviceState *state);
+bool Metal_TextureEnsureGPU(MetalTexture *tex);
+void Metal_EndRenderPass(MetalDeviceState *state);
+HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9 *src, const RECT *srcRect,
+                          kisak_d3d9::IDirect3DSurface9 *dst, const RECT *dstRect,
+                          kisak_d3d9::D3DTEXTUREFILTERTYPE filter);
+HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9 *renderTarget,
+                                  kisak_d3d9::IDirect3DSurface9 *destSurface);
+
+// Render-pass clear parameters. MUST match the definition in
+// metal_target.mm exactly (same members, same order) — the two files
+// share the type across translation units.
+struct MetalClearParams {
+    bool clearColor = false;
+    float clearColorValue[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    bool clearDepth = false;
+    float clearDepthValue = 1.0f;
+    bool clearStencil = false;
+    uint32_t clearStencilValue = 0;
+};
+
+void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clear);
+
 namespace {
+
+// ---------------------------------------------------------------------------
+// Constants (see the file header for the binding contract)
+// ---------------------------------------------------------------------------
+constexpr unsigned kVSConstBufferIndex = 30; // [[buffer(30)]] — VS float4 consts
+constexpr unsigned kPSConstBufferIndex = 31; // [[buffer(31)]] — PS float4 consts
+constexpr unsigned kConstRingSlots = 3;      // one slot per frame in flight
+// 1 MB per slot. Sizing: the MSL declares constants as POINTERS
+// (constant float4 *vsc [[buffer(30)]]), so each upload must carry
+// registers [0, maxConst] from the start — a dirty-range sub-buffer
+// would shift every index. Census: ~84 KB/frame of NEW engine constant
+// bytes, ~2,700 Set* calls/frame, low-thousands of draws; a prefix
+// upload re-sends unchanged low registers, so ring traffic is ~10x the
+// new-byte rate (~0.5-1 MB/frame). 256 KB (the brief's first guess,
+// sized for the dirty-range idea) would overflow on most frames and
+// defeat the ring; 3 MB total is negligible on a 4 GB phone. A
+// transient buffer is still allocated if a frame ever overflows it,
+// and the frame summary logs the overflow count.
+constexpr size_t kConstRingSize = 1024 * 1024;
+constexpr unsigned kPipelineCacheCap = 300; // BO1_IOS_PIPELINE_CAP (DESIGN §6)
+constexpr unsigned kSamplerCacheCap = 128;
+// D3DVERTEXTEXTURESAMPLER0..3 are stages 257..260 (D3D9 standard; the
+// null backend hardcodes NX_VTX_SAMPLER_STAGE0 = 257). The facade header
+// does not define the macro, so the literal is used (mapped to
+// boundTexture/samplerState slots 16..19).
+constexpr DWORD kVertexSamplerStage0 = 257;
+// POINTSIZE render-state magic that triggers the INTZ depth resolve
+// (R_ResolveIntZ_PC's dummy POINTLIST draws).
+constexpr DWORD kIntzPointSizeMagic = 0x7fa05000;
+
+// ---------------------------------------------------------------------------
+// Attribute locations — copied verbatim from NX_ShaderAttribLocation
+// (src/nx/nx_d3d9_shader.cpp:310-322). The shaders agent's translator
+// uses the same table; the MTLVertexDescriptor attribute indices MUST
+// match these locations.
+// ---------------------------------------------------------------------------
+int Metal_ShaderAttribLocation(int usage, int usageIndex)
+{
+    switch (usage) {
+    case D3DDECLUSAGE_POSITION:
+    case D3DDECLUSAGE_POSITIONT:    return usageIndex == 0 ? 0 : -1;
+    case D3DDECLUSAGE_BLENDWEIGHT:  return usageIndex == 0 ? 1 : -1;
+    case D3DDECLUSAGE_BLENDINDICES: return usageIndex == 0 ? 2 : -1;
+    case D3DDECLUSAGE_NORMAL:       return usageIndex == 0 ? 3 : -1;
+    case D3DDECLUSAGE_TANGENT:      return usageIndex == 0 ? 4 : -1;
+    case D3DDECLUSAGE_COLOR:        return usageIndex <= 1 ? 5 + usageIndex : -1; // COLOR0..1 -> 5,6
+    case D3DDECLUSAGE_TEXCOORD:     return usageIndex <= 8 ? 7 + usageIndex : -1; // TEXCOORD0..8 -> 7..15
+    default:                        return -1;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+uint64_t Metal_Fnv1a(const void *data, size_t len, uint64_t hash = 1469598103934665603ull)
+{
+    const uint8_t *p = static_cast<const uint8_t *>(data);
+    for (size_t i = 0; i < len; ++i) {
+        hash ^= p[i];
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+float Metal_FloatBits(DWORD v)
+{
+    float f = 0.0f;
+    std::memcpy(&f, &v, sizeof(f));
+    return f;
+}
+
+DWORD Metal_BitsOfFloat(float f)
+{
+    DWORD v = 0;
+    std::memcpy(&v, &f, sizeof(v));
+    return v;
+}
+
+// D3DVERTEXELEMENT9 type -> (Metal vertex format, byte size).
+// Only FLOAT4/D3DCOLOR/UBYTE4/FLOAT2/UBYTE4N/FLOAT16_2 occur per DESIGN
+// §1b; the rest are mapped defensively so the descriptor stays valid.
+bool Metal_DeclTypeInfo(D3DDECLTYPE type, MTLVertexFormat *format, unsigned *size)
+{
+    switch (type) {
+    case D3DDECLTYPE_FLOAT1:    *format = MTLVertexFormatFloat;             *size = 4;  return true;
+    case D3DDECLTYPE_FLOAT2:    *format = MTLVertexFormatFloat2;            *size = 8;  return true;
+    case D3DDECLTYPE_FLOAT3:    *format = MTLVertexFormatFloat3;            *size = 12; return true;
+    case D3DDECLTYPE_FLOAT4:    *format = MTLVertexFormatFloat4;            *size = 16; return true;
+    case D3DDECLTYPE_D3DCOLOR:  *format = MTLVertexFormatUChar4Normalized;  *size = 4;  return true;
+    case D3DDECLTYPE_UBYTE4:    *format = MTLVertexFormatUChar4;            *size = 4;  return true;
+    case D3DDECLTYPE_SHORT2:    *format = MTLVertexFormatShort2;            *size = 4;  return true;
+    case D3DDECLTYPE_SHORT4:    *format = MTLVertexFormatShort4;            *size = 8;  return true;
+    case D3DDECLTYPE_UBYTE4N:   *format = MTLVertexFormatUChar4Normalized;  *size = 4;  return true;
+    case D3DDECLTYPE_SHORT2N:   *format = MTLVertexFormatShort2Normalized;  *size = 4;  return true;
+    case D3DDECLTYPE_SHORT4N:   *format = MTLVertexFormatShort4Normalized;  *size = 8;  return true;
+    case D3DDECLTYPE_USHORT2N:  *format = MTLVertexFormatUShort2Normalized; *size = 4;  return true;
+    case D3DDECLTYPE_USHORT4N:  *format = MTLVertexFormatUShort4Normalized; *size = 8;  return true;
+    case D3DDECLTYPE_FLOAT16_2: *format = MTLVertexFormatHalf2;             *size = 4;  return true;
+    case D3DDECLTYPE_FLOAT16_4: *format = MTLVertexFormatHalf4;             *size = 8;  return true;
+    default: return false; // UDEC3/DEC3N/UNUSED have no Metal format.
+    }
+}
+
+// NOTE on D3DCOLOR: in memory it is BGRA order, and UChar4Normalized
+// presents the components in memory order (B,G,R,A). D3D9 presents a
+// D3DCOLOR attribute to the shader as float4(R,G,B,A), so the shaders
+// agent's translator must account for the swizzle (the GL path got it
+// free via GL_BGRA; Metal has no BGRA vertex format). This file only
+// maps the format — it cannot fix the order. See the report.
+// NOTE on component counts: the translator declares every vertex input
+// as float4, while the descriptor uses the native D3D sizes (FLOAT2 ->
+// Float2, FLOAT16_2 -> Half2, ...), exactly like the null backend's
+// nxDeclTypeToGl. Metal fills the missing components with (0,0,0,1),
+// as GL does — the formats below are the correct ones, not 4-component
+// formats (a Float4 format would read the wrong stride).
+
+MTLBlendFactor Metal_BlendFactor(DWORD d3d)
+{
+    switch (d3d) {
+    case D3DBLEND_ZERO:           return MTLBlendFactorZero;
+    case D3DBLEND_ONE:            return MTLBlendFactorOne;
+    case D3DBLEND_SRCCOLOR:       return MTLBlendFactorSourceColor;
+    case D3DBLEND_INVSRCCOLOR:    return MTLBlendFactorOneMinusSourceColor;
+    case D3DBLEND_SRCALPHA:       return MTLBlendFactorSourceAlpha;
+    case D3DBLEND_INVSRCALPHA:    return MTLBlendFactorOneMinusSourceAlpha;
+    case D3DBLEND_DESTALPHA:      return MTLBlendFactorDestinationAlpha;
+    case D3DBLEND_INVDESTALPHA:   return MTLBlendFactorOneMinusDestinationAlpha;
+    case D3DBLEND_DESTCOLOR:      return MTLBlendFactorDestinationColor;
+    case D3DBLEND_INVDESTCOLOR:   return MTLBlendFactorOneMinusDestinationColor;
+    case D3DBLEND_SRCALPHASAT:    return MTLBlendFactorSourceAlphaSaturated;
+    case D3DBLEND_BLENDFACTOR:    return MTLBlendFactorBlendColor;
+    case D3DBLEND_INVBLENDFACTOR: return MTLBlendFactorOneMinusBlendColor;
+    default:                      return MTLBlendFactorOne;
+    }
+}
+
+MTLBlendOperation Metal_BlendOp(DWORD d3d)
+{
+    switch (d3d) {
+    case D3DBLENDOP_ADD:         return MTLBlendOperationAdd;
+    case D3DBLENDOP_SUBTRACT:    return MTLBlendOperationSubtract;
+    case D3DBLENDOP_REVSUBTRACT: return MTLBlendOperationReverseSubtract;
+    case D3DBLENDOP_MIN:         return MTLBlendOperationMin;
+    case D3DBLENDOP_MAX:         return MTLBlendOperationMax;
+    default:                     return MTLBlendOperationAdd;
+    }
+}
+
+MTLCompareFunction Metal_CompareFunc(DWORD d3d)
+{
+    switch (d3d) {
+    case D3DCMP_NEVER:        return MTLCompareFunctionNever;
+    case D3DCMP_LESS:         return MTLCompareFunctionLess;
+    case D3DCMP_EQUAL:        return MTLCompareFunctionEqual;
+    case D3DCMP_LESSEQUAL:    return MTLCompareFunctionLessEqual;
+    case D3DCMP_GREATER:      return MTLCompareFunctionGreater;
+    case D3DCMP_NOTEQUAL:     return MTLCompareFunctionNotEqual;
+    case D3DCMP_GREATEREQUAL: return MTLCompareFunctionGreaterEqual;
+    case D3DCMP_ALWAYS:       return MTLCompareFunctionAlways;
+    default:                  return MTLCompareFunctionLessEqual;
+    }
+}
+
+MTLStencilOperation Metal_StencilOp(DWORD d3d)
+{
+    switch (d3d) {
+    case D3DSTENCILOP_KEEP:    return MTLStencilOperationKeep;
+    case D3DSTENCILOP_ZERO:    return MTLStencilOperationZero;
+    case D3DSTENCILOP_REPLACE: return MTLStencilOperationReplace;
+    case D3DSTENCILOP_INCRSAT: return MTLStencilOperationIncrementClamp;
+    case D3DSTENCILOP_DECRSAT: return MTLStencilOperationDecrementClamp;
+    case D3DSTENCILOP_INVERT:  return MTLStencilOperationInvert;
+    case D3DSTENCILOP_INCR:    return MTLStencilOperationIncrementWrap;
+    case D3DSTENCILOP_DECR:    return MTLStencilOperationDecrementWrap;
+    default:                   return MTLStencilOperationKeep;
+    }
+}
+
+bool Metal_FormatHasStencil(MTLPixelFormat fmt)
+{
+    return fmt == MTLPixelFormatDepth24Unorm_Stencil8 ||
+           fmt == MTLPixelFormatDepth32Float_Stencil8;
+}
 
 // Full mip-chain count for levels==0 (D3D: 0 means "complete chain").
 unsigned Metal_FullMipLevels(unsigned w, unsigned h)
@@ -63,7 +319,964 @@ bool Metal_LoadCreationParams(MetalDeviceState *state, D3DDEVICE_CREATION_PARAME
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// File-static per-device/per-frame state (single device in practice)
+// ---------------------------------------------------------------------------
+// Pipeline cache: FNV-1a key -> pipeline state, LRU, cap 300. A nil value
+// is a cached build FAILURE (skip the draw quietly after the first log).
+std::unordered_map<uint64_t, id<MTLRenderPipelineState>> s_pipelineCache;
+std::list<uint64_t> s_pipelineLRU;
+// Sampler cache: hash of the sampler-state words -> sampler state.
+std::unordered_map<uint64_t, id<MTLSamplerState>> s_samplerCache;
+
+// Constant ring: 3 x 256 KB shared buffers, one slot per frame in flight.
+// The slot advances in Metal_EndFrameBookkeeping (called from Present).
+id<MTLBuffer> s_constRing[kConstRingSlots] = {};
+unsigned s_constRingSlot = 0;
+size_t s_constRingCursor[kConstRingSlots] = {};
+unsigned s_constEpoch = 0; // bumped when the ring slot advances
+// Per-stage dirty register range since the last upload (min > max = empty).
+// Used only to decide whether [0, maxConst] changed (see
+// Metal_UploadConstants) — NOT as the upload range itself.
+unsigned s_vsDirtyMin = 256, s_vsDirtyMax = 0;
+unsigned s_psDirtyMin = 256, s_psDirtyMax = 0;
+// Last binding per stage (for the re-bind when nothing in [0, maxConst]
+// changed): the buffer (ring slot or transient overflow buffer), the
+// offset within it, and the maxConst it covers.
+id<MTLBuffer> s_vsLastBuf = nil, s_psLastBuf = nil;
+NSUInteger s_vsLastOffset = 0, s_psLastOffset = 0;
+unsigned s_vsLastMaxConst = 0, s_psLastMaxConst = 0;
+bool s_vsOffsetValid = false, s_psOffsetValid = false;
+unsigned s_vsOffsetEpoch = 0, s_psOffsetEpoch = 0;
+unsigned s_constOverflowCount = 0;
+
+// Per-draw shader uniforms (translator's `shader_uniforms`, 16 B, bound
+// at [[buffer(3)]] for both stages — see Metal_BindShaderUniforms).
+// Last uploaded values, for the no-change re-bind.
+struct Metal_ShaderUniforms {
+    float halfPixelX, halfPixelY;
+    int32_t alphaTestFunc;
+    float alphaRef;
+};
+static_assert(sizeof(Metal_ShaderUniforms) == 16, "shader_uniforms must be 16 bytes");
+uint8_t s_uniformsBytes[16] = {};
+NSUInteger s_uniformsLastOffset = 0;
+bool s_uniformsOffsetValid = false;
+unsigned s_uniformsOffsetEpoch = 0;
+
+// 1x1 white fallback texture (never bind nil — Metal validation fails).
+id<MTLTexture> s_fallbackTex = nil;
+// Scratch buffers for fan conversion (DrawPrimitive) and UP draws.
+id<MTLBuffer> s_fanIndexBuf = nil;
+unsigned s_fanIndexCap = 0; // indices
+id<MTLBuffer> s_upScratchBuf = nil;
+unsigned s_upScratchCap = 0; // bytes
+
+// Pending Clear() — applied by the next BeginRenderPass whose targets
+// match the ones recorded here, or by Present if no draw follows.
+bool s_pendingClearValid = false;
+MetalClearParams s_pendingClearParams;
+IDirect3DSurface9 *s_pendingClearRT = nullptr;
+IDirect3DSurface9 *s_pendingClearDS = nullptr;
+
+// Frame bookkeeping (diag log every 600 frames).
+unsigned s_frameIndex = 0;
+unsigned s_frameDraws = 0;
+unsigned s_frameSkipped = 0;
+bool s_frameHadPass = false;
+bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
+std::unordered_set<MetalDeviceState *> s_defaultsDone;
+
+// Single cached swap chain (the app creates one device).
+MetalSwapChain *s_swapChain = nullptr;
+
+void Metal_InvalidatePipeline(MetalDeviceState *state)
+{
+    // 0 is the dirty marker: a real key is never 0 (FNV-1a OR-ed with 1).
+    state->pipelineKey = 0;
+    state->depthStencilKey = 0;
+}
+
+// D3D9 default render states (spec defaults — the skeleton's
+// renderState[] starts zeroed, which is wrong for e.g. ZWRITEENABLE).
+// Applied once per device, before the first draw; the engine's
+// R_SetInitialContextState overrides the ones it cares about via
+// SetRenderState afterwards.
+void Metal_EnsureStateDefaults(MetalDeviceState *state)
+{
+    if (!state || s_defaultsDone.count(state))
+        return;
+    s_defaultsDone.insert(state);
+    DWORD *rs = state->renderState;
+    rs[D3DRS_ZENABLE] = D3DZB_TRUE;
+    rs[D3DRS_FILLMODE] = D3DFILL_SOLID;
+    rs[D3DRS_ZWRITEENABLE] = TRUE;
+    rs[D3DRS_SRCBLEND] = D3DBLEND_ONE;
+    rs[D3DRS_DESTBLEND] = D3DBLEND_ZERO;
+    rs[D3DRS_CULLMODE] = D3DCULL_CCW;
+    rs[D3DRS_ZFUNC] = D3DCMP_LESSEQUAL;
+    rs[D3DRS_ALPHAFUNC] = D3DCMP_ALWAYS;
+    rs[D3DRS_STENCILFAIL] = D3DSTENCILOP_KEEP;
+    rs[D3DRS_STENCILZFAIL] = D3DSTENCILOP_KEEP;
+    rs[D3DRS_STENCILPASS] = D3DSTENCILOP_KEEP;
+    rs[D3DRS_STENCILFUNC] = D3DCMP_ALWAYS;
+    rs[D3DRS_STENCILMASK] = 0xFFFFFFFFu;
+    rs[D3DRS_STENCILWRITEMASK] = 0xFFFFFFFFu;
+    rs[D3DRS_CCW_STENCILFAIL] = D3DSTENCILOP_KEEP;
+    rs[D3DRS_CCW_STENCILZFAIL] = D3DSTENCILOP_KEEP;
+    rs[D3DRS_CCW_STENCILPASS] = D3DSTENCILOP_KEEP;
+    rs[D3DRS_CCW_STENCILFUNC] = D3DCMP_ALWAYS;
+    rs[D3DRS_COLORWRITEENABLE] = 0xFu;
+    rs[D3DRS_COLORWRITEENABLE1] = 0xFu;
+    rs[D3DRS_COLORWRITEENABLE2] = 0xFu;
+    rs[D3DRS_COLORWRITEENABLE3] = 0xFu;
+    rs[D3DRS_BLENDOP] = D3DBLENDOP_ADD;
+    rs[D3DRS_BLENDOPALPHA] = D3DBLENDOP_ADD;
+    rs[D3DRS_SRCBLENDALPHA] = D3DBLEND_ONE;
+    rs[D3DRS_DESTBLENDALPHA] = D3DBLEND_ZERO;
+    rs[D3DRS_BLENDFACTOR] = 0xFFFFFFFFu;
+    rs[D3DRS_POINTSIZE] = Metal_BitsOfFloat(1.0f);
+    rs[D3DRS_POINTSIZE_MIN] = Metal_BitsOfFloat(1.0f);
+    rs[D3DRS_POINTSIZE_MAX] = Metal_BitsOfFloat(64.0f);
+}
+
 } // namespace
+
+namespace {
+
+// Forward declaration (defined with the draw-state helpers below).
+void Metal_RenderTargetSize(MetalDeviceState *state, unsigned *w, unsigned *h);
+
+// ---------------------------------------------------------------------------
+// Pipeline key + cache
+// ---------------------------------------------------------------------------
+// Key fields (per the brief): VS ptr, PS ptr, decl ptr, RT pixel format,
+// depth pixel format, blend enable/src/dst + separate-alpha state, depth
+// write/test func, stencil state, cull mode, fill mode, scissor enable.
+// Cull/fill/scissor are encoder state in Metal, not pipeline state, but
+// they are folded into the key anyway (harmless: only extra lookups).
+struct Metal_PipelineKeyData {
+    uint64_t vs, ps, decl, device;
+    uint32_t rtFormat, depthFormat;
+    uint32_t blendEnable, srcBlend, dstBlend, blendOp;
+    uint32_t sepAlphaEnable, srcBlendAlpha, dstBlendAlpha, blendOpAlpha;
+    uint32_t colorWriteMask;
+    uint32_t zEnable, zFunc, zWrite;
+    uint32_t stencilEnable, stencilFunc, stencilFail, stencilZFail, stencilPass;
+    uint32_t stencilMask, stencilWriteMask;
+    uint32_t twoSided, ccwFunc, ccwFail, ccwZFail, ccwPass;
+    uint32_t cullMode, fillMode, scissorEnable;
+};
+
+uint64_t Metal_PipelineKey(MetalDeviceState *state)
+{
+    Metal_PipelineKeyData d;
+    std::memset(&d, 0, sizeof(d)); // padding bytes must not affect the hash
+    const DWORD *rs = state->renderState;
+    d.vs = (uint64_t)(uintptr_t)state->vertexShader;
+    d.ps = (uint64_t)(uintptr_t)state->pixelShader;
+    d.decl = (uint64_t)(uintptr_t)state->vertexDecl;
+    d.device = (uint64_t)(uintptr_t)state->device;
+    // Render-target formats come from the D3D formats (via the shared
+    // mapping), so the key stays valid even when the surface tex is nil.
+    if (state->renderTarget) {
+        MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
+        if (rt)
+            d.rtFormat = (uint32_t)Metal_PixelFormatForD3D(rt->format, false);
+    }
+    if (d.rtFormat == 0) {
+        // No RT set, or the backbuffer placeholder: the drawable format.
+        d.rtFormat = (uint32_t)(state->layer ? state->layer.pixelFormat : MTLPixelFormatBGRA8Unorm);
+    }
+    if (state->depthStencil) {
+        MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);
+        if (ds)
+            d.depthFormat = (uint32_t)Metal_PixelFormatForD3D(ds->format, false);
+    }
+    d.blendEnable = rs[D3DRS_ALPHABLENDENABLE];
+    d.srcBlend = rs[D3DRS_SRCBLEND];
+    d.dstBlend = rs[D3DRS_DESTBLEND];
+    d.blendOp = rs[D3DRS_BLENDOP];
+    d.sepAlphaEnable = rs[D3DRS_SEPARATEALPHABLENDENABLE];
+    d.srcBlendAlpha = rs[D3DRS_SRCBLENDALPHA];
+    d.dstBlendAlpha = rs[D3DRS_DESTBLENDALPHA];
+    d.blendOpAlpha = rs[D3DRS_BLENDOPALPHA];
+    d.colorWriteMask = rs[D3DRS_COLORWRITEENABLE];
+    d.zEnable = rs[D3DRS_ZENABLE];
+    d.zFunc = rs[D3DRS_ZFUNC];
+    d.zWrite = rs[D3DRS_ZWRITEENABLE];
+    d.stencilEnable = rs[D3DRS_STENCILENABLE];
+    d.stencilFunc = rs[D3DRS_STENCILFUNC];
+    d.stencilFail = rs[D3DRS_STENCILFAIL];
+    d.stencilZFail = rs[D3DRS_STENCILZFAIL];
+    d.stencilPass = rs[D3DRS_STENCILPASS];
+    d.stencilMask = rs[D3DRS_STENCILMASK];
+    d.stencilWriteMask = rs[D3DRS_STENCILWRITEMASK];
+    d.twoSided = rs[D3DRS_TWOSIDEDSTENCILMODE];
+    d.ccwFunc = rs[D3DRS_CCW_STENCILFUNC];
+    d.ccwFail = rs[D3DRS_CCW_STENCILFAIL];
+    d.ccwZFail = rs[D3DRS_CCW_STENCILZFAIL];
+    d.ccwPass = rs[D3DRS_CCW_STENCILPASS];
+    d.cullMode = rs[D3DRS_CULLMODE];
+    d.fillMode = rs[D3DRS_FILLMODE];
+    d.scissorEnable = rs[D3DRS_SCISSORTESTENABLE];
+    return Metal_Fnv1a(&d, sizeof(d)) | 1ull; // 0 is the dirty marker
+}
+
+uint64_t Metal_DepthStencilKey(MetalDeviceState *state)
+{
+    struct KeyData {
+        uint32_t zEnable, zFunc, zWrite;
+        uint32_t stencilEnable, func, fail, zfail, pass, mask, writeMask;
+        uint32_t twoSided, ccwFunc, ccwFail, ccwZFail, ccwPass;
+    } d;
+    std::memset(&d, 0, sizeof(d)); // padding bytes must not affect the hash
+    const DWORD *rs = state->renderState;
+    d.zEnable = rs[D3DRS_ZENABLE];
+    d.zFunc = rs[D3DRS_ZFUNC];
+    d.zWrite = rs[D3DRS_ZWRITEENABLE];
+    d.stencilEnable = rs[D3DRS_STENCILENABLE];
+    d.func = rs[D3DRS_STENCILFUNC];
+    d.fail = rs[D3DRS_STENCILFAIL];
+    d.zfail = rs[D3DRS_STENCILZFAIL];
+    d.pass = rs[D3DRS_STENCILPASS];
+    d.mask = rs[D3DRS_STENCILMASK];
+    d.writeMask = rs[D3DRS_STENCILWRITEMASK];
+    d.twoSided = rs[D3DRS_TWOSIDEDSTENCILMODE];
+    d.ccwFunc = rs[D3DRS_CCW_STENCILFUNC];
+    d.ccwFail = rs[D3DRS_CCW_STENCILFAIL];
+    d.ccwZFail = rs[D3DRS_CCW_STENCILZFAIL];
+    d.ccwPass = rs[D3DRS_CCW_STENCILPASS];
+    return Metal_Fnv1a(&d, sizeof(d)) | 1ull;
+}
+
+void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline)
+{
+    auto it = s_pipelineCache.find(key);
+    if (it != s_pipelineCache.end()) {
+        it->second = pipeline;
+        s_pipelineLRU.remove(key);
+        s_pipelineLRU.push_front(key);
+        return;
+    }
+    s_pipelineCache.emplace(key, pipeline);
+    s_pipelineLRU.push_front(key);
+    while (s_pipelineCache.size() > kPipelineCacheCap) {
+        const uint64_t victim = s_pipelineLRU.back();
+        s_pipelineLRU.pop_back();
+        s_pipelineCache.erase(victim);
+    }
+}
+
+id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t key)
+{
+    MetalShader *vs = state->vertexShader ? Metal_Unwrap<MetalShader>(state->vertexShader) : nullptr;
+    MetalShader *ps = state->pixelShader ? Metal_Unwrap<MetalShader>(state->pixelShader) : nullptr;
+    MetalVertexDecl *decl = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
+    // A failed build is cached as nil (see Metal_EnsurePipeline), so this
+    // log fires once per distinct bad key, not once per draw.
+    if (!vs || !vs->compiled || !vs->function) {
+        Metal_Log("pipeline: no compiled vertex shader (vs=%p compiled=%d), skipping draw",
+                  (void *)vs, vs ? (int)vs->compiled : 0);
+        return nil;
+    }
+    if (!ps || !ps->compiled || !ps->function) {
+        Metal_Log("pipeline: no compiled pixel shader (ps=%p compiled=%d), skipping draw",
+                  (void *)ps, ps ? (int)ps->compiled : 0);
+        return nil;
+    }
+    if (!decl || !decl->vertexDesc) {
+        Metal_Log("pipeline: no vertex declaration, skipping draw");
+        return nil;
+    }
+    const DWORD *rs = state->renderState;
+    if (rs[D3DRS_FILLMODE] == D3DFILL_WIREFRAME || rs[D3DRS_FILLMODE] == D3DFILL_POINT) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("pipeline: wireframe/point fill has no Metal equivalent — rendering solid (debug-only techniques)");
+        }
+    }
+    MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = vs->function;
+    desc.fragmentFunction = ps->function;
+    desc.vertexDescriptor = decl->vertexDesc;
+    // Colour attachment: the RT's D3D format via the shared mapping
+    // (sRGB note: textures are created _LDR always; D3DSAMP_SRGBTEXTURE
+    // is draw-time state — see the report, do not guess a fix here).
+    MTLPixelFormat colorFmt = MTLPixelFormatInvalid;
+    if (state->renderTarget) {
+        MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
+        if (rt)
+            colorFmt = Metal_PixelFormatForD3D(rt->format, false);
+    }
+    if (colorFmt == MTLPixelFormatInvalid) {
+        // Backbuffer placeholder (nil RT, or the backbuffer surface):
+        // the drawable format.
+        colorFmt = state->layer ? state->layer.pixelFormat : MTLPixelFormatBGRA8Unorm;
+    }
+    if (colorFmt == MTLPixelFormatDepth16Unorm ||
+        colorFmt == MTLPixelFormatDepth32Float || colorFmt == MTLPixelFormatDepth24Unorm_Stencil8 ||
+        colorFmt == MTLPixelFormatDepth32Float_Stencil8) {
+        // Depth-only pass: no colour attachment.
+        desc.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
+    } else {
+        desc.colorAttachments[0].pixelFormat = colorFmt;
+    }
+    // Depth / stencil attachment formats from the depth surface's D3D
+    // format — the same mapping Metal_BeginRenderPass's target uses, so
+    // pipeline and pass agree.
+    MTLPixelFormat depthFmt = MTLPixelFormatInvalid;
+    if (state->depthStencil) {
+        MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);
+        if (ds)
+            depthFmt = Metal_PixelFormatForD3D(ds->format, false);
+    }
+    if (depthFmt != MTLPixelFormatInvalid) {
+        desc.depthAttachmentPixelFormat = depthFmt;
+        if (Metal_FormatHasStencil(depthFmt))
+            desc.stencilAttachmentPixelFormat = depthFmt;
+    }
+    // Blend (separate alpha only when SEPARATEALPHABLENDENABLE is set).
+    MTLRenderPipelineColorAttachmentDescriptor *attach = desc.colorAttachments[0];
+    attach.blendingEnabled = rs[D3DRS_ALPHABLENDENABLE] != 0;
+    attach.sourceRGBBlendFactor = Metal_BlendFactor(rs[D3DRS_SRCBLEND]);
+    attach.destinationRGBBlendFactor = Metal_BlendFactor(rs[D3DRS_DESTBLEND]);
+    attach.rgbBlendOperation = Metal_BlendOp(rs[D3DRS_BLENDOP]);
+    if (rs[D3DRS_SEPARATEALPHABLENDENABLE]) {
+        attach.sourceAlphaBlendFactor = Metal_BlendFactor(rs[D3DRS_SRCBLENDALPHA]);
+        attach.destinationAlphaBlendFactor = Metal_BlendFactor(rs[D3DRS_DESTBLENDALPHA]);
+        attach.alphaBlendOperation = Metal_BlendOp(rs[D3DRS_BLENDOPALPHA]);
+    } else {
+        attach.sourceAlphaBlendFactor = attach.sourceRGBBlendFactor;
+        attach.destinationAlphaBlendFactor = attach.destinationRGBBlendFactor;
+        attach.alphaBlendOperation = attach.rgbBlendOperation;
+    }
+    MTLColorWriteMask mask = 0;
+    if (rs[D3DRS_COLORWRITEENABLE] & 1) mask |= MTLColorWriteMaskRed;
+    if (rs[D3DRS_COLORWRITEENABLE] & 2) mask |= MTLColorWriteMaskGreen;
+    if (rs[D3DRS_COLORWRITEENABLE] & 4) mask |= MTLColorWriteMaskBlue;
+    if (rs[D3DRS_COLORWRITEENABLE] & 8) mask |= MTLColorWriteMaskAlpha;
+    attach.writeMask = mask;
+    NSError *error = nil;
+    id<MTLRenderPipelineState> pipeline = [state->device newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (!pipeline) {
+        Metal_Log("pipeline: build failed for key %llu: %s", (unsigned long long)key,
+                  error ? [[error localizedDescription] UTF8String] : "unknown error");
+    }
+    return pipeline;
+}
+
+bool Metal_EnsurePipeline(MetalDeviceState *state)
+{
+    const uint64_t key = Metal_PipelineKey(state);
+    if (key == state->pipelineKey && state->pipeline != nil)
+        return true;
+    auto it = s_pipelineCache.find(key);
+    if (it != s_pipelineCache.end()) {
+        // Cache hit — including a cached nil (failed build): skip quietly.
+        state->pipeline = it->second;
+        state->pipelineKey = key;
+        if (it->second != nil) {
+            s_pipelineLRU.remove(key);
+            s_pipelineLRU.push_front(key);
+            return true;
+        }
+        return false;
+    }
+    id<MTLRenderPipelineState> pipeline = Metal_BuildPipeline(state, key);
+    Metal_PipelineCacheInsert(key, pipeline);
+    state->pipeline = pipeline;
+    state->pipelineKey = key;
+    return pipeline != nil;
+}
+
+id<MTLDepthStencilState> Metal_BuildDepthStencilState(MetalDeviceState *state)
+{
+    const DWORD *rs = state->renderState;
+    MTLDepthStencilDescriptor *desc = [[MTLDepthStencilDescriptor alloc] init];
+    desc.depthCompareFunction = (rs[D3DRS_ZENABLE] == 0) ? MTLCompareFunctionAlways
+                                                         : Metal_CompareFunc(rs[D3DRS_ZFUNC]);
+    desc.depthWriteEnabled = rs[D3DRS_ZWRITEENABLE] != 0;
+    if (rs[D3DRS_STENCILENABLE]) {
+        MTLStencilDescriptor *front = [[MTLStencilDescriptor alloc] init];
+        front.stencilCompareFunction = Metal_CompareFunc(rs[D3DRS_STENCILFUNC]);
+        front.stencilFailureOperation = Metal_StencilOp(rs[D3DRS_STENCILFAIL]);
+        front.depthFailureOperation = Metal_StencilOp(rs[D3DRS_STENCILZFAIL]);
+        front.depthStencilPassOperation = Metal_StencilOp(rs[D3DRS_STENCILPASS]);
+        front.readMask = (uint32_t)rs[D3DRS_STENCILMASK];
+        front.writeMask = (uint32_t)rs[D3DRS_STENCILWRITEMASK];
+        desc.frontFaceStencil = front;
+        MTLStencilDescriptor *back = [[MTLStencilDescriptor alloc] init];
+        if (rs[D3DRS_TWOSIDEDSTENCILMODE]) {
+            back.stencilCompareFunction = Metal_CompareFunc(rs[D3DRS_CCW_STENCILFUNC]);
+            back.stencilFailureOperation = Metal_StencilOp(rs[D3DRS_CCW_STENCILFAIL]);
+            back.depthFailureOperation = Metal_StencilOp(rs[D3DRS_CCW_STENCILZFAIL]);
+            back.depthStencilPassOperation = Metal_StencilOp(rs[D3DRS_CCW_STENCILPASS]);
+        } else {
+            back.stencilCompareFunction = front.stencilCompareFunction;
+            back.stencilFailureOperation = front.stencilFailureOperation;
+            back.depthFailureOperation = front.depthFailureOperation;
+            back.depthStencilPassOperation = front.depthStencilPassOperation;
+        }
+        back.readMask = front.readMask;
+        back.writeMask = front.writeMask;
+        desc.backFaceStencil = back;
+    }
+    return [state->device newDepthStencilStateWithDescriptor:desc];
+}
+
+bool Metal_EnsureDepthStencil(MetalDeviceState *state)
+{
+    const uint64_t key = Metal_DepthStencilKey(state);
+    if (key == state->depthStencilKey && state->depthStencilState != nil)
+        return true;
+    id<MTLDepthStencilState> ds = Metal_BuildDepthStencilState(state);
+    if (!ds)
+        return false;
+    state->depthStencilState = ds;
+    state->depthStencilKey = key;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Samplers
+// ---------------------------------------------------------------------------
+id<MTLSamplerState> Metal_SamplerFor(MetalDeviceState *state, unsigned slot)
+{
+    const DWORD *ss = state->samplerState[slot];
+    struct SamplerKeyData {
+        uint32_t mag, min, mip, addrU, addrV, addrW, aniso, lodBiasBits, border;
+    } kd;
+    std::memset(&kd, 0, sizeof(kd)); // padding bytes must not affect the hash
+    kd.mag = ss[D3DSAMP_MAGFILTER];
+    kd.min = ss[D3DSAMP_MINFILTER];
+    kd.mip = ss[D3DSAMP_MIPFILTER];
+    kd.addrU = ss[D3DSAMP_ADDRESSU];
+    kd.addrV = ss[D3DSAMP_ADDRESSV];
+    kd.addrW = ss[D3DSAMP_ADDRESSW];
+    kd.aniso = ss[D3DSAMP_MAXANISOTROPY];
+    kd.lodBiasBits = ss[D3DSAMP_MIPMAPLODBIAS];
+    kd.border = ss[D3DSAMP_BORDERCOLOR];
+    const uint64_t key = Metal_Fnv1a(&kd, sizeof(kd)) | 1ull;
+    auto it = s_samplerCache.find(key);
+    if (it != s_samplerCache.end())
+        return it->second;
+    MTLSamplerDescriptor *desc = [[MTLSamplerDescriptor alloc] init];
+    desc.normalizedCoordinates = YES;
+    auto magFilter = [](DWORD f) {
+        return (f == D3DTEXF_POINT) ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
+    };
+    desc.magFilter = magFilter(kd.mag);
+    desc.minFilter = magFilter(kd.min);
+    switch (kd.mip) {
+    case D3DTEXF_NONE:   desc.mipFilter = MTLSamplerMipFilterNotMipmapped; break;
+    case D3DTEXF_POINT:  desc.mipFilter = MTLSamplerMipFilterNearest; break;
+    default:             desc.mipFilter = MTLSamplerMipFilterLinear; break;
+    }
+    auto addressMode = [](DWORD a) {
+        switch (a) {
+        case D3DTADDRESS_WRAP:   return MTLSamplerAddressModeRepeat;
+        case D3DTADDRESS_MIRROR: return MTLSamplerAddressModeMirrorRepeat;
+        case D3DTADDRESS_CLAMP:  return MTLSamplerAddressModeClampToEdge;
+        case D3DTADDRESS_BORDER: return MTLSamplerAddressModeClampToBorderColor;
+        case D3DTADDRESS_MIRRORONCE: {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                Metal_Log("sampler: MIRRORONCE has no Metal equivalent — using MirrorRepeat");
+            }
+            return MTLSamplerAddressModeMirrorRepeat;
+        }
+        default: return MTLSamplerAddressModeRepeat;
+        }
+    };
+    desc.sAddressMode = addressMode(kd.addrU);
+    desc.tAddressMode = addressMode(kd.addrV);
+    desc.rAddressMode = addressMode(kd.addrW);
+    // Sampler defaults (D3D9 spec): WRAP addressing, POINT mag/min/mip,
+    // anisotropy 1, lod bias 0, border 0 — the state cache starts zeroed,
+    // which already matches POINT/WRAP/0; clamp anisotropy to the device
+    // range when set.
+    desc.maxAnisotropy = (NSUInteger)std::max(1u, std::min(kd.aniso ? kd.aniso : 1u, 16u));
+    desc.lodBias = Metal_FloatBits(kd.lodBiasBits);
+    if (kd.border == 0x00000000u)
+        desc.borderColor = MTLSamplerBorderColorTransparentBlack;
+    else if (kd.border == 0xFFFFFFFFu)
+        desc.borderColor = MTLSamplerBorderColorOpaqueWhite;
+    else
+        desc.borderColor = MTLSamplerBorderColorOpaqueBlack;
+    id<MTLSamplerState> sampler = [state->device newSamplerStateWithDescriptor:desc];
+    if (!sampler)
+        return nil;
+    if (s_samplerCache.size() >= kSamplerCacheCap)
+        s_samplerCache.clear(); // sampler states are few; a full clear is cheapest
+    s_samplerCache.emplace(key, sampler);
+    return sampler;
+}
+
+// ---------------------------------------------------------------------------
+// Fallback texture + texture binding
+// ---------------------------------------------------------------------------
+id<MTLTexture> Metal_FallbackTexture(MetalDeviceState *state)
+{
+    if (s_fallbackTex)
+        return s_fallbackTex;
+    if (!state->device)
+        return nil;
+    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+    desc.textureType = MTLTextureType2D;
+    desc.pixelFormat = MTLPixelFormatRGBA8Unorm;
+    desc.width = 1;
+    desc.height = 1;
+    desc.mipmapLevelCount = 1;
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [state->device newTextureWithDescriptor:desc];
+    if (!tex)
+        return nil;
+    const uint8_t white[4] = {255, 255, 255, 255};
+    [tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:white bytesPerRow:4];
+    tex.label = @"MetalFallbackWhite";
+    s_fallbackTex = tex;
+    return tex;
+}
+
+// Resolve the MTLTexture to bind for one sampler slot.
+//   - A texture never uploaded yet gets Metal_TextureEnsureGPU (covers
+//     the INTZ depth texture, which is never locked).
+//   - A texture whose tex IS the current depth attachment is the live
+//     depth buffer: sampling it in this pass is forbidden, so bind the
+//     depth COPY from Metal_DepthCopyTexture instead (nil on the very
+//     first frame -> fallback). Shadow maps are NOT substituted: their
+//     tex differs from the current depth attachment.
+//   - A texture whose tex IS the current colour target is a feedback
+//     loop (the engine normally unbinds it first): bind the fallback.
+id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTexture9 *handle)
+{
+    id<MTLTexture> fallback = Metal_FallbackTexture(state);
+    MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
+    if (!mt)
+        return fallback;
+    if (!mt->tex) {
+        if (!Metal_TextureEnsureGPU(mt) || !mt->tex) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                Metal_Log("texture: no GPU texture for a bound texture (format %u), using fallback",
+                          unsigned(mt->format));
+            }
+            return fallback;
+        }
+    }
+    if (state->depthStencil) {
+        MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);
+        if (ds && ds->tex && mt->tex == ds->tex) {
+            // Live depth attachment — bind the copy, never the attachment.
+            id<MTLTexture> copy = Metal_DepthCopyTexture(state);
+            if (copy)
+                return copy;
+            return fallback; // no copy yet (very first frame)
+        }
+    }
+    if (state->renderTarget) {
+        MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
+        if (rt && rt->tex && mt->tex == rt->tex) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                Metal_Log("texture: bound texture is the current render target — feedback guard, using fallback");
+            }
+            return fallback;
+        }
+    }
+    return mt->tex;
+}
+
+void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
+{
+    id<MTLRenderCommandEncoder> enc = state->encoder;
+    // PS samplers 0..15 -> [[texture/sampler(0..15)]] (fragment stage).
+    for (unsigned i = 0; i < 16; ++i) {
+        [enc setFragmentTexture:Metal_TextureForBinding(state, state->boundTexture[i]) atIndex:i];
+        id<MTLSamplerState> sampler = Metal_SamplerFor(state, i);
+        if (sampler)
+            [enc setFragmentSamplerState:sampler atIndex:i];
+    }
+    // VS samplers 16..19 -> [[texture/sampler(16..19)]] (vertex stage).
+    // (boundTexture[16..19] hold stages D3DVERTEXTEXTURESAMPLER0..3.)
+    for (unsigned j = 0; j < 4; ++j) {
+        [enc setVertexTexture:Metal_TextureForBinding(state, state->boundTexture[16 + j]) atIndex:16 + j];
+        id<MTLSamplerState> sampler = Metal_SamplerFor(state, 16 + j);
+        if (sampler)
+            [enc setVertexSamplerState:sampler atIndex:16 + j];
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Constants — the hot path (census: ~84 KB/frame, ~2,700 calls/frame).
+// Ring of 3 x 1 MB shared buffers, one slot per frame in flight.
+//
+// The MSL declares constants as POINTERS (constant float4 *vsc
+// [[buffer(30)]] / *psc [[buffer(31)]]), so the bound buffer MUST
+// contain registers [0, maxConst] starting at the bound offset — the
+// shader indexes vsc[N] by absolute register number. A dirty-range
+// sub-buffer would shift every index and read the wrong registers.
+// So each upload copies [0, maxConst] from the persistent register
+// file (state->vsConst/psConst), sized from the current shader's
+// sh->maxConst as (maxConst+1)*16 B (4 KB when relative addressing is
+// used, maxConst == 255). When the shader reads no constants the
+// upload is a single 16-byte register (harmless to bind anyway).
+// The dirty range (tracked in Set*ShaderConstantF) only decides
+// WHETHER an upload is needed: no upload when the version has not
+// moved, or when every write since the last upload landed above the
+// current maxConst, or when the previous binding already covers the
+// current maxConst with unchanged values — otherwise the previous
+// ring offset is re-bound with no copy at all.
+// Ring offsets are 16-byte aligned (float4 alignment). If a frame ever
+// overflows the 1 MB slot, a transient shared buffer is allocated for
+// that upload (counted in the frame summary) instead of corrupting
+// in-flight draws.
+// ---------------------------------------------------------------------------
+void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
+{
+    id<MTLRenderCommandEncoder> enc = state->encoder;
+    const unsigned version = isVS ? state->vsConstVersion : state->psConstVersion;
+    const unsigned uploadedVersion = isVS ? state->vsConstUploadedVersion : state->psConstUploadedVersion;
+    unsigned &dirtyMin = isVS ? s_vsDirtyMin : s_psDirtyMin;
+    unsigned &dirtyMax = isVS ? s_vsDirtyMax : s_psDirtyMax;
+    id<MTLBuffer> &lastBuf = isVS ? s_vsLastBuf : s_psLastBuf;
+    NSUInteger &lastOffset = isVS ? s_vsLastOffset : s_psLastOffset;
+    unsigned &lastMaxConst = isVS ? s_vsLastMaxConst : s_psLastMaxConst;
+    bool &offsetValid = isVS ? s_vsOffsetValid : s_psOffsetValid;
+    unsigned &offsetEpoch = isVS ? s_vsOffsetEpoch : s_psOffsetEpoch;
+    const float (*consts)[4] = isVS ? state->vsConst : state->psConst;
+    const NSUInteger bufferIndex = isVS ? kVSConstBufferIndex : kPSConstBufferIndex;
+
+    // Highest register the CURRENT shader reads (translator reflection;
+    // 255 when relative addressing is used). The draw was already gated
+    // on a compiled shader by EnsurePipeline, so this is valid here.
+    MetalShader *sh = nullptr;
+    if (isVS && state->vertexShader)
+        sh = Metal_Unwrap<MetalShader>(state->vertexShader);
+    else if (!isVS && state->pixelShader)
+        sh = Metal_Unwrap<MetalShader>(state->pixelShader);
+    const unsigned curMax = sh ? sh->maxConst : 255;
+
+    auto bind = [&](id<MTLBuffer> buf, NSUInteger offset) {
+        if (isVS)
+            [enc setVertexBuffer:buf offset:offset atIndex:bufferIndex];
+        else
+            [enc setFragmentBuffer:buf offset:offset atIndex:bufferIndex];
+    };
+
+    // Re-bind the previous offset when it already holds the current
+    // values of [0, curMax]: the binding is valid for this frame, it
+    // covers curMax, and nothing in [0, curMax] changed since the last
+    // upload (either the version never moved, or every write since
+    // then landed above curMax).
+    if (offsetValid && offsetEpoch == s_constEpoch && curMax <= lastMaxConst &&
+        (version == uploadedVersion || dirtyMin > curMax)) {
+        bind(lastBuf, lastOffset);
+        return;
+    }
+    // Upload [0, curMax] from the persistent register file.
+    const size_t bytes = (size_t)(curMax + 1) * 16;
+    size_t cursor = (s_constRingCursor[s_constRingSlot] + 15) & ~(size_t)15;
+    if (cursor + bytes > kConstRingSize) {
+        // Overflow: transient shared buffer for this upload only.
+        ++s_constOverflowCount;
+        id<MTLBuffer> tmp = [state->device newBufferWithBytes:&consts[0][0]
+                                                         length:bytes
+                                                        options:MTLResourceStorageModeShared];
+        if (!tmp)
+            return; // nothing bound; the shader reads stale constants
+        tmp.label = isVS ? @"MetalConstOverflowVS" : @"MetalConstOverflowPS";
+        bind(tmp, 0);
+        lastBuf = tmp;
+        lastOffset = 0;
+        lastMaxConst = curMax;
+        // The transient is a separate allocation (kept alive in lastBuf),
+        // so it can be re-bound like a ring offset within this frame.
+        offsetValid = true;
+        offsetEpoch = s_constEpoch;
+    } else {
+        if (!s_constRing[s_constRingSlot]) {
+            s_constRing[s_constRingSlot] = [state->device newBufferWithLength:kConstRingSize
+                                                                      options:MTLResourceStorageModeShared];
+            if (!s_constRing[s_constRingSlot])
+                return;
+            s_constRing[s_constRingSlot].label = @"MetalConstRing";
+        }
+        uint8_t *dst = (uint8_t *)[s_constRing[s_constRingSlot] contents] + cursor;
+        std::memcpy(dst, &consts[0][0], bytes);
+        bind(s_constRing[s_constRingSlot], cursor);
+        lastBuf = s_constRing[s_constRingSlot];
+        lastOffset = cursor;
+        lastMaxConst = curMax;
+        offsetValid = true;
+        offsetEpoch = s_constEpoch;
+        s_constRingCursor[s_constRingSlot] = cursor + bytes;
+    }
+    if (isVS)
+        state->vsConstUploadedVersion = version;
+    else
+        state->psConstUploadedVersion = version;
+    dirtyMin = 256;
+    dirtyMax = 0;
+}
+
+// Per-draw shader uniforms — the translator's `shader_uniforms` struct
+// (16 B), bound at [[buffer(3)]] for BOTH stages on every draw:
+//   halfPixel     = (-1/W, 1/H) of the viewport (null backend's
+//                   nxHalfPixel value; the sign is unverified on Metal
+//                   — the device test can flip it without touching the
+//                   translator, since it lives in this uniform).
+//   alphaTestFunc = D3DRS_ALPHATESTENABLE ? D3DRS_ALPHAFUNC : 0
+//   alphaRef      = (D3DRS_ALPHAREF & 0xFF) / 255.0f
+// The 16 bytes go through the same constant ring as the VS/PS consts
+// (a single shared buffer would be a race: the CPU runs ahead of the
+// GPU within a frame and would overwrite values an earlier draw has
+// not consumed yet). When the 16 bytes are unchanged since the last
+// draw, the previous ring offset is re-bound with no copy.
+void Metal_BindShaderUniforms(MetalDeviceState *state)
+{
+    id<MTLRenderCommandEncoder> enc = state->encoder;
+    unsigned rtW = 0, rtH = 0;
+    Metal_RenderTargetSize(state, &rtW, &rtH);
+    const float w = state->viewportSet ? (float)state->viewport.Width : (float)rtW;
+    const float h = state->viewportSet ? (float)state->viewport.Height : (float)rtH;
+    Metal_ShaderUniforms u;
+    u.halfPixelX = (w != 0.0f) ? (-1.0f / w) : 0.0f;
+    u.halfPixelY = (h != 0.0f) ? (1.0f / h) : 0.0f;
+    u.alphaTestFunc = (state->renderState[D3DRS_ALPHATESTENABLE] != 0)
+                          ? (int32_t)state->renderState[D3DRS_ALPHAFUNC]
+                          : 0;
+    u.alphaRef = (float)(state->renderState[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
+    // Unchanged since the last draw: re-bind, no copy.
+    if (s_uniformsOffsetValid && s_uniformsOffsetEpoch == s_constEpoch &&
+        std::memcmp(s_uniformsBytes, &u, sizeof(u)) == 0) {
+        [enc setVertexBuffer:s_constRing[s_constRingSlot] offset:s_uniformsLastOffset atIndex:3];
+        [enc setFragmentBuffer:s_constRing[s_constRingSlot] offset:s_uniformsLastOffset atIndex:3];
+        return;
+    }
+    size_t cursor = (s_constRingCursor[s_constRingSlot] + 15) & ~(size_t)15;
+    id<MTLBuffer> buf = nil;
+    NSUInteger offset = 0;
+    if (cursor + sizeof(u) <= kConstRingSize) {
+        if (!s_constRing[s_constRingSlot]) {
+            s_constRing[s_constRingSlot] = [state->device newBufferWithLength:kConstRingSize
+                                                                      options:MTLResourceStorageModeShared];
+            if (!s_constRing[s_constRingSlot])
+                return;
+            s_constRing[s_constRingSlot].label = @"MetalConstRing";
+        }
+        uint8_t *dst = (uint8_t *)[s_constRing[s_constRingSlot] contents] + cursor;
+        std::memcpy(dst, &u, sizeof(u));
+        buf = s_constRing[s_constRingSlot];
+        offset = cursor;
+        s_constRingCursor[s_constRingSlot] = cursor + sizeof(u);
+        s_uniformsLastOffset = offset;
+        s_uniformsOffsetValid = true;
+        s_uniformsOffsetEpoch = s_constEpoch;
+    } else {
+        // Ring overflow: transient buffer (counted with the const
+        // overflows in the frame summary).
+        ++s_constOverflowCount;
+        id<MTLBuffer> tmp = [state->device newBufferWithBytes:&u
+                                                         length:sizeof(u)
+                                                        options:MTLResourceStorageModeShared];
+        if (!tmp)
+            return;
+        tmp.label = @"MetalUniformsOverflow";
+        buf = tmp;
+        offset = 0;
+        s_uniformsOffsetValid = false;
+    }
+    std::memcpy(s_uniformsBytes, &u, sizeof(u));
+    [enc setVertexBuffer:buf offset:offset atIndex:3];
+    [enc setFragmentBuffer:buf offset:offset atIndex:3];
+}
+
+// ---------------------------------------------------------------------------
+// Vertex buffers
+// ---------------------------------------------------------------------------
+// Streams used by the current declaration (bitmask over streams 0..2).
+unsigned Metal_DeclStreamMask(MetalVertexDecl *decl)
+{
+    unsigned mask = 0;
+    if (!decl)
+        return mask;
+    for (unsigned i = 0; i < decl->count; ++i) {
+        const unsigned s = decl->elements[i].Stream;
+        if (s < 3)
+            mask |= (1u << s);
+    }
+    return mask;
+}
+
+// Bind streamSource buffers for streams 0..2. startVertex (DrawPrimitive)
+// is folded into the buffer offset (stride from the declaration when
+// available, else the SetStreamSource stride).
+bool Metal_BindVertexBuffers(MetalDeviceState *state, UINT startVertex)
+{
+    id<MTLRenderCommandEncoder> enc = state->encoder;
+    MetalVertexDecl *decl = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
+    const unsigned usedMask = Metal_DeclStreamMask(decl);
+    // Decl strides per stream (from the vertex descriptor layouts).
+    unsigned declStride[3] = {0, 0, 0};
+    if (decl && decl->vertexDesc) {
+        for (unsigned s = 0; s < 3; ++s)
+            declStride[s] = (unsigned)decl->vertexDesc.layouts[s].stride;
+    }
+    for (unsigned s = 0; s < 3; ++s) {
+        if (!(usedMask & (1u << s)))
+            continue;
+        IDirect3DVertexBuffer9 *vb = state->streamSource[s];
+        MetalBuffer *mb = vb ? Metal_Unwrap<MetalBuffer>(vb) : nullptr;
+        if (!mb || !mb->buf) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                Metal_Log("draw: no GPU buffer for vertex stream %u, skipping draw", s);
+            }
+            return false;
+        }
+        const unsigned stride = declStride[s] ? declStride[s] : state->streamStride[s];
+        const NSUInteger offset = (NSUInteger)state->streamOffset[s] + (NSUInteger)startVertex * stride;
+        [enc setVertexBuffer:mb->buf offset:offset atIndex:s];
+    }
+    return true;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Cross-file helpers (defined here, used by metal_present.mm)
+// ---------------------------------------------------------------------------
+// Frame-latency semaphore (mirror d3d9.maxFrameLatency=1). The wait
+// happens exactly once per frame, BEFORE the drawable is acquired
+// (Metal_EnsureDrawableTexture). s_frameWaitDone is render-thread-only:
+// set by the wait, cleared by Metal_EndFrameBookkeeping / Reset. The
+// completion handler only signals the semaphore — it never touches the
+// flag, so there is no cross-thread race on it.
+void Metal_WaitForFrameSlot(MetalDeviceState *state)
+{
+    if (!state || !state->frameSemaphore || s_frameWaitDone)
+        return;
+    dispatch_semaphore_wait(state->frameSemaphore, DISPATCH_TIME_FOREVER);
+    s_frameWaitDone = true;
+}
+
+// Unconditional signal — completion-handler use only (one signal per
+// frame, attached to the command buffer Present commits).
+void Metal_SignalFrameSlot(MetalDeviceState *state)
+{
+    if (!state || !state->frameSemaphore)
+        return;
+    dispatch_semaphore_signal(state->frameSemaphore);
+}
+
+bool Metal_FrameSlotWaited()
+{
+    return s_frameWaitDone;
+}
+
+// Acquire this frame's drawable (lazy: at the first draw of the frame
+// that targets the backbuffer, or in Present if no draw happened).
+// Waits for the frame slot first, so a blocked frame never holds a
+// drawable. Returns the drawable texture, or nil (logged once).
+id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
+{
+    if (!state || !state->layer)
+        return nil;
+    if (state->drawable)
+        return state->drawable.texture;
+    Metal_WaitForFrameSlot(state);
+    id<CAMetalDrawable> drawable = [state->layer nextDrawable];
+    if (!drawable) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("present: [CAMetalLayer nextDrawable] returned nil");
+        }
+        return nil;
+    }
+    state->drawable = drawable;
+    if (s_swapChain)
+        s_swapChain->backbuffer.tex = drawable.texture;
+    return drawable.texture;
+}
+
+// Present-time pass setup (called from Metal_Present after any active
+// encoder is ended):
+//   - a pending Clear() with no following draw to the same targets is
+//     applied now via a begin+end pass;
+//   - a frame with no pass at all still presents a black frame so the
+//     app does not stall (the pass is forced onto the backbuffer).
+void Metal_PresentPassSetup(MetalDeviceState *state)
+{
+    if (!state)
+        return;
+    if (s_pendingClearValid && s_pendingClearRT == state->renderTarget &&
+        s_pendingClearDS == state->depthStencil) {
+        MetalClearParams params = s_pendingClearParams;
+        s_pendingClearValid = false;
+        MetalSurface *bb = Metal_BackbufferSurface(state);
+        if (!state->renderTarget ||
+            (state->renderTarget && Metal_Unwrap<MetalSurface>(state->renderTarget) == bb)) {
+            if (!Metal_EnsureDrawableTexture(state))
+                return;
+        }
+        Metal_BeginRenderPass(state, &params);
+        Metal_EndRenderPass(state);
+        s_frameHadPass = true;
+        return;
+    }
+    if (!s_frameHadPass) {
+        if (!Metal_EnsureDrawableTexture(state))
+            return;
+        IDirect3DSurface9 *savedRT = state->renderTarget;
+        state->renderTarget = nullptr; // force the pass onto the drawable
+        MetalClearParams black;
+        black.clearColor = true;
+        black.clearColorValue[0] = 0.0f;
+        black.clearColorValue[1] = 0.0f;
+        black.clearColorValue[2] = 0.0f;
+        black.clearColorValue[3] = 1.0f;
+        Metal_BeginRenderPass(state, &black);
+        Metal_EndRenderPass(state);
+        state->renderTarget = savedRT;
+        s_frameHadPass = true;
+    }
+}
+
+// End-of-frame bookkeeping (called from Metal_Present after commit):
+// advance the constant ring, reset per-frame counters, drop any
+// un-applied pending clear, and log a one-line frame summary every
+// 600 frames.
+void Metal_EndFrameBookkeeping(MetalDeviceState *state)
+{
+    (void)state;
+    s_constRingSlot = (s_constRingSlot + 1) % kConstRingSlots;
+    s_constRingCursor[s_constRingSlot] = 0;
+    ++s_constEpoch; // invalidates all ring offsets from the old slot
+    s_vsOffsetValid = false;
+    s_psOffsetValid = false;
+    s_uniformsOffsetValid = false;
+    ++s_frameIndex;
+    if (s_frameIndex % 600 == 0) {
+        Metal_Log("frame %u: draws=%u skipped=%u pipelines=%zu constOverflow=%u",
+                  s_frameIndex, s_frameDraws, s_frameSkipped,
+                  s_pipelineCache.size(), s_constOverflowCount);
+    }
+    s_frameDraws = 0;
+    s_frameSkipped = 0;
+    s_constOverflowCount = 0;
+    s_frameHadPass = false;
+    s_frameWaitDone = false;
+    s_pendingClearValid = false;
+}
 
 void Metal_StoreCreationParams(MetalDeviceState *state, const D3DDEVICE_CREATION_PARAMETERS &params)
 {
@@ -76,6 +1289,216 @@ MetalDeviceState *Metal_DeviceState(IDirect3DDevice9 *device)
     return Metal_Unwrap<MetalDeviceState>(device);
 }
 
+namespace {
+
+// Build the MTLVertexDescriptor from the D3DVERTEXELEMENT9 array:
+// attribute index = NX_ShaderAttribLocation(usage, usageIndex), buffer
+// index = stream, offset = element Offset; per-stream stride = sum of
+// the element sizes on that stream. Streams 0-2 only (DESIGN §1b).
+void Metal_BuildVertexDescriptor(MetalVertexDecl *decl)
+{
+    MTLVertexDescriptor *vd = [[MTLVertexDescriptor alloc] init];
+    unsigned stride[3] = {0, 0, 0};
+    static bool loggedSkip = false;
+    for (unsigned i = 0; i < decl->count; ++i) {
+        const D3DVERTEXELEMENT9 &e = decl->elements[i];
+        if (e.Stream > 2) {
+            if (!loggedSkip) {
+                loggedSkip = true;
+                Metal_Log("decl: element stream %u > 2, skipping (streams 0-2 only)", e.Stream);
+            }
+            continue;
+        }
+        MTLVertexFormat format = MTLVertexFormatInvalid;
+        unsigned size = 0;
+        if (!Metal_DeclTypeInfo((D3DDECLTYPE)e.Type, &format, &size)) {
+            if (!loggedSkip) {
+                loggedSkip = true;
+                Metal_Log("decl: no Metal format for D3DDECLTYPE %u, skipping element", e.Type);
+            }
+            continue;
+        }
+        const int loc = Metal_ShaderAttribLocation(e.Usage, e.UsageIndex);
+        if (loc < 0) {
+            if (!loggedSkip) {
+                loggedSkip = true;
+                Metal_Log("decl: no attribute location for usage %u index %u, skipping element",
+                          e.Usage, e.UsageIndex);
+            }
+            continue;
+        }
+        vd.attributes[loc].format = format;
+        vd.attributes[loc].offset = e.Offset;
+        vd.attributes[loc].bufferIndex = e.Stream;
+        stride[e.Stream] += size;
+    }
+    for (unsigned s = 0; s < 3; ++s) {
+        if (stride[s] > 0) {
+            vd.layouts[s].stride = stride[s];
+            vd.layouts[s].stepFunction = MTLVertexStepFunctionPerVertex;
+            vd.layouts[s].stepRate = 1;
+        }
+    }
+    decl->vertexDesc = vd;
+}
+
+// Current render-target dimensions (for the default viewport / scissor
+// clamp). Falls back to the backbuffer size.
+void Metal_RenderTargetSize(MetalDeviceState *state, unsigned *w, unsigned *h)
+{
+    *w = state->backBufferWidth;
+    *h = state->backBufferHeight;
+    if (state->renderTarget) {
+        MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
+        if (rt && rt->width > 0 && rt->height > 0) {
+            *w = rt->width;
+            *h = rt->height;
+        }
+    }
+}
+
+// Ensure a render pass encoder is active for the current (colour, depth)
+// pair. Lazily initialises RT/depth textures, acquires the drawable for
+// a backbuffer pass, and hands a pending Clear() to the pass that
+// follows it. Returns false when no encoder could be created (the draw
+// must be skipped).
+bool Metal_EnsureRenderPass(MetalDeviceState *state)
+{
+    if (!state)
+        return false;
+    if (state->encoder)
+        return true;
+    MetalSurface *bb = Metal_BackbufferSurface(state);
+    if (state->renderTarget) {
+        MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
+        if (rt && rt != bb && !rt->tex) {
+            Metal_InitSurfaceTexture(rt, state->device);
+            if (!rt->tex) {
+                static bool logged = false;
+                if (!logged) {
+                    logged = true;
+                    Metal_Log("pass: render target has no GPU texture — drawing to the drawable instead");
+                }
+            }
+        }
+    }
+    if (state->depthStencil) {
+        MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);
+        if (ds && !ds->tex)
+            Metal_InitSurfaceTexture(ds, state->device);
+    }
+    // Backbuffer pass: the drawable must exist before BeginRenderPass
+    // (it only falls back to drawable.texture when one is already set).
+    if (!state->renderTarget ||
+        (state->renderTarget && Metal_Unwrap<MetalSurface>(state->renderTarget) == bb)) {
+        if (!Metal_EnsureDrawableTexture(state))
+            return false;
+    }
+    const MetalClearParams *clear = nullptr;
+    MetalClearParams params;
+    if (s_pendingClearValid && s_pendingClearRT == state->renderTarget &&
+        s_pendingClearDS == state->depthStencil) {
+        params = s_pendingClearParams;
+        clear = &params;
+        s_pendingClearValid = false;
+    }
+    Metal_BeginRenderPass(state, clear);
+    if (!state->encoder)
+        return false;
+    s_frameHadPass = true;
+    return true;
+}
+
+// Full per-draw setup: pass + pipeline + depth-stencil + encoder state
+// (cull/winding/depth-bias/blend-color/viewport/scissor) + constants +
+// textures/samplers. Returns false when the draw must be skipped
+// (counted in s_frameSkipped by the caller).
+bool Metal_SetupDrawState(MetalDeviceState *state)
+{
+    if (!state)
+        return false;
+    Metal_EnsureStateDefaults(state);
+    if (!Metal_EnsureRenderPass(state)) {
+        ++s_frameSkipped;
+        return false;
+    }
+    if (!Metal_EnsurePipeline(state)) {
+        ++s_frameSkipped;
+        return false;
+    }
+    if (!Metal_EnsureDepthStencil(state)) {
+        ++s_frameSkipped;
+        return false;
+    }
+    const DWORD *rs = state->renderState;
+    id<MTLRenderCommandEncoder> enc = state->encoder;
+    [enc setRenderPipelineState:state->pipeline];
+    [enc setDepthStencilState:state->depthStencilState];
+    [enc setStencilReferenceValue:(uint32_t)rs[D3DRS_STENCILREF]];
+    // D3D front faces are clockwise; Metal's default winding is
+    // counter-clockwise, so set it explicitly (no Y-flip anywhere).
+    [enc setFrontFacingWinding:MTLWindingClockwise];
+    const DWORD cull = rs[D3DRS_CULLMODE];
+    [enc setCullMode:(cull == D3DCULL_NONE) ? MTLCullModeNone
+                     : (cull == D3DCULL_CW) ? MTLCullModeFront
+                                            : MTLCullModeBack];
+    const float depthBias = Metal_FloatBits(rs[D3DRS_DEPTHBIAS]);
+    const float slopeBias = Metal_FloatBits(rs[D3DRS_SLOPESCALEDEPTHBIAS]);
+    if (depthBias != 0.0f || slopeBias != 0.0f)
+        [enc setDepthBias:depthBias slopeScale:slopeBias clamp:0.0f];
+    // Blend colour (BLENDFACTOR): only when a blend factor is actually used.
+    if (rs[D3DRS_SRCBLEND] == D3DBLEND_BLENDFACTOR || rs[D3DRS_DESTBLEND] == D3DBLEND_BLENDFACTOR ||
+        rs[D3DRS_SRCBLENDALPHA] == D3DBLEND_BLENDFACTOR ||
+        rs[D3DRS_DESTBLENDALPHA] == D3DBLEND_BLENDFACTOR) {
+        const DWORD bf = rs[D3DRS_BLENDFACTOR];
+        [enc setBlendColorRed:((bf >> 16) & 0xFF) / 255.0f
+                        green:((bf >> 8) & 0xFF) / 255.0f
+                         blue:(bf & 0xFF) / 255.0f
+                        alpha:((bf >> 24) & 0xFF) / 255.0f];
+    }
+    // Viewport (Metal origin is top-left like D3D9 — set directly).
+    unsigned rtW = 0, rtH = 0;
+    Metal_RenderTargetSize(state, &rtW, &rtH);
+    MTLViewport vp;
+    if (state->viewportSet) {
+        vp.originX = state->viewport.X;
+        vp.originY = state->viewport.Y;
+        vp.width = state->viewport.Width;
+        vp.height = state->viewport.Height;
+        vp.znear = state->viewport.MinZ;
+        vp.zfar = state->viewport.MaxZ;
+    } else {
+        vp.originX = 0.0;
+        vp.originY = 0.0;
+        vp.width = rtW;
+        vp.height = rtH;
+        vp.znear = 0.0;
+        vp.zfar = 1.0;
+    }
+    [enc setViewport:vp];
+    // Scissor (only when SCISSORTESTENABLE; clamped to the target, so a
+    // bad rect cannot trip Metal validation).
+    if (rs[D3DRS_SCISSORTESTENABLE]) {
+        const long x0 = std::max(0l, (long)state->scissor.left);
+        const long y0 = std::max(0l, (long)state->scissor.top);
+        const long x1 = std::max(x0, std::min((long)rtW, (long)state->scissor.right));
+        const long y1 = std::max(y0, std::min((long)rtH, (long)state->scissor.bottom));
+        MTLScissorRect sr;
+        sr.x = (NSUInteger)x0;
+        sr.y = (NSUInteger)y0;
+        sr.width = (NSUInteger)(x1 - x0);
+        sr.height = (NSUInteger)(y1 - y0);
+        [enc setScissorRect:sr];
+    }
+    Metal_UploadConstants(state, true);  // VS consts -> [[buffer(30)]]
+    Metal_UploadConstants(state, false); // PS consts -> [[buffer(31)]]
+    Metal_BindShaderUniforms(state);     // uniforms -> [[buffer(3)]] (both stages)
+    Metal_BindTexturesAndSamplers(state);
+    return true;
+}
+
+} // namespace
+
 namespace kisak_d3d9 {
 
 // ---------------------------------------------------------------------------
@@ -84,12 +1507,12 @@ namespace kisak_d3d9 {
 DWORD IDirect3DResource9::SetPriority(DWORD priority)
 {
     (void)priority;
-    return 0; // Phase 1 stub: priority is a hint; nothing evicts yet.
+    return 0; // Priority is a hint; nothing evicts.
 }
 
 void IDirect3DResource9::PreLoad()
 {
-    // Phase 1 stub: hint only, nothing to preload yet.
+    // Hint only; nothing to preload.
 }
 
 // ---------------------------------------------------------------------------
@@ -111,12 +1534,12 @@ HRESULT IDirect3DVertexDeclaration9::GetDeclaration(D3DVERTEXELEMENT9 *decl, UIN
 // ---------------------------------------------------------------------------
 HRESULT IDirect3DDevice9::TestCooperativeLevel()
 {
-    return D3D_OK; // Phase 1 stub: no device loss on Metal.
+    return D3D_OK; // No device loss on Metal.
 }
 
 UINT IDirect3DDevice9::GetAvailableTextureMem()
 {
-    return 2u * 1024u * 1024u * 1024u; // Phase 1 stub: budgeting only.
+    return 2u * 1024u * 1024u * 1024u; // Budgeting only.
 }
 
 HRESULT IDirect3DDevice9::GetDeviceCaps(D3DCAPS9 *caps)
@@ -153,22 +1576,48 @@ HRESULT IDirect3DDevice9::Reset(D3DPRESENT_PARAMETERS *pp)
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
-    // Phase 1 stub: update the backbuffer size/format; drawable-dependent
-    // state is recreated by the present agent on the next Present.
+    Metal_EndRenderPass(state);
+    // Abandon any uncommitted command buffer (mode-change boundary):
+    // commit it so a frame-slot wait from this frame is balanced by its
+    // completion handler. (Reset runs between frames, so this is normally
+    // a no-op — cmdBuf is nil after Present.)
+    if (state->cmdBuf) {
+        if (Metal_FrameSlotWaited()) {
+            [state->cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+                (void)cb;
+                Metal_SignalFrameSlot(state);
+            }];
+        }
+        [state->cmdBuf commit];
+        state->cmdBuf = nil;
+    }
+    state->drawable = nil;
     state->backBufferWidth = pp->BackBufferWidth ? pp->BackBufferWidth : state->backBufferWidth;
     state->backBufferHeight = pp->BackBufferHeight ? pp->BackBufferHeight : state->backBufferHeight;
     state->backBufferFormat = pp->BackBufferFormat != D3DFMT_UNKNOWN ? pp->BackBufferFormat : state->backBufferFormat;
     state->presentationInterval = pp->PresentationInterval;
     state->windowed = pp->Windowed != FALSE;
+    // Pin the drawable to the render size (fix-17 finding: the layer
+    // defaulted to 2436x1125 physical while the swapchain was 812x375,
+    // which rendered zoomed/cropped). The layer then upscales to the
+    // screen, matching the DXVK behaviour.
+    Metal_SetDrawableSize(state);
+    Metal_InvalidatePipeline(state);
+    s_pendingClearValid = false;
+    s_frameHadPass = false;
+    s_frameWaitDone = false;
+    s_vsOffsetValid = false;
+    s_psOffsetValid = false;
+    s_uniformsOffsetValid = false;
     return D3D_OK;
 }
 
 HRESULT IDirect3DDevice9::Present(const RECT *srcRect, const RECT *dstRect, HWND destWindowOverride, const void *dirtyRegion)
 {
     (void)srcRect; (void)dstRect; (void)destWindowOverride; (void)dirtyRegion;
-    // Phase 1 stub: device Present has zero live call sites (the only live
-    // present is swap-chain Present, rb_backend.cpp:4884) — delegate to the
-    // present agent, which is also a D3D_OK stub for now.
+    // Device Present has zero live call sites (the only live present is
+    // swap-chain Present, rb_backend.cpp:4884) — delegate to the present
+    // agent.
     return Metal_Present(Metal_DeviceState(this));
 }
 
@@ -179,18 +1628,20 @@ HRESULT IDirect3DDevice9::GetSwapChain(UINT swapChainIndex, IDirect3DSwapChain9 
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
-    MetalSwapChain *native = new(std::nothrow) MetalSwapChain;
-    if (!native)
-        return E_OUTOFMEMORY;
-    native->state = state;
-    native->width = state->backBufferWidth;
-    native->height = state->backBufferHeight;
-    native->backbuffer.format = state->backBufferFormat;
-    native->backbuffer.width = state->backBufferWidth;
-    native->backbuffer.height = state->backBufferHeight;
-    // Phase 1 stub: backbuffer.tex is nil until the present agent wires
-    // the drawable texture in (metal_present.mm).
-    return Metal_Wrap(native, swapChain);
+    // One swap chain per device (file-static); Metal_Wrap returns the
+    // existing handle (with a ref bump) on repeat calls.
+    if (!s_swapChain) {
+        s_swapChain = new(std::nothrow) MetalSwapChain;
+        if (!s_swapChain)
+            return E_OUTOFMEMORY;
+        s_swapChain->state = state;
+    }
+    s_swapChain->width = state->backBufferWidth;
+    s_swapChain->height = state->backBufferHeight;
+    s_swapChain->backbuffer.format = state->backBufferFormat;
+    s_swapChain->backbuffer.width = state->backBufferWidth;
+    s_swapChain->backbuffer.height = state->backBufferHeight;
+    return Metal_Wrap(s_swapChain, swapChain);
 }
 
 HRESULT IDirect3DDevice9::GetBackBuffer(UINT swapChainIndex, UINT backBuffer, D3DBACKBUFFER_TYPE type, IDirect3DSurface9 **surface)
@@ -201,21 +1652,19 @@ HRESULT IDirect3DDevice9::GetBackBuffer(UINT swapChainIndex, UINT backBuffer, D3
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
-    MetalSurface *native = new(std::nothrow) MetalSurface;
+    // Placeholder surface (tex stays nil): the render pass's colour
+    // attachment is the drawable texture, acquired lazily at the first
+    // draw of the frame (or in Present if no draw happened).
+    MetalSurface *native = Metal_BackbufferSurface(state);
     if (!native)
         return E_OUTOFMEMORY;
-    native->format = state->backBufferFormat;
-    native->width = state->backBufferWidth;
-    native->height = state->backBufferHeight;
-    // Phase 1 stub: tex is nil — the present agent will return the
-    // drawable texture here (metal_present.mm).
     return Metal_Wrap(native, surface);
 }
 
 void IDirect3DDevice9::SetGammaRamp(UINT swapChainIndex, DWORD flags, const D3DGAMMARAMP *ramp)
 {
     (void)swapChainIndex; (void)flags; (void)ramp;
-    // Phase 1 stub: no gamma-ramp path on iOS.
+    // No gamma-ramp path on iOS.
 }
 
 // ---------------------------------------------------------------------------
@@ -240,6 +1689,7 @@ HRESULT IDirect3DDevice9::CreateTexture(UINT width, UINT height, UINT levels, DW
     native->pool = pool;
     native->isRenderTarget = (usage & D3DUSAGE_RENDERTARGET) != 0;
     native->isDepthStencil = (usage & D3DUSAGE_DEPTHSTENCIL) != 0;
+    native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
     HRESULT hr = Metal_Wrap(native, texture);
     if (SUCCEEDED(hr)) {
         std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
@@ -267,6 +1717,7 @@ HRESULT IDirect3DDevice9::CreateVolumeTexture(UINT width, UINT height, UINT dept
     native->pool = pool;
     native->isRenderTarget = (usage & D3DUSAGE_RENDERTARGET) != 0;
     native->isDepthStencil = (usage & D3DUSAGE_DEPTHSTENCIL) != 0;
+    native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
     HRESULT hr = Metal_Wrap(native, texture);
     if (SUCCEEDED(hr)) {
         std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
@@ -294,6 +1745,7 @@ HRESULT IDirect3DDevice9::CreateCubeTexture(UINT edgeLength, UINT levels, DWORD 
     native->pool = pool;
     native->isRenderTarget = (usage & D3DUSAGE_RENDERTARGET) != 0;
     native->isDepthStencil = (usage & D3DUSAGE_DEPTHSTENCIL) != 0;
+    native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
     HRESULT hr = Metal_Wrap(native, texture);
     if (SUCCEEDED(hr)) {
         std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
@@ -315,6 +1767,7 @@ HRESULT IDirect3DDevice9::CreateVertexBuffer(UINT length, DWORD usage, DWORD fvf
     native->usage = usage;
     native->format = D3DFMT_VERTEXDATA;
     native->dynamic = (usage & D3DUSAGE_DYNAMIC) != 0;
+    native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
     return Metal_Wrap(native, vb);
 }
 
@@ -331,6 +1784,7 @@ HRESULT IDirect3DDevice9::CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT 
     native->usage = usage;
     native->format = format;
     native->dynamic = (usage & D3DUSAGE_DYNAMIC) != 0;
+    native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
     return Metal_Wrap(native, ib);
 }
 
@@ -347,8 +1801,9 @@ HRESULT IDirect3DDevice9::CreateRenderTarget(UINT width, UINT height, D3DFORMAT 
     native->width = width;
     native->height = height;
     native->isDepth = Metal_FormatIsDepth(format);
-    // Phase 1 stub: tex is nil — the resources agent creates the
-    // MTLTexture here (metal_target.mm).
+    native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
+    native->usage = D3DUSAGE_RENDERTARGET;
+    Metal_InitSurfaceTexture(native, native->device);
     return Metal_Wrap(native, surface);
 }
 
@@ -365,8 +1820,9 @@ HRESULT IDirect3DDevice9::CreateDepthStencilSurface(UINT width, UINT height, D3D
     native->width = width;
     native->height = height;
     native->isDepth = true;
-    // Phase 1 stub: tex is nil — the resources agent creates the
-    // MTLTexture here (metal_target.mm).
+    native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
+    native->usage = D3DUSAGE_DEPTHSTENCIL;
+    Metal_InitSurfaceTexture(native, native->device);
     return Metal_Wrap(native, surface);
 }
 
@@ -383,8 +1839,9 @@ HRESULT IDirect3DDevice9::CreateOffscreenPlainSurface(UINT width, UINT height, D
     native->width = width;
     native->height = height;
     native->isDepth = Metal_FormatIsDepth(format);
-    // Phase 1 stub: tex is nil — the resources agent creates the
-    // MTLTexture here (metal_target.mm).
+    native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
+    native->usage = 0; // no D3DUSAGE_* for offscreen plain surfaces
+    Metal_InitSurfaceTexture(native, native->device);
     return Metal_Wrap(native, surface);
 }
 
@@ -404,8 +1861,7 @@ HRESULT IDirect3DDevice9::CreateVertexDeclaration(const D3DVERTEXELEMENT9 *eleme
         ++count;
     }
     native->count = count;
-    // Phase 1 stub: vertexDesc stays nil — the draws agent builds the
-    // MTLVertexDescriptor from the element array.
+    Metal_BuildVertexDescriptor(native);
     return Metal_Wrap(native, decl);
 }
 
@@ -421,7 +1877,12 @@ HRESULT IDirect3DDevice9::CreateVertexShader(const DWORD *function, IDirect3DVer
     native->bytecode = function; // borrowed from loadDef (not owned)
     native->bytecodeSize = 0;    // unknown here — the shader agent walks
                                  // the token stream to END to size it.
-    // Phase 1 stub: not compiled yet (Metal_CompileShader, metal_shader.mm).
+    MetalDeviceState *state = Metal_DeviceState(this);
+    if (!Metal_CompileShader(native, state ? state->device : nil)) {
+        native->compileFailed = true;
+        Metal_Log("CreateVertexShader: compile FAILED (version %04x, bytecode %p) — draws with it are skipped",
+                  native->version, (const void *)function);
+    }
     return Metal_Wrap(native, shader);
 }
 
@@ -436,7 +1897,12 @@ HRESULT IDirect3DDevice9::CreatePixelShader(const DWORD *function, IDirect3DPixe
     native->version = function[0] & 0xFFFF; // 0x0300 for SM3
     native->bytecode = function; // borrowed from loadDef (not owned)
     native->bytecodeSize = 0;    // unknown here — see CreateVertexShader.
-    // Phase 1 stub: not compiled yet (Metal_CompileShader, metal_shader.mm).
+    MetalDeviceState *state = Metal_DeviceState(this);
+    if (!Metal_CompileShader(native, state ? state->device : nil)) {
+        native->compileFailed = true;
+        Metal_Log("CreatePixelShader: compile FAILED (version %04x, bytecode %p) — draws with it are skipped",
+                  native->version, (const void *)function);
+    }
     return Metal_Wrap(native, shader);
 }
 
@@ -457,35 +1923,36 @@ HRESULT IDirect3DDevice9::CreateQuery(D3DQUERYTYPE type, IDirect3DQuery9 **query
 HRESULT IDirect3DDevice9::UpdateSurface(IDirect3DSurface9 *src, const RECT *srcRect, IDirect3DSurface9 *dst, const POINT *dstPoint)
 {
     (void)src; (void)srcRect; (void)dst; (void)dstPoint;
-    return D3D_OK; // Phase 1 stub.
+    return D3D_OK; // No live UpdateSurface path needs a real copy yet.
 }
 
 HRESULT IDirect3DDevice9::UpdateTexture(IDirect3DBaseTexture9 *src, IDirect3DBaseTexture9 *dst)
 {
     (void)src; (void)dst;
-    return D3D_OK; // Phase 1 stub.
+    return D3D_OK; // No live UpdateTexture path needs a real copy yet.
 }
 
 HRESULT IDirect3DDevice9::GetRenderTargetData(IDirect3DSurface9 *renderTarget, IDirect3DSurface9 *destSurface)
 {
-    (void)renderTarget; (void)destSurface;
-    return D3D_OK; // Phase 1 stub: the resources agent adds the real
-                   // GPU->CPU blit path (screenshots + readback).
+    // Real GPU->CPU blit path (metal_target.mm). NOTE: it may commit
+    // state->cmdBuf and set it to nil (flush before readback) — the next
+    // BeginRenderPass / Present creates a fresh command buffer.
+    return Metal_GetRenderTargetData(Metal_DeviceState(this), renderTarget, destSurface);
 }
 
 HRESULT IDirect3DDevice9::StretchRect(IDirect3DSurface9 *src, const RECT *srcRect, IDirect3DSurface9 *dst,
                                       const RECT *dstRect, D3DTEXTUREFILTERTYPE filter)
 {
-    (void)src; (void)srcRect; (void)dst; (void)dstRect; (void)filter;
-    return D3D_OK; // Phase 1 stub: the resources agent adds the blit /
-                   // draw-based resolve (postfx resolves are hot).
+    // Blit-encoder copy (metal_target.mm). Same-format, same-size only;
+    // a scaled copy returns D3DERR_INVALIDCALL (the draw-based resolve
+    // replaces it if profiling shows the blit on the hot path).
+    return Metal_StretchRect(Metal_DeviceState(this), src, srcRect, dst, dstRect, filter);
 }
 
 HRESULT IDirect3DDevice9::ColorFill(IDirect3DSurface9 *surface, const RECT *rect, D3DCOLOR color)
 {
     (void)surface; (void)rect; (void)color;
-    // Phase 1 stub: D3D_OK for link safety (DESIGN §1b lists ColorFill as
-    // never called; D3DERR_INVALIDCALL would also be defensible).
+    // Declared, never called (DESIGN §1b).
     return D3D_OK;
 }
 
@@ -499,7 +1966,21 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD renderTargetIndex, IDirect3DSurf
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
+    if (state->renderTarget == renderTarget)
+        return D3D_OK; // No change — no pass split.
+    // A GetSurfaceLevel surface whose parent texture was never uploaded
+    // gets its GPU texture now (INTZ depth texture path).
+    if (renderTarget) {
+        MetalSurface *surf = Metal_Unwrap<MetalSurface>(renderTarget);
+        if (surf && surf->parentTexture && !surf->tex)
+            Metal_TextureEnsureGPU(surf->parentTexture);
+    }
     state->renderTarget = renderTarget;
+    // A render-pass change splits the frame (required by Metal): end the
+    // current encoder; the next draw begins a new pass. The pipeline
+    // depends on the RT format, so it is invalidated too.
+    Metal_EndRenderPass(state);
+    Metal_InvalidatePipeline(state);
     return D3D_OK;
 }
 
@@ -521,7 +2002,16 @@ HRESULT IDirect3DDevice9::SetDepthStencilSurface(IDirect3DSurface9 *depthStencil
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
+    if (state->depthStencil == depthStencil)
+        return D3D_OK; // No change — no pass split.
+    if (depthStencil) {
+        MetalSurface *surf = Metal_Unwrap<MetalSurface>(depthStencil);
+        if (surf && surf->parentTexture && !surf->tex)
+            Metal_TextureEnsureGPU(surf->parentTexture);
+    }
     state->depthStencil = depthStencil;
+    Metal_EndRenderPass(state);
+    Metal_InvalidatePipeline(state);
     return D3D_OK;
 }
 
@@ -543,6 +2033,7 @@ HRESULT IDirect3DDevice9::BeginScene()
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
+    Metal_EnsureStateDefaults(state);
     state->inScene = true;
     return D3D_OK;
 }
@@ -553,13 +2044,40 @@ HRESULT IDirect3DDevice9::EndScene()
     if (!state)
         return D3DERR_INVALIDCALL;
     state->inScene = false;
+    Metal_EndRenderPass(state);
     return D3D_OK;
 }
 
 HRESULT IDirect3DDevice9::Clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
 {
-    (void)count; (void)rects; (void)flags; (void)color; (void)z; (void)stencil;
-    return D3D_OK; // Phase 1 stub: no render pass is encoded yet.
+    MetalDeviceState *state = Metal_DeviceState(this);
+    if (!state)
+        return D3DERR_INVALIDCALL;
+    if (count > 0 && rects) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("Clear: rect clears are treated as a full clear (no scissor-rect clear path)");
+        }
+    }
+    // Stash the clear for the next BeginRenderPass whose targets match
+    // the ones current here (see Metal_EnsureRenderPass); if no draw
+    // follows before Present, Present applies it. The current encoder
+    // is ended so the next pass starts clean.
+    s_pendingClearParams.clearColor = (flags & D3DCLEAR_TARGET) != 0;
+    s_pendingClearParams.clearColorValue[0] = ((color >> 16) & 0xFF) / 255.0f; // R
+    s_pendingClearParams.clearColorValue[1] = ((color >> 8) & 0xFF) / 255.0f;  // G
+    s_pendingClearParams.clearColorValue[2] = (color & 0xFF) / 255.0f;         // B
+    s_pendingClearParams.clearColorValue[3] = ((color >> 24) & 0xFF) / 255.0f; // A
+    s_pendingClearParams.clearDepth = (flags & D3DCLEAR_ZBUFFER) != 0;
+    s_pendingClearParams.clearDepthValue = z;
+    s_pendingClearParams.clearStencil = (flags & D3DCLEAR_STENCIL) != 0;
+    s_pendingClearParams.clearStencilValue = stencil;
+    s_pendingClearRT = state->renderTarget;
+    s_pendingClearDS = state->depthStencil;
+    s_pendingClearValid = true;
+    Metal_EndRenderPass(state);
+    return D3D_OK;
 }
 
 HRESULT IDirect3DDevice9::SetViewport(const D3DVIEWPORT9 *viewport)
@@ -600,8 +2118,12 @@ HRESULT IDirect3DDevice9::SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
     if (!s)
         return D3DERR_INVALIDCALL;
     const unsigned idx = (unsigned)state;
-    if (idx < 256)
+    if (idx < 256 && s->renderState[idx] != value) {
         s->renderState[idx] = value;
+        // Any render-state change may change the pipeline inputs
+        // (blend/depth/stencil/cull/fill/scissor) — invalidate it.
+        Metal_InvalidatePipeline(s);
+    }
     return D3D_OK;
 }
 
@@ -617,20 +2139,40 @@ HRESULT IDirect3DDevice9::GetRenderState(D3DRENDERSTATETYPE state, DWORD *value)
     return D3D_OK;
 }
 
+// Map a SetTexture / SetSamplerState stage to a boundTexture slot:
+// 0..15 are pixel samplers; D3DVERTEXTEXTURESAMPLER0..3 (stages
+// 257..260) are vertex samplers 16..19. Anything else is dropped.
+unsigned Metal_TextureSlot(DWORD stage)
+{
+    if (stage < 16)
+        return stage;
+    if (stage >= kVertexSamplerStage0 && stage < kVertexSamplerStage0 + 4)
+        return 16 + (stage - kVertexSamplerStage0);
+    return 0xFFFFFFFFu;
+}
+
 HRESULT IDirect3DDevice9::SetTexture(DWORD stage, IDirect3DBaseTexture9 *texture)
 {
     MetalDeviceState *s = Metal_DeviceState(this);
     if (!s)
         return D3DERR_INVALIDCALL;
-    if (stage < 20)
-        s->boundTexture[stage] = texture;
+    const unsigned slot = Metal_TextureSlot(stage);
+    if (slot < 20) {
+        s->boundTexture[slot] = texture;
+        return D3D_OK;
+    }
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        Metal_Log("SetTexture: stage %u is not a pixel/vertex sampler slot, dropped", stage);
+    }
     return D3D_OK;
 }
 
 HRESULT IDirect3DDevice9::SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value)
 {
     (void)stage; (void)type; (void)value;
-    return D3D_OK; // Phase 1 stub: fixed-function stage state is unused.
+    return D3D_OK; // Fixed-function stage state is unused.
 }
 
 HRESULT IDirect3DDevice9::SetSamplerState(DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value)
@@ -638,8 +2180,11 @@ HRESULT IDirect3DDevice9::SetSamplerState(DWORD sampler, D3DSAMPLERSTATETYPE typ
     MetalDeviceState *s = Metal_DeviceState(this);
     if (!s)
         return D3DERR_INVALIDCALL;
-    if (sampler < 20 && (unsigned)type < 32)
-        s->samplerState[sampler][(unsigned)type] = value;
+    const unsigned slot = Metal_TextureSlot(sampler);
+    if (slot < 20 && (unsigned)type < 32) {
+        s->samplerState[slot][(unsigned)type] = value;
+        return D3D_OK;
+    }
     return D3D_OK;
 }
 
@@ -655,26 +2200,187 @@ HRESULT IDirect3DDevice9::SetScissorRect(const RECT *rect)
 }
 
 // ---------------------------------------------------------------------------
-// IDirect3DDevice9 — draws (Phase 1 stubs: no GPU work yet)
+// IDirect3DDevice9 — draws
 // ---------------------------------------------------------------------------
 HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT primitiveCount)
 {
-    (void)type; (void)startVertex; (void)primitiveCount;
-    return D3D_OK; // Phase 1 stub.
+    MetalDeviceState *state = Metal_DeviceState(this);
+    if (!state)
+        return D3DERR_INVALIDCALL;
+    if (type != D3DPT_TRIANGLEFAN) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("DrawPrimitive: primitive type %d is not TRIANGLEFAN, skipping", (int)type);
+        }
+        return D3D_OK;
+    }
+    if (primitiveCount == 0)
+        return D3D_OK;
+    // TRIANGLEFAN (MJPEG video quad only): convert the fan to a triangle
+    // list in a scratch index buffer — triangles (0,i,i+1) for
+    // i = 1..primitiveCount, i.e. primitiveCount*3 indices.
+    const unsigned indexCount = primitiveCount * 3;
+    if (indexCount > s_fanIndexCap) {
+        id<MTLBuffer> buf = [state->device newBufferWithLength:(NSUInteger)indexCount * 2
+                                                       options:MTLResourceStorageModeShared];
+        if (!buf)
+            return D3D_OK;
+        buf.label = @"MetalFanIndex";
+        s_fanIndexBuf = buf;
+        s_fanIndexCap = indexCount;
+    }
+    uint16_t *indices = (uint16_t *)[s_fanIndexBuf contents];
+    for (unsigned i = 1; i <= primitiveCount; ++i) {
+        indices[(i - 1) * 3 + 0] = 0;
+        indices[(i - 1) * 3 + 1] = (uint16_t)i;
+        indices[(i - 1) * 3 + 2] = (uint16_t)(i + 1);
+    }
+    if (!Metal_SetupDrawState(state))
+        return D3D_OK;
+    if (!Metal_BindVertexBuffers(state, startVertex)) {
+        ++s_frameSkipped;
+        return D3D_OK;
+    }
+    [state->encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                               indexCount:indexCount
+                                indexType:MTLIndexTypeUInt16
+                              indexBuffer:s_fanIndexBuf
+                        indexBufferOffset:0
+                            instanceCount:1
+                               baseVertex:0];
+    ++s_frameDraws;
+    return D3D_OK;
 }
 
 HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVertexIndex, UINT minVertexIndex,
                                                UINT numVertices, UINT startIndex, UINT primCount)
 {
-    (void)type; (void)baseVertexIndex; (void)minVertexIndex;
-    (void)numVertices; (void)startIndex; (void)primCount;
-    return D3D_OK; // Phase 1 stub: the draws agent implements the funnel.
+    (void)minVertexIndex; (void)numVertices; // validation hints only
+    MetalDeviceState *state = Metal_DeviceState(this);
+    if (!state)
+        return D3DERR_INVALIDCALL;
+    if (type != D3DPT_TRIANGLELIST) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("DrawIndexedPrimitive: primitive type %d is not TRIANGLELIST, skipping", (int)type);
+        }
+        return D3D_OK;
+    }
+    if (primCount == 0)
+        return D3D_OK;
+    // The single funnel (R_DrawSurfs -> R_DrawIndexedPrimitive): always
+    // TRIANGLELIST, 16-bit indices.
+    if (!Metal_SetupDrawState(state))
+        return D3D_OK;
+    if (!Metal_BindVertexBuffers(state, 0)) {
+        ++s_frameSkipped;
+        return D3D_OK;
+    }
+    MetalBuffer *ib = state->indexBuffer ? Metal_Unwrap<MetalBuffer>(state->indexBuffer) : nullptr;
+    if (!ib || !ib->buf) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("DrawIndexedPrimitive: no GPU index buffer, skipping draw");
+        }
+        ++s_frameSkipped;
+        return D3D_OK;
+    }
+    [state->encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                               indexCount:(NSUInteger)primCount * 3
+                                indexType:MTLIndexTypeUInt16
+                              indexBuffer:ib->buf
+                        indexBufferOffset:(NSUInteger)startIndex * 2
+                            instanceCount:1
+                               baseVertex:(NSInteger)baseVertexIndex];
+    ++s_frameDraws;
+    return D3D_OK;
 }
 
 HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveCount, const void *vertexData, UINT vertexStreamStride)
 {
-    (void)type; (void)primitiveCount; (void)vertexData; (void)vertexStreamStride;
-    return D3D_OK; // Phase 1 stub.
+    MetalDeviceState *state = Metal_DeviceState(this);
+    if (!state)
+        return D3DERR_INVALIDCALL;
+    // INTZ depth-resolve trigger: a POINTLIST draw with the POINTSIZE
+    // magic 0x7fa05000 is not a draw at all — it tells the backend to
+    // copy the live depth buffer into the shader-readable depth-copy
+    // texture (R_ResolveIntZ_PC's dummy draws). Do NOT draw.
+    if (type == D3DPT_POINTLIST && state->renderState[D3DRS_POINTSIZE] == kIntzPointSizeMagic) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("DrawPrimitiveUP: INTZ resolve trigger (POINTSIZE 0x7fa05000) — Metal_ResolveDepthCopy");
+        }
+        Metal_ResolveDepthCopy(state);
+        return D3D_OK;
+    }
+    if (type != D3DPT_TRIANGLESTRIP && type != D3DPT_POINTLIST) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("DrawPrimitiveUP: primitive type %d is not TRIANGLESTRIP/POINTLIST, skipping", (int)type);
+        }
+        return D3D_OK;
+    }
+    if (primitiveCount == 0 || !vertexData || vertexStreamStride == 0)
+        return D3D_OK;
+    // TRIANGLESTRIP (Bink) / POINTLIST: upload the CPU vertex data to a
+    // scratch shared buffer and draw non-indexed. Vertex count is
+    // primitiveCount+2 for a strip, primitiveCount for points.
+    const unsigned vertexCount = (type == D3DPT_TRIANGLESTRIP) ? primitiveCount + 2 : primitiveCount;
+    const size_t bytes = (size_t)vertexCount * vertexStreamStride;
+    if (bytes > s_upScratchCap) {
+        id<MTLBuffer> buf = [state->device newBufferWithLength:bytes
+                                                       options:MTLResourceStorageModeShared];
+        if (!buf)
+            return D3D_OK;
+        buf.label = @"MetalUPSscratch";
+        s_upScratchBuf = buf;
+        s_upScratchCap = (unsigned)bytes;
+    }
+    std::memcpy([s_upScratchBuf contents], vertexData, bytes);
+    if (!Metal_SetupDrawState(state))
+        return D3D_OK;
+    // Stream 0 is the scratch buffer; streams 1..2 (if the decl uses
+    // them) come from the bound stream sources. The pipeline's vertex
+    // descriptor strides come from the declaration — the UP stride
+    // parameter must match the decl stride (Bink's decl does).
+    id<MTLRenderCommandEncoder> enc = state->encoder;
+    [enc setVertexBuffer:s_upScratchBuf offset:0 atIndex:0];
+    MetalVertexDecl *decl = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
+    const unsigned usedMask = Metal_DeclStreamMask(decl);
+    for (unsigned s = 1; s < 3; ++s) {
+        if (!(usedMask & (1u << s)))
+            continue;
+        MetalBuffer *mb = state->streamSource[s] ? Metal_Unwrap<MetalBuffer>(state->streamSource[s]) : nullptr;
+        if (!mb || !mb->buf) {
+            ++s_frameSkipped;
+            return D3D_OK;
+        }
+        [enc setVertexBuffer:mb->buf offset:(NSUInteger)state->streamOffset[s] atIndex:s];
+    }
+    if (type == D3DPT_TRIANGLESTRIP) {
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+                vertexStart:0
+                vertexCount:vertexCount];
+    } else {
+        // POINTLIST (non-INTZ): Metal has no encoder point-size API —
+        // point size comes from the vertex shader ([[point_size]]), so
+        // the translator owns it.
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("DrawPrimitiveUP: POINTLIST point size is shader-side ([[point_size]]) — drawing with translator size");
+        }
+        [enc drawPrimitives:MTLPrimitiveTypePoint
+                vertexStart:0
+                vertexCount:vertexCount];
+    }
+    ++s_frameDraws;
+    return D3D_OK;
 }
 
 HRESULT IDirect3DDevice9::SetVertexDeclaration(IDirect3DVertexDeclaration9 *decl)
@@ -682,14 +2388,17 @@ HRESULT IDirect3DDevice9::SetVertexDeclaration(IDirect3DVertexDeclaration9 *decl
     MetalDeviceState *s = Metal_DeviceState(this);
     if (!s)
         return D3DERR_INVALIDCALL;
-    s->vertexDecl = decl;
+    if (s->vertexDecl != decl) {
+        s->vertexDecl = decl;
+        Metal_InvalidatePipeline(s);
+    }
     return D3D_OK;
 }
 
 HRESULT IDirect3DDevice9::SetFVF(DWORD fvf)
 {
     (void)fvf;
-    return D3D_OK; // Phase 1 stub: the engine uses declarations, not FVF.
+    return D3D_OK; // The engine uses declarations, not FVF.
 }
 
 HRESULT IDirect3DDevice9::SetVertexShader(IDirect3DVertexShader9 *shader)
@@ -697,7 +2406,10 @@ HRESULT IDirect3DDevice9::SetVertexShader(IDirect3DVertexShader9 *shader)
     MetalDeviceState *s = Metal_DeviceState(this);
     if (!s)
         return D3DERR_INVALIDCALL;
-    s->vertexShader = shader;
+    if (s->vertexShader != shader) {
+        s->vertexShader = shader;
+        Metal_InvalidatePipeline(s);
+    }
     return D3D_OK;
 }
 
@@ -712,6 +2424,11 @@ HRESULT IDirect3DDevice9::SetVertexShaderConstantF(UINT startRegister, const flo
         return D3D_OK; // Nothing in range.
     const UINT count = std::min(vector4fCount, 256u - startRegister);
     std::memcpy(&s->vsConst[startRegister][0], data, count * 4 * sizeof(float));
+    // Dirty range for the next upload (reset on upload).
+    if (startRegister < s_vsDirtyMin)
+        s_vsDirtyMin = startRegister;
+    if (startRegister + count - 1 > s_vsDirtyMax)
+        s_vsDirtyMax = startRegister + count - 1;
     ++s->vsConstVersion;
     return D3D_OK;
 }
@@ -721,7 +2438,10 @@ HRESULT IDirect3DDevice9::SetPixelShader(IDirect3DPixelShader9 *shader)
     MetalDeviceState *s = Metal_DeviceState(this);
     if (!s)
         return D3DERR_INVALIDCALL;
-    s->pixelShader = shader;
+    if (s->pixelShader != shader) {
+        s->pixelShader = shader;
+        Metal_InvalidatePipeline(s);
+    }
     return D3D_OK;
 }
 
@@ -736,6 +2456,10 @@ HRESULT IDirect3DDevice9::SetPixelShaderConstantF(UINT startRegister, const floa
         return D3D_OK; // Nothing in range.
     const UINT count = std::min(vector4fCount, 256u - startRegister);
     std::memcpy(&s->psConst[startRegister][0], data, count * 4 * sizeof(float));
+    if (startRegister < s_psDirtyMin)
+        s_psDirtyMin = startRegister;
+    if (startRegister + count - 1 > s_psDirtyMax)
+        s_psDirtyMax = startRegister + count - 1;
     ++s->psConstVersion;
     return D3D_OK;
 }
@@ -764,7 +2488,7 @@ HRESULT IDirect3DDevice9::SetIndices(IDirect3DIndexBuffer9 *ib)
 
 HRESULT IDirect3DDevice9::EvictManagedResources()
 {
-    return D3D_OK; // Phase 1 stub: nothing is kept resident yet.
+    return D3D_OK; // Nothing is kept resident.
 }
 
 } // namespace kisak_d3d9

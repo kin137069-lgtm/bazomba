@@ -147,6 +147,17 @@ struct MetalTexture {
     // CreateTexture time (not lazily); for sampled textures it is created
     // on first UnlockRect once the format/dimensions are known.
     bool gpuCreated = false;
+    // Device that owns the MTLTexture (filled by the draws agent's
+    // CreateTexture/CreateVolumeTexture/CreateCubeTexture from
+    // Metal_DeviceState(this)->device; UnlockRect falls back to
+    // MTLCreateSystemDefaultDevice() if still nil). ARC owns the
+    // MTLTexture itself; this pointer is borrowed, not retained by us
+    // beyond the ARC reference the texture holds.
+    id<MTLDevice> device = nil;
+    // Destructor frees a still-locked staging buffer (destroy-while-
+    // locked); defined in metal_texture.mm. Never frees the MTLTexture
+    // (ARC releases it when the struct is deleted).
+    ~MetalTexture();
 };
 
 // Surface (render target / depth stencil / offscreen plain). A surface is
@@ -158,6 +169,28 @@ struct MetalSurface {
     bool isDepth = false;
     // Backing texture for GetRenderTargetData readback (shared storage).
     id<MTLTexture> staging = nil;
+    // Device that owns tex (filled by the draws agent's
+    // CreateRenderTarget/CreateDepthStencilSurface/
+    // CreateOffscreenPlainSurface from Metal_DeviceState(this)->device).
+    // Borrowed pointer; the MTLTexture holds the ARC reference.
+    id<MTLDevice> device = nil;
+    DWORD usage = 0; // D3DUSAGE_* from creation (0 if not recorded)
+    // Persistent CPU readback buffer written by Metal_GetRenderTargetData
+    // (metal_target.mm). LockRect returns this buffer (not a fresh malloc)
+    // while it exists, so screenshots/readback survive UnlockRect.
+    // Freed by the destructor below.
+    void *readbackBits = nullptr;
+    size_t readbackSize = 0;
+    unsigned readbackPitch = 0;
+    // Parent texture for surfaces from GetSurfaceLevel/GetCubeMapSurface
+    // (non-owning; the parent texture outlives the surface in engine use).
+    // UnlockRect uploads surface staging into the parent at this
+    // level/face. Null for standalone surfaces.
+    MetalTexture *parentTexture = nullptr;
+    unsigned parentLevel = 0, parentFace = 0;
+    // Destructor frees readbackBits only; MTL objects are ARC-released.
+    // Defined in metal_texture.mm.
+    ~MetalSurface();
 };
 
 // Vertex / index buffer. Dynamic buffers use a ring (see metal_buffer.mm).
@@ -176,6 +209,13 @@ struct MetalBuffer {
     void *lockPtr = nullptr;
     unsigned lockOffset = 0, lockSize = 0;
     bool locked = false;
+    // Device that owns the ring buffers (filled by the draws agent's
+    // CreateVertexBuffer/CreateIndexBuffer from
+    // Metal_DeviceState(this)->device; Lock falls back to
+    // MTLCreateSystemDefaultDevice() if still nil). Borrowed pointer.
+    // NOTE: no destructor is needed here — lockPtr aliases ring-buffer
+    // storage (never malloc'd) and the MTLBuffers are ARC-released.
+    id<MTLDevice> device = nil;
 };
 
 // Vertex declaration: the D3DVERTEXELEMENT9 array + the Metal vertex
@@ -260,9 +300,13 @@ inline HRESULT Metal_Wrap(Native *native, Handle **output)
     }
     handle->nxNative = native;
     // nxDestroy deletes both the facade handle and the native struct it
-    // wraps (the native has no owner besides this handle).
+    // wraps (the native has no owner besides this handle). Shaders own a
+    // malloc'd bytecode copy + MSL source — free those first (MetalShader
+    // only; the if constexpr discards the call for every other type).
     handle->nxDestroy = [](IUnknown9Like *p) {
         auto *h = static_cast<Handle *>(p);
+        if constexpr (std::is_same_v<Native, MetalShader>)
+            Metal_FreeShader(static_cast<MetalShader *>(h->nxNative));
         delete static_cast<Native *>(h->nxNative);
         delete h;
     };
@@ -293,6 +337,11 @@ inline Native *Metal_Unwrap(const Handle *handle)
 
 // Logging (mirror the bridge's [nx-dxvk] prefix style, but [nx-metal]).
 void Metal_Log(const char *fmt, ...);
+
+// Frees a shader's owned bytecode copy + MSL source (metal_shader.mm).
+// Called from the nxDestroy lambda below for MetalShader handles only —
+// without it the ~4 KB/shader owned copy leaks on shader destroy.
+void Metal_FreeShader(MetalShader *sh);
 
 // Pipeline cache directory (Application Support/BO1/metal, mirroring the
 // DXVK shader-cache location). Created by NX_MetalConfigure.
