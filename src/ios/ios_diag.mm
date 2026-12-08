@@ -22,6 +22,7 @@
 #include "ios_diag.h"
 #include "ios_texmem.h"
 #include "ios_geomem.h"
+#include "ios_touch.h"
 
 // fix-12 (perk songs): the music dvars. Jingles are SND_CATEGORY_MUSIC,
 // so their volume is (snd_menu_music)^2 * (snd_menu_master)^2. Both
@@ -270,12 +271,12 @@ void IOS_DiagRunButton(void *runButton, int runHiddenFlag) {
     }
     char buf[700];
     snprintf(buf, sizeof(buf),
-        "run: frame=(%.0f,%.0f,%.0f,%.0f) bounds=(%.0f,%.0f,%.0f,%.0f) center=(%.0f,%.0f) rot=%.1fdeg hidden=%d alpha=%.2f userInteraction=%d hideFlag=%d hitAtCenter=%s",
+        "run: frame=(%.0f,%.0f,%.0f,%.0f) bounds=(%.0f,%.0f,%.0f,%.0f) center=(%.0f,%.0f) rot=%.1fdeg hidden=%d alpha=%.2f userInteraction=%d hideFlag=%d editMode=%d hitAtCenter=%s",
         rb.frame.origin.x, rb.frame.origin.y, rb.frame.size.width, rb.frame.size.height,
         rb.bounds.origin.x, rb.bounds.origin.y, rb.bounds.size.width, rb.bounds.size.height,
         rb.center.x, rb.center.y, rot,
         rb.hidden ? 1 : 0, (double)rb.alpha,
-        rb.userInteractionEnabled ? 1 : 0, runHiddenFlag, hitName);
+        rb.userInteractionEnabled ? 1 : 0, runHiddenFlag, IOS_TouchEditMode(), hitName);
     diagWrite(buf);
 }
 

@@ -1256,6 +1256,10 @@ void __cdecl R_EnumImages(void (__cdecl *func)(GfxImage *, void *), void *data)
 // are only shown in menus; once gameplay starts nothing references them,
 // so they are dead weight like the loadscreen images. HUD images use
 // "hud_" names and are NOT matched, so round count / zombie count are safe.
+// fix-33: REVERTED. The widening freed 51 more images (~10 MB) but it
+// also freed the menu/frontend BACKGROUND image, so the menu went BLACK
+// in the fix-32 test. The ~10 MB is not worth a broken menu. Back to
+// "loadscreen" + "_load" only.
 struct R_FreeLoadImagesCtx
 {
     GfxImage *list[256];
@@ -1274,9 +1278,7 @@ static void R_FreeLoadImageCB(GfxImage *image, void *data)
     if (ctx->exclude && strcmp(image->name, ctx->exclude) == 0)
         return;
     if (strstr(image->name, "loadscreen") == NULL
-        && strstr(image->name, "_load") == NULL
-        && strstr(image->name, "menu_") == NULL
-        && strstr(image->name, "frontend") == NULL)
+        && strstr(image->name, "_load") == NULL)
         return;
     ctx->matched++;
     if (ctx->count < 256)

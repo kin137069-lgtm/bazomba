@@ -574,12 +574,32 @@ static UITouch *s_runFallbackTouch = nil;
     self.backgroundColor = held
         ? [self.backgroundColor colorWithAlphaComponent:0.75]
         : [self.backgroundColor colorWithAlphaComponent:0.35];
-    if (_heldBlock) _heldBlock(held);
+    // fix-33 (RUN does not work): if the held block is nil the button
+    // does nothing at all. Log it so a nil block cannot hide silently.
+    if (!_heldBlock) {
+        printf("bazomba touch: %s setHeld(%d) but _heldBlock is NIL\n",
+               _editName ? [_editName UTF8String] : "Button", held ? 1 : 0);
+        fflush(stdout);
+        return;
+    }
+    _heldBlock(held);
 }
 - (void)setEditName:(NSString *)name {
     _editName = name;
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    // fix-33 (RUN does not work): the hit test returns RUN but no press
+    // is logged, so log every RUN touch with the edit-mode state, BEFORE
+    // the edit-mode check. If edit mode is on, touchesBegan returns early
+    // (drag/select) and never calls setHeld — that would explain 0 presses
+    // with a correct hit test.
+    if (_editName && [_editName isEqualToString:@"RUN"]) {
+        UITouch *lt = [touches anyObject];
+        CGPoint lp = lt ? [lt locationInView:self.superview] : CGPointZero;
+        printf("bazomba touch: RUN touchesBegan editMode=%d at (%.0f,%.0f)\n",
+               IOS_TouchEditMode(), lp.x, lp.y);
+        fflush(stdout);
+    }
     if (IOS_TouchEditMode()) {
         UITouch *t = [touches anyObject];
         CGPoint p = [t locationInView:self.superview];
@@ -1869,7 +1889,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-32\n");
+    printf("bazomba diag: build fix-33\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
