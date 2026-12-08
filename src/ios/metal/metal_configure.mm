@@ -1,0 +1,118 @@
+// metal_configure.mm — NX_MetalConfigure + the C-linkage service symbols the
+// engine calls (the Metal equivalents of the DXVK bridge's configure/service
+// functions in src/nx/dxvk/d3d9_bridge.cpp).
+//
+// Symbols provided here (all extern "C"):
+//   NX_MetalConfigure           — called from ios_main.mm (IOS_METAL only)
+//   NX_DxvkServiceRenderThread  — this EXACT name is called from
+//                                 src/gfx_d3d/rb_backend.cpp:5455 under
+//                                 NX_DXVK, so the Metal build must provide it
+//   NX_MetalRequestStop         — sets the stop flag (future shutdown use)
+//   NX_D3D_IsTexture            — registry lookup, for src/ios/ios_kbz_sys.cpp
+//   NX_D3D_HoldDeviceLock       — device lock, for src/ios/ios_kbz_sys.cpp
+//   NxProf_Enabled              — profiling is off on iOS (src/ios/ios_snd.cpp
+//                                 asks it; the DXVK build defined it in
+//                                 src/ios/dxvk/ios_threads.cpp)
+// NOT provided (their only caller, nx_main.cpp, is not in the iOS build):
+//   NX_DxvkConfigure / NX_DxvkRequestStop / NX_DxvkShutdown.
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <dirent.h>
+#include <mutex>
+#include <pthread.h>
+#include <string>
+#include <sys/stat.h>
+#include <unordered_set>
+
+#include "metal_internal.h"
+
+// The texture set lives in metal_factory.mm; this forward declaration keeps
+// the shared-contract header change to the coordinator-authorized items only.
+std::unordered_set<const void *> &Metal_TextureSet();
+
+namespace {
+
+// The pipeline-cache directory (Application Support/BO1/metal, mirroring
+// the DXVK shader-cache location in NX_DxvkConfigure). Created by
+// NX_MetalConfigure; Metal_CacheDir() lazily ensures it if asked first.
+std::string s_cacheDir;
+
+void Metal_EnsureCacheDir()
+{
+    if (!s_cacheDir.empty())
+        return;
+    const char *home = getenv("HOME");
+    std::string base = home ? std::string(home) + "/Library/Application Support/BO1" : std::string("BO1");
+    if (home)
+        mkdir((std::string(home) + "/Library/Application Support").c_str(), 0777);
+    mkdir(base.c_str(), 0777);
+    s_cacheDir = base + "/metal";
+    mkdir(s_cacheDir.c_str(), 0777);
+}
+
+// Render-thread stop flag, checked by NX_DxvkServiceRenderThread.
+std::atomic<bool> s_stopping{false};
+
+// Device lock for the zone loader (NX_D3D_HoldDeviceLock). Recursive: the
+// engine pairs hold/release, but a nested hold must not deadlock.
+std::recursive_mutex s_deviceLock;
+
+} // namespace
+
+extern "C" void NX_MetalConfigure(const char *executable)
+{
+    (void)executable;
+    Metal_EnsureCacheDir();
+    // fix-11 diag style (NX_DxvkConfigure): log the cache path and whether
+    // anything persisted there, so the next test can confirm the cache
+    // survives between sessions.
+    DIR *cd = opendir(s_cacheDir.c_str());
+    long entries = 0;
+    if (cd) {
+        while (readdir(cd))
+            ++entries;
+        closedir(cd);
+    }
+    Metal_Log("pipeline cache dir %s (entries=%ld)", s_cacheDir.c_str(), entries);
+}
+
+const char *Metal_CacheDir(void)
+{
+    Metal_EnsureCacheDir();
+    return s_cacheDir.c_str();
+}
+
+extern "C" void NX_DxvkServiceRenderThread()
+{
+    if (s_stopping.load(std::memory_order_acquire))
+        pthread_exit(nullptr);
+}
+
+extern "C" void NX_MetalRequestStop()
+{
+    s_stopping.store(true, std::memory_order_release);
+}
+
+extern "C" bool NX_D3D_IsTexture(const void *pointer)
+{
+    std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
+    return Metal_TextureSet().count(pointer) != 0;
+}
+
+extern "C" void NX_D3D_HoldDeviceLock(bool hold)
+{
+    if (hold)
+        s_deviceLock.lock();
+    else
+        s_deviceLock.unlock();
+}
+
+// Profiling is off on iOS (src/nx/nx_prof.cpp is Switch-only).
+bool NxProf_Enabled()
+{
+    return false;
+}

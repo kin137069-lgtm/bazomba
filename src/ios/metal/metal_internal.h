@@ -30,6 +30,9 @@
 
 #include <cstdint>
 #include <mutex>
+#include <new>
+#include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 // The D3D9 facade (kisak_d3d9 namespace when NX_DXVK is defined — it MUST
@@ -228,11 +231,65 @@ struct MetalSwapChain {
 // ---------------------------------------------------------------------------
 // Wrap a Metal-side object in a facade object (bridge pattern). The facade
 // object's nxNative is set to `native`; nxDestroy deletes it.
+// The registry (native pointer -> facade handle) lives in metal_factory.mm
+// and is reached through Metal_Registry()/Metal_RegistryMutex() so this
+// header stays the only place that knows the wrap discipline. Metal-side
+// objects are plain structs with NO native refcount: AddRef/Release only
+// move nxReferences, and on zero Release erases the registry entry and
+// calls nxDestroy. Never call native->AddRef/Release — no such method
+// exists on a Metal struct.
+std::unordered_map<void *, IUnknown9Like *> &Metal_Registry();
+std::mutex &Metal_RegistryMutex();
+
 template <typename Native, typename Handle>
-HRESULT Metal_Wrap(Native *native, Handle **output);
+inline HRESULT Metal_Wrap(Native *native, Handle **output)
+{
+    // Adopt the native object (allocated with new by the Create* caller).
+    std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
+    auto found = Metal_Registry().find(native);
+    if (found != Metal_Registry().end()) {
+        ++found->second->nxReferences;
+        *output = static_cast<Handle *>(found->second);
+        return S_OK;
+    }
+    Handle *handle = new(std::nothrow) Handle;
+    if (!handle) {
+        // No native Release exists (plain struct) — delete it outright.
+        delete native;
+        return E_OUTOFMEMORY;
+    }
+    handle->nxNative = native;
+    // nxDestroy deletes both the facade handle and the native struct it
+    // wraps (the native has no owner besides this handle).
+    handle->nxDestroy = [](IUnknown9Like *p) {
+        auto *h = static_cast<Handle *>(p);
+        delete static_cast<Native *>(h->nxNative);
+        delete h;
+    };
+#ifdef NX_DXVK
+    if constexpr (std::is_same_v<Handle, kisak_d3d9::IDirect3D9>) handle->nxKind = 2;
+    else if constexpr (std::is_same_v<Handle, kisak_d3d9::IDirect3DDevice9>) handle->nxKind = 1;
+    else handle->nxKind = 0;
+#else
+    handle->nxKind = 0;
+#endif
+    try {
+        Metal_Registry().emplace(native, handle);
+    } catch (const std::bad_alloc &) {
+        Metal_Registry().erase(native);
+        delete handle;
+        delete native;
+        return E_OUTOFMEMORY;
+    }
+    *output = handle;
+    return S_OK;
+}
 // Unwrap: read nxNative from a facade object (null-safe).
 template <typename Native, typename Handle>
-Native *Metal_Unwrap(const Handle *handle);
+inline Native *Metal_Unwrap(const Handle *handle)
+{
+    return handle ? static_cast<Native *>(handle->nxNative) : nullptr;
+}
 
 // Logging (mirror the bridge's [nx-dxvk] prefix style, but [nx-metal]).
 void Metal_Log(const char *fmt, ...);
