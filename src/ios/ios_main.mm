@@ -2550,6 +2550,12 @@ static void BO1UpdateHideButton(void) {
             "/zone/English/en_code_pre_gfx.ff",
             "/zone/english/en_code_pre_gfx.ff",
             "/main/fileSysCheck.cfg", "/kbz",
+            // DIAG (metal): treyarch.bik opens but int_screens/cuba_load
+            // do not (23:28 test) — same open path for all three, so print
+            // exactly which .bik files the running app can see.
+            "/main/video", "/main/video/treyarch.bik",
+            "/main/video/int_screens.bik", "/main/video/cuba_load.bik",
+            "/main/video/frontend.bik",
         };
         for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
             char buf[1200];
@@ -2560,9 +2566,10 @@ static void BO1UpdateHideButton(void) {
             else
                 printf("bazomba diag: stat %s -> MISSING (%s)\n", buf, strerror(errno));
         }
-        for (int which = 0; which < 2; ++which) {
+        const char *listDirs[] = { "/zone", "/zone/English", "/main/video" };
+        for (size_t which = 0; which < sizeof(listDirs) / sizeof(listDirs[0]); ++which) {
             char dirbuf[1200];
-            snprintf(dirbuf, sizeof(dirbuf), "%s/zone%s", s_gameDir, which == 0 ? "" : "/English");
+            snprintf(dirbuf, sizeof(dirbuf), "%s%s", s_gameDir, listDirs[which]);
             DIR *d = opendir(dirbuf);
             if (!d) {
                 printf("bazomba diag: opendir %s -> FAILED (%s)\n", dirbuf, strerror(errno));

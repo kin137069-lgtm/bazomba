@@ -2,6 +2,7 @@
 #include "bink_audio.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -394,6 +395,18 @@ HBINK RADEXPLINK BinkOpen(const char *name, U32 flags)
 #endif
     if (!m->file)
     {
+        // DIAG (metal): print the exact path tried + errno. treyarch opens
+        // but int_screens/cuba_load do not (23:28 test) — the paths are
+        // built identically, so the differentiator is which files exist
+        // in the nested LiveContainer copy the app actually reads. This
+        // line settles file-vs-code definitively next test.
+#ifdef KISAK_IOS
+        fprintf(stderr, "BinkOpen: fopen failed path='%s' errno=%d (%s)\n",
+                normPath, errno, strerror(errno));
+#else
+        fprintf(stderr, "BinkOpen: fopen failed path='%s' errno=%d (%s)\n",
+                name, errno, strerror(errno));
+#endif
         fail("Cannot open Bink file");
         return nullptr;
     }
