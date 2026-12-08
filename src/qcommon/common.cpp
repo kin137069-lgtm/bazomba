@@ -1868,16 +1868,16 @@ void __cdecl Com_InitUIAndCommonXAssets()
 
 unsigned int __cdecl Com_CalculateStreamBuffer()
 {
-    // fix-34: 384 MB -> 256 MB. The Campaign (cuba) bar scene jetsams at
-    // 38 s / 2214 MB (compressed 1118 MB, Metal 784 MB, texmem 187 MB) —
-    // the app allocates ~900 MB in 10 s during the bar scene, and the
-    // 384 MB stream buffer is the biggest single fixed allocation
-    // (hunk is 15 MB, geometry ~31 MB). Cutting it to 256 MB saves
-    // 128 MB. Trade-off: textures may stream slightly slower / pop in
-    // more, but the game already has ~100 s pop-in and RAM is the
-    // priority. If the Campaign still jetsams, cut further (192 MB);
-    // if streaming breaks badly, revert to 384 MB.
-    return 268435456;
+    // fix-35: 256 MB -> 192 MB. Zombies focus now (Campaign dropped
+    // by the user 2026-12-08). Shangri-La (zombie_temple) still jetsams
+    // on fix-34 at 142 s / 2220 MB (compressed 1362 MB, Metal 651 MB,
+    // texmem 309 MB) — the stream-buffer cut to 256 MB did not lower
+    // the plateau, so cut further to 192 MB to buy ~64 MB of headroom.
+    // Trade-off: textures may stream slightly slower / pop in more,
+    // but RAM is the priority. If Zombies still jetsams, the compressed
+    // memory (not the stream buffer) is the real target; if streaming
+    // breaks badly, revert to 256 MB.
+    return 201326592;
 }
 
 void __cdecl Com_Init(char *commandLine)
