@@ -7,6 +7,17 @@
 #include <memory>
 #include <new>
 
+#ifdef KISAK_IOS
+// iOS path normalizer (src/ios/ios_wincompat.cpp), same one FileWrapper_Open
+// uses: backslashes -> '/' + case-insensitive resolution. BinkOpen is the
+// one file open in the engine that bypasses FileWrapper_Open, so without
+// this every disk-path Bink open fails on iOS: R_Cinematic_BinkOpen builds
+// "<cwd>\main\video\treyarch.bik" with Windows backslashes, and fopen treats
+// '\' as a filename character on POSIX -> ENOENT. This fails identically on
+// the DXVK build (fix18->fix33 logs) — the fix helps both renderers.
+extern "C" void ios_normalize_open_path(const char *in, char *out, size_t outSize);
+#endif
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/mathematics.h>
@@ -373,7 +384,14 @@ HBINK RADEXPLINK BinkOpen(const char *name, U32 flags)
         fail("Invalid Bink file source");
         return nullptr;
     }
+#ifdef KISAK_IOS
+    // Normalize backslashes/case before fopen (see header comment above).
+    char normPath[1024];
+    ios_normalize_open_path(name, normPath, sizeof(normPath));
+    m->file = std::fopen(normPath, "rb");
+#else
     m->file = std::fopen(name, "rb");
+#endif
     if (!m->file)
     {
         fail("Cannot open Bink file");
