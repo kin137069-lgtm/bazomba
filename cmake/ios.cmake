@@ -23,6 +23,7 @@ set(CMAKE_CXX_USE_RESPONSE_FILE_FOR_LIBRARIES 0)
 
 set(IOS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/ios")
 option(IOS_SP "Build the single-player / Zombies executable (KISAK_SP)" ON)
+option(IOS_MP "Build the multiplayer / Zombies co-op executable (KISAK_MP)" OFF)
 option(IOS_DXVK "Use DXVK D3D9 -> Vulkan -> static MoltenVK -> Metal" ON)
 
 file(GLOB IOS_SOURCES CONFIGURE_DEPENDS
@@ -80,7 +81,13 @@ target_link_libraries(${BIN_NAME} PRIVATE
     "${OPENBLOPS_FFMPEG_DIR}/lib/libavutil.a")
 
 target_compile_definitions(${BIN_NAME} PUBLIC
-    KISAK_SP
+    # Game mode is a compile-time choice, one binary per mode (same as
+    # Windows KISAK_SP option and Switch NX_SP option). SP = Campaign +
+    # solo Zombies; MP = Zombies co-op only (no competitive MP modes).
+    # The MP build is a separate app (bundle com.bazomba.bo1mp) so both
+    # can be installed side by side.
+    $<$<BOOL:${IOS_SP}>:KISAK_SP>
+    $<$<BOOL:${IOS_MP}>:KISAK_MP>
     KISAK_IOS
     # NX_DXVK (not just IOS_DXVK): the D3D9 facade header (src/ios/compat/
     # d3d9.h) puts the IDirect3D* classes in namespace kisak_d3d9 only when
@@ -235,11 +242,19 @@ target_link_libraries(${BIN_NAME} PRIVATE
 )
 
 # iOS app bundle settings.
+# MP is a separate app so it can sit next to the SP build on the phone.
+if(IOS_MP)
+    set(IOS_BUNDLE_ID "com.bazomba.online")
+    set(IOS_BUNDLE_NAME "bazomba online")
+else()
+    set(IOS_BUNDLE_ID "com.bazomba.bo1")
+    set(IOS_BUNDLE_NAME "BO1")
+endif()
 set_target_properties(${BIN_NAME} PROPERTIES
     MACOSX_BUNDLE TRUE
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/src/ios/Info.plist"
-    MACOSX_BUNDLE_GUI_IDENTIFIER "com.bazomba.bo1"
-    MACOSX_BUNDLE_BUNDLE_NAME "BO1"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "${IOS_BUNDLE_ID}"
+    MACOSX_BUNDLE_BUNDLE_NAME "${IOS_BUNDLE_NAME}"
     MACOSX_BUNDLE_BUNDLE_VERSION "1.0.0"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0.0"
     XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "17.0"

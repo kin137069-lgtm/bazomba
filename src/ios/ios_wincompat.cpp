@@ -1253,6 +1253,11 @@ ULONGLONG GetTickCount64(void)
 
 UINT SetErrorMode(UINT) { return 0; }
 
+// No debugger on iOS; win_common.cpp (MP-only path) calls this when
+// resolving the default install path. nx_wincompat.cpp has the same stub
+// for Switch, but the iOS build never compiles that file.
+BOOL IsDebuggerPresent(void) { return FALSE; }
+
 LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER)
 {
     return NULL; // no Win32 unhandled-exception filter on iOS
