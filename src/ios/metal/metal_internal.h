@@ -286,6 +286,12 @@ struct MetalSwapChain {
 std::unordered_map<void *, IUnknown9Like *> &Metal_Registry();
 std::mutex &Metal_RegistryMutex();
 
+// Frees a shader's owned bytecode copy + MSL source (metal_shader.mm).
+// Called from the nxDestroy lambda in Metal_Wrap below for MetalShader
+// handles only — without it the ~4 KB/shader owned copy leaks on shader
+// destroy. Declared here (before Metal_Wrap) because the lambda uses it.
+void Metal_FreeShader(MetalShader *sh);
+
 template <typename Native, typename Handle>
 inline HRESULT Metal_Wrap(Native *native, Handle **output)
 {
@@ -342,11 +348,6 @@ inline Native *Metal_Unwrap(const Handle *handle)
 
 // Logging (mirror the bridge's [nx-dxvk] prefix style, but [nx-metal]).
 void Metal_Log(const char *fmt, ...);
-
-// Frees a shader's owned bytecode copy + MSL source (metal_shader.mm).
-// Called from the nxDestroy lambda below for MetalShader handles only —
-// without it the ~4 KB/shader owned copy leaks on shader destroy.
-void Metal_FreeShader(MetalShader *sh);
 
 // Pipeline cache directory (Application Support/BO1/metal, mirroring the
 // DXVK shader-cache location). Created by NX_MetalConfigure.

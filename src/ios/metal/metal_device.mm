@@ -283,8 +283,9 @@ MTLStencilOperation Metal_StencilOp(DWORD d3d)
 
 bool Metal_FormatHasStencil(MTLPixelFormat fmt)
 {
-    return fmt == MTLPixelFormatDepth24Unorm_Stencil8 ||
-           fmt == MTLPixelFormatDepth32Float_Stencil8;
+    // iOS has no Depth24Unorm_Stencil8 (macOS-only); the only depth+stencil
+    // format is Depth32Float_Stencil8.
+    return fmt == MTLPixelFormatDepth32Float_Stencil8;
 }
 
 // Full mip-chain count for levels==0 (D3D: 0 means "complete chain").
@@ -616,7 +617,7 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
         colorFmt = state->layer ? state->layer.pixelFormat : MTLPixelFormatBGRA8Unorm;
     }
     if (colorFmt == MTLPixelFormatDepth16Unorm ||
-        colorFmt == MTLPixelFormatDepth32Float || colorFmt == MTLPixelFormatDepth24Unorm_Stencil8 ||
+        colorFmt == MTLPixelFormatDepth32Float ||
         colorFmt == MTLPixelFormatDepth32Float_Stencil8) {
         // Depth-only pass: no colour attachment.
         desc.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;

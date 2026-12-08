@@ -115,8 +115,9 @@ id<MTLCommandBuffer> Metal_BlitCmdBuf(MetalDeviceState *state, bool *own)
 
 bool Metal_PixelFormatHasStencil(MTLPixelFormat fmt)
 {
-    return fmt == MTLPixelFormatDepth24Unorm_Stencil8 ||
-           fmt == MTLPixelFormatDepth32Float_Stencil8;
+    // iOS has no Depth24Unorm_Stencil8 (macOS-only); the only depth+stencil
+    // format is Depth32Float_Stencil8.
+    return fmt == MTLPixelFormatDepth32Float_Stencil8;
 }
 
 } // namespace

@@ -213,7 +213,7 @@ MTLPixelFormat Metal_PixelFormatForD3D(D3DFORMAT fmt, bool srgb)
         return MTLPixelFormatDepth16Unorm;
     case D3DFMT_D24S8:
     case D3DFMT_D24X8:
-        return MTLPixelFormatDepth24Unorm_Stencil8;
+        return MTLPixelFormatDepth32Float_Stencil8;
     case D3DFMT_D24FS8:
         return MTLPixelFormatDepth32Float_Stencil8;
     case D3DFMT_D32:
@@ -580,6 +580,14 @@ bool Metal_TextureEnsureGPU(MetalTexture *tex)
         return false;
     return kisak_d3d9::Metal_CreateGPUTexture(tex);
 }
+
+// Close the kisak_d3d9 block opened at the top of this section: without
+// this close, the `namespace kisak_d3d9 {` below nests inside it
+// (kisak_d3d9::kisak_d3d9), and the IDirect3D* method definitions after
+// it fail — the compiler reports "namespace 'kisak_d3d9' does not enclose
+// namespace 'IDirect3DSurface9'". The block below must be a fresh
+// top-level kisak_d3d9, closed at the end of the file.
+} // namespace kisak_d3d9
 
 namespace kisak_d3d9 {
 namespace {
