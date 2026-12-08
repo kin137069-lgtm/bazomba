@@ -35,6 +35,14 @@ int Win_InitLocalization()
     if (!fp)
     {
         iassert(0); // LWSS ADD: you probably need to change the working dir!
+        // fix-19 (launch crash): a fresh SideStore reinstall has no game
+        // data yet, so localization.txt cannot be opened and language
+        // stays NULL — Win_GetLanguage then asserts (SIGTRAP at launch,
+        // ~47 MB). Default to "english" so the game starts and loads
+        // zone/English/*.ff instead of dying before the menu.
+        strcpy(language_buffer, "english");
+        localization.language = language_buffer;
+        localization.strings = language_buffer + 8;
         return 0;
     }
 

@@ -147,6 +147,29 @@ extern "C" void IOS_ScreenSize(int *width, int *height) {
     }
     return self;
 }
+// fix-19 (screen fill + background resume): pin the Metal drawable to
+// the render size on EVERY layout pass, not just once at startup.
+// fix-17 set drawableSize at startup, but the layer/swapchain resets it
+// to bounds x screen scale (2436x1125) afterwards, so the game rendered
+// at 1/3 (Native) / 2/3 (Sharp) size in the top-left — exactly the
+// fix-18c screenshots. Re-pinning here keeps it stuck, and it also
+// re-establishes a valid drawable when the app returns from background
+// (a stale drawable on resume is what kills the app after backgrounding).
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    int rw = 0, rh = 0, sw = 0, sh = 0;
+    IOS_DisplayRenderSize(&rw, &rh);
+    IOS_ScreenSize(&sw, &sh);
+    if (rw > 0 && rh > 0 && sw > 0) {
+        CAMetalLayer *layer = (CAMetalLayer *)self.layer;
+        layer.drawableSize = CGSizeMake(rw, rh);
+        // fix-19: contentsScale is the RENDER scale (1.0 Native, 2.0
+        // Sharp), NOT the screen scale (3.0). A drawable of W x H pixels
+        // with contentsScale 3.0 occupies only W/3 x H/3 points — that
+        // was the bug. With the render scale it fills the view exactly.
+        layer.contentsScale = (CGFloat)rw / (CGFloat)sw;
+    }
+}
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     for (UITouch *t in touches) {
         CGPoint p = [t locationInView:self];
@@ -1588,7 +1611,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-18\n");
+    printf("bazomba diag: build fix-19\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -2150,10 +2173,18 @@ static void BO1UpdateHideButton(void) {
     // the render size and the scale to the screen scale, so the
     // swapchain and the layer agree exactly and UIKit scales the
     // drawable to the view correctly.
+    // fix-19 CORRECTION: fix-17 pinned drawableSize to the render size
+    // but left contentsScale at the SCREEN scale (3.0). A drawable of
+    // W x H pixels with contentsScale 3.0 occupies only W/3 x H/3
+    // points, so Native (812x375) showed at 1/3 size and Sharp
+    // (1624x750) at 2/3 size, top-left — exactly the fix-18c
+    // screenshots. contentsScale must be the RENDER scale (1.0 Native,
+    // 2.0 Sharp) so the drawable fills the view. BO1View layoutSubviews
+    // re-pins both on every layout pass so it sticks.
     {
         CAMetalLayer *lyr = (CAMetalLayer *)gameView.layer;
         lyr.drawableSize = CGSizeMake(rendW, rendH);
-        lyr.contentsScale = [UIScreen mainScreen].scale;
+        lyr.contentsScale = (CGFloat)rendW / (CGFloat)scrW;
         printf("bazomba display: screen=%dx%d render=%dx%d drawable=%dx%d scale=%.1f\n",
                scrW, scrH, rendW, rendH,
                (int)lyr.drawableSize.width, (int)lyr.drawableSize.height,
@@ -2288,6 +2319,15 @@ static void BO1UpdateHideButton(void) {
 }
 - (void)applicationWillEnterForeground:(UIApplication *)application {
     (void)application;
+    // fix-19 (background crash): re-pin the Metal drawable BEFORE the
+    // frame loop resumes. When the app returns from background the layer
+    // can hold a stale drawable; the first frame presenting into it
+    // crashes. layoutIfNeeded runs BO1View layoutSubviews synchronously,
+    // which re-pins drawableSize + contentsScale to the render size.
+    if (s_gameView) {
+        [s_gameView setNeedsLayout];
+        [s_gameView layoutIfNeeded];
+    }
     void VID_AppActivate(unsigned int activeState, int minimize);
     VID_AppActivate(1, 0); // active + not minimized: the frame loop resumes
     printf("bazomba diag: app foregrounded (frame loop resumed)\n");
