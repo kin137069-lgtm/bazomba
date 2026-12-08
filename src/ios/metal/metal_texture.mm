@@ -343,7 +343,13 @@ bool Metal_CreateGPUTexture(MetalTexture *tex)
     desc.pixelFormat = fmt;
     desc.width = std::max(1u, tex->width);
     desc.height = std::max(1u, tex->height);
-    if (tex->depth > 1)
+    // Cube textures (faces == 6) MUST have depth 1 in Metal — the 6 faces
+    // are implied by MTLTextureTypeCube. Setting depth=6 fails validation
+    // ("MTLTextureDescriptor requests a depth of 6 but the texture type
+    // MTLTextureTypeCube requires that depth is 1") and aborts the app
+    // (SIGABRT in Metal_CreateGPUTexture, first seen 2026-12-08 ~19:29
+    // loading frontend.kbz). Only 3D textures take a depth > 1.
+    if (tex->faces != 6 && tex->depth > 1)
         desc.depth = tex->depth;
     desc.mipmapLevelCount = std::max(1u, tex->levels);
     desc.usage = MTLTextureUsageShaderRead;
