@@ -833,6 +833,13 @@ static int BO1IsInMenu(void) {
 // the definition so it links.
 extern "C" int IOS_GetLocalClientConnectionState(int localClientNum);
 
+// fix-31b: texmem total, defined in src/ios/ios_texmem.cpp. MUST be
+// declared at file scope: extern "C" is not allowed inside a function
+// body — declaring it inside IOS_UpdateButtonVisibility broke the
+// build the same way (CI run 48137159762: "expected unqualified-id"
+// at the declaration, "use of undeclared identifier" at the calls).
+extern "C" long long IOS_TexMemTotalMB(void);
+
 static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
     // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
@@ -897,8 +904,8 @@ static void IOS_UpdateButtonVisibility(int force) {
     // the bulk of the textures is in. Fallback: force settled 30 s after
     // CA_ACTIVE so a slow trickle can never hold the loading screen
     // forever. IOS_TexMemTotalMB is the texmem diagnostic's own total
-    // (ios_texmem.cpp); -1 means it is unavailable — do not block on it.
-    extern "C" long long IOS_TexMemTotalMB(void);
+    // (ios_texmem.cpp, declared at file scope above); -1 means it is
+    // unavailable — do not block on it.
     static double s_settleSince = 0;      // when the current stable window started
     static long long s_settleBaseMB = -1; // texmem at the start of the stable window
     static int s_texSettled = 1;          // 1 = settled (or not tracking), 0 = waiting
