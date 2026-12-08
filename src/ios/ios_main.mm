@@ -2545,15 +2545,38 @@ static void BO1UpdateHideButton(void) {
 }
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
     (void)application;
-    // fix-21 (bar-crash hunt): iOS sends this shortly before jetsam-killing
-    // a memory-hungry app. Logging it to the diag tells us on the next
-    // test whether the bar-scene death was a memory kill (warning logged
-    // just before death) or a hard crash (no warning). No memory is freed
-    // here — the engine owns its pools and there is no safe cross-thread
-    // free from the UIKit thread.
+    // fix-29 (memory-warning response): iOS sends this shortly before
+    // jetsam-killing a memory-hungry app. Fix-21 only LOGGED it. Now it
+    // also frees memory — but NOT from the UIKit thread: the engine owns
+    // its pools and the render thread owns the textures, so the free is
+    // enqueued as the "ios_freeload" console command (the fix-23
+    // pattern, Cbuf_AddText), and the engine runs it on its own thread.
+    // It frees the "loadscreen" / "_load" images (dozens, ~1 MB each —
+    // the frontend's map thumbnails, dead weight in gameplay; they
+    // reload from disk on the next map load). Throttled to once per 5 s:
+    // iOS can send several warnings in a burst, and after the first free
+    // there is nothing left to free, so re-enqueueing would only spam
+    // the command queue and the log. The footprint is logged before the
+    // free; the freed amount is logged by the freeload itself ("freed N
+    // images (X KB)") in ios-diag.log.
+    static CFAbsoluteTime s_lastMemWarnFree = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     printf("bazomba diag: MEMORY WARNING from iOS (jetsam risk)\n");
     fflush(stdout);
     IOS_DiagNote("MEMORY WARNING from iOS (jetsam risk)");
+    IOS_DiagMemoryNote("memwarn");
+    if (now - s_lastMemWarnFree < 5.0) {
+        printf("bazomba diag: memory warning throttled (%.1fs since last free)\n",
+               now - s_lastMemWarnFree);
+        fflush(stdout);
+        return;
+    }
+    s_lastMemWarnFree = now;
+    extern void Cbuf_AddText(int localClientNum, const char *text);
+    Cbuf_AddText(0, "ios_freeload\n");
+    printf("bazomba diag: memory warning — enqueued ios_freeload\n");
+    fflush(stdout);
+    IOS_DiagNote("memwarn: enqueued ios_freeload");
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
     (void)application;
