@@ -209,6 +209,10 @@ static int s_moveTouch = -1;
 static float s_moveDownX = 0, s_moveDownY = 0; // touch-down point
 static float s_moveCenterX = 110.0f, s_moveCenterY = 300.0f; // fixed centre
 static int s_moveStickVisible = 1;
+// fix-21: 1 when this move touch grabbed positionally (finger missed the
+// fixed base) — TouchMove then measures from the touch-down point, not
+// the fixed centre, so the stick follows the finger wherever it lands.
+static int s_movePositional = 0;
 static float s_moveX = 0, s_moveY = 0; // -1..1
 extern "C" int IOS_SprintHeld(void) {
     int sprint = (s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
@@ -254,6 +258,12 @@ extern "C" void IOS_SetMoveStickCenter(float x, float y) {
     s_moveCenterY = y;
 }
 extern "C" void IOS_GetMoveStickCenter(float *x, float *y) {
+    // fix-21: a positional grab draws its base where the finger landed.
+    if (s_movePositional) {
+        if (x) *x = s_moveDownX;
+        if (y) *y = s_moveDownY;
+        return;
+    }
     if (x) *x = s_moveCenterX;
     if (y) *y = s_moveCenterY;
 }
@@ -277,11 +287,21 @@ extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, floa
         // Move stick. When visible, grab only within the fixed base +
         // margin; when hidden, grab anywhere on the left side
         // (positional, centre = touch-down point).
+        // fix-21 (move control "feels off", 2026-12-08): a thumb that
+        // lands on the left side but misses the fixed base used to be
+        // DROPPED entirely — the finger did nothing, no move and no
+        // look — so the stick felt dead unless the thumb hit the base
+        // exactly. Now a miss still grabs the stick, positionally
+        // (centre = touch-down point), so any thumb-down on the left
+        // side moves the player, like a floating joystick.
+        s_movePositional = 0;
         if (s_moveStickVisible) {
             float dx = x - s_moveCenterX, dy = y - s_moveCenterY;
             if (dx * dx + dy * dy > (s_moveRadius + IOS_MOVE_GRAB_MARGIN) *
                                      (s_moveRadius + IOS_MOVE_GRAB_MARGIN))
-                return; // touched the left side but missed the stick
+                s_movePositional = 1; // missed the base: positional grab
+        } else {
+            s_movePositional = 1;
         }
         s_moveTouch = touchId;
         s_moveDownX = x; s_moveDownY = y;
@@ -297,10 +317,11 @@ extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, floa
 
 extern "C" void IOS_TouchMove(int touchId, float x, float y) {
     if (touchId == s_moveTouch) {
-        // Deflection from the centre: fixed centre when visible,
-        // touch-down point when hidden (positional).
-        float cx = s_moveStickVisible ? s_moveCenterX : s_moveDownX;
-        float cy = s_moveStickVisible ? s_moveCenterY : s_moveDownY;
+        // Deflection from the centre: fixed centre when visible and
+        // grabbed on the base, touch-down point when positional
+        // (fix-21: finger missed the base) or hidden.
+        float cx = (s_moveStickVisible && !s_movePositional) ? s_moveCenterX : s_moveDownX;
+        float cy = (s_moveStickVisible && !s_movePositional) ? s_moveCenterY : s_moveDownY;
         float dx = x - cx, dy = y - cy;
         float len = sqrtf(dx * dx + dy * dy);
         if (len > s_moveRadius) { dx *= s_moveRadius / len; dy *= s_moveRadius / len; }
@@ -373,6 +394,7 @@ extern "C" void IOS_TouchUp(int touchId, float x, float y) {
             if (!IOS_InMenu()) IOS_QueueKey(0xD);
         }
         s_moveTouch = -1; s_moveX = 0; s_moveY = 0; s_runZoneActive = 0;
+        s_movePositional = 0;
     }
     if (touchId == s_viewTouch) {
         float dx = x - s_viewLastX, dy = y - s_viewLastY;

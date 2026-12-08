@@ -1623,7 +1623,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-20\n");
+    printf("bazomba diag: build fix-21\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -2345,6 +2345,18 @@ static void BO1UpdateHideButton(void) {
     printf("bazomba diag: app foregrounded (frame loop resumed)\n");
     fflush(stdout);
     IOS_DiagNote("app foregrounded (frame loop resumed)");
+}
+- (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
+    (void)application;
+    // fix-21 (bar-crash hunt): iOS sends this shortly before jetsam-killing
+    // a memory-hungry app. Logging it to the diag tells us on the next
+    // test whether the bar-scene death was a memory kill (warning logged
+    // just before death) or a hard crash (no warning). No memory is freed
+    // here — the engine owns its pools and there is no safe cross-thread
+    // free from the UIKit thread.
+    printf("bazomba diag: MEMORY WARNING from iOS (jetsam risk)\n");
+    fflush(stdout);
+    IOS_DiagNote("MEMORY WARNING from iOS (jetsam risk)");
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
     (void)application;

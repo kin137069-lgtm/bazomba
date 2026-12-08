@@ -131,17 +131,17 @@ void Com_TouchMemory()
     int i; // [esp+10h] [ebp-4h]
     int ia; // [esp+10h] [ebp-4h]
 
-    if (!Sys_IsMainThread()
-        && !Sys_IsRenderThread()
-        && !Assert_MyHandler(
-            "C:\\projects_pc\\cod\\codsrc\\src\\universal\\com_memory.cpp",
-            518,
-            0,
-            "%s",
-            "Sys_IsMainThread() || Sys_IsRenderThread()"))
-    {
-        __debugbreak();
-    }
+    // fix-21 (foreground SIGTRAP, 2026-12-08 04:16:57): on iOS,
+    // applicationWillEnterForeground calls VID_AppActivate (which calls
+    // Com_TouchMemory) on the UIKit main thread, which is NOT the engine
+    // main thread nor the render thread — so this assert fired and the
+    // app died with SIGTRAP every time it came back from background
+    // during gameplay. The touch is only a page-in optimisation (it
+    // reads through the hunk so the OS keeps it resident); skipping it
+    // when called off the engine threads is safe and costs nothing.
+    // Return early instead of asserting.
+    if (!Sys_IsMainThread() && !Sys_IsRenderThread())
+        return;
     start = Sys_Milliseconds();
     sum = 0;
     for (i = 0; i < hunk_low.permanent >> 2; i += 64)
