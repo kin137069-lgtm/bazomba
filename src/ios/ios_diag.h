@@ -65,6 +65,10 @@ void IOS_DiagSessionEnd(void);
 // Append one timestamped line to the diagnostics log.
 void IOS_DiagNote(const char *fmt, ...);
 
+// fix-26: log a one-line memory snapshot (footprint + available) with
+// a tag, e.g. at edit-mode open. Main thread only, like IOS_DiagTick.
+void IOS_DiagMemoryNote(const char *tag);
+
 // fix-10 (better log): format the last-known memory snapshot + settings
 // into buf (one line), for the crash report. Signal-safe: reads only
 // file-scope statics, no task_info / Metal / dvar / malloc / Obj-C.

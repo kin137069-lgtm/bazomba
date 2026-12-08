@@ -1477,6 +1477,14 @@ static void BO1SetEditModeUI(int on) {
         // are in (Menu tab in a menu, Gameplay tab in play). The player
         // can then switch tabs to edit the other set.
         BO1SetEditTab(BO1IsInMenu());
+        // fix-26: edit open is already cheap — the panel (s_editPanel)
+        // is built once at launch and only unhidden here, BO1SetEditTab
+        // only flips hidden flags and colours, no new textures load —
+        // but the 13:07 test died right after edit opened while memory
+        // was already critical, so log the footprint at this exact
+        // moment: the next test's line proves whether edit itself
+        // spikes memory or merely arrived last.
+        IOS_DiagMemoryNote("edit: open");
     } else {
         // fix-16: DONE — save the layout, then give back the controls
         // for the state we are actually in (menu controls in a menu,
@@ -1632,7 +1640,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-25\n");
+    printf("bazomba diag: build fix-26\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log

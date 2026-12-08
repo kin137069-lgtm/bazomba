@@ -104,6 +104,24 @@ void IOS_DiagNote(const char *fmt, ...) {
     diagWrite(buf);
 }
 
+// fix-26: one-line memory snapshot with a tag (e.g. at edit-mode open),
+// so the log proves whether a momentary action spikes memory. Reads
+// task_info directly, main thread only like IOS_DiagTick; does NOT
+// touch the last-known statics (those belong to the tick / crash
+// reporter), it just logs the numbers at this instant.
+void IOS_DiagMemoryNote(const char *tag) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    uint64_t footprintMB = 0;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
+        footprintMB = info.phys_footprint / (1024 * 1024);
+    uint64_t availMB = (uint64_t)os_proc_available_memory() / (1024 * 1024);
+    IOS_DiagNote("%s: footprint=%llu MB avail=%llu MB",
+                 tag ? tag : "mem",
+                 (unsigned long long)footprintMB,
+                 (unsigned long long)availMB);
+}
+
 void IOS_DiagInit(const char *gameDir) {
     s_t0 = diagNow();
     snprintf(s_diagLog, sizeof(s_diagLog), "%s/../ios-diag.log", gameDir);

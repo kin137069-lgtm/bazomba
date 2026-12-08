@@ -29,6 +29,7 @@
 #include <live/live_fileshare_cache.h>
 #include <qcommon/threads.h>
 #include <gfx_d3d/r_rendercmds.h>
+#include <gfx_d3d/r_image.h> // fix-26: R_FreeLoadImagesExcept for the load-start free
 #include <qcommon/mem_track.h>
 #include <live/live_storage_win.h>
 #include <client/splitscreen.h>
@@ -1383,6 +1384,26 @@ void __cdecl CL_MapLoading_CalcMovieToPlay_FastFile(const char *inMapName, char 
 // sentinel rather than attempting to open spinner.bik.
 void __cdecl CL_MapLoading_StartCinematic(const char *mapName, float volume)
 {
+    // fix-26 (jetsam): free BEFORE the load, not after. The old
+    // post-load ios_freeload fired after the map was already in memory —
+    // after the peak (cuba climbs +669 MB in 8 s). This runs at load
+    // start (SV_Init, after CL_ShutdownAll, before the fastfile load),
+    // while the frontend's images are still resident: R_ShutdownImages
+    // is skipped when fastfiles are enabled, and the logs prove it —
+    // texmem still reads 851 images / 140 MB at 28.0 s, right before
+    // cuba_load starts at 28.3 s. Free every other map's loadscreen
+    // images (the menu's map-list thumbnails, ~1 MB each) plus any
+    // "*_load" images, but KEEP the new map's own "loadscreen_<map>"
+    // backdrop — it is showing while this map loads. The frontend
+    // ("frontend" level) is skipped: the menu needs its thumbnails.
+    // Runs on the engine thread, like the console-command free; the
+    // images reload from disk on next use (see R_FreeLoadImages).
+    // NOT freed here: the interrogation-room frontend images
+    // (viewarm_usa_mason_interrogation_*, *_intel) — those are the
+    // incoming map's own assets (cuba starts in the interrogation
+    // room), so freeing them would only force a reload mid-load.
+    if (mapName && mapName[0] && I_stricmp(mapName, "frontend") != 0)
+        R_FreeLoadImagesExcept(va("loadscreen_%s", mapName));
     char movieName[256];
     if ( useFastFile->current.enabled )
         CL_MapLoading_CalcMovieToPlay_FastFile(mapName, movieName);

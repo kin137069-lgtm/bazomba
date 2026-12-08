@@ -1,6 +1,7 @@
 #include "r_image.h"
 #include <universal/com_memory.h>
 #include <cstring> // fix-23: strstr for R_FreeLoadImages
+#include <ios/ios_diag.h> // fix-26: IOS_DiagNote for the freeload proof line
 #ifdef KISAK_64BIT
 #include <database/db_kbz.h>
 #endif
@@ -1218,47 +1219,82 @@ void __cdecl R_EnumImages(void (__cdecl *func)(GfxImage *, void *), void *data)
     }
 }
 
-// fix-23 (jetsam): free the loading-screen images ("*_load") once a map
-// is active. These are the loading-screen backdrops (cuba_load,
-// zombie_temple_load, ...). They are only shown while a map loads; once
-// gameplay starts nothing references them, so they are dead weight in
-// the ~2 GB footprint. They reload from disk on the next map load, so
-// freeing them is safe. Called on the ENGINE thread (via the
-// "ios_freeload" console command, enqueued from the iOS diag when a real
-// map is detected) — never from the UIKit thread, because the render
-// thread owns these textures. Collect first, free after: freeing inside
-// the enumeration would corrupt the hash-table walk.
+// fix-23 (jetsam): free the loading-screen images once a map is
+// active. These are the loading-screen backdrops, named
+// "loadscreen_<map>" (registered by UI_SetLoadingScreenMaterial) — the
+// frontend menu holds one per map as its map-list thumbnails, so dozens
+// sit resident (~1 MB each) while the game plays. They are only shown
+// while a map loads or in the menu; once gameplay starts nothing
+// references them, so they are dead weight in the ~2 GB footprint.
+// They reload from disk on the next map load (the GfxImage struct stays
+// in the hash table with its name; Image_Release only drops the texture,
+// and the delay-load / Image_LoadFromFile paths re-read it), so freeing
+// them is safe. Called on the ENGINE thread — never from the UIKit
+// thread, because the render thread owns these textures. Collect first,
+// free after: freeing inside the enumeration would corrupt the
+// hash-table walk.
+//
+// fix-26: (a) the pattern is widened. fix-23 matched strstr(name,
+// "_load"), but the real image names contain "loadscreen", NOT "_load"
+// ("loadscreen_mp_drivein", "loadscreen_zombie_sumpf", ...) — "_load"
+// is the Bink video name (cuba_load), not an image name — so fix-23's
+// free matched ZERO images and was a no-op by pattern. Match
+// "loadscreen" OR "_load" now. (b) the freed count is also logged to
+// ios-diag.log via IOS_DiagNote: the kisakblack.log "freed N images"
+// line was never seen in two test runs, and that log rotates at 5 MB
+// (both received files start with the rotation note; a session writes
+// >15 MB), so the line may have sat in a deleted chunk — the diag log
+// is small, complete and always received, so this line is the proof
+// whether the free ran and what it freed. The Com_Printf stays too.
+// (c) R_FreeLoadImagesExcept lets the load-start hook keep the NEW
+// map's loadscreen image (its backdrop is showing while the map loads).
+// The collect cap is 256: the frontend holds dozens of loadscreen
+// images and 64 could truncate the free.
+struct R_FreeLoadImagesCtx
+{
+    GfxImage *list[256];
+    int count;
+    const char *exclude; // exact image name to keep, or NULL
+};
+
 static void R_FreeLoadImageCB(GfxImage *image, void *data)
 {
-    GfxImage **list = (GfxImage **)data;
-    int *count = (int *)((char *)data + sizeof(GfxImage *) * 64);
+    R_FreeLoadImagesCtx *ctx = (R_FreeLoadImagesCtx *)data;
     if (!image || !image->name)
         return;
-    if (strstr(image->name, "_load") == NULL)
+    if (ctx->exclude && strcmp(image->name, ctx->exclude) == 0)
         return;
-    if (*count < 64)
-        list[(*count)++] = image;
+    if (strstr(image->name, "loadscreen") == NULL
+        && strstr(image->name, "_load") == NULL)
+        return;
+    if (ctx->count < 256)
+        ctx->list[ctx->count++] = image;
 }
 
-void __cdecl R_FreeLoadImages(void)
+void __cdecl R_FreeLoadImagesExcept(const char *exclude)
 {
-    // One stack block: 64 image pointers + the count, so the callback
-    // (which only gets one void*) can carry both.
-    char buf[sizeof(GfxImage *) * 64 + sizeof(int)];
-    GfxImage **list = (GfxImage **)buf;
-    int *count = (int *)(buf + sizeof(GfxImage *) * 64);
-    *count = 0;
-    R_EnumImages(R_FreeLoadImageCB, buf);
+    R_FreeLoadImagesCtx ctx;
+    ctx.count = 0;
+    ctx.exclude = exclude;
+    R_EnumImages(R_FreeLoadImageCB, &ctx);
     int freed = 0;
     long freedBytes = 0;
-    for (int i = 0; i < *count; ++i) {
-        GfxImage *img = list[i];
+    for (int i = 0; i < ctx.count; ++i) {
+        GfxImage *img = ctx.list[i];
         freedBytes += img->cardMemory.platform[0];
         Image_Free(img);
         ++freed;
     }
     Com_Printf(0, "ios_freeload: freed %d loading-screen images (%ld KB)\n",
                freed, freedBytes / 1024);
+    IOS_DiagNote("freeload: freed %d images (%ld KB)%s",
+                 freed, freedBytes / 1024,
+                 exclude ? " (load start, kept new map's loadscreen)" : " (after map load)");
+}
+
+void __cdecl R_FreeLoadImages(void)
+{
+    R_FreeLoadImagesExcept(NULL);
 }
 
 IDirect3DSurface9 *__cdecl Image_GetSurface(GfxImage *image)
