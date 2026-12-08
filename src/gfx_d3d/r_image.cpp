@@ -1282,7 +1282,19 @@ void __cdecl R_FreeLoadImagesExcept(const char *exclude)
     ctx.exclude = exclude;
     ctx.total = 0;
     ctx.matched = 0;
-    R_EnumImages(R_FreeLoadImageCB, &ctx);
+    // fix-31: use R_GetImageList (the same enumeration the texmem
+    // diagnostic uses) instead of R_EnumImages. R_EnumImages walks
+    // imageGlobals.imageHashTable directly and saw 0 images in every
+    // fix-30 attempt, while R_GetImageList (via DB_EnumXAssets, which
+    // takes the fastfile path when zones are loaded) sees thousands —
+    // the texmem diagnostic proves it (2672 images at 32 s). The two
+    // enumerations disagree, so the menu eviction and the memwarn
+    // cleaner freed nothing. Using the texmem path makes the cleaner
+    // actually find the loadscreen images to free.
+    ImageList list;
+    R_GetImageList(&list);
+    for (unsigned int i = 0; i < list.count; ++i)
+        R_FreeLoadImageCB(list.image[i], &ctx);
     int freed = 0;
     long freedBytes = 0;
     for (int i = 0; i < ctx.count; ++i) {

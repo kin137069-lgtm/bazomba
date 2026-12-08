@@ -70,6 +70,12 @@ static BO1ActionButton *s_knifeButton;
 static BO1ActionButton *s_useButton;
 static BO1ActionButton *s_runButton;
 static BO1ActionButton *s_escButton; // fix-12: ESC (pause / back), always visible
+// fix-31: ESC debounce — the user reported the game froze when he
+// pressed ESC on the Zombies status screen after losing. A rapid
+// double-tap (or a stuck touch) queues Escape twice and can wedge the
+// menu. Ignore ESC presses within 0.5 s of the last one. The time is
+// also logged with the game state so a freeze can be diagnosed.
+static double s_lastEscTime = 0;
 // fix-17: AIM toggle (aim down sights / scope, left trigger), Change gun
 // (weapon switch, gamepad Y), Grenade (frag grenade, gamepad right
 // shoulder). Gameplay buttons, like Knife/Use/Run.
@@ -838,6 +844,14 @@ static void IOS_UpdateButtonVisibility(int force) {
     // not the game state — the 2s diag timer must not fight the tab.
     if (IOS_TouchEditMode()) return;
     static int s_lastShown = -1; // -1 = unknown, 0 = menu, 1 = gameplay, 2 = loading
+    // fix-31: debounce state — the engine state flips rapidly at
+    // launch (menu -> loading -> gameplay as the Bink/map loads), and
+    // each flip showed/hid a different button set, which the user sees
+    // as flashing. A new state is only applied after it has been the
+    // computed state for 3 consecutive checks (0.3 s at the 0.1 s
+    // timer rate). A forced call applies immediately.
+    static int s_pendingShown = -1;
+    static int s_pendingCount = 0;
     int menu = (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
     int paused = Dvar_GetInt("cl_paused");
     int gameplay = (!menu && !paused) ? 1 : 0;
@@ -875,6 +889,45 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (Dvar_FindVar("mapname")) { const char *m = Dvar_GetString("mapname"); if (m) map = m; }
     int noMap = (!map[0] || (map[0] == '?' && !map[1])) ? 1 : 0;
     int connstate = IOS_GetLocalClientConnectionState(0);
+    // fix-31 (loading screen waits for textures): the textures are LATE
+    // (~100 s to fully appear — the user confirmed 18:54), so the
+    // loading screen must WAIT for the map/textures to be set, not just
+    // for CA_ACTIVE. After CA_ACTIVE, keep "loading" until the texture
+    // memory has been stable (growth <= 5 MB over a 3 s window), meaning
+    // the bulk of the textures is in. Fallback: force settled 30 s after
+    // CA_ACTIVE so a slow trickle can never hold the loading screen
+    // forever. IOS_TexMemTotalMB is the texmem diagnostic's own total
+    // (ios_texmem.cpp); -1 means it is unavailable — do not block on it.
+    extern "C" long long IOS_TexMemTotalMB(void);
+    static double s_settleSince = 0;      // when the current stable window started
+    static long long s_settleBaseMB = -1; // texmem at the start of the stable window
+    static int s_texSettled = 1;          // 1 = settled (or not tracking), 0 = waiting
+    static double s_activeSince = 0;      // when CA_ACTIVE was first reached
+    double now = CFAbsoluteTimeGetCurrent();
+    if (!menu && connstate == 10) {
+        if (s_activeSince == 0) {
+            s_activeSince = now;
+            s_settleSince = now;
+            s_settleBaseMB = IOS_TexMemTotalMB();
+            s_texSettled = 0;
+        }
+        if (!s_texSettled) {
+            long long curMB = IOS_TexMemTotalMB();
+            if (curMB < 0) {
+                s_texSettled = 1; // texmem unavailable — do not block on it
+            } else if (curMB - s_settleBaseMB > 5) {
+                s_settleBaseMB = curMB; // still growing — restart the stable window
+                s_settleSince = now;
+            } else if (now - s_settleSince >= 3.0) {
+                s_texSettled = 1; // stable for 3 s — the bulk is in
+            }
+            if (now - s_activeSince >= 30.0)
+                s_texSettled = 1; // fallback — never block more than 30 s
+        }
+    } else {
+        s_activeSince = 0;
+        s_texSettled = 1;
+    }
     // fix-29: the old gate (movie || noMap) read "gameplay" as soon as
     // the Bink ended and the map name was set — but the client is still
     // CA_LOADING/CA_PRIMED then, streaming textures for ~100 s, so FIRE
@@ -882,7 +935,10 @@ static void IOS_UpdateButtonVisibility(int force) {
     // before the map was set. Below CA_ACTIVE (and not in a menu) is
     // LOADING. The !menu guard matters: the frontend menu is also
     // below CA_ACTIVE (disconnected) and must keep its buttons.
-    int loading = (movie || noMap || (!menu && connstate < 10)) ? 1 : 0;
+    // fix-31: at CA_ACTIVE the textures may still be streaming, so
+    // "loading" also covers CA_ACTIVE until the texture settle above
+    // says the bulk is in (s_texSettled).
+    int loading = (movie || noMap || (!menu && connstate < 10) || (!menu && connstate == 10 && !s_texSettled)) ? 1 : 0;
     // fix-30 (menu RAM eviction): when the client first reaches
     // CA_ACTIVE the map is set and gameplay starts — that is the
     // moment to dump the menu RAM: the loadscreen pictures for maps
@@ -900,7 +956,24 @@ static void IOS_UpdateButtonVisibility(int force) {
     }
     s_prevConnstate = connstate;
     int shown = loading ? 2 : gameplay;
-    if (!force && shown == s_lastShown) return;
+    // fix-31: debounce — only apply a new state after it has been the
+    // computed state for 3 consecutive checks (0.3 s at the 0.1 s
+    // timer rate). The engine state flips rapidly at launch, and each
+    // flip showed/hid a different button set (the flashing the user
+    // sees). The very first state (s_lastShown == -1) applies
+    // immediately so the buttons appear on the first check. A forced
+    // call (edit mode, orientation change) also applies immediately.
+    if (!force) {
+        if (shown == s_lastShown) {
+            s_pendingShown = -1; s_pendingCount = 0;
+            return;
+        }
+        if (shown == s_pendingShown) s_pendingCount++;
+        else { s_pendingShown = shown; s_pendingCount = 1; }
+        if (s_pendingCount < 3 && s_lastShown != -1)
+            return; // not stable yet — keep the current set
+        s_pendingShown = -1; s_pendingCount = 0;
+    }
     s_lastShown = shown;
     // fix-17: per-button hide — a button the player hid in edit mode
     // stays hidden in gameplay (BO1ButtonHidden). Hidden buttons still
@@ -1178,7 +1251,14 @@ static void BO1SetSelectedSize(float size) {
 // the same prefix the rect uses, e.g. BO1FireOpacity.
 static float BO1LoadButtonOpacity(NSUserDefaults *d, NSString *prefix) {
     float op = [d floatForKey:[prefix stringByAppendingString:@"Opacity"]];
-    return (op >= 0.15f && op <= 1.0f) ? op : 1.0f;
+    // fix-31: the old minimum was 0.15 — a button saved at 0.15 is
+    // nearly invisible. RUN shipped at alpha 0.15 in fix-30 (the log
+    // shows it in every session) and the user could barely see it to
+    // tap it, which is why RUN "doesn't work". No gameplay button may
+    // load below 50% opacity; anything lower (or missing/invalid)
+    // loads fully visible. The edit-mode slider can still dim a button,
+    // but it can never come back nearly invisible.
+    return (op >= 0.5f && op <= 1.0f) ? op : 1.0f;
 }
 
 static void BO1SaveButtonLayout(void) {
@@ -1782,7 +1862,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-30\n");
+    printf("bazomba diag: build fix-31\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -1927,7 +2007,22 @@ static void BO1UpdateHideButton(void) {
     // ESC is how you go back. Smaller than the action buttons (80 pt).
     // The frame is restored from the saved layout by BO1LoadButtonLayout.
     BO1ActionButton *esc = [[BO1ActionButton alloc] initWithFrame:escFrame
-        title:@"ESC" color:[UIColor darkGrayColor] held:^(BOOL held) { if (held) IOS_QueueKey(0x1B); }];
+        title:@"ESC" color:[UIColor darkGrayColor] held:^(BOOL held) {
+            if (!held) return;
+            // fix-31: debounce + diagnose the status-screen freeze.
+            // The user reported the game froze when he pressed ESC on
+            // the Zombies status screen after losing. A rapid double-tap
+            // (or a stuck touch) queues Escape twice and can wedge the
+            // menu, so ignore ESC presses within 0.5 s of the last one.
+            // Log the press with the connection state so a freeze can
+            // be traced in the log.
+            double now = CFAbsoluteTimeGetCurrent();
+            if (now - s_lastEscTime < 0.5) return;
+            s_lastEscTime = now;
+            IOS_DiagNote("esc: pressed (connstate=%d)", IOS_GetLocalClientConnectionState(0));
+            printf("bazomba diag: ESC pressed (connstate=%d)\n", IOS_GetLocalClientConnectionState(0));
+            IOS_QueueKey(0x1B);
+        }];
     // fix-16: FlexibleTopMargin (NOT Bottom) — like every other right-side
     // button. The old Bottom mask preserved the portrait top edge (y=457),
     // which lands 82pt below the 375-tall landscape screen, so ESC was
