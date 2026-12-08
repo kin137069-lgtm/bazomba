@@ -186,9 +186,13 @@ static UITouch *s_runFallbackTouch = nil;
         // release clears it. When the button works normally it receives
         // the touch first and this view never sees it, so there is no
         // double press.
-        if (s_runButton && s_runButton.superview) {
-            CGPoint pr = [self convertPoint:p toView:s_runButton.superview];
-            if (CGRectContainsPoint(s_runButton.frame, pr)) {
+        // fix-28: BO1ActionButton is only forward-declared here (its
+        // @interface is below), so read the UIView properties through a
+        // UIView cast — the compiler cannot see them on the forward type.
+        UIView *runView = (UIView *)s_runButton;
+        if (runView && runView.superview) {
+            CGPoint pr = [self convertPoint:p toView:runView.superview];
+            if (CGRectContainsPoint(runView.frame, pr)) {
                 s_runFallbackTouch = t;
                 IOS_SetButtonRun(1);
                 continue;
