@@ -60,10 +60,10 @@ extern "C" int IOS_GameControllerState(unsigned short *buttons, float *lx, float
     if (pad.dpad.left.isPressed) b |= XINPUT_GAMEPAD_DPAD_LEFT;
     if (pad.dpad.right.isPressed) b |= XINPUT_GAMEPAD_DPAD_RIGHT;
     *buttons = b;
-    *lx = GCDeadZone(pad.leftThumbstick.xValue);
-    *ly = GCDeadZone(pad.leftThumbstick.yValue);
-    *rx = GCDeadZone(pad.rightThumbstick.xValue);
-    *ry = GCDeadZone(pad.rightThumbstick.yValue);
+    *lx = GCDeadZone(pad.leftThumbstick.xAxis.value);
+    *ly = GCDeadZone(pad.leftThumbstick.yAxis.value);
+    *rx = GCDeadZone(pad.rightThumbstick.xAxis.value);
+    *ry = GCDeadZone(pad.rightThumbstick.yAxis.value);
     *lt = (unsigned char)(pad.leftTrigger.value * 255.0f);
     *rt = (unsigned char)(pad.rightTrigger.value * 255.0f);
     return 1;
