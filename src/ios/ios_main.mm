@@ -847,12 +847,27 @@ static void IOS_UpdateButtonVisibility(int force) {
     const struct dvar_s *Dvar_FindVar(const char *name);
     const char *Dvar_GetString(const char *name);
     int Dvar_GetBool(const char *name);
+    // fix-29 (classic loading screen): the client connection state is
+    // the system's own answer to "is the map set yet" — CA_ACTIVE is
+    // 10 (src/client/cl_main.h); anything below it is still loading,
+    // connecting or priming. Declared locally returning int (the enum
+    // is __int32; the return type is not part of the mangled name, so
+    // this links against the inline in client.h).
+    int CL_GetLocalClientConnectionState(int localClientNum);
     int movie = 0;
     const char *map = "?";
     if (Dvar_FindVar("com_movieIsPlaying")) movie = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
     if (Dvar_FindVar("mapname")) { const char *m = Dvar_GetString("mapname"); if (m) map = m; }
     int noMap = (!map[0] || (map[0] == '?' && !map[1])) ? 1 : 0;
-    int loading = (movie || noMap) ? 1 : 0;
+    int connstate = CL_GetLocalClientConnectionState(0);
+    // fix-29: the old gate (movie || noMap) read "gameplay" as soon as
+    // the Bink ended and the map name was set — but the client is still
+    // CA_LOADING/CA_PRIMED then, streaming textures for ~100 s, so FIRE
+    // + the rest showed on the black screen and the game "started"
+    // before the map was set. Below CA_ACTIVE (and not in a menu) is
+    // LOADING. The !menu guard matters: the frontend menu is also
+    // below CA_ACTIVE (disconnected) and must keep its buttons.
+    int loading = (movie || noMap || (!menu && connstate < 10)) ? 1 : 0;
     int shown = loading ? 2 : gameplay;
     if (!force && shown == s_lastShown) return;
     s_lastShown = shown;
@@ -2308,6 +2323,11 @@ static void BO1UpdateHideButton(void) {
         IOS_DiagTick();
         IOS_UpdateButtonVisibility(0);
         BO1SyncRunZone(); // keep the sprint zone on the Run button
+        // fix-29 (RUN still not working): the RUN diagnostic only ran
+        // at launch / 1 s / rotation, so it never showed the button's
+        // state during gameplay — log it every 2 s so the next test
+        // proves whether RUN is hidden, dimmed or untouchable in play.
+        IOS_DiagRunButton((__bridge void *)run, BO1ButtonHidden(@"BO1Run"));
     }];
     // fix-28: the 2 s timer is too slow for the controls — the switch
     // lagged the menu by up to 2 s. Check visibility every 0.1 s; the
