@@ -67,13 +67,14 @@
 //
 // --- Persistent cache ------------------------------------------------------
 //   Source files (REQUIRED durable cache — must work):
-//     <Metal_CacheDir()>/msl1-<16 hex FNV-1a>-vs.metal
-//     <Metal_CacheDir()>/msl1-<16 hex FNV-1a>-ps.metal
+//     <Metal_CacheDir()>/<tag>-<16 hex FNV-1a>-vs.metal
+//     <Metal_CacheDir()>/<tag>-<16 hex FNV-1a>-ps.metal
 //     Key = FNV-1a 64-bit over the token stream (incl. the version DWORD)
-//     + the stage bit; "msl1" is the translator version tag — bump it to
-//     invalidate every cached source at once.
+//     + the stage bit; the tag is the translator version — bump it to
+//     invalidate every cached source at once (msl1 -> msl2 on 2026-12-08:
+//     msl1 sources cached buffer(31) and poisoned the buffer(29) fix).
 //   Compiled libraries (best-effort): one MTLBinaryArchive per session,
-//     <Metal_CacheDir()>/pipelines-msl1.metallibarchive, loaded lazily
+//     <Metal_CacheDir()>/pipelines-<tag>.metallibarchive, loaded lazily
 //     once, added to after each source compile, serialized throttled
 //     (only if >5 s since the last serialize) or on Metal_FlushShaderCache().
 //     Load-vs-create (WWDC 2020 session 10615): desc.url loads an
@@ -607,7 +608,7 @@ char *Metal_TranslateD3D9ShaderToMSL(const DWORD *tok, unsigned tokenCount, MslS
     }
 
     std::ostringstream o;
-    o << "// bazomba DXBC -> MSL, tag msl1\n";
+    o << "// bazomba DXBC -> MSL, tag msl2\n";
     o << "#include <metal_stdlib>\nusing namespace metal;\n\n";
     // One 16-byte uniform block, bound at [[buffer(3)]] by the draws agent
     // for every draw (see the file header for the layout and the values).
@@ -754,7 +755,17 @@ uint64_t Metal_Fnv1a(const void *data, size_t len, uint64_t h = 1469598103934665
     return h;
 }
 
-const char *kMetalShaderCacheTag = "msl1";
+// Cache tag for the MSL source cache and the binary archive filename.
+// Bumped msl1 -> msl2 on 2026-12-08: the buffer(31)->buffer(29) fix
+// (3002bd7) changed what the translator emits, but the old binary had
+// already cached msl1 sources containing [[buffer(31)]] on the user's
+// phone, and the cache is authoritative on a hit (Metal_CompileShader
+// step (d) compiles the CACHED source and discards the fresh
+// translation). The 23:28 device test on HEAD 36040c8 therefore still
+// failed 600 shaders with buffer(31) even though the source emits
+// buffer(29). Bumping the tag abandons every stale msl1 source at once
+// (the designed invalidation mechanism — see the header comment).
+const char *kMetalShaderCacheTag = "msl2";
 
 // Walk the token stream to the END token (same advance logic as the census
 // walker / translator: opcode = token & 0xFFFF, length = (token>>24)&0xF
@@ -1007,7 +1018,7 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
     g_ownedBytecode.insert(copy);
 
     // (b) Cache key: FNV-1a over the token stream (version DWORD included)
-    // plus the stage bit, under the "msl1" translator version tag.
+    // plus the stage bit, under the translator version tag (kMetalShaderCacheTag).
     uint64_t hash = Metal_Fnv1a(copy, tokenCount * sizeof(DWORD));
     uint8_t stage = sh->isPixel ? 1 : 0;
     hash = Metal_Fnv1a(&stage, 1, hash);
