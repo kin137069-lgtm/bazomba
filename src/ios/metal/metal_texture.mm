@@ -570,17 +570,6 @@ HRESULT Metal_TextureUnlock(MetalTexture *tex)
 
 } // namespace
 
-// Create the MTLTexture for a texture that was never locked (INTZ depth
-// texture, render-target texture the engine renders into without
-// locking). Declared locally by callers (metal_device.mm draws agent,
-// metal_target.mm). Returns false if no Metal format / no device.
-bool Metal_TextureEnsureGPU(MetalTexture *tex)
-{
-    if (!tex)
-        return false;
-    return kisak_d3d9::Metal_CreateGPUTexture(tex);
-}
-
 // Close the kisak_d3d9 block opened at the top of this section: without
 // this close, the `namespace kisak_d3d9 {` below nests inside it
 // (kisak_d3d9::kisak_d3d9), and the IDirect3D* method definitions after
@@ -588,6 +577,21 @@ bool Metal_TextureEnsureGPU(MetalTexture *tex)
 // namespace 'IDirect3DSurface9'". The block below must be a fresh
 // top-level kisak_d3d9, closed at the end of the file.
 } // namespace kisak_d3d9
+
+// Cross-module entry point, defined at GLOBAL scope to match the
+// declaration callers use (metal_device.mm:83 declares it at global
+// scope). It used to sit inside namespace kisak_d3d9 above, defining
+// kisak_d3d9::Metal_TextureEnsureGPU, which the linker could not match
+// to the callers' ::Metal_TextureEnsureGPU (run 47984957683).
+// Creates the MTLTexture for a texture that was never locked (INTZ depth
+// texture, render-target texture the engine renders into without
+// locking). Returns false if no Metal format / no device.
+bool Metal_TextureEnsureGPU(MetalTexture *tex)
+{
+    if (!tex)
+        return false;
+    return kisak_d3d9::Metal_CreateGPUTexture(tex);
+}
 
 namespace kisak_d3d9 {
 namespace {
