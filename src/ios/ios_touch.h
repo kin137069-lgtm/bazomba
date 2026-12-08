@@ -117,13 +117,14 @@ int IOS_RunButtonHeld(void);
 int IOS_SprintHeld(void);
 
 // fix-17 (AIM toggle, aim down sights / scope, gamepad left trigger).
-// Single tap: aim turns ON and stays on (sticky) until FIRE or RUN is
-// released, or until AIM is tapped again. Double-tap (two taps within
+// Single tap: aim turns ON and stays on (sticky) until FIRE is
+// released, or until the player STARTS running (sprinting cancels
+// aim), or until AIM is tapped again. Double-tap (two taps within
 // 300 ms): aim LOCKS on until AIM is tapped once to unlock. The lock
-// survives FIRE/RUN release. IOS_AimHeld drives the left trigger in
-// XInput (ios_xinput.cpp). IOS_AimTap is called on every AIM tap;
-// IOS_AimReleaseCheck is called when FIRE or RUN is released and drops
-// sticky (not locked) aim.
+// survives FIRE release and sprinting. IOS_AimHeld drives the left
+// trigger in XInput (ios_xinput.cpp). IOS_AimTap is called on every
+// AIM tap; IOS_AimReleaseCheck drops sticky (not locked) aim and is
+// called on FIRE release and on sprint start.
 void IOS_AimTap(void);
 int IOS_AimHeld(void);
 int IOS_AimLocked(void);

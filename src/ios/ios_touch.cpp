@@ -77,10 +77,12 @@ static int s_editMode = 0;
 static int s_fireHeld = 0;
 
 // fix-17 (AIM toggle, aim down sights / scope, gamepad left trigger).
-// Single tap: aim turns ON and stays on (sticky) until FIRE or RUN is
-// released, or until AIM is tapped again. Double-tap (two taps within
+// Single tap: aim turns ON and stays on (sticky) until FIRE is
+// released, or until the player STARTS running (sprinting cancels
+// aim), or until AIM is tapped again. Double-tap (two taps within
 // 300 ms): aim LOCKS on until AIM is tapped once to unlock; the lock
-// survives FIRE/RUN release. IOS_AimHeld drives the left trigger.
+// survives FIRE release and sprinting. IOS_AimHeld drives the left
+// trigger.
 static int s_aimOn = 0;      // aim currently active (sticky or locked)
 static int s_aimLocked = 0;  // aim locked by double-tap
 static unsigned int s_aimLastTapMs = 0;
@@ -106,7 +108,9 @@ extern "C" void IOS_AimTap(void) {
     }
     fflush(stdout);
 }
-// Called when FIRE or RUN is released: sticky aim (not locked) drops.
+// Called when FIRE is released, or when sprint STARTS (user
+// correction 2026-12-08: running cancels aim, it is not the RUN
+// release that does it). Sticky aim (not locked) drops.
 extern "C" void IOS_AimReleaseCheck(void) {
     if (s_aimOn && !s_aimLocked) {
         s_aimOn = 0;
@@ -176,10 +180,7 @@ extern "C" void IOS_SetButtonRun(int held) {
                (held || s_runZoneActive) ? 1 : 0);
         fflush(stdout);
     }
-    int was = s_buttonRunHeld;
     s_buttonRunHeld = held ? 1 : 0;
-    // fix-17: releasing RUN drops sticky (not locked) aim.
-    if (was && !s_buttonRunHeld) IOS_AimReleaseCheck();
 }
 extern "C" int IOS_RunButtonHeld(void) { return s_buttonRunHeld; }
 
@@ -207,7 +208,18 @@ static float s_moveX = 0, s_moveY = 0; // -1..1
 // finger is inside it, sprint is held. 1 = the move finger is in the zone.
 static int s_runZoneActive = 0;
 static float s_runX = 0, s_runY = 0, s_runW = 0, s_runH = 0;
-extern "C" int IOS_SprintHeld(void) { return (s_buttonRunHeld || s_runZoneActive) ? 1 : 0; }
+extern "C" int IOS_SprintHeld(void) {
+    int sprint = (s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
+    // fix-17 (user correction 2026-12-08): single-tap AIM drops when
+    // the player STARTS running (sprinting cancels aim, like CoD) —
+    // NOT when RUN is released. Detect the 0->1 sprint transition
+    // here (XInput polls this every frame, so it catches both the RUN
+    // button press and the move-stick run zone). Locked aim survives.
+    static int s_prevSprint = 0;
+    if (sprint && !s_prevSprint) IOS_AimReleaseCheck();
+    s_prevSprint = sprint;
+    return sprint;
+}
 
 // View (drag-to-look) state. The view follows the finger: the delta
 // since the last touch event is the look delta.
