@@ -11,6 +11,24 @@ bool cin_skippable = true;
 
 void __cdecl SCR_DrawCinematic()
 {
+    // fix-22 (cutscene never plays): log cinematic state transitions so
+    // the diag shows whether a movie ever starts and when it ends. The
+    // bar "cutscene" is a Bink video (or a scripted sequence); if no
+    // "movie START" line ever appears for the bar, the video was never
+    // requested. R_Cinematic_StartPlayback already logs the name.
+    static int s_movieWasPlaying = -1;
+    int movieNow = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
+    if (s_movieWasPlaying != movieNow) {
+        // IOS_DiagNote is declared in ios_diag.h (included via client.h
+        // chain on the iOS build); guard so a non-iOS build still links.
+#ifdef KISAK_IOS
+        extern void IOS_DiagNote(const char *, ...);
+        IOS_DiagNote("movie: %s (com_movieIsPlaying %d -> %d)",
+                     movieNow ? "START" : "STOP",
+                     s_movieWasPlaying, movieNow);
+#endif
+        s_movieWasPlaying = movieNow;
+    }
     if ( R_Cinematic_IsNextReady() )
         R_Cinematic_StartNextPlayback();
     if ( R_Cinematic_IsFinished() )
