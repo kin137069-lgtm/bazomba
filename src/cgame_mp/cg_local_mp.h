@@ -1,5 +1,12 @@
 #pragma once
 #include <bgame/bg_local.h>
+// One-IPA pilot: cg_local_mp.h uses AnimCommand_SP (snapshot_s.animCommands)
+// and actorState_s (snapshot_s.actors) unconditionally now, so it includes
+// their headers directly — the transitive includes are SP-guarded
+// (bg_local.h's bg_actor_state.h include, cl_main_mp.h's animcommand.h
+// include), which broke MP builds that reach this header first.
+#include <xanim/animcommand.h>
+#include <bgame/bg_actor_state.h>
 #include <cstdint>
 #include <universal/assertive.h>
 #include <universal/q_shared.h>
