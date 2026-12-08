@@ -171,6 +171,12 @@ extern "C" int IOS_UseHeld(void) {
     unsigned int heldMs = Sys_Milliseconds() - s_usePressStartMs;
     return (heldMs >= IOS_USE_HOLD_MS) ? 1 : 0;
 }
+// Run zone: the Run button's frame (set by ios_main.mm). While the move
+// finger is inside it, sprint is held. 1 = the move finger is in the zone.
+// (Declared here, above IOS_SetButtonRun — fix-17c: its diagnostic printf
+// reads s_runZoneActive, and the declaration used to sit below it.)
+static int s_runZoneActive = 0;
+static float s_runX = 0, s_runY = 0, s_runW = 0, s_runH = 0;
 extern "C" void IOS_SetButtonRun(int held) {
     // fix-17: diagnostic — RUN was reported broken in fix-16 (visible but
     // press does nothing). Log every press/release so the next on-device
@@ -204,10 +210,6 @@ static float s_moveDownX = 0, s_moveDownY = 0; // touch-down point
 static float s_moveCenterX = 110.0f, s_moveCenterY = 300.0f; // fixed centre
 static int s_moveStickVisible = 1;
 static float s_moveX = 0, s_moveY = 0; // -1..1
-// Run zone: the Run button's frame (set by ios_main.mm). While the move
-// finger is inside it, sprint is held. 1 = the move finger is in the zone.
-static int s_runZoneActive = 0;
-static float s_runX = 0, s_runY = 0, s_runW = 0, s_runH = 0;
 extern "C" int IOS_SprintHeld(void) {
     int sprint = (s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
     // fix-17 (user correction 2026-12-08): single-tap AIM drops when
