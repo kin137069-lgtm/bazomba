@@ -10,6 +10,12 @@ on:
     # runs CI on this branch only. The ios branch build is unchanged.
     branches: [ios, metal-renderer]
   workflow_dispatch:
+    inputs:
+      renderer:
+        description: "Renderer backend"
+        type: choice
+        options: [dxvk, metal]
+        default: dxvk
 
 jobs:
   ios:
@@ -28,6 +34,10 @@ jobs:
         run: brew install cmake ninja glslang
 
       - name: Build MoltenVK (pinned)
+        # Skipped for Metal builds (no MoltenVK/DXVK deps): effective metal
+        # is (dispatch AND inputs.renderer == 'metal') OR (push AND the ref
+        # is refs/heads/metal-renderer).
+        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.renderer == 'metal') || (github.event_name == 'push' && github.ref == 'refs/heads/metal-renderer')) }}
         run: |
           git clone --depth 1 --branch v1.3.0 https://github.com/KhronosGroup/MoltenVK.git /tmp/MoltenVK
           cd /tmp/MoltenVK && ./fetchDependencies --ios
@@ -41,7 +51,9 @@ jobs:
       # the Switch build): Sarek 1.14.1 with its Vulkan/SPIRV submodules, plus
       # a DXVK checkout at the pinned commit for the portable COM headers
       # (include/native). The patch script runs at configure time.
+      # Skipped for Metal builds (same effective-metal condition as MoltenVK).
       - name: Fetch DXVK Sarek (pinned) + native headers
+        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.renderer == 'metal') || (github.event_name == 'push' && github.ref == 'refs/heads/metal-renderer')) }}
         run: |
           git clone --depth 1 --branch v1.14.1 --recurse-submodules https://github.com/pythonlover02/dxvk-sarek.git $GITHUB_WORKSPACE/deps/dxvk-sarek-1.14.1
           git clone --recurse-submodules https://github.com/doitsujin/dxvk.git $GITHUB_WORKSPACE/deps/dxvk
@@ -92,15 +104,25 @@ jobs:
 
       - name: Configure (iOS, SP-only)
         run: |
+          # Effective metal: dispatch with renderer == 'metal', or a push to
+          # the metal-renderer branch. Push to ios always builds DXVK.
+          IS_METAL=false
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.renderer }}" = "metal" ]; then IS_METAL=true; fi
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/metal-renderer" ]; then IS_METAL=true; fi
+          if [ "$IS_METAL" = "true" ]; then
+            echo "Renderer: Metal (native)"
+            RENDERER_ARGS="-DIOS_DXVK=OFF -DIOS_METAL=ON"
+          else
+            echo "Renderer: DXVK (MoltenVK)"
+            RENDERER_ARGS="-DIOS_DXVK=ON -DIOS_METAL=OFF -DMOLTENVK_DIR=$GITHUB_WORKSPACE/deps/moltenvk -DIOS_DXVK_SAREK_DIR=$GITHUB_WORKSPACE/deps/dxvk-sarek-1.14.1 -DIOS_DXVK_NATIVE_DIR=$GITHUB_WORKSPACE/deps/dxvk"
+          fi
           cmake -S . -B build-ios -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DIOS=ON -DIOS_SP=ON -DIOS_DXVK=ON \
+            -DIOS=ON -DIOS_SP=ON \
             -DCMAKE_BUILD_TYPE=Release \
-            -DMOLTENVK_DIR=$GITHUB_WORKSPACE/deps/moltenvk \
-            -DIOS_DXVK_SAREK_DIR=$GITHUB_WORKSPACE/deps/dxvk-sarek-1.14.1 \
-            -DIOS_DXVK_NATIVE_DIR=$GITHUB_WORKSPACE/deps/dxvk \
+            $RENDERER_ARGS \
             -DOPENBLOPS_FFMPEG_DIR=$GITHUB_WORKSPACE/deps/ffmpeg \
             -DOPENBLOPS_ZSTD_DIR=$GITHUB_WORKSPACE/deps/zstd
 

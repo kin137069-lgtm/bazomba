@@ -31,7 +31,12 @@
 struct HINSTANCE__;
 int WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *lpCmdLine, int nCmdShow);
 extern "C" void IOS_SetButtons(unsigned short buttons);
+#ifdef IOS_METAL
+extern "C" void NX_MetalConfigure(const char *executable);
+#endif
+#ifdef IOS_DXVK
 extern "C" void NX_DxvkConfigure(const char *executable);
+#endif
 
 // Game directory, for the engine's file layer.
 static char s_gameDir[1024];
@@ -1315,7 +1320,11 @@ static void BO1SetEditModeUI(int on) {
         "+set r_mode %s +set r_picmip 2 "
         "+set r_shadows 1 +set r_shadowMapSize 512 "
         "+set r_aaSamples 1 +set r_aniso 2 +set r_postfx 0 "
-        "+set r_shaderPrecache 0 +set bo1_vk_async 1 "
+        "+set r_shaderPrecache 0 "
+#ifdef IOS_DXVK
+        "+set bo1_vk_async 1 " // DXVK-only async-presentation dvar; the
+                               // Metal backend has no such path.
+#endif
         "+set com_maxfps 30 +set r_vsync 1 "
         "+set name \"player\"", resMode);
     printf("bazomba iOS starting (dir: %s)\n", s_gameDir);
@@ -1333,10 +1342,16 @@ static void BO1SetEditModeUI(int on) {
     // reads its config before the app can setenv it; v1.3.0 has no
     // vkSetMoltenVKConfigurationMVK to call). No setenv here.
 
-    // DXVK (D3D9 -> Vulkan/MoltenVK -> Metal) shader/state caches live in
-    // Library/Application Support/BO1 (fix-11 moved them out of
-    // Library/Caches so iOS cannot purge them); configure before the game starts.
+    // Renderer caches live in Library/Application Support/BO1 (fix-11
+    // moved them out of Library/Caches so iOS cannot purge them);
+    // configure before the game starts. DXVK: shader/state caches.
+    // Metal: the pipeline cache dir (NX_MetalConfigure).
+#ifdef IOS_METAL
+    NX_MetalConfigure([[[NSBundle mainBundle] executablePath] UTF8String]);
+#endif
+#ifdef IOS_DXVK
     NX_DxvkConfigure([[[NSBundle mainBundle] executablePath] UTF8String]);
+#endif
 
     // The engine defaults fs_basepath to the working directory (Sys_Cwd),
     // and FS_InitFilesystem runs before any +set on the command line is
