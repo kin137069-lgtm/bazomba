@@ -1,7 +1,7 @@
 # bazomba — iOS MP build (Zombies co-op ONLY, no competitive MP).
 # Same engine as the SP build but KISAK_MP + KISAK_DIRECT_CONNECT, so one
 # phone hosts a Zombies game and others join by IP (Tailscale over the
-# internet). Separate app (com.bazomba.bo1mp, "BO1 Zombies") so it sits
+# internet). Separate app (com.bazomba.online, "bazomba online") so it sits
 # next to the SP build. Built by workflow_dispatch on this branch only —
 # the branch is NOT in the push list, so pushing does not start a build
 # (macOS runners are scarce; fix-28's SP run goes first).
@@ -122,11 +122,11 @@ jobs:
           APP=$(find build-ios -name "*.app" -type d | head -1)
           if [ -z "$APP" ]; then echo "No .app produced — see build log"; exit 1; fi
           mkdir -p Payload && cp -r "$APP" Payload/
-          zip -r BO1-Zombies-MP-unsigned.ipa Payload
-          ls -lh BO1-Zombies-MP-unsigned.ipa
+          zip -r bazomba-online-unsigned.ipa Payload
+          ls -lh bazomba-online-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BO1-Zombies-MP-unsigned
-          path: BO1-Zombies-MP-unsigned.ipa
+          name: bazomba-online-unsigned
+          path: bazomba-online-unsigned.ipa
           if-no-files-found: warn

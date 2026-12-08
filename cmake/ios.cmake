@@ -244,8 +244,8 @@ target_link_libraries(${BIN_NAME} PRIVATE
 # iOS app bundle settings.
 # MP is a separate app so it can sit next to the SP build on the phone.
 if(IOS_MP)
-    set(IOS_BUNDLE_ID "com.bazomba.bo1mp")
-    set(IOS_BUNDLE_NAME "BO1 Zombies")
+    set(IOS_BUNDLE_ID "com.bazomba.online")
+    set(IOS_BUNDLE_NAME "bazomba online")
 else()
     set(IOS_BUNDLE_ID "com.bazomba.bo1")
     set(IOS_BUNDLE_NAME "BO1")
