@@ -946,7 +946,7 @@ void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
     const unsigned uploadedVersion = isVS ? state->vsConstUploadedVersion : state->psConstUploadedVersion;
     unsigned &dirtyMin = isVS ? s_vsDirtyMin : s_psDirtyMin;
     unsigned &dirtyMax = isVS ? s_vsDirtyMax : s_psDirtyMax;
-    id<MTLBuffer> &lastBuf = isVS ? s_vsLastBuf : s_psLastBuf;
+    __strong id<MTLBuffer> &lastBuf = isVS ? s_vsLastBuf : s_psLastBuf;
     NSUInteger &lastOffset = isVS ? s_vsLastOffset : s_psLastOffset;
     unsigned &lastMaxConst = isVS ? s_vsLastMaxConst : s_psLastMaxConst;
     bool &offsetValid = isVS ? s_vsOffsetValid : s_psOffsetValid;
@@ -2249,7 +2249,8 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
                               indexBuffer:s_fanIndexBuf
                         indexBufferOffset:0
                             instanceCount:1
-                               baseVertex:0];
+                               baseVertex:0
+                               baseInstance:0];
     ++s_frameDraws;
     return D3D_OK;
 }
@@ -2295,7 +2296,8 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                               indexBuffer:ib->buf
                         indexBufferOffset:(NSUInteger)startIndex * 2
                             instanceCount:1
-                               baseVertex:(NSInteger)baseVertexIndex];
+                               baseVertex:(NSInteger)baseVertexIndex
+                               baseInstance:0];
     ++s_frameDraws;
     return D3D_OK;
 }
