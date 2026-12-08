@@ -225,6 +225,35 @@ void IOS_DiagFireButton(void *fireButton) {
     diagWrite(buf);
 }
 
+// fix-27 (RUN does not work in LiveContainer): log the RUN button's frame,
+// bounds, center, rotation, hidden, alpha, userInteractionEnabled, the
+// per-button Hide flag, and which view the hit-test returns at the
+// button's center. If the hit view is not the RUN button itself, something
+// is on top of it and eating its touches.
+void IOS_DiagRunButton(void *runButton, int runHiddenFlag) {
+    UIView *rb = (__bridge UIView *)runButton;
+    if (!rb) {
+        diagWrite("run: MISSING (nil)");
+        return;
+    }
+    CGAffineTransform t = rb.transform;
+    double rot = atan2(t.b, t.a) * 180.0 / M_PI;
+    const char *hitName = "none";
+    if (rb.superview) {
+        UIView *hit = [rb.superview hitTest:rb.center withEvent:nil];
+        if (hit) hitName = [[NSStringFromClass([hit class]) UTF8String];
+    }
+    char buf[700];
+    snprintf(buf, sizeof(buf),
+        "run: frame=(%.0f,%.0f,%.0f,%.0f) bounds=(%.0f,%.0f,%.0f,%.0f) center=(%.0f,%.0f) rot=%.1fdeg hidden=%d alpha=%.2f userInteraction=%d hideFlag=%d hitAtCenter=%s",
+        rb.frame.origin.x, rb.frame.origin.y, rb.frame.size.width, rb.frame.size.height,
+        rb.bounds.origin.x, rb.bounds.origin.y, rb.bounds.size.width, rb.bounds.size.height,
+        rb.center.x, rb.center.y, rot,
+        rb.hidden ? 1 : 0, (double)rb.alpha,
+        rb.userInteractionEnabled ? 1 : 0, runHiddenFlag, hitName);
+    diagWrite(buf);
+}
+
 void IOS_DiagTick(void) {
     // fix-12 (perk songs): check the music volume once. The perk
     // jingles are music-category sounds, so if the gamer profile muted

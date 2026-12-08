@@ -134,6 +134,10 @@ extern "C" void IOS_ScreenSize(int *width, int *height) {
 }
 
 @implementation BO1View
+// fix-27 (RUN does not work in LiveContainer): the touch currently held
+// on the RUN button's frame via the game-view fallback (see touchesBegan
+// below). Nil when no fallback RUN touch is active.
+static UITouch *s_runFallbackTouch = nil;
 + (Class)layerClass { return [CAMetalLayer class]; }
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -173,6 +177,23 @@ extern "C" void IOS_ScreenSize(int *width, int *height) {
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     for (UITouch *t in touches) {
         CGPoint p = [t locationInView:self];
+        // fix-27 (RUN does not work in LiveContainer): the game view only
+        // receives touches that miss all buttons, so if the RUN button
+        // view is not getting its touches (hidden, covered, off-screen),
+        // the touch lands here instead. If the point — converted to the
+        // button superview's coordinates — is inside the RUN button's
+        // frame, treat it as a RUN press and track the touch so the
+        // release clears it. When the button works normally it receives
+        // the touch first and this view never sees it, so there is no
+        // double press.
+        if (s_runButton && s_runButton.superview) {
+            CGPoint pr = [self convertPoint:p toView:s_runButton.superview];
+            if (CGRectContainsPoint(s_runButton.frame, pr)) {
+                s_runFallbackTouch = t;
+                IOS_SetButtonRun(1);
+                continue;
+            }
+        }
         IOS_TouchDown((int)(intptr_t)t, (float)p.x, (float)p.y,
                       (float)self.bounds.size.width, (float)self.bounds.size.height);
     }
@@ -180,6 +201,9 @@ extern "C" void IOS_ScreenSize(int *width, int *height) {
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     for (UITouch *t in touches) {
+        // fix-27: a RUN fallback touch stays a RUN press while held;
+        // it never becomes a move-stick or look drag.
+        if (t == s_runFallbackTouch) continue;
         CGPoint p = [t locationInView:self];
         IOS_TouchMove((int)(intptr_t)t, (float)p.x, (float)p.y);
     }
@@ -187,6 +211,11 @@ extern "C" void IOS_ScreenSize(int *width, int *height) {
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     for (UITouch *t in touches) {
+        if (t == s_runFallbackTouch) {
+            s_runFallbackTouch = nil;
+            IOS_SetButtonRun(0);
+            continue;
+        }
         CGPoint p = [t locationInView:self];
         IOS_TouchUp((int)(intptr_t)t, (float)p.x, (float)p.y);
     }
@@ -1640,7 +1669,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-26\n");
+    printf("bazomba diag: build fix-27\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -2157,11 +2186,13 @@ static void BO1UpdateHideButton(void) {
     IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
                      (__bridge void *)gameView, (__bridge void *)gameView.layer);
     IOS_DiagFireButton((__bridge void *)fire);
+    IOS_DiagRunButton((__bridge void *)run, BO1ButtonHidden(@"BO1Run"));
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
                          (__bridge void *)gameView, (__bridge void *)gameView.layer);
         IOS_DiagFireButton((__bridge void *)fire);
+        IOS_DiagRunButton((__bridge void *)run, BO1ButtonHidden(@"BO1Run"));
     });
     [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) {
         (void)t;
@@ -2183,6 +2214,7 @@ static void BO1UpdateHideButton(void) {
                 IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)root,
                                  (__bridge void *)gameView, (__bridge void *)gameView.layer);
                 IOS_DiagFireButton((__bridge void *)fire);
+                IOS_DiagRunButton((__bridge void *)run, BO1ButtonHidden(@"BO1Run"));
             });
         }];
 
