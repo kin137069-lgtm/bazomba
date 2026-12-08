@@ -722,6 +722,10 @@ extern "C" void IOS_ScreenSize(int *width, int *height) {
 - (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
     return UIInterfaceOrientationLandscapeRight;
 }
+// fix-18: hide the status bar (battery/WiFi/time). A fullscreen
+// landscape game must not show it; on some launches (SideStore /
+// LiveContainer) it stayed visible over the portrait-letterboxed app.
+- (BOOL)prefersStatusBarHidden { return YES; }
 @end
 
 // fix-10: show the gameplay controls (FIRE + A) only when playing,
@@ -2044,6 +2048,29 @@ static void BO1UpdateHideButton(void) {
     rootVC.view = root;
     self.window.rootViewController = rootVC;
     [self.window makeKeyAndVisible];
+
+    // fix-18: force landscape. The plist + landscape-only VC should make
+    // the system rotate after the window is key, but on some launches
+    // (SideStore / LiveContainer) the app stays portrait — letterboxed
+    // with black bars on the sides and the status bar visible. Request
+    // landscape geometry explicitly once the window has a scene. This
+    // does NOT hand-swap the window frame (that double-applies the
+    // rotation and black-screens, see the comment at window creation);
+    // it asks the system to rotate the interface to landscape.
+    if (@available(iOS 16.0, *)) {
+        UIWindowScene *scene = (UIWindowScene *)self.window.windowScene;
+        if (scene) {
+            UIWindowSceneGeometryPreferencesIOS *prefs =
+                [[UIWindowSceneGeometryPreferencesIOS alloc]
+                    initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+            [scene requestGeometryUpdateWithPreferences:prefs
+                                          errorHandler:^(NSError *error) {
+                printf("bazomba orientation: geometry update failed: %s\n",
+                       [[error localizedDescription] UTF8String]);
+                fflush(stdout);
+            }];
+        }
+    }
 
     // Diagnostics: log the geometry + FIRE button now, again once the
     // rotation has settled (1 s), and on every orientation change
