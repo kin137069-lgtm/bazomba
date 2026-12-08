@@ -18,7 +18,15 @@ struct __declspec(align(4)) WinMouseVars_t // sizeof=0x10
 
 void __cdecl IN_StartupGamepads();
 void __cdecl IN_RecenterMouse();
+#ifdef KISAK_IOS
+// ios_input.cpp defines this one extern "C" (it is the only input entry
+// point implemented there with C linkage); the MP splitscreen files call
+// it through this header, so the declaration must match or the link fails
+// with an undefined C++-mangled symbol.
+extern "C" bool IN_IsForegroundWindow();
+#else
 bool __cdecl IN_IsForegroundWindow();
+#endif
 void __cdecl IN_ActivateMouse(int force);
 void __cdecl IN_DeactivateMouse();
 void IN_DeactivateWin32Mouse();
