@@ -169,6 +169,7 @@ void __cdecl CL_DrawFramedPicPhysical(
 }
 
 cmd_function_s CL_UpdateGamerProfile_VAR;
+cmd_function_s CL_FreeLoadImages_VAR; // fix-23: ios_freeload command
 // The front end's main menu runs "select_save_device" as it opens, and the
 // save device popups "force_select_save_device": the console's storage device
 // picker. There is no device to pick here, so they do nothing (they used to
@@ -245,6 +246,7 @@ void __cdecl CL_RegisterCommands()
     Cmd_AddCommandInternal("update_sv_savegameavailable", CL_UpdateCampaignResume_SP, &CL_UpdateSaveGameAvailable_VAR);
 #endif
     Cmd_AddCommandInternal("updategamerprofile", CL_UpdateGamerProfile, &CL_UpdateGamerProfile_VAR);
+    Cmd_AddCommandInternal("ios_freeload", CL_FreeLoadImages, &CL_FreeLoadImages_VAR); // fix-23: free "*_load" images once a map is active
     Cmd_AddCommandInternal("select_save_device", CL_SelectSaveDevice_f, &CL_SelectSaveDevice_VAR);
     Cmd_AddCommandInternal("force_select_save_device", CL_SelectSaveDevice_f, &CL_ForceSelectSaveDevice_VAR);
     Cmd_AddCommandInternal("commitdvartoprofiles", CL_CommitDvarToProfiles, &CL_CommitDvarToProfiles_VAR);
@@ -260,6 +262,16 @@ void __cdecl CL_UpdateDvarsFromProfile()
 void __cdecl CL_UpdateGamerProfile()
 {
     GamerProfile_UpdateProfileFromDvars(0, PROFILE_WRITE_IF_CHANGED);
+}
+
+// fix-23 (jetsam): free the "*_load" loading-screen images once a map
+// is active. Runs on the engine thread (console commands do), so it is
+// safe to release these textures. Triggered from iOS via Cbuf when a
+// real map is detected.
+void __cdecl CL_FreeLoadImages()
+{
+    void __cdecl R_FreeLoadImages(void);
+    R_FreeLoadImages();
 }
 
 void __cdecl CL_CommitDvarToProfiles()

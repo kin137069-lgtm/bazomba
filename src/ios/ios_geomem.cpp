@@ -188,6 +188,27 @@ void IOS_LogSettingsMode(void) {
     s_lastMovie = movie;
     strncpy(s_lastRes, res, sizeof(s_lastRes) - 1);
     s_lastRes[sizeof(s_lastRes) - 1] = '\0';
+    // fix-23 (jetsam): when a real map first loads, enqueue the
+    // "ios_freeload" command so the engine (on its own thread) frees the
+    // "*_load" loading-screen images. They are dead weight once gameplay
+    // starts. Only once per map (s_freeloadDone resets when the map
+    // changes to "?" / menu).
+    {
+        extern void Cbuf_AddText(int localClientNum, const char *text);
+        static int s_freeloadDone = 0;
+        static char s_freeloadMap[64] = "";
+        int isRealMap = (map[0] != '\0' && strcmp(map, "?") != 0);
+        if (!isRealMap) {
+            s_freeloadDone = 0;
+            s_freeloadMap[0] = '\0';
+        } else if (!s_freeloadDone || strcmp(map, s_freeloadMap) != 0) {
+            s_freeloadDone = 1;
+            strncpy(s_freeloadMap, map, sizeof(s_freeloadMap) - 1);
+            s_freeloadMap[sizeof(s_freeloadMap) - 1] = '\0';
+            Cbuf_AddText(0, "ios_freeload\n");
+            IOS_DiagNote("mem: map '%s' loaded, enqueued ios_freeload", map);
+        }
+    }
     IOS_DiagNote("settings: map=%s mode=%s shadows=%s picmip=%d res=%s sm_maxLights=%d movie=%s",
                 map, zombie ? "Zombies" : "Campaign",
                 shadows ? "on" : "off", picmip, res, maxLights,

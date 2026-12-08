@@ -1399,7 +1399,16 @@ static void BO1SetEditTab(int menu) {
     if (s_aimButton) s_aimButton.hidden = showMenu;
     if (s_changeGunButton) s_changeGunButton.hidden = showMenu;
     if (s_grenadeButton) s_grenadeButton.hidden = showMenu;
-    if (s_moveStickView) s_moveStickView.hidden = showMenu || !IOS_MoveStickVisible();
+    // fix-23 (no stick): on the Gameplay tab the stick must be visible
+    // AND on top — the edit panel sits at the bottom and can cover it,
+    // and a stale hidden flag from gameplay can leave it hidden even
+    // though "Hide stick" says it is visible. Force it shown and bring
+    // it to the front so it is always reachable in edit mode.
+    if (s_moveStickView) {
+        s_moveStickView.hidden = showMenu || !IOS_MoveStickVisible();
+        if (!showMenu && IOS_MoveStickVisible() && s_moveStickView.superview)
+            [s_moveStickView.superview bringSubviewToFront:s_moveStickView];
+    }
     if (s_escButton) s_escButton.hidden = NO;
     // Highlight the active tab (solid) vs the inactive one (faint).
     if (s_menuTabButton) {
@@ -1623,7 +1632,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-22\n");
+    printf("bazomba diag: build fix-23\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -1876,6 +1885,14 @@ static void BO1UpdateHideButton(void) {
         if (mcx > 0 && mcy > 0) {
             // Saved centre is landscape; convert to the portrait-launch
             // frame the same way the buttons are (left/bottom anchor).
+            // fix-23 (no stick): clamp the saved centre to the visible
+            // screen first — a stale/bad save (e.g. from the old
+            // 480x320 compat mode) could place the stick off-screen,
+            // and then it is gone in gameplay AND in edit mode.
+            if (mcx < 0) mcx = 0;
+            if (mcx > 812) mcx = 812;
+            if (mcy < 0) mcy = 0;
+            if (mcy > 375) mcy = 375;
             CGFloat px = mcx;
             CGFloat py = mcy + 437;
             stick.center = CGPointMake(px, py);

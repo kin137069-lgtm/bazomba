@@ -1,5 +1,6 @@
 #include "r_image.h"
 #include <universal/com_memory.h>
+#include <cstring> // fix-23: strstr for R_FreeLoadImages
 #ifdef KISAK_64BIT
 #include <database/db_kbz.h>
 #endif
@@ -1215,6 +1216,49 @@ void __cdecl R_EnumImages(void (__cdecl *func)(GfxImage *, void *), void *data)
                 func(header, data);
         }
     }
+}
+
+// fix-23 (jetsam): free the loading-screen images ("*_load") once a map
+// is active. These are the loading-screen backdrops (cuba_load,
+// zombie_temple_load, ...). They are only shown while a map loads; once
+// gameplay starts nothing references them, so they are dead weight in
+// the ~2 GB footprint. They reload from disk on the next map load, so
+// freeing them is safe. Called on the ENGINE thread (via the
+// "ios_freeload" console command, enqueued from the iOS diag when a real
+// map is detected) — never from the UIKit thread, because the render
+// thread owns these textures. Collect first, free after: freeing inside
+// the enumeration would corrupt the hash-table walk.
+static void R_FreeLoadImageCB(GfxImage *image, void *data)
+{
+    GfxImage **list = (GfxImage **)data;
+    int *count = (int *)((char *)data + sizeof(GfxImage *) * 64);
+    if (!image || !image->name)
+        return;
+    if (strstr(image->name, "_load") == NULL)
+        return;
+    if (*count < 64)
+        list[(*count)++] = image;
+}
+
+void __cdecl R_FreeLoadImages(void)
+{
+    // One stack block: 64 image pointers + the count, so the callback
+    // (which only gets one void*) can carry both.
+    char buf[sizeof(GfxImage *) * 64 + sizeof(int)];
+    GfxImage **list = (GfxImage **)buf;
+    int *count = (int *)(buf + sizeof(GfxImage *) * 64);
+    *count = 0;
+    R_EnumImages(R_FreeLoadImageCB, buf);
+    int freed = 0;
+    long freedBytes = 0;
+    for (int i = 0; i < *count; ++i) {
+        GfxImage *img = list[i];
+        freedBytes += img->cardMemory.platform[0];
+        Image_Free(img);
+        ++freed;
+    }
+    Com_Printf(0, "ios_freeload: freed %d loading-screen images (%ld KB)\n",
+               freed, freedBytes / 1024);
 }
 
 IDirect3DSurface9 *__cdecl Image_GetSurface(GfxImage *image)
