@@ -92,6 +92,22 @@ static void BO1SaveButtonLayout(void);
 static void BO1SelectForEdit(UIView *view, NSString *name);
 extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_gameView.layer : NULL; }
 
+// fix-17 (adaptive screen): the REAL screen size in landscape points.
+// The app launches in portrait, so UIScreen bounds are portrait
+// (375x812 on the 11 Pro) — the landscape size is (long edge, short
+// edge). Cached after the first call; the screen does not change size
+// while the app runs. 11 Pro returns 812x375, iPhone 14 844x390.
+extern "C" void IOS_ScreenSize(int *width, int *height) {
+    static int s_sw = 0, s_sh = 0;
+    if (!s_sw || !s_sh) {
+        CGRect sb = [UIScreen mainScreen].bounds;
+        s_sw = (int)MAX(sb.size.width, sb.size.height);
+        s_sh = (int)MIN(sb.size.width, sb.size.height);
+    }
+    if (width) *width = s_sw;
+    if (height) *height = s_sh;
+}
+
 @implementation BO1View
 + (Class)layerClass { return [CAMetalLayer class]; }
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -824,12 +840,22 @@ static void BO1SaveOneButton(NSUserDefaults *d, NSString *prefix, UIView *b, int
     if (!b || !b.superview) return;
     CGFloat sw = b.superview.bounds.size.width;
     CGFloat sh = b.superview.bounds.size.height;
+    // fix-17: never save an off-screen position. Fix-15's mask bug left
+    // ESC below the screen, and the save wrote Bottom=-122 — poison that
+    // fix-16 then reloaded forever. Clamp the distances so the button
+    // always lands on-screen when reloaded.
     CGFloat bottom = sh - (b.center.y + b.bounds.size.height / 2);
+    if (bottom < 0) bottom = 0;
+    if (bottom > sh - b.bounds.size.height) bottom = sh - b.bounds.size.height;
     if (anchorRight) {
         CGFloat right = sw - (b.center.x + b.bounds.size.width / 2);
+        if (right < 0) right = 0;
+        if (right > sw - b.bounds.size.width) right = sw - b.bounds.size.width;
         [d setFloat:(float)right forKey:[prefix stringByAppendingString:@"Right"]];
     } else {
         CGFloat left = b.center.x - b.bounds.size.width / 2;
+        if (left < 0) left = 0;
+        if (left > sw - b.bounds.size.width) left = sw - b.bounds.size.width;
         [d setFloat:(float)left forKey:[prefix stringByAppendingString:@"Left"]];
     }
     [d setFloat:(float)bottom forKey:[prefix stringByAppendingString:@"Bottom"]];
@@ -839,16 +865,24 @@ static void BO1SaveOneButton(NSUserDefaults *d, NSString *prefix, UIView *b, int
 // fix-16: rect version of BO1SaveOneButton — saves width AND height
 // separately, for non-square buttons (the ENTER pill is 120x60; the
 // square version would lose its shape on load).
+// fix-17: same on-screen clamp as BO1SaveOneButton — never write a
+// position that would reload off-screen.
 static void BO1SaveOneButtonRect(NSUserDefaults *d, NSString *prefix, UIView *b, int anchorRight) {
     if (!b || !b.superview) return;
     CGFloat sw = b.superview.bounds.size.width;
     CGFloat sh = b.superview.bounds.size.height;
     CGFloat bottom = sh - (b.center.y + b.bounds.size.height / 2);
+    if (bottom < 0) bottom = 0;
+    if (bottom > sh - b.bounds.size.height) bottom = sh - b.bounds.size.height;
     if (anchorRight) {
         CGFloat right = sw - (b.center.x + b.bounds.size.width / 2);
+        if (right < 0) right = 0;
+        if (right > sw - b.bounds.size.width) right = sw - b.bounds.size.width;
         [d setFloat:(float)right forKey:[prefix stringByAppendingString:@"Right"]];
     } else {
         CGFloat left = b.center.x - b.bounds.size.width / 2;
+        if (left < 0) left = 0;
+        if (left > sw - b.bounds.size.width) left = sw - b.bounds.size.width;
         [d setFloat:(float)left forKey:[prefix stringByAppendingString:@"Left"]];
     }
     [d setFloat:(float)bottom forKey:[prefix stringByAppendingString:@"Bottom"]];
@@ -987,12 +1021,19 @@ static void BO1SaveButtonLayout(void) {
 // the CURRENT superview size (portrait at launch) and the default frame;
 // the returned frame is placed so its right/bottom distances match the
 // saved ones, which the autoresizing mask then preserves through the
-// rotation to landscape. Returns 1 when a FIRE/A layout was restored.
-// The new buttons fall back to their defaults when they have no saved
-// layout yet (first run after fix-11). A saved FIRE/A size of exactly 88
-// (the pre-fix-11 default) is bumped to the new 110 default — the user
-// said the controls are too little, so a never-resized button gets the
-// bigger size; a deliberately resized button keeps its size.
+// rotation to landscape. Returns 1 when a layout was restored; the caller
+// keeps the default frame when nothing is saved (first run).
+// fix-17 (ESC root cause): validate the saved position before using it.
+// Fix-15 saved ESC off-screen (wrong autoresizing mask put it at y=457
+// in landscape, 82 pt below the screen), so BO1EscBottom was written as
+// -122. Fix-16's mask fix was correct for the DEFAULT frame, but the
+// poisoned saved values overrode the default on every launch — ESC stayed
+// 42 pt below the screen, invisible, and every DONE re-saved the poison.
+// The layout is loaded in portrait (sw/sh) but the player uses landscape,
+// so validate against the LANDSCAPE size (W = sh, H = sw): the button
+// must fit on the landscape screen. Anything off-screen is rejected and
+// the caller keeps the default frame, which heals the poisoned layout
+// automatically on next launch.
 static int BO1LoadOneButton(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGFloat sh,
                             CGRect *outFrame, int anchorRight) {
     NSString *edgeKey = anchorRight
@@ -1005,6 +1046,15 @@ static int BO1LoadOneButton(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGF
     float size = [d floatForKey:[prefix stringByAppendingString:@"Size"]];
     if (size < 48 || size > 160)
         return 0;
+    // fix-17: reject off-screen saved positions (poisoned fix-15 layout).
+    CGFloat landW = sh; // landscape width = portrait height
+    CGFloat landH = sw; // landscape height = portrait width
+    if (edge < 0 || edge > landW - size || bottom < 0 || bottom > landH - size) {
+        printf("bazomba layout: %s saved off-screen (edge=%.0f bottom=%.0f size=%.0f) — using default\n",
+               [prefix UTF8String], edge, bottom, size);
+        fflush(stdout);
+        return 0;
+    }
     CGFloat x = anchorRight ? (sw - edge - size) : edge;
     *outFrame = CGRectMake(x, sh - bottom - size, size, size);
     return 1;
@@ -1012,6 +1062,8 @@ static int BO1LoadOneButton(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGF
 
 // fix-16: rect version of BO1LoadOneButton — restores width and height
 // separately (for the ENTER pill). Returns 0 when nothing is saved.
+// fix-17: same off-screen validation as BO1LoadOneButton (see above) —
+// a poisoned saved rect falls back to the default frame.
 static int BO1LoadOneButtonRect(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGFloat sh,
                                 CGRect *outFrame, int anchorRight) {
     NSString *edgeKey = anchorRight
@@ -1025,6 +1077,14 @@ static int BO1LoadOneButtonRect(NSUserDefaults *d, NSString *prefix, CGFloat sw,
     float h = [d floatForKey:[prefix stringByAppendingString:@"Height"]];
     if (w < 48 || w > 200 || h < 48 || h > 200)
         return 0;
+    CGFloat landW = sh; // landscape width = portrait height
+    CGFloat landH = sw; // landscape height = portrait width
+    if (edge < 0 || edge > landW - w || bottom < 0 || bottom > landH - h) {
+        printf("bazomba layout: %s saved off-screen (edge=%.0f bottom=%.0f %.0fx%.0f) — using default\n",
+               [prefix UTF8String], edge, bottom, w, h);
+        fflush(stdout);
+        return 0;
+    }
     CGFloat x = anchorRight ? (sw - edge - w) : edge;
     *outFrame = CGRectMake(x, sh - bottom - h, w, h);
     return 1;
@@ -1751,24 +1811,48 @@ static void BO1SetEditModeUI(int on) {
     // stretch). r_mode is latched at launch, so changing it needs an
     // app restart; the edit-panel button sets it and says so.
     static char cmdline[2048];
-    const char *resMode = "812x375";
-    {
-        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-        if ([d integerForKey:@"BO1Resolution"] == 1) resMode = "1624x750";
-    }
+    // fix-17 (adaptive screen): the render size follows the REAL screen,
+    // read from UIScreen — Native = screen size in landscape points,
+    // Sharp = 2x. The 11 Pro is 812x375, so its values are unchanged
+    // (Native 812x375, Sharp 1624x750); a bigger phone gets its own
+    // size with no manual setting. r_mode is built from the same numbers
+    // so the engine's backbuffer matches the swapchain.
+    int scrW = 812, scrH = 375;
+    IOS_ScreenSize(&scrW, &scrH);
+    int sharp = ([[NSUserDefaults standardUserDefaults] integerForKey:@"BO1Resolution"] == 1);
+    int rendW = sharp ? scrW * 2 : scrW;
+    int rendH = sharp ? scrH * 2 : scrH;
+    static char resModeBuf[32];
+    snprintf(resModeBuf, sizeof(resModeBuf), "%dx%d", rendW, rendH);
+    const char *resMode = resModeBuf;
     // fix-16 (resolution): the r_mode string alone did NOT change the
     // picture — the DXVK horizon layer sizes the swapchain from
     // IOS_DisplayRenderSize, which hardcoded 812x375, so Sharp was a
     // dead toggle and the game always rendered at 812x375 (upscaled
     // 3x to the screen = pixelated). Set the render size here too, so
-    // Sharp really renders at 1624x750. RAM cost of Sharp: the color
-    // + depth render targets go from ~2.4 MB (812x375) to ~9.7 MB
-    // (1624x750), about +7 MB — inside the user's ~10 MB budget.
-    // Applied on the next launch, like r_mode.
-    if ([[NSUserDefaults standardUserDefaults] integerForKey:@"BO1Resolution"] == 1)
-        IOS_SetRenderSize(1624, 750);
-    else
-        IOS_SetRenderSize(812, 375);
+    // Sharp really renders at the 2x size. RAM cost of Sharp on the
+    // 11 Pro: the color + depth render targets go from ~2.4 MB
+    // (812x375) to ~9.7 MB (1624x750), about +7 MB — inside the
+    // user's ~10 MB budget. Applied on the next launch, like r_mode.
+    IOS_SetRenderSize(rendW, rendH);
+    // fix-17 (Sharp out of screen): the CAMetalLayer drawableSize was
+    // never set, so it defaulted to bounds x contentsScale (2436x1125
+    // on the 11 Pro) while the swapchain was 1624x750 — the two
+    // disagreed and Sharp rendered zoomed/cropped, with the menu
+    // background cut off on the right and bottom. Pin the drawable to
+    // the render size and the scale to the screen scale, so the
+    // swapchain and the layer agree exactly and UIKit scales the
+    // drawable to the view correctly.
+    {
+        CAMetalLayer *lyr = (CAMetalLayer *)gameView.layer;
+        lyr.drawableSize = CGSizeMake(rendW, rendH);
+        lyr.contentsScale = [UIScreen mainScreen].scale;
+        printf("bazomba display: screen=%dx%d render=%dx%d drawable=%dx%d scale=%.1f\n",
+               scrW, scrH, rendW, rendH,
+               (int)lyr.drawableSize.width, (int)lyr.drawableSize.height,
+               (double)lyr.contentsScale);
+        fflush(stdout);
+    }
     snprintf(cmdline, sizeof(cmdline),
         "allowdupe nodump "
         "+set r_mode %s +set r_picmip 2 "

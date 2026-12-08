@@ -23,6 +23,7 @@
 //   Run button's frame (the button sits above the move stick), OR while
 //   the Run button itself is held by another finger.
 #include "ios_touch.h"
+#include <stdio.h> // fix-17: printf/fflush for the RUN diagnostic
 #include <math.h>
 #include <string.h>
 #include <win32/win_local.h> // sysEventType_t, SE_KEY
@@ -122,7 +123,17 @@ extern "C" int IOS_UseHeld(void) {
     unsigned int heldMs = Sys_Milliseconds() - s_usePressStartMs;
     return (heldMs >= IOS_USE_HOLD_MS) ? 1 : 0;
 }
-extern "C" void IOS_SetButtonRun(int held) { s_buttonRunHeld = held ? 1 : 0; }
+extern "C" void IOS_SetButtonRun(int held) {
+    // fix-17: diagnostic — RUN was reported broken in fix-16 (visible but
+    // press does nothing). Log every press/release so the next on-device
+    // test shows whether the button registers at all.
+    if ((held ? 1 : 0) != s_buttonRunHeld) {
+        printf("bazomba diag: RUN button %s (sprint=%d)\n", held ? "PRESSED" : "released",
+               (held || s_runZoneActive) ? 1 : 0);
+        fflush(stdout);
+    }
+    s_buttonRunHeld = held ? 1 : 0;
+}
 extern "C" int IOS_RunButtonHeld(void) { return s_buttonRunHeld; }
 
 // Accumulated look deltas (pixels, sensitivity already applied).

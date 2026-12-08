@@ -17,11 +17,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "ios_display.h" // fix-17: IOS_ScreenSize (adaptive screen)
 #include <unistd.h>
 
-// 812x375 render target (cmake/ios.cmake).
-#define IOS_SCREEN_WIDTH 812
-#define IOS_SCREEN_HEIGHT 375
+// fix-17 (adaptive screen): the window/monitor size is the REAL screen
+// size in landscape points, read from UIScreen via IOS_ScreenSize
+// (ios_main.mm). 11 Pro = 812x375; a bigger phone gets its own size.
+// The defaults (812x375) apply only if UIScreen is not ready yet.
+static int IOS_ScreenW(void) { int w = 812, h = 375; IOS_ScreenSize(&w, &h); return w; }
+static int IOS_ScreenH(void) { int w = 812, h = 375; IOS_ScreenSize(&w, &h); return h; }
 
 // ===========================================================================
 // window / class bookkeeping
@@ -93,8 +97,8 @@ HWND CreateWindowExA(DWORD, LPCSTR className, LPCSTR windowName, DWORD,
     s_window.inUse = true;
     s_window.x = x;
     s_window.y = y;
-    s_window.w = w > 0 ? w : IOS_SCREEN_WIDTH;
-    s_window.h = h > 0 ? h : IOS_SCREEN_HEIGHT;
+    s_window.w = w > 0 ? w : IOS_ScreenW();
+    s_window.h = h > 0 ? h : IOS_ScreenH();
     s_window.proc = NULL;
     strncpy(s_window.title, windowName ? windowName : "", sizeof(s_window.title) - 1);
     for (int i = 0; i < s_classCount; ++i) {
@@ -162,8 +166,8 @@ BOOL GetWindowRect(HWND wnd, LPRECT rect)
     IosWindow *w = iosWnd(wnd);
     rect->left = w ? w->x : 0;
     rect->top = w ? w->y : 0;
-    rect->right = rect->left + (w ? w->w : IOS_SCREEN_WIDTH);
-    rect->bottom = rect->top + (w ? w->h : IOS_SCREEN_HEIGHT);
+    rect->right = rect->left + (w ? w->w : IOS_ScreenW());
+    rect->bottom = rect->top + (w ? w->h : IOS_ScreenH());
     return TRUE;
 }
 
@@ -172,8 +176,8 @@ BOOL GetClientRect(HWND wnd, LPRECT rect)
     IosWindow *w = iosWnd(wnd);
     rect->left = 0;
     rect->top = 0;
-    rect->right = w ? w->w : IOS_SCREEN_WIDTH;
-    rect->bottom = w ? w->h : IOS_SCREEN_HEIGHT;
+    rect->right = w ? w->w : IOS_ScreenW();
+    rect->bottom = w ? w->h : IOS_ScreenH();
     return TRUE;
 }
 
@@ -310,8 +314,8 @@ LRESULT CallNextHookEx(HHOOK, int, WPARAM, LPARAM) { return 0; }
 int GetSystemMetrics(int index)
 {
     switch (index) {
-    case SM_CXSCREEN: return IOS_SCREEN_WIDTH;
-    case SM_CYSCREEN: return IOS_SCREEN_HEIGHT;
+    case SM_CXSCREEN: return IOS_ScreenW();
+    case SM_CYSCREEN: return IOS_ScreenH();
     default: return 0; // includes SM_REMOTESESSION
     }
 }
@@ -322,8 +326,8 @@ HGDIOBJ GetStockObject(int) { return (HGDIOBJ)(uintptr_t)1; }
 int GetDeviceCaps(HDC, int index)
 {
     switch (index) {
-    case HORZRES: return IOS_SCREEN_WIDTH;
-    case VERTRES: return IOS_SCREEN_HEIGHT;
+    case HORZRES: return IOS_ScreenW();
+    case VERTRES: return IOS_ScreenH();
     case BITSPIXEL: return 32;
     default: return 0;
     }
@@ -340,8 +344,8 @@ BOOL GetMonitorInfoA(HMONITOR, LPMONITORINFO info)
     if (info) {
         info->rcMonitor.left = 0;
         info->rcMonitor.top = 0;
-        info->rcMonitor.right = IOS_SCREEN_WIDTH;
-        info->rcMonitor.bottom = IOS_SCREEN_HEIGHT;
+        info->rcMonitor.right = IOS_ScreenW();
+        info->rcMonitor.bottom = IOS_ScreenH();
         info->rcWork = info->rcMonitor;
         info->dwFlags = 1; // MONITORINFOF_PRIMARY
     }
@@ -351,7 +355,7 @@ BOOL GetMonitorInfoA(HMONITOR, LPMONITORINFO info)
 BOOL EnumDisplayMonitors(HDC, const RECT *, MONITORENUMPROC proc, LPARAM data)
 {
     if (proc) {
-        RECT r = { 0, 0, IOS_SCREEN_WIDTH, IOS_SCREEN_HEIGHT };
+        RECT r = { 0, 0, IOS_ScreenW(), IOS_ScreenH() };
         proc((HMONITOR)(uintptr_t)1, NULL, &r, data);
     }
     return TRUE;
@@ -366,8 +370,23 @@ BOOL EnumDisplaySettingsA(LPCSTR, DWORD modeNum, LPDEVMODEA devMode)
     // engine could not match Sharp and fell back, so the Sharp toggle
     // did nothing. 1624x750 is 2x Native in each dimension (same
     // 2.16:1 aspect as the iPhone 11 Pro screen).
-    static const int modes[][3] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 812, 375, 60 }, { 1624, 750, 60 } };
-    if (modeNum >= 4 || !devMode) return FALSE;
+    // fix-17 (adaptive screen): the table also carries the REAL screen
+    // size and its 2x (Sharp on that phone), so r_mode always matches
+    // on any phone. On the 11 Pro these duplicate the 812x375 /
+    // 1624x750 entries and are skipped.
+    static const int baseModes[][3] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 812, 375, 60 }, { 1624, 750, 60 } };
+    int modes[6][3];
+    int count = 0;
+    for (int i = 0; i < 4; ++i) { modes[count][0] = baseModes[i][0]; modes[count][1] = baseModes[i][1]; modes[count][2] = baseModes[i][2]; ++count; }
+    int scrW = IOS_ScreenW(), scrH = IOS_ScreenH();
+    int extra[2][2] = { { scrW, scrH }, { scrW * 2, scrH * 2 } };
+    for (int i = 0; i < 2; ++i) {
+        int dup = 0;
+        for (int j = 0; j < count; ++j)
+            if (modes[j][0] == extra[i][0] && modes[j][1] == extra[i][1]) dup = 1;
+        if (!dup && count < 6) { modes[count][0] = extra[i][0]; modes[count][1] = extra[i][1]; modes[count][2] = 60; ++count; }
+    }
+    if (modeNum >= (DWORD)count || !devMode) return FALSE;
     memset(devMode, 0, sizeof(*devMode));
     devMode->dmPelsWidth = (DWORD)modes[modeNum][0];
     devMode->dmPelsHeight = (DWORD)modes[modeNum][1];
