@@ -1207,6 +1207,32 @@ static void BO1SaveButtonLayout(void) {
 // the CURRENT superview size (portrait at launch) and the default frame;
 // the returned frame is placed so its right/bottom distances match the
 // saved ones, which the autoresizing mask then preserves through the
+// fix-28 (different phone sizes): clamp a default frame fully inside
+// the visible screen. The defaults are screen-relative (width - X,
+// height - Y), so they are right on the 11 Pro — but the top row
+// (height - 330) and ESC (height - 355) assume a 375-tall screen. On a
+// shorter screen (iPhone 12/13 mini is 360 tall) they sit 5 pt from the
+// top, and on ANY screen shorter than 355 ESC would start above the
+// screen. The release audience has different iPhones, so no default may
+// ever start off-screen on any size. Only logs when it actually clamps.
+// The saved layout has its own validation (BO1LoadOneButton) and is
+// untouched by this.
+static void BO1ClampFrameToScreen(CGRect *f, CGFloat sw, CGFloat sh, const char *name) {
+    if (!f) return;
+    CGFloat ox = f->origin.x, oy = f->origin.y;
+    if (f->origin.x < 0) f->origin.x = 0;
+    if (f->origin.y < 0) f->origin.y = 0;
+    if (f->origin.x + f->size.width > sw) f->origin.x = sw - f->size.width;
+    if (f->origin.y + f->size.height > sh) f->origin.y = sh - f->size.height;
+    if (f->origin.x < 0) f->origin.x = 0;
+    if (f->origin.y < 0) f->origin.y = 0;
+    if (f->origin.x != ox || f->origin.y != oy) {
+        printf("bazomba layout: %s default clamped to screen (%.0f,%.0f %.0fx%.0f on %.0fx%.0f)\n",
+               name, f->origin.x, f->origin.y, f->size.width, f->size.height, sw, sh);
+        fflush(stdout);
+    }
+}
+
 // rotation to landscape. Returns 1 when a layout was restored; the caller
 // keeps the default frame when nothing is saved (first run).
 // fix-17 (ESC root cause): validate the saved position before using it.
@@ -1767,6 +1793,24 @@ static void BO1UpdateHideButton(void) {
     CGRect menuRightFrame = CGRectMake(screen.size.width - 122, screen.size.height - 235, 80, 80);
     CGRect menuDownFrame = CGRectMake(screen.size.width - 202, screen.size.height - 155, 80, 80);
     CGRect menuEnterFrame = CGRectMake(screen.size.width - 222, screen.size.height - 65, 120, 60);
+    // fix-28 (different phone sizes): clamp every default frame into
+    // the visible screen so no button can start off-screen on any
+    // iPhone size. The saved layout overrides these when present and
+    // has its own validation.
+    BO1ClampFrameToScreen(&fireFrame, screen.size.width, screen.size.height, "FIRE");
+    BO1ClampFrameToScreen(&skipFrame, screen.size.width, screen.size.height, "SKIP");
+    BO1ClampFrameToScreen(&knifeFrame, screen.size.width, screen.size.height, "KNIFE");
+    BO1ClampFrameToScreen(&useFrame, screen.size.width, screen.size.height, "USE");
+    BO1ClampFrameToScreen(&runFrame, screen.size.width, screen.size.height, "RUN");
+    BO1ClampFrameToScreen(&escFrame, screen.size.width, screen.size.height, "ESC");
+    BO1ClampFrameToScreen(&aimFrame, screen.size.width, screen.size.height, "AIM");
+    BO1ClampFrameToScreen(&changeGunFrame, screen.size.width, screen.size.height, "GUN");
+    BO1ClampFrameToScreen(&grenadeFrame, screen.size.width, screen.size.height, "NADE");
+    BO1ClampFrameToScreen(&menuUpFrame, screen.size.width, screen.size.height, "menuUp");
+    BO1ClampFrameToScreen(&menuDownFrame, screen.size.width, screen.size.height, "menuDown");
+    BO1ClampFrameToScreen(&menuLeftFrame, screen.size.width, screen.size.height, "menuLeft");
+    BO1ClampFrameToScreen(&menuRightFrame, screen.size.width, screen.size.height, "menuRight");
+    BO1ClampFrameToScreen(&menuEnterFrame, screen.size.width, screen.size.height, "menuEnter");
     // fix-16: per-button opacity — each button's alpha is restored from
     // its own saved key (BO1FireOpacity etc.), default 1.0. The old
     // single savedOpacity / global apply is gone.
@@ -1971,28 +2015,40 @@ static void BO1UpdateHideButton(void) {
             // BEFORE the +437. Only add the offset if the superview is
             // actually portrait, and clamp the FINAL centre to the
             // superview's real bounds so it can never leave the screen.
+            // fix-28 (different phone sizes): the +437 portrait offset
+            // was the 11 Pro's own (812 - 375). Compute it from the
+            // real screen: portrait height - landscape height. And the
+            // no-superview fallback was hardcoded 812x375 — use the
+            // real screen size instead, so the clamp is right on any
+            // iPhone. The touch layer gets the CLAMPED centre (was the
+            // raw saved values, which can disagree with the drawn
+            // stick on a different-size phone).
             CGFloat px = mcx;
             CGFloat py = mcy;
             if (stick.superview
                 && stick.superview.bounds.size.width
                        < stick.superview.bounds.size.height) {
-                py = mcy + 437;
+                CGFloat offset = MAX(stick.superview.bounds.size.width,
+                                     stick.superview.bounds.size.height)
+                               - MIN(stick.superview.bounds.size.width,
+                                     stick.superview.bounds.size.height);
+                py = mcy + offset;
             }
+            CGFloat csw = 812, csh = 375;
             if (stick.superview) {
-                CGFloat sw = stick.superview.bounds.size.width;
-                CGFloat sh = stick.superview.bounds.size.height;
-                if (px < 0) px = 0;
-                if (px > sw) px = sw;
-                if (py < 0) py = 0;
-                if (py > sh) py = sh;
+                csw = stick.superview.bounds.size.width;
+                csh = stick.superview.bounds.size.height;
             } else {
-                if (px < 0) px = 0;
-                if (px > 812) px = 812;
-                if (py < 0) py = 0;
-                if (py > 375) py = 375;
+                CGRect sb = [UIScreen mainScreen].bounds;
+                csw = MAX(sb.size.width, sb.size.height);
+                csh = MIN(sb.size.width, sb.size.height);
             }
+            if (px < 0) px = 0;
+            if (px > csw) px = csw;
+            if (py < 0) py = 0;
+            if (py > csh) py = csh;
             stick.center = CGPointMake(px, py);
-            IOS_SetMoveStickCenter(mcx, mcy);
+            IOS_SetMoveStickCenter((float)px, (float)py);
         } else {
             IOS_SetMoveStickCenter(110.0f, 265.0f);
         }
