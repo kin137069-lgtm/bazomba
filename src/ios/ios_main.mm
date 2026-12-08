@@ -818,6 +818,15 @@ static int BO1IsInMenu(void) {
     return (menu || paused) ? 1 : 0;
 }
 
+// fix-29b: non-inline accessor for the client connection state, defined
+// in src/client/cl_gamepad.cpp. MUST be declared at file scope:
+// extern "C" is not allowed inside a function body (block scope) —
+// declaring it inside IOS_UpdateButtonVisibility broke the build
+// (CI run 48124012858: "expected unqualified-id" at the declaration,
+// "use of undeclared identifier" at the call). C linkage must match
+// the definition so it links.
+extern "C" int IOS_GetLocalClientConnectionState(int localClientNum);
+
 static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
     // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
@@ -853,8 +862,8 @@ static void IOS_UpdateButtonVisibility(int force) {
     // connecting or priming. fix-29b: CL_GetLocalClientConnectionState
     // is inline in client.h, so it has no external symbol — a forward
     // declaration of it cannot link (CI run 48121193620). Use the
-    // non-inline accessor exported from cl_gamepad.cpp instead.
-    extern "C" int IOS_GetLocalClientConnectionState(int localClientNum);
+    // non-inline accessor from cl_gamepad.cpp instead, declared at
+    // file scope above (extern "C" cannot live inside this function).
     // fix-30: Cbuf_AddText is the engine command queue — the CA_ACTIVE
     // menu eviction enqueues ios_freeload through it (same as the
     // memwarn free). Declared here so the visibility function can use
