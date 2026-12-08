@@ -86,6 +86,7 @@ unsigned Metal_BytesPerPixel(D3DFORMAT fmt)
     case D3DFMT_A2B10G10R10:
     case D3DFMT_A2R10G10B10:
     case D3DFMT_R32F:
+    case D3DFMT_G16R16:
     case D3DFMT_G16R16F:
     case D3DFMT_D24S8:
     case D3DFMT_D24X8:
@@ -191,6 +192,14 @@ MTLPixelFormat Metal_PixelFormatForD3D(D3DFORMAT fmt, bool srgb)
         return MTLPixelFormatR16Float;
     case D3DFMT_G16R16F:
         return MTLPixelFormatRG16Float;
+    case D3DFMT_G16R16:
+        // fix: the built-in $g16r16 texture is a 1x1 D3DFMT_G16R16.
+        // Without this case the format mapped to Invalid and the
+        // pitch (via Metal_BytesPerPixel, also missing G16R16) was 0,
+        // so the engine asserted dstPitch >= srcStride (0 < 4) and the
+        // first-frame IPA died 1 s after launch. G16R16 is two 16-bit
+        // unorm channels = RG16Unorm, 4 bytes/pixel.
+        return MTLPixelFormatRG16Unorm;
     case D3DFMT_R32F:
         return MTLPixelFormatR32Float;
     case D3DFMT_G32R32F:
