@@ -31,6 +31,13 @@
 // an extern "C" declaration would mangle to _WinMain and never match.
 struct HINSTANCE__;
 int WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *lpCmdLine, int nCmdShow);
+// fix-28: Dvar_FindVar returns const dvar_s * — the struct MUST be
+// forward-declared at FILE scope. Declaring it inside the function (as
+// fix-28 first did) gives the type no linkage, and clang refuses:
+// "function 'Dvar_FindVar' is used but not defined in this translation
+// unit, and cannot be defined in any other translation unit because its
+// type does not have linkage" (CI run 48107685395).
+struct dvar_s;
 extern "C" void IOS_SetButtons(unsigned short buttons);
 extern "C" void NX_DxvkConfigure(const char *executable);
 
@@ -834,8 +841,9 @@ static void IOS_UpdateButtonVisibility(int force) {
     // (hold-to-skip — the one button with a job during a cinematic).
     // mapname is empty/"?" until a map loads (fix-24); com_movieIsPlaying
     // is the Bink flag (fix-22). Dvar getters declared locally, same
-    // pattern as Dvar_GetInt above.
-    struct dvar_s;
+    // pattern as Dvar_GetInt above. (struct dvar_s is forward-declared
+    // at file scope — it must NOT be declared here, or the type has no
+    // linkage and Dvar_FindVar cannot link; CI run 48107685395.)
     const struct dvar_s *Dvar_FindVar(const char *name);
     const char *Dvar_GetString(const char *name);
     int Dvar_GetBool(const char *name);
