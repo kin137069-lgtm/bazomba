@@ -63,6 +63,12 @@ static BO1ActionButton *s_knifeButton;
 static BO1ActionButton *s_useButton;
 static BO1ActionButton *s_runButton;
 static BO1ActionButton *s_escButton; // fix-12: ESC (pause / back), always visible
+// fix-17: AIM toggle (aim down sights / scope, left trigger), Change gun
+// (weapon switch, gamepad Y), Grenade (frag grenade, gamepad right
+// shoulder). Gameplay buttons, like Knife/Use/Run.
+static BO1ActionButton *s_aimButton;
+static BO1ActionButton *s_changeGunButton;
+static BO1ActionButton *s_grenadeButton;
 // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
 // tap-to-click did nothing (the engine ignores the synthetic mouse
 // event), so menus are navigated with real arrow/Enter keys instead.
@@ -90,6 +96,25 @@ static void BO1SaveButtonLayout(void);
 // (not all of them together). Forward-declared here because the button
 // classes call it from touchesBegan; defined after the statics below.
 static void BO1SelectForEdit(UIView *view, NSString *name);
+// fix-17: AIM toggle appearance — the button stays bright while aiming
+// (sticky) and brightest while locked, dim when off, so the player can
+// see at a glance whether the scope is up. Called from the AIM held
+// block (after the toggle) and from IOS_UpdateButtonVisibility.
+static void BO1UpdateAimButton(void);
+// fix-17: per-button hide — in edit mode the player can hide a button
+// he finds useless (it disappears from gameplay). The Hide button in
+// the edit panel toggles the SELECTED view's flag; the flag is saved
+// under "<prefix>Hidden" (e.g. BO1FireHidden). Hidden buttons still
+// show in edit mode (so they can be selected and unhidden) and are
+// only hidden in gameplay. The move stick has its own Hide/Show
+// toggle already and is not covered here.
+static int BO1ButtonHidden(NSString *prefix);
+static void BO1SetButtonHidden(NSString *prefix, int hidden);
+static NSString *BO1PrefixForView(UIView *view);
+// fix-17: refresh the Hide button's title for the current selection.
+// Declared here (before BO1SelectForEdit uses it); defined with the
+// edit panel code below.
+static void BO1UpdateHideButton(void);
 extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_gameView.layer : NULL; }
 
 // fix-17 (adaptive screen): the REAL screen size in landscape points.
@@ -742,8 +767,12 @@ static void IOS_UpdateButtonVisibility(int force) {
     int gameplay = (!menu && !paused) ? 1 : 0;
     if (!force && gameplay == s_lastShown) return;
     s_lastShown = gameplay;
-    if (s_fireButton) s_fireButton.hidden = !gameplay;
-    if (s_skipButton) s_skipButton.hidden = !gameplay;
+    // fix-17: per-button hide — a button the player hid in edit mode
+    // stays hidden in gameplay (BO1ButtonHidden). Hidden buttons still
+    // show in edit mode so they can be selected and unhidden; this
+    // function only runs outside edit mode (see the early return above).
+    if (s_fireButton) s_fireButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Fire");
+    if (s_skipButton) s_skipButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Skip");
     // fix-11: Knife / Use / Run follow the same rule, and so does the
     // visible move stick (it is a gameplay control, not a menu one).
     // fix-12: ESC is NOT hidden — it stays visible in menus too,
@@ -753,10 +782,20 @@ static void IOS_UpdateButtonVisibility(int force) {
     // user reported ESC missing in gameplay too, not just the menu
     // (on fix-15 it was off-screen everywhere from the mask bug, which
     // fix-16 already fixes; this makes the visibility itself certain).
-    if (s_escButton) s_escButton.hidden = NO;
-    if (s_knifeButton) s_knifeButton.hidden = !gameplay;
-    if (s_useButton) s_useButton.hidden = !gameplay;
-    if (s_runButton) s_runButton.hidden = !gameplay;
+    // fix-17: ESC can still be hidden by the player in edit mode
+    // (BO1EscHidden) — hiding ESC is allowed, it just is not hidden
+    // by the menu/gameplay state.
+    if (s_escButton) s_escButton.hidden = BO1ButtonHidden(@"BO1Esc");
+    if (s_knifeButton) s_knifeButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Knife");
+    if (s_useButton) s_useButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Use");
+    if (s_runButton) s_runButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Run");
+    // fix-17: AIM / Change gun / Grenade are gameplay buttons too.
+    if (s_aimButton) s_aimButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Aim");
+    if (s_changeGunButton) s_changeGunButton.hidden = !gameplay || BO1ButtonHidden(@"BO1ChangeGun");
+    if (s_grenadeButton) s_grenadeButton.hidden = !gameplay || BO1ButtonHidden(@"BO1Grenade");
+    // fix-17: re-apply the AIM button's appearance (bright while
+    // aiming, brightest while locked) whenever visibility is refreshed.
+    BO1UpdateAimButton();
     if (s_moveStickView) s_moveStickView.hidden = !gameplay || !IOS_MoveStickVisible();
     // fix-15: menu nav buttons are the OPPOSITE — shown in menus,
     // hidden in gameplay. When play starts, they disappear and the
@@ -811,6 +850,9 @@ static UILabel *s_sizeLabel = nil;   // fix-16: "Size — FIRE" etc.
 // button or enters edit mode (which selects FIRE by default).
 // fix-16: the Size slider adjusts the SAME selected view's size.
 static UIView *s_editSelectedView = nil;
+// fix-17: the selected view's display name ("FIRE", "AIM", "Stick"...),
+// so the Hide button can name it ("Hide AIM" / "Show AIM").
+static NSString *s_editSelectedName = nil;
 // fix-11: the edit panel (bottom strip, only in edit mode) holds the
 // real sliders with labels: opacity, look sensitivity, move speed —
 // plus the move-stick hide/show toggle. (fix-16: the Size slider is
@@ -819,6 +861,9 @@ static UIView *s_editPanel = nil;
 static UISlider *s_sensitivitySlider = nil;
 static UISlider *s_moveSpeedSlider = nil;
 static UIButton *s_hideStickButton = nil;
+// fix-17: per-button Hide button in the edit panel — hides/shows the
+// SELECTED button (not the stick; that has its own toggle).
+static UIButton *s_hideButton = nil;
 // fix-12: resolution toggle (Native / Sharp). Shown only in edit mode,
 // next to EDIT. Tapping it flips BO1Resolution and saves; the new
 // resolution applies on the next app launch (r_mode is latched).
@@ -899,6 +944,7 @@ static void BO1SaveOneButtonRect(NSUserDefaults *d, NSString *prefix, UIView *b,
 // switches to the stick's (60-220) or a button's (48-160).
 static void BO1SelectForEdit(UIView *view, NSString *name) {
     s_editSelectedView = view;
+    s_editSelectedName = name;
     if (s_opacitySlider)
         s_opacitySlider.value = view ? (float)view.alpha : 1.0f;
     if (s_opacityLabel)
@@ -913,7 +959,56 @@ static void BO1SelectForEdit(UIView *view, NSString *name) {
     }
     if (s_sizeLabel)
         s_sizeLabel.text = [NSString stringWithFormat:@"Size — %@", name];
+    // fix-17: per-button hide — refresh the Hide button in the edit
+    // panel for the new selection ("Hide FIRE" when shown, "Show FIRE"
+    // when hidden).
+    BO1UpdateHideButton();
 }
+
+// fix-17: AIM toggle appearance. The AIM button's base colour is teal;
+// it stays bright (alpha 0.75) while aiming (sticky) and brightest
+// (alpha 1.0) while locked, dim (0.35) when off. Called from the AIM
+// held block after every tap, and from IOS_UpdateButtonVisibility so
+// the state is re-applied when the controls are reshown.
+static void BO1UpdateAimButton(void) {
+    if (!s_aimButton) return;
+    CGFloat alpha = 0.35f;
+    if (IOS_AimLocked()) alpha = 1.0f;
+    else if (IOS_AimHeld()) alpha = 0.75f;
+    s_aimButton.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:alpha];
+}
+
+// fix-17: per-button hide helpers. The flag lives in NSUserDefaults
+// under "<prefix>Hidden" (e.g. BO1FireHidden, BO1AimHidden). A button
+// with no saved flag is shown (default).
+static int BO1ButtonHidden(NSString *prefix) {
+    if (!prefix) return 0;
+    return [[NSUserDefaults standardUserDefaults] boolForKey:[prefix stringByAppendingString:@"Hidden"]] ? 1 : 0;
+}
+static void BO1SetButtonHidden(NSString *prefix, int hidden) {
+    if (!prefix) return;
+    [[NSUserDefaults standardUserDefaults] setBool:(hidden ? YES : NO)
+                                            forKey:[prefix stringByAppendingString:@"Hidden"]];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+}
+// The layout prefix for a view, so the Hide button knows which flag to
+// flip. Returns nil for views that cannot be hidden (the move stick has
+// its own toggle; the menu buttons are always needed in menus).
+static NSString *BO1PrefixForView(UIView *view) {
+    if (!view) return nil;
+    if (view == s_fireButton) return @"BO1Fire";
+    if (view == s_skipButton) return @"BO1Skip";
+    if (view == s_knifeButton) return @"BO1Knife";
+    if (view == s_useButton) return @"BO1Use";
+    if (view == s_runButton) return @"BO1Run";
+    if (view == s_aimButton) return @"BO1Aim";
+    if (view == s_changeGunButton) return @"BO1ChangeGun";
+    if (view == s_grenadeButton) return @"BO1Grenade";
+    if (view == s_escButton) return @"BO1Esc";
+    return nil;
+}
+// (BO1UpdateHideButton is forward-declared near the top, before
+// BO1SelectForEdit, and defined with the edit panel code below.)
 
 // fix-16: resize the selected view to a slider size. Buttons scale
 // proportionally (ENTER keeps its 2:1 pill); the stick gets a new
@@ -978,6 +1073,19 @@ static void BO1SaveButtonLayout(void) {
     if (s_escButton) {
         BO1SaveOneButton(d, @"BO1Esc", s_escButton, 1);
         [d setFloat:(float)s_escButton.alpha forKey:@"BO1EscOpacity"];
+    }
+    // fix-17: AIM / Change gun / Grenade layout + opacity.
+    if (s_aimButton) {
+        BO1SaveOneButton(d, @"BO1Aim", s_aimButton, 1);
+        [d setFloat:(float)s_aimButton.alpha forKey:@"BO1AimOpacity"];
+    }
+    if (s_changeGunButton) {
+        BO1SaveOneButton(d, @"BO1ChangeGun", s_changeGunButton, 1);
+        [d setFloat:(float)s_changeGunButton.alpha forKey:@"BO1ChangeGunOpacity"];
+    }
+    if (s_grenadeButton) {
+        BO1SaveOneButton(d, @"BO1Grenade", s_grenadeButton, 1);
+        [d setFloat:(float)s_grenadeButton.alpha forKey:@"BO1GrenadeOpacity"];
     }
     // fix-16: menu nav buttons (arrows + Enter) — rect version, so the
     // ENTER pill keeps its 120x60 shape. Each gets its own opacity too.
@@ -1095,6 +1203,7 @@ static int BO1LoadOneButtonRect(NSUserDefaults *d, NSString *prefix, CGFloat sw,
 static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame,
                                CGRect *knifeFrame, CGRect *useFrame, CGRect *runFrame,
                                CGRect *escFrame,
+                               CGRect *aimFrame, CGRect *changeGunFrame, CGRect *grenadeFrame,
                                CGRect *menuUpFrame, CGRect *menuDownFrame,
                                CGRect *menuLeftFrame, CGRect *menuRightFrame,
                                CGRect *menuEnterFrame,
@@ -1124,6 +1233,11 @@ static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame,
     if (useFrame) BO1LoadOneButton(d, @"BO1Use", sw, sh, useFrame, 1);
     if (runFrame) BO1LoadOneButton(d, @"BO1Run", sw, sh, runFrame, 0);
     if (escFrame) BO1LoadOneButton(d, @"BO1Esc", sw, sh, escFrame, 1);
+    // fix-17: AIM / Change gun / Grenade — restore when saved, else
+    // the caller keeps the default.
+    if (aimFrame) BO1LoadOneButton(d, @"BO1Aim", sw, sh, aimFrame, 1);
+    if (changeGunFrame) BO1LoadOneButton(d, @"BO1ChangeGun", sw, sh, changeGunFrame, 1);
+    if (grenadeFrame) BO1LoadOneButton(d, @"BO1Grenade", sw, sh, grenadeFrame, 1);
     // fix-16: menu nav buttons (arrows + Enter) — rect version.
     if (menuUpFrame) BO1LoadOneButtonRect(d, @"BO1MenuUp", sw, sh, menuUpFrame, 1);
     if (menuDownFrame) BO1LoadOneButtonRect(d, @"BO1MenuDown", sw, sh, menuDownFrame, 1);
@@ -1217,6 +1331,13 @@ static void BO1SetEditTab(int menu) {
     if (s_knifeButton) s_knifeButton.hidden = showMenu;
     if (s_useButton) s_useButton.hidden = showMenu;
     if (s_runButton) s_runButton.hidden = showMenu;
+    // fix-17: AIM / Change gun / Grenade are gameplay buttons too —
+    // hidden on the Menu tab, shown on the Gameplay tab. In edit mode
+    // every button shows (even one the player hid for gameplay), so it
+    // can be selected and unhidden.
+    if (s_aimButton) s_aimButton.hidden = showMenu;
+    if (s_changeGunButton) s_changeGunButton.hidden = showMenu;
+    if (s_grenadeButton) s_grenadeButton.hidden = showMenu;
     if (s_moveStickView) s_moveStickView.hidden = showMenu || !IOS_MoveStickVisible();
     if (s_escButton) s_escButton.hidden = NO;
     // Highlight the active tab (solid) vs the inactive one (faint).
@@ -1273,8 +1394,9 @@ static void BO1SetEditModeUI(int on) {
     // fix-16: the menu nav buttons get a yellow border in edit mode
     // too, so it is obvious they can be moved.
     UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton,
+                          s_aimButton, s_changeGunButton, s_grenadeButton,
                           s_menuUpButton, s_menuDownButton, s_menuLeftButton, s_menuRightButton, s_menuEnterButton };
-    for (int i = 0; i < 11; ++i) {
+    for (int i = 0; i < 14; ++i) {
         UIView *b = buttons[i];
         if (!b) continue;
         b.layer.borderColor = border.CGColor;
@@ -1352,6 +1474,62 @@ static void BO1SetEditModeUI(int on) {
     if (s_moveStickView)
         s_moveStickView.hidden = !visible;
     BO1SaveButtonLayout();
+}
+// fix-17: per-button Hide — hides/shows the SELECTED button (the one
+// the Opacity/Size sliders are pointing at). A hidden button disappears
+// from gameplay; in edit mode it still shows (so it can be selected
+// and unhidden). The flag is saved immediately (BO1SetButtonHidden).
+// The move stick has its own Hide/Show toggle and is not covered here.
+- (void)hideButtonTapped {
+    NSString *prefix = BO1PrefixForView(s_editSelectedView);
+    if (!prefix) return;
+    int hidden = !BO1ButtonHidden(prefix);
+    BO1SetButtonHidden(prefix, hidden);
+    // In edit mode the button stays visible (ghosted by the title);
+    // it only disappears once edit mode is left (DONE) and the game
+    // state is restored. Refresh the title now.
+    BO1UpdateHideButton();
+    printf("bazomba edit: %s %s (hidden=%d)\n", [s_editSelectedName UTF8String],
+           hidden ? "hidden" : "shown", hidden);
+    fflush(stdout);
+}
+// fix-17: refresh the Hide button's title for the current selection.
+// "Hide <name>" when the selected button is shown in gameplay,
+// "Show <name>" when it is hidden. The button is dimmed when nothing
+// hideable is selected (e.g. the move stick).
+static void BO1UpdateHideButton(void) {
+    if (!s_hideButton) return;
+    NSString *prefix = BO1PrefixForView(s_editSelectedView);
+    if (!prefix) {
+        [s_hideButton setTitle:@"Hide" forState:UIControlStateNormal];
+        s_hideButton.alpha = 0.4f;
+        return;
+    }
+    s_hideButton.alpha = 1.0f;
+    NSString *name = s_editSelectedName ? s_editSelectedName : @"button";
+    [s_hideButton setTitle:[NSString stringWithFormat:@"%@ %@", BO1ButtonHidden(prefix) ? @"Show" : @"Hide", name]
+                  forState:UIControlStateNormal];
+}
+// fix-17: the edit panel is draggable — the user asked to move it out
+// of the way to reach the controls underneath. Dragging the grip strip
+// at the top of the panel moves the whole panel; it is clamped to the
+// screen so it cannot be dragged off. The sliders and buttons keep
+// their own touches (the pan only starts on the grip strip).
+- (void)editPanelDragged:(UIPanGestureRecognizer *)pan {
+    if (!s_editPanel) return;
+    UIView *root = s_editPanel.superview;
+    if (!root) return;
+    CGPoint t = [pan translationInView:root];
+    CGPoint c = s_editPanel.center;
+    c.x += t.x; c.y += t.y;
+    // Clamp so the whole panel stays on screen.
+    CGFloat hw = s_editPanel.bounds.size.width / 2;
+    CGFloat hh = s_editPanel.bounds.size.height / 2;
+    CGFloat maxX = root.bounds.size.width, maxY = root.bounds.size.height;
+    if (c.x < hw) c.x = hw; if (c.x > maxX - hw) c.x = maxX - hw;
+    if (c.y < hh) c.y = hh; if (c.y > maxY - hh) c.y = maxY - hh;
+    s_editPanel.center = c;
+    [pan setTranslation:CGPointZero inView:root];
 }
 // fix-12: resolution toggle. Flips between Native (812x375) and Sharp
 // (1624x750) and saves BO1Resolution. The new resolution applies on
@@ -1443,6 +1621,16 @@ static void BO1SetEditModeUI(int on) {
         60, screen.size.height - 270, 100, 100);
     CGRect escFrame = CGRectMake(
         screen.size.width - 80, screen.size.height - 355, 80, 80);
+    // fix-17: AIM toggle (446,165, bottom row left of A), Change gun
+    // (446,45, top row left of USE), Grenade (170,105, left side right
+    // of RUN). All 110 pt like the other action buttons (Grenade 100
+    // like RUN). Draggable/resizable in edit mode like the rest.
+    CGRect aimFrame = CGRectMake(
+        screen.size.width - 366, screen.size.height - 210, 110, 110);
+    CGRect changeGunFrame = CGRectMake(
+        screen.size.width - 366, screen.size.height - 330, 110, 110);
+    CGRect grenadeFrame = CGRectMake(
+        170, screen.size.height - 270, 100, 100);
     // fix-16: menu nav button defaults (same frames as fix-15); the
     // saved layout overrides them when the player moved them.
     CGRect menuUpFrame = CGRectMake(screen.size.width - 202, screen.size.height - 315, 80, 80);
@@ -1457,6 +1645,7 @@ static void BO1SetEditModeUI(int on) {
     BO1LoadButtonLayout(&fireFrame, &skipFrame,
                         &knifeFrame, &useFrame, &runFrame,
                         &escFrame,
+                        &aimFrame, &changeGunFrame, &grenadeFrame,
                         &menuUpFrame, &menuDownFrame,
                         &menuLeftFrame, &menuRightFrame,
                         &menuEnterFrame,
@@ -1511,6 +1700,42 @@ static void BO1SetEditModeUI(int on) {
     [root addSubview:esc];
     s_escButton = esc;
     BO1ApplySavedOpacity(esc, layoutDefaults, @"BO1Esc");
+    // fix-17: AIM toggle (aim down sights / scope, left trigger).
+    // Single tap: aim ON (sticky) until FIRE or RUN is released, or
+    // until AIM is tapped again. Double-tap (two taps within 300 ms):
+    // aim LOCKS on until AIM is tapped once to unlock. The button
+    // stays bright while aiming and brightest while locked
+    // (BO1UpdateAimButton), dim when off. The held block only acts on
+    // the press (held=YES); the release just re-applies the look
+    // (setHeld dimmed it). Teal so it stands out from the other
+    // buttons.
+    BO1ActionButton *aim = [[BO1ActionButton alloc] initWithFrame:aimFrame
+        title:@"AIM" color:[UIColor systemTealColor] held:^(BOOL held) {
+            if (held) IOS_AimTap();
+            BO1UpdateAimButton();
+        }];
+    aim.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [aim setEditName:@"AIM"];
+    [root addSubview:aim];
+    s_aimButton = aim;
+    BO1ApplySavedOpacity(aim, layoutDefaults, @"BO1Aim");
+    // fix-17: Change gun (weapon switch, gamepad Y) and Grenade (frag
+    // grenade, gamepad right shoulder). Tap buttons — held while the
+    // finger is on them, like Knife/Use/Run.
+    BO1ActionButton *changeGun = [[BO1ActionButton alloc] initWithFrame:changeGunFrame
+        title:@"GUN" color:[UIColor brownColor] held:^(BOOL held) { IOS_SetButtonChangeGun(held ? 1 : 0); }];
+    changeGun.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    [changeGun setEditName:@"GUN"];
+    [root addSubview:changeGun];
+    s_changeGunButton = changeGun;
+    BO1ApplySavedOpacity(changeGun, layoutDefaults, @"BO1ChangeGun");
+    BO1ActionButton *grenade = [[BO1ActionButton alloc] initWithFrame:grenadeFrame
+        title:@"NADE" color:[UIColor systemGreenColor] held:^(BOOL held) { IOS_SetButtonGrenade(held ? 1 : 0); }];
+    grenade.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
+    [grenade setEditName:@"NADE"];
+    [root addSubview:grenade];
+    s_grenadeButton = grenade;
+    BO1ApplySavedOpacity(grenade, layoutDefaults, @"BO1Grenade");
     // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
     // tap-to-click did nothing (the engine ignores the synthetic mouse
     // event), so menus are navigated with real arrow/Enter keys. Each
@@ -1682,14 +1907,33 @@ static void BO1SetEditModeUI(int on) {
     // slider was built from the portrait launch bounds (y=760, off the
     // 375-tall landscape screen) and never showed; the panel is built
     // from the landscape size and positioned with the bottom anchor so
-    // it lands on screen. Landscape frame (200,300,606,70): to the right
+    // it lands on screen. Landscape frame (200,286,606,84): to the right
     // of the move stick, below FIRE/A. Portrait-launch frame uses the
     // right/bottom anchor (right dist 6, bottom dist 5).
+    // fix-17: the panel is 14 pt taller than before (84 vs 70) for a
+    // drag grip strip at the top — the user asked to move the panel out
+    // of the way to reach the controls underneath it. The sliders and
+    // toggles shift down by 14 to make room.
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(
-        screen.size.width - 612, screen.size.height - 75, 606, 70)];
+        screen.size.width - 612, screen.size.height - 89, 606, 84)];
     panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
     panel.layer.cornerRadius = 10;
     panel.hidden = YES;
+    // fix-17: drag grip — a strip across the top of the panel. Dragging
+    // it moves the whole panel (editPanelDragged); the sliders and
+    // buttons keep their own touches.
+    UIView *grip = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 606, 14)];
+    grip.backgroundColor = [UIColor clearColor];
+    UILabel *gripLab = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 606, 14)];
+    gripLab.text = @"⋯ drag to move ⋯";
+    gripLab.textAlignment = NSTextAlignmentCenter;
+    gripLab.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.6];
+    gripLab.font = [UIFont systemFontOfSize:10];
+    [grip addSubview:gripLab];
+    UIPanGestureRecognizer *gripPan = [[UIPanGestureRecognizer alloc]
+        initWithTarget:self action:@selector(editPanelDragged:)];
+    [grip addGestureRecognizer:gripPan];
+    [panel addSubview:grip];
     // fix-16: three slider groups side by side (the old global Size
     // slider is GONE — it forced every button to one size, and the user
     // wants per-button sizing. Size is pinch-only, one button at a time,
@@ -1703,13 +1947,14 @@ static void BO1SetEditModeUI(int on) {
     NSArray<NSString *> *titles = @[@"Opacity", @"Size", @"Look", @"Speed"];
     for (int i = 0; i < 4; ++i) {
         CGFloat gx = 8 + i * 128;
-        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(gx, 4, 120, 16)];
+        // fix-17: shifted down 14 for the drag grip strip at the top.
+        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(gx, 18, 120, 16)];
         lab.text = titles[i];
         lab.textAlignment = NSTextAlignmentCenter;
         lab.textColor = [UIColor whiteColor];
         lab.font = [UIFont systemFontOfSize:11];
         [panel addSubview:lab];
-        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(gx, 22, 120, 30)];
+        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(gx, 36, 120, 30)];
         sl.minimumValue = 0.15f; sl.maximumValue = 1.0f; sl.value = 1.0f;
         if (i == 0) {
             // fix-16: per-button opacity — the label names the selected
@@ -1745,8 +1990,11 @@ static void BO1SetEditModeUI(int on) {
         }
         [panel addSubview:sl];
     }
+    // fix-17: the right column holds TWO stacked toggles now — Hide
+    // stick on top, Hide <selected button> below it (per-button hide).
+    // Both 80 wide, 30 tall, shifted down 14 for the drag grip strip.
     UIButton *hideBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    hideBtn.frame = CGRectMake(8 + 4 * 128, 18, 80, 34);
+    hideBtn.frame = CGRectMake(8 + 4 * 128, 18, 80, 30);
     [hideBtn setTitle:(IOS_MoveStickVisible() ? @"Hide stick" : @"Show stick")
              forState:UIControlStateNormal];
     hideBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
@@ -1756,6 +2004,16 @@ static void BO1SetEditModeUI(int on) {
     [hideBtn addTarget:self action:@selector(hideStickTapped) forControlEvents:UIControlEventTouchUpInside];
     [panel addSubview:hideBtn];
     s_hideStickButton = hideBtn;
+    UIButton *hideOneBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    hideOneBtn.frame = CGRectMake(8 + 4 * 128, 50, 80, 30);
+    [hideOneBtn setTitle:@"Hide FIRE" forState:UIControlStateNormal];
+    hideOneBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+    [hideOneBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    hideOneBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+    hideOneBtn.layer.cornerRadius = 8;
+    [hideOneBtn addTarget:self action:@selector(hideButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:hideOneBtn];
+    s_hideButton = hideOneBtn;
     panel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:panel];
     s_editPanel = panel;
@@ -1860,6 +2118,12 @@ static void BO1SetEditModeUI(int on) {
         "+set r_aaSamples 1 +set r_aniso 2 +set r_postfx 0 "
         "+set r_shaderPrecache 0 +set bo1_vk_async 1 "
         "+set com_maxfps 30 +set r_vsync 1 "
+        // fix-17: loading screen / menu music — the saved profile had
+        // snd_menu_music at 0, so the loading screen and the menu were
+        // silent. Force it to full (1.0) so the loading songs and the
+        // menu theme music play. (The loading theme art itself already
+        // shows — the map poster — verified in the fix-16 recordings.)
+        "+set snd_menu_music 1 "
         "+set name \"player\"", resMode);
     printf("bazomba iOS starting (dir: %s)\n", s_gameDir);
     printf("command line: %s\n", cmdline);

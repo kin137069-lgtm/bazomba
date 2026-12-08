@@ -78,8 +78,15 @@ extern "C" DWORD XInputGetState(DWORD /*userIndex*/, XINPUT_STATE *state) {
     if (IOS_KnifeHeld()) buttons |= XINPUT_GAMEPAD_RIGHT_THUMB;
     if (IOS_UseHeld()) buttons |= XINPUT_GAMEPAD_X;
     if (IOS_SprintHeld()) buttons |= XINPUT_GAMEPAD_LEFT_THUMB;
+    // fix-17: Change gun (weapon switch, gamepad Y) and Grenade (frag,
+    // gamepad right shoulder). Same pattern as Knife/Use/Run.
+    if (IOS_ChangeGunHeld()) buttons |= XINPUT_GAMEPAD_Y;
+    if (IOS_GrenadeHeld()) buttons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
     state->Gamepad.wButtons = buttons;
-    state->Gamepad.bLeftTrigger = 0;
+    // fix-17: AIM toggle (aim down sights / scope) drives the left
+    // trigger — it was hardcoded to 0, so there was no way to aim at
+    // all. 255 while AIM is on (sticky or locked), 0 when it is off.
+    state->Gamepad.bLeftTrigger = IOS_AimHeld() ? 255 : 0;
     // FIRE: hold-to-fire — right trigger fully pulled while the FIRE
     // button is held, released the moment the finger lifts. The FIRE
     // finger is a separate touch, so move + drag-look keep working

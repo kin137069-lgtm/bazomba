@@ -116,6 +116,27 @@ void IOS_SetButtonRun(int held);
 int IOS_RunButtonHeld(void);
 int IOS_SprintHeld(void);
 
+// fix-17 (AIM toggle, aim down sights / scope, gamepad left trigger).
+// Single tap: aim turns ON and stays on (sticky) until FIRE or RUN is
+// released, or until AIM is tapped again. Double-tap (two taps within
+// 300 ms): aim LOCKS on until AIM is tapped once to unlock. The lock
+// survives FIRE/RUN release. IOS_AimHeld drives the left trigger in
+// XInput (ios_xinput.cpp). IOS_AimTap is called on every AIM tap;
+// IOS_AimReleaseCheck is called when FIRE or RUN is released and drops
+// sticky (not locked) aim.
+void IOS_AimTap(void);
+int IOS_AimHeld(void);
+int IOS_AimLocked(void);
+void IOS_AimReleaseCheck(void);
+
+// fix-17 (new buttons): Change gun (weapon switch, gamepad Y) and
+// Grenade (frag grenade, gamepad right shoulder). Tap buttons — held
+// while the finger is on them, read by XInput like Knife/Use/Run.
+void IOS_SetButtonChangeGun(int held);
+int IOS_ChangeGunHeld(void);
+void IOS_SetButtonGrenade(int held);
+int IOS_GrenadeHeld(void);
+
 // Queue one key press+release into the engine event queue (SE_KEY ->
 // Com_EventLoop -> CL_KeyEvent). Used by tap-anywhere (Enter, 0xD, to get
 // past "Press Any Key") and by the A button's tap (Enter, fix-11).

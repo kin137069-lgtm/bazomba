@@ -76,7 +76,51 @@ static float s_moveSpeed = 1.0f;   // move-speed multiplier, 0.5-2.0
 static int s_editMode = 0;
 static int s_fireHeld = 0;
 
-extern "C" void IOS_SetFire(int held) { s_fireHeld = held ? 1 : 0; }
+// fix-17 (AIM toggle, aim down sights / scope, gamepad left trigger).
+// Single tap: aim turns ON and stays on (sticky) until FIRE or RUN is
+// released, or until AIM is tapped again. Double-tap (two taps within
+// 300 ms): aim LOCKS on until AIM is tapped once to unlock; the lock
+// survives FIRE/RUN release. IOS_AimHeld drives the left trigger.
+static int s_aimOn = 0;      // aim currently active (sticky or locked)
+static int s_aimLocked = 0;  // aim locked by double-tap
+static unsigned int s_aimLastTapMs = 0;
+#define IOS_AIM_DOUBLE_TAP_MS 300
+extern "C" int IOS_AimHeld(void) { return s_aimOn; }
+extern "C" int IOS_AimLocked(void) { return s_aimLocked; }
+extern "C" void IOS_AimTap(void) {
+    unsigned int now = Sys_Milliseconds();
+    unsigned int dt = now - s_aimLastTapMs;
+    s_aimLastTapMs = now;
+    if (s_aimLocked) {
+        // Locked: any tap unlocks and turns aim off.
+        s_aimLocked = 0; s_aimOn = 0;
+        printf("bazomba diag: AIM unlocked (tap)\n");
+    } else if (s_aimOn && dt < IOS_AIM_DOUBLE_TAP_MS) {
+        // Aim is on and this is a fast second tap: lock it on.
+        s_aimLocked = 1;
+        printf("bazomba diag: AIM LOCKED (double-tap)\n");
+    } else {
+        // Plain toggle: on -> off, off -> on (sticky).
+        s_aimOn = !s_aimOn;
+        printf("bazomba diag: AIM %s (tap)\n", s_aimOn ? "ON" : "OFF");
+    }
+    fflush(stdout);
+}
+// Called when FIRE or RUN is released: sticky aim (not locked) drops.
+extern "C" void IOS_AimReleaseCheck(void) {
+    if (s_aimOn && !s_aimLocked) {
+        s_aimOn = 0;
+        printf("bazomba diag: AIM OFF (fire/run released)\n");
+        fflush(stdout);
+    }
+}
+
+extern "C" void IOS_SetFire(int held) {
+    int was = s_fireHeld;
+    s_fireHeld = held ? 1 : 0;
+    // fix-17: releasing FIRE drops sticky (not locked) aim.
+    if (was && !s_fireHeld) IOS_AimReleaseCheck();
+}
 extern "C" int IOS_FireHeld(void) { return s_fireHeld; }
 
 // A button state: held while the finger is on the A button (ios_main.mm).
@@ -132,9 +176,22 @@ extern "C" void IOS_SetButtonRun(int held) {
                (held || s_runZoneActive) ? 1 : 0);
         fflush(stdout);
     }
+    int was = s_buttonRunHeld;
     s_buttonRunHeld = held ? 1 : 0;
+    // fix-17: releasing RUN drops sticky (not locked) aim.
+    if (was && !s_buttonRunHeld) IOS_AimReleaseCheck();
 }
 extern "C" int IOS_RunButtonHeld(void) { return s_buttonRunHeld; }
+
+// fix-17 (new buttons): Change gun (weapon switch, gamepad Y) and
+// Grenade (frag grenade, gamepad right shoulder). Tap buttons — held
+// while the finger is on them, read by XInput like Knife/Use/Run.
+static int s_buttonChangeGunHeld = 0;
+static int s_buttonGrenadeHeld = 0;
+extern "C" void IOS_SetButtonChangeGun(int held) { s_buttonChangeGunHeld = held ? 1 : 0; }
+extern "C" int IOS_ChangeGunHeld(void) { return s_buttonChangeGunHeld; }
+extern "C" void IOS_SetButtonGrenade(int held) { s_buttonGrenadeHeld = held ? 1 : 0; }
+extern "C" int IOS_GrenadeHeld(void) { return s_buttonGrenadeHeld; }
 
 // Accumulated look deltas (pixels, sensitivity already applied).
 static float s_lookDx = 0.0f, s_lookDy = 0.0f;
