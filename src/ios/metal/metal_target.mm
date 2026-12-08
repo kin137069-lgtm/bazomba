@@ -20,6 +20,19 @@
 //   void Metal_ResolveDepthCopy(MetalDeviceState *state);
 //   id<MTLTexture> Metal_DepthCopyTexture(MetalDeviceState *state);
 //
+// StretchRect backbuffer case (2026-12-08): R_Resolve(SAVED_SCREEN) in the
+// frontend menu copies the current render target into an image. When the
+// menu renders, that render target IS the backbuffer — whose surface is a
+// PLACEHOLDER with tex == nil by design (metal_present.mm); the real
+// texture is the CAMetalLayer drawable, resolved at draw time. The old
+// StretchRect returned D3DERR_INVALIDCALL on the nil tex, and the engine
+// treats any StretchRect failure as fatal (Com_Error ERR_FATAL), so the
+// app died on every 'briefing' menu close. Metal_StretchRect now resolves
+// a nil-tex surface to its real texture (backbuffer -> drawable, parent
+// texture -> ensure GPU, standalone -> create now) before blitting, and
+// logs the src/dst formats, sizes and the failure reason on every error
+// path so a future failure names itself.
+//
 // INTZ / RESZ design (DESIGN.md §4):
 //   The engine creates a depth texture with FourCC INTZ and samples the
 //   depth buffer (R_RENDERTARGET_FLOAT_Z). R_ResolveIntZ_PC() early-returns
@@ -58,6 +71,17 @@
 #include <cstring>
 
 #include "metal_internal.h"
+
+// Cross-module helpers (defined elsewhere; declared here for the
+// StretchRect surface resolution below):
+//   Metal_BackbufferSurface ......... metal_present.mm (placeholder surface)
+//   Metal_EnsureDrawableTexture ..... metal_device.mm (current drawable)
+//   Metal_TextureEnsureGPU .......... metal_texture.mm (create a texture's GPU texture)
+MetalSurface *Metal_BackbufferSurface(MetalDeviceState *state);
+id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
+bool Metal_TextureEnsureGPU(MetalTexture *tex);
+// Defined below in this file (forward-declared for the resolver helper).
+void Metal_InitSurfaceTexture(MetalSurface *surf, id<MTLDevice> device);
 
 // ---------------------------------------------------------------------------
 // Render-pass clear parameters (passed to Metal_BeginRenderPass).
@@ -118,6 +142,66 @@ bool Metal_PixelFormatHasStencil(MTLPixelFormat fmt)
     // iOS has no Depth24Unorm_Stencil8 (macOS-only); the only depth+stencil
     // format is Depth32Float_Stencil8.
     return fmt == MTLPixelFormatDepth32Float_Stencil8;
+}
+
+// Resolve a surface to the MTLTexture a blit should use. A surface can
+// legitimately lack a texture for three reasons, and each has a fix:
+//   - GetSurfaceLevel surface whose parent was never uploaded: ensure the
+//     parent GPU texture (same as SetRenderTarget) and link the surface
+//     to it (level 0 shares the texture; deeper levels get a view).
+//   - Backbuffer placeholder (tex stays nil by design): the current
+//     drawable texture (same as the render pass / draws agent).
+//   - Standalone surface never initialised: create its texture now.
+// Returns nil only when no texture can be produced; callers log.
+id<MTLTexture> Metal_ResolveSurfaceTexture(MetalDeviceState *state, MetalSurface *surf)
+{
+    if (!surf)
+        return nil;
+    if (surf->tex)
+        return surf->tex;
+    if (surf->parentTexture) {
+        if (Metal_TextureEnsureGPU(surf->parentTexture) && surf->parentTexture->tex) {
+            if (surf->parentLevel == 0) {
+                surf->tex = surf->parentTexture->tex;
+            } else {
+                surf->tex = [surf->parentTexture->tex
+                    newTextureViewWithPixelFormat:surf->parentTexture->tex.pixelFormat
+                                      textureType:MTLTextureType2D
+                                           levels:NSMakeRange(surf->parentLevel, 1)
+                                           slices:NSMakeRange(0, surf->parentTexture->faces)];
+            }
+            return surf->tex;
+        }
+        return nil;
+    }
+    if (state && Metal_BackbufferSurface(state) == surf)
+        return Metal_EnsureDrawableTexture(state);
+    Metal_InitSurfaceTexture(surf, state ? state->device : nil);
+    return surf->tex;
+}
+
+// One-line surface description for StretchRect diagnostics: the D3D
+// format/size the engine sees, plus what the blit will actually use.
+void Metal_LogSurface(MetalDeviceState *state, const char *which, MetalSurface *surf, id<MTLTexture> resolved)
+{
+    if (!surf) {
+        Metal_Log("StretchRect: %s surface is null", which);
+        return;
+    }
+    const bool isBackbuffer = state && Metal_BackbufferSurface(state) == surf;
+    if (resolved) {
+        Metal_Log("StretchRect: %s surf=%p tex=%s fmt=%u %ux%u parent=%d backbuffer=%d resolvedTex fmt=%u %lux%lu",
+                  which, (const void *)surf, surf->tex ? "set" : "nil",
+                  unsigned(surf->format), surf->width, surf->height,
+                  surf->parentTexture ? 1 : 0, isBackbuffer ? 1 : 0,
+                  unsigned(resolved.pixelFormat),
+                  (unsigned long)resolved.width, (unsigned long)resolved.height);
+    } else {
+        Metal_Log("StretchRect: %s surf=%p tex=%s fmt=%u %ux%u parent=%d backbuffer=%d resolvedTex=nil",
+                  which, (const void *)surf, surf->tex ? "set" : "nil",
+                  unsigned(surf->format), surf->width, surf->height,
+                  surf->parentTexture ? 1 : 0, isBackbuffer ? 1 : 0);
+    }
 }
 
 } // namespace
@@ -255,20 +339,43 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
                           kisak_d3d9::D3DTEXTUREFILTERTYPE filter)
 {
     (void)filter; // blit copy has no filtering; a filtered resolve needs the draw path
-    if (!state)
+    if (!state) {
+        Metal_Log("StretchRect: no device state");
         return D3DERR_INVALIDCALL;
+    }
     MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(src);
     MetalSurface *dstSurf = Metal_Unwrap<MetalSurface>(dst);
-    if (!srcSurf || !dstSurf || !srcSurf->tex || !dstSurf->tex)
+    if (!srcSurf || !dstSurf) {
+        Metal_Log("StretchRect: null surface (src=%p dst=%p)", (const void *)srcSurf, (const void *)dstSurf);
         return D3DERR_INVALIDCALL;
+    }
     if (srcSurf->isDepth || dstSurf->isDepth || Metal_FormatIsDepth(srcSurf->format) ||
         Metal_FormatIsDepth(dstSurf->format)) {
         Metal_Log("StretchRect: depth source/destination is illegal for a blit copy");
+        Metal_LogSurface(state, "src", srcSurf, srcSurf->tex);
+        Metal_LogSurface(state, "dst", dstSurf, dstSurf->tex);
         return D3DERR_INVALIDCALL;
     }
-    if (srcSurf->tex.pixelFormat != dstSurf->tex.pixelFormat) {
+    // Resolve each side to the texture the blit should use. A nil tex is
+    // legitimate (backbuffer placeholder, never-uploaded parent, fresh
+    // standalone surface) and is fixed here, not a failure — the engine
+    // treats any StretchRect failure as fatal, so this must succeed for
+    // every valid call (see the file header: R_Resolve in the frontend
+    // menu copies the backbuffer placeholder into SAVED_SCREEN).
+    id<MTLTexture> srcTex = Metal_ResolveSurfaceTexture(state, srcSurf);
+    id<MTLTexture> dstTex = Metal_ResolveSurfaceTexture(state, dstSurf);
+    if (!srcTex || !dstTex) {
+        Metal_Log("StretchRect: could not resolve a texture (srcTex=%s dstTex=%s)",
+                  srcTex ? "set" : "nil", dstTex ? "set" : "nil");
+        Metal_LogSurface(state, "src", srcSurf, srcTex);
+        Metal_LogSurface(state, "dst", dstSurf, dstTex);
+        return D3DERR_INVALIDCALL;
+    }
+    if (srcTex.pixelFormat != dstTex.pixelFormat) {
         Metal_Log("StretchRect: format mismatch (src %u, dst %u) — blit copy needs identical formats",
-                  unsigned(srcSurf->tex.pixelFormat), unsigned(dstSurf->tex.pixelFormat));
+                  unsigned(srcTex.pixelFormat), unsigned(dstTex.pixelFormat));
+        Metal_LogSurface(state, "src", srcSurf, srcTex);
+        Metal_LogSurface(state, "dst", dstSurf, dstTex);
         return D3DERR_INVALIDCALL;
     }
     const unsigned srcW = srcRect ? (unsigned)(srcRect->right - srcRect->left) : srcSurf->width;
@@ -280,6 +387,8 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
         // copies; a scaled copy needs the draw-based resolve (draws
         // agent) — report it rather than silently copying the wrong rect.
         Metal_Log("StretchRect: size mismatch %ux%u -> %ux%u, blit copy cannot scale", srcW, srcH, dstW, dstH);
+        Metal_LogSurface(state, "src", srcSurf, srcTex);
+        Metal_LogSurface(state, "dst", dstSurf, dstTex);
         return D3DERR_INVALIDCALL;
     }
     const unsigned srcX = srcRect ? (unsigned)srcRect->left : 0;
@@ -288,17 +397,25 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
     const unsigned dstY = dstRect ? (unsigned)dstRect->top : 0;
     bool own = false;
     id<MTLCommandBuffer> cmdBuf = Metal_BlitCmdBuf(state, &own);
-    if (!cmdBuf)
+    if (!cmdBuf) {
+        Metal_Log("StretchRect: no command buffer");
+        Metal_LogSurface(state, "src", srcSurf, srcTex);
+        Metal_LogSurface(state, "dst", dstSurf, dstTex);
         return D3DERR_INVALIDCALL;
+    }
     id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
-    if (!blit)
+    if (!blit) {
+        Metal_Log("StretchRect: blitCommandEncoder returned nil");
+        Metal_LogSurface(state, "src", srcSurf, srcTex);
+        Metal_LogSurface(state, "dst", dstSurf, dstTex);
         return D3DERR_INVALIDCALL;
-    [blit copyFromTexture:srcSurf->tex
+    }
+    [blit copyFromTexture:srcTex
               sourceSlice:0
               sourceLevel:0
              sourceOrigin:MTLOriginMake(srcX, srcY, 0)
                sourceSize:MTLSizeMake(srcW, srcH, 1)
-                toTexture:dstSurf->tex
+                toTexture:dstTex
          destinationSlice:0
          destinationLevel:0
         destinationOrigin:MTLOriginMake(dstX, dstY, 0)];
