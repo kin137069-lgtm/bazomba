@@ -238,10 +238,35 @@ void IOS_DiagRunButton(void *runButton, int runHiddenFlag) {
     }
     CGAffineTransform t = rb.transform;
     double rot = atan2(t.b, t.a) * 180.0 / M_PI;
-    const char *hitName = "none";
+    // fix-32 (RUN does not work): the old log only gave the hit view's
+    // CLASS ("BO1ActionButton"), which does not distinguish RUN from NADE
+    // — both are BO1ActionButton. Log whether the hit view IS the RUN
+    // button, and if not, the hit view's title text (from its UILabel)
+    // so the next test proves which button is stealing RUN's touches.
+    char hitName[128];
+    snprintf(hitName, sizeof(hitName), "none");
     if (rb.superview) {
         UIView *hit = [rb.superview hitTest:rb.center withEvent:nil];
-        if (hit) hitName = [NSStringFromClass([hit class]) UTF8String];
+        if (hit) {
+            if (hit == rb) {
+                snprintf(hitName, sizeof(hitName), "RUN(self)");
+            } else {
+                NSString *title = nil;
+                for (UIView *sub in hit.subviews) {
+                    if ([sub isKindOfClass:[UILabel class]]) {
+                        title = ((UILabel *)sub).text;
+                        break;
+                    }
+                }
+                if (title && title.length > 0)
+                    snprintf(hitName, sizeof(hitName), "%s(%s)",
+                             [NSStringFromClass([hit class]) UTF8String],
+                             [title UTF8String]);
+                else
+                    snprintf(hitName, sizeof(hitName), "%s",
+                             [NSStringFromClass([hit class]) UTF8String]);
+            }
+        }
     }
     char buf[700];
     snprintf(buf, sizeof(buf),

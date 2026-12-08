@@ -757,7 +757,12 @@ DemoType __cdecl CL_GetDemoType()
 static bool SCR_DrawRemoteZombieLoading(int localClientNum)
 {
     const auto state = CL_GetLocalClientConnectionState(localClientNum);
-    if (com_sv_running->current.enabled || state < CA_CONNECTING || state >= CA_ACTIVE)
+    // fix-32 (no loading screen in solo Zombies): the com_sv_running check
+    // bailed out for listen servers, and solo play IS a listen server, so
+    // the loading screen never drew. A dedicated server has no render loop
+    // so this code never runs there anyway — the state checks below are the
+    // ones that identify "not loading".
+    if (state < CA_CONNECTING || state >= CA_ACTIVE)
         return false;
 
     const bool loading = state >= CA_LOADING && g_showLoadingScreenMenu && !I_strnicmp(g_mapname, "zombie_", 7);

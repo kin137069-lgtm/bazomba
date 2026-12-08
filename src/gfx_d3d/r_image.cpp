@@ -1250,6 +1250,12 @@ void __cdecl R_EnumImages(void (__cdecl *func)(GfxImage *, void *), void *data)
 // map's loadscreen image (its backdrop is showing while the map loads).
 // The collect cap is 256: the frontend holds dozens of loadscreen
 // images and 64 could truncate the free.
+// fix-32: widen again to "menu_" and "frontend". Fix-31 freed the whole
+// loadscreen set (29 images, 25 MB) and later attempts free 0 KB — that
+// set is exhausted. Menu/frontend images (e.g. menu_background_press_start)
+// are only shown in menus; once gameplay starts nothing references them,
+// so they are dead weight like the loadscreen images. HUD images use
+// "hud_" names and are NOT matched, so round count / zombie count are safe.
 struct R_FreeLoadImagesCtx
 {
     GfxImage *list[256];
@@ -1268,7 +1274,9 @@ static void R_FreeLoadImageCB(GfxImage *image, void *data)
     if (ctx->exclude && strcmp(image->name, ctx->exclude) == 0)
         return;
     if (strstr(image->name, "loadscreen") == NULL
-        && strstr(image->name, "_load") == NULL)
+        && strstr(image->name, "_load") == NULL
+        && strstr(image->name, "menu_") == NULL
+        && strstr(image->name, "frontend") == NULL)
         return;
     ctx->matched++;
     if (ctx->count < 256)

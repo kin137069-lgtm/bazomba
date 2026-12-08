@@ -1869,7 +1869,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-31\n");
+    printf("bazomba diag: build fix-32\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -1932,12 +1932,16 @@ static void BO1UpdateHideButton(void) {
     // (446,45, top row left of USE), Grenade (170,105, left side right
     // of RUN). All 110 pt like the other action buttons (Grenade 100
     // like RUN). Draggable/resizable in edit mode like the rest.
+    // fix-32 (RUN does not work): NADE's default x was 170, only 10px
+    // from RUN's right edge (160) — a small saved RUN move puts RUN's
+    // centre inside NADE, and NADE (added after RUN) steals its touches.
+    // Move NADE's default to x=190 for 30px of clearance.
     CGRect aimFrame = CGRectMake(
         screen.size.width - 366, screen.size.height - 210, 110, 110);
     CGRect changeGunFrame = CGRectMake(
         screen.size.width - 366, screen.size.height - 330, 110, 110);
     CGRect grenadeFrame = CGRectMake(
-        170, screen.size.height - 270, 100, 100);
+        190, screen.size.height - 270, 100, 100);
     // fix-16: menu nav button defaults (same frames as fix-15); the
     // saved layout overrides them when the player moved them.
     CGRect menuUpFrame = CGRectMake(screen.size.width - 202, screen.size.height - 315, 80, 80);
@@ -1975,6 +1979,27 @@ static void BO1UpdateHideButton(void) {
                         &menuLeftFrame, &menuRightFrame,
                         &menuEnterFrame,
                         screen.size.width, screen.size.height);
+    // fix-32 (RUN does not work): the user's saved RUN frame (150,140,67,67)
+    // has its centre inside NADE's frame, and NADE is added after RUN so it
+    // sits on top and steals RUN's touches. If RUN's centre is inside any
+    // other gameplay button, reset RUN to its default frame so it is
+    // tappable again. The default is recomputed here (same as above).
+    {
+        CGRect runDefault = CGRectMake(60, screen.size.height - 270, 100, 100);
+        BO1ClampFrameToScreen(&runDefault, screen.size.width, screen.size.height, "RUN-default");
+        CGPoint runCenter = CGPointMake(CGRectGetMidX(runFrame), CGRectGetMidY(runFrame));
+        CGRect others[] = { knifeFrame, useFrame, escFrame, aimFrame, changeGunFrame, grenadeFrame };
+        const char *names[] = { "KNIFE", "USE", "ESC", "AIM", "GUN", "NADE" };
+        for (int i = 0; i < 6; i++) {
+            if (CGRectContainsPoint(others[i], runCenter)) {
+                printf("bazomba layout: RUN centre (%.0f,%.0f) inside %s — reset RUN to default\n",
+                       runCenter.x, runCenter.y, names[i]);
+                fflush(stdout);
+                runFrame = runDefault;
+                break;
+            }
+        }
+    }
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:fireFrame];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:fire];
