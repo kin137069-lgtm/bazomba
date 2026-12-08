@@ -241,7 +241,7 @@ void IOS_DiagRunButton(void *runButton, int runHiddenFlag) {
     const char *hitName = "none";
     if (rb.superview) {
         UIView *hit = [rb.superview hitTest:rb.center withEvent:nil];
-        if (hit) hitName = [[NSStringFromClass([hit class]) UTF8String];
+        if (hit) hitName = [NSStringFromClass([hit class]) UTF8String];
     }
     char buf[700];
     snprintf(buf, sizeof(buf),
