@@ -1871,6 +1871,46 @@ unsigned int __cdecl Com_CalculateStreamBuffer()
     return 402653184;
 }
 
+// One-IPA pilot: launch-time mode flag (see common.h). Defaults to SP (1).
+int com_spMode = 1;
+
+// Scans the raw cmdline for "+set com_spMode <0|1>" and sets com_spMode.
+// Must run before Com_Init_Try_Block_Function: Com_InitCodeXAssets (the code
+// zone name) runs inside it, before Com_StartupVariable / Com_AddStartupCommands
+// apply any +set. Only the first well-formed occurrence wins; anything else
+// keeps the SP default. Word-boundary checks keep "com_spModeX" or a map name
+// containing the token from matching.
+static void Com_ParseOneIpaModeFromCmdline(const char *commandLine)
+{
+    const char *kToken = "com_spMode";
+    const size_t kLen = strlen(kToken);
+    const char *p = commandLine;
+
+    while ( (p = strstr(p, kToken)) != NULL )
+    {
+        // Token must start on a word boundary (start of string, whitespace,
+        // '+' or '"') and be followed by whitespace or '='.
+        if ( (p == commandLine || p[-1] == ' ' || p[-1] == '\t' || p[-1] == '+' || p[-1] == '"')
+            && (p[kLen] == ' ' || p[kLen] == '\t' || p[kLen] == '=') )
+        {
+            const char *v = p + kLen;
+            while ( *v == ' ' || *v == '\t' || *v == '=' )
+                ++v;
+            if ( *v == '0' || *v == '1' )
+            {
+                com_spMode = (*v == '1') ? 1 : 0;
+                printf("bazomba one-ipa: com_spMode=%d (%s frontend, from cmdline +set com_spMode %c)\n",
+                       com_spMode, com_spMode ? "SP" : "MP", *v);
+                fflush(stdout);
+                return;
+            }
+        }
+        p += kLen;
+    }
+    printf("bazomba one-ipa: com_spMode=1 (SP frontend, default — no +set com_spMode on cmdline)\n");
+    fflush(stdout);
+}
+
 void __cdecl Com_Init(char *commandLine)
 {
     if ( _setjmp(*(jmp_buf *)Sys_GetValue(2)) )
@@ -1878,6 +1918,7 @@ void __cdecl Com_Init(char *commandLine)
         Sys_Error(va("Error during initialization:\n%s\n", com_errorMessage));
     }
 
+    Com_ParseOneIpaModeFromCmdline(commandLine);
     Com_Init_Try_Block_Function(commandLine);
 
     Monkey_Start();
@@ -1885,7 +1926,11 @@ void __cdecl Com_Init(char *commandLine)
     if ( !_setjmp(*(jmp_buf *)Sys_GetValue(2)) )
         Com_AddStartupCommands();
 
-#ifdef KISAK_SP
+    // One-IPA pilot: runtime choice on com_spMode (see common.h) — SP does a
+    // free-only DB_LoadXAssets transaction here, MP calls
+    // Com_InitUIAndCommonXAssets(). Both callees exist in both modes.
+    if ( com_spMode )
+    {
     // IMPLEMENTED 2026-08-26. Re-verified at instruction level against retail Com_Init
     // (0x004069c0), block 0x00406a1d-0x00406a65, immediately before the com_errorEntered check.
     //
@@ -1921,10 +1966,12 @@ void __cdecl Com_Init(char *commandLine)
         zoneInfo[0].freeFlags = 0x4000800;
         DB_LoadXAssets(zoneInfo, 1u, 0);
     }
-#else
+    }
+    else
+    {
     if ( !I_strcmp(sv_mapname->current.string, "") )
         Com_InitUIAndCommonXAssets();
-#endif
+    }
 
     if ( com_errorEntered )
         Com_ErrorCleanup();
@@ -1961,7 +2008,15 @@ void __cdecl Com_Init(char *commandLine)
     }
 #endif
 
-#ifdef KISAK_SP
+    // One-IPA pilot: runtime choice on com_spMode (see common.h). SP queues
+    // the intro movie and loads the frontend map; MP loads the UI fastfile
+    // and runs the frontend stub. The UI_SetActiveMenuSp call below is still
+    // compile-time guarded: that symbol only exists in SP-configured builds,
+    // so in an MP-configured build running with com_spMode=1 the error path
+    // just returns without opening the error menu (pilot limitation, see the
+    // pilot report — Phase 2 unifies UI_SetActiveMenu).
+    if ( com_spMode )
+    {
     // SP retail divergence, RESOLVED (2026-08-06) -- a dedicated research pass plus independent
     // orchestrator re-verification of every address cited (see ORCHESTRATOR.md's "Intro-movie
     // playback (Bink)" section for the full trail). SP's compiled Com_Init tail (Ghidra
@@ -2002,7 +2057,9 @@ void __cdecl Com_Init(char *commandLine)
             // UIMENU_MAIN. UI_SetActiveMenu now translates MP enum values into SP ones for the
             // ~20 shared call sites (see UI_SpMenuFromMpMenu in ui_main_mp.cpp), so passing a raw
             // 1 through it would have opened "main" here instead of the error screen.
+#ifdef KISAK_SP
             UI_SetActiveMenuSp(0, UISP_FULLSCREEN_ERROR);
+#endif
             return;
         }
         if ( !com_startupIntroPlayed->current.enabled )
@@ -2012,7 +2069,9 @@ void __cdecl Com_Init(char *commandLine)
         }
         Com_LoadFrontEnd();
     }
-#else
+    }
+    else
+    {
     if ( !IsDedicatedServer() && !com_sv_running->current.enabled )
     {
         if ( *Dvar_GetString("com_errorMessage") )
@@ -2020,7 +2079,7 @@ void __cdecl Com_Init(char *commandLine)
         //BLOPS_NULLSUB();
         Com_LoadFrontEnd();
     }
-#endif
+    }
 
     if (IsDedicatedServer())
     {
@@ -2928,17 +2987,13 @@ void __cdecl Com_InitCodeXAssets()
     if ( !g_loadedPreXAssets )
     {
         g_loadedPreXAssets = 1;
-#ifdef KISAK_SP
-        // SP retail divergence (Ghidra 0x0082cd10 Com_Init_Try_Block_Function, this function's
-        // body fully inlined there -- see the note at its call site above): confirmed directly
-        // from decompile -- the zone name loaded here is the literal string "code_pre_gfx" (no
-        // "_mp" suffix), not MP's "code_pre_gfx_mp". Everything else in this function's shape
-        // (single-zone alloc, allocFlags 1, freeFlags 0, DB_SyncXAssets after) matches MP
-        // exactly, so only the literal changes.
-        zoneInfo[0].name = "code_pre_gfx";
-#else
-        zoneInfo[0].name = "code_pre_gfx_mp";
-#endif
+        // One-IPA pilot: the code zone name is now a runtime choice on
+        // com_spMode (see common.h). SP retail loads "code_pre_gfx" (no
+        // "_mp" suffix), MP loads "code_pre_gfx_mp" — confirmed from
+        // decompile (Ghidra 0x0082cd10); everything else in this function
+        // (single-zone alloc, allocFlags 1, freeFlags 0, DB_SyncXAssets
+        // after) matches MP exactly, so only the literal changes.
+        zoneInfo[0].name = com_spMode ? "code_pre_gfx" : "code_pre_gfx_mp";
         zoneInfo[0].allocFlags = 1;
         zoneInfo[0].freeFlags = 0;
         zoneCount = 1;
@@ -3444,13 +3499,21 @@ void __cdecl Com_LoadFrontEnd()
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
     CL_SplitScreenFrontendEntered();
 #endif
-#ifdef KISAK_MP
-    Dvar_SetBool((dvar_s *)xblive_matchEndingSoon, 0);
-    if (!IsDedicatedServer())
+    // One-IPA pilot: runtime choice on com_spMode (see common.h). MP branch
+    // first so the SP body below (with its long retail-divergence comment)
+    // stays untouched. Both branches compile in both modes:
+    // CL_SetupClientsForFrontend is unconditional in cl_main.cpp and
+    // Cbuf_ExecuteBuffer is shared.
+    if ( !com_spMode )
     {
-        CL_SetupClientsForFrontend();
+        Dvar_SetBool((dvar_s *)xblive_matchEndingSoon, 0);
+        if (!IsDedicatedServer())
+        {
+            CL_SetupClientsForFrontend();
+        }
     }
-#elif KISAK_SP
+    else
+    {
     // SP retail divergence (Ghidra 0x00449e80 Com_LoadFrontEnd, HAND-VERIFIED, weakest-evidenced
     // row of the whole boot-chain investigation -- re-confirmed at the instruction level in the
     // bootchain2 pass; see that plate for the full evidence). The single most game-relevant
@@ -3486,7 +3549,7 @@ void __cdecl Com_LoadFrontEnd()
     // sequence.
     Dvar_SetBool((dvar_s *)xblive_matchEndingSoon, 0);
     Cbuf_ExecuteBuffer(0, 0, "map frontend\n");
-#endif
+    }
 }
 
 void __cdecl Com_UnloadFrontEnd()

@@ -49,13 +49,11 @@ struct snapshot_s // sizeof=0x20200
         playerState_s ps;
         int numEntities;
         int numClients;
-#ifdef KISAK_SP
-        // Dense campaign/Zombies maps can fill more than MP's 512 slots.
-        // Retain every entity the server can publish, including late spawns.
+        // One-IPA pilot: superset layout. SP needs 1024 entity slots (dense
+        // campaign/Zombies maps can fill more than MP's 512); MAX_GENTITIES
+        // is 1024 in both modes (q_shared.h), so the SP layout is now the
+        // only layout in both modes.
         entityState_s entities[MAX_GENTITIES];
-#else
-        entityState_s entities[512];
-#endif
         // padding byte
         // padding byte
         // padding byte
@@ -252,18 +250,20 @@ struct snapshot_s // sizeof=0x20200
         // padding byte
         // padding byte
 
-#ifdef KISAK_SP
+    // One-IPA pilot: superset layout — SP-only fields, now always present.
+    // (AnimCommand_SP is unguarded in xanim/animcommand.h and actorState_s
+    // in bgame/bg_actor_state.h, so both types exist in MP builds too.)
     int numAnimCommands;
     AnimCommand_SP animCommands[1024];
     const AnimCommand_SP *animCommandPointers[1024];
     unsigned char animCommandProcessed[1024];
     int animCommandPointersInitialized;
-#endif
 
-#ifdef KISAK_SP
     int numActors;
-    actorState_s actors[MAX_ACTORS];
-#endif
+    // Superset size is 32: MAX_ACTORS is 32 under SP but 16 under MP
+    // (bg_actor_constants.h, unchanged by this pilot), so the literal keeps
+    // one layout in both modes. No MP code touches this field.
+    actorState_s actors[32];
 
 };
 
@@ -450,7 +450,8 @@ struct hudElemSoundInfo_t // sizeof=0x4
     int lastPlayedTime;
 };
 
-#ifdef KISAK_SP
+// One-IPA pilot: superset layout — was SP-only; now always defined
+// (cg_s.objectives[32] below).
 struct clientObjective_t
 {
     objectiveState_t state;
@@ -465,7 +466,6 @@ struct clientObjective_t
     char text3D[1024];
     float offset[3];
 };
-#endif
 
 struct __declspec(align(128)) cg_s // sizeof=0x71C80
 {                                                                             // XREF: cg_t/r
@@ -603,16 +603,13 @@ struct __declspec(align(128)) cg_s // sizeof=0x71C80
         int followCameraClient;
         int iEntityLastType[1536];
         XModel *pEntityLastXModel[1536];
-#ifdef KISAK_SP
+        // One-IPA pilot: superset layout — SP-only fields, now always present.
         unsigned char bEntityDObjDirty[1536];
         int iEntityLastAnimTreeIndex[1536];
-#endif
         float zoomSensitivity;
         bool isLoading;
         char objectiveText[1024];
-#ifdef KISAK_SP
         clientObjective_t objectives[32];
-#endif
         // padding byte
         // padding byte
         // padding byte
@@ -801,24 +798,19 @@ struct __declspec(align(128)) cg_s // sizeof=0x71C80
         cpose_t viewModelPose;
         visionSetVars_t visionSetPreLoaded[8];
         char visionSetPreLoadedName[8][64];
-#ifdef KISAK_SP
+        // One-IPA pilot: superset layout — VISIONSETMODECOUNT is 10 in both
+        // modes now (cg_visionsets.h); the MP [6] size was the smaller fork.
         visionSetVars_t visionSetFrom[VISIONSETMODECOUNT];
         visionSetVars_t visionSetTo[VISIONSETMODECOUNT];
         visionSetVars_t visionSetCurrent[VISIONSETMODECOUNT];
         visionSetLerpData_t visionSetLerpData[VISIONSETMODECOUNT];
-#else
-        visionSetVars_t visionSetFrom[6];
-        visionSetVars_t visionSetTo[6];
-        visionSetVars_t visionSetCurrent[6];
-        visionSetLerpData_t visionSetLerpData[6];
-#endif
         char visionNameNaked[64];
         char visionNameNight[64];
         char visionNameFlare[64];
         char visionNameInfrared[64];
         char visionNameTvguided[64];
         char visionNameExtraCam[64];
-#ifdef KISAK_SP
+        // One-IPA pilot: superset layout — SP-only fields, now always present.
         char visionNameLastStand[64];
         char visionNameDeath[64];
         char visionNameLowHealth[64];
@@ -827,7 +819,6 @@ struct __declspec(align(128)) cg_s // sizeof=0x71C80
         bool lowHealthVision;
         int damageVisionEndTime;
         int deathQuoteTime;
-#endif
         bitarray<51> extraButton_bits;
         int lastActionSlotTime;
         bool playerTeleported;
@@ -910,7 +901,7 @@ struct __declspec(align(128)) cg_s // sizeof=0x71C80
         int alliesFlagAway;
         int axisFlagAway;
         int resetWeaponStateFlag;
-#ifdef KISAK_SP
+        // One-IPA pilot: superset layout — SP-only fields, now always present.
         // Retail SP cg_s +0xCE534. Client-script Use/ClearAlternateAimParams
         // owns this flag; several SP-only aim/view paths consume it. Placing
         // the semantic field in the existing aligned tail preserves cg_s's
@@ -921,7 +912,6 @@ struct __declspec(align(128)) cg_s // sizeof=0x71C80
     int objectiveDisplayActive_SP;
     int objectiveFadeTime_SP;
     int scoresHeld_SP;
-#endif
         // padding byte
         // padding byte
         // padding byte
@@ -1023,10 +1013,9 @@ struct __declspec(align(128)) cg_s // sizeof=0x71C80
         // padding byte
         // padding byte
 
-#ifdef KISAK_SP
+    // One-IPA pilot: superset layout — SP-only fields, now always present.
     int lastAppliedAnimCommandTime;
     unsigned char clientSaveRestore;
-#endif
 };
 //static_assert(sizeof(cg_s) == 0x71C80);
 
@@ -1061,11 +1050,8 @@ struct cgMedia_t // sizeof=0x31BC
                                                                                 // CG_RegisterGraphics+141/w ...
         Material *stanceMaterials[5];             // XREF: CG_RegisterGraphics+155/w
                                                                                 // CG_RegisterGraphics+169/w ...
-#ifdef KISAK_SP
+        // One-IPA pilot: superset layout — SP uses 5 objective materials, MP 1.
         Material *objectiveMaterials[5];
-#else
-        Material *objectiveMaterials[1];
-#endif
                                                                                 // CG_ObjectiveIcon(int,int,int)+75/r
         Material *friendMaterials[3];             // XREF: CG_CompassDrawFriendlies(int,CompassType,rectDef_s const *,rectDef_s const *,float * const)+8AA/r
                                                                                 // CG_CompassDrawFriendlies(int,CompassType,rectDef_s const *,rectDef_s const *,float * const)+906/r ...
@@ -1200,11 +1186,10 @@ struct cgMedia_t // sizeof=0x31BC
         unsigned int playerSwapOffhand;         // XREF: CG_RegisterSounds(void)+5AB/w
         Material *compassping_player;             // XREF: CG_CompassDrawVehicles(int,CompassType,int,rectDef_s const *,rectDef_s const *,float const * const)+59E/r
                                                                                 // CG_CompassDrawVehicles(int,CompassType,int,rectDef_s const *,rectDef_s const *,float const * const)+5D6/r ...
-#ifdef KISAK_SP
+        // One-IPA pilot: superset layout — SP-only fields, now always present.
         Material *compassping_squad_SP;
         Material *compassping_squad_fire_SP;
         Material *compass_objective_coop_SP;
-#endif
         Material *compassping_friendlyfiring;
                                                                                 // XREF: CG_CompassDrawFriendlies(int,CompassType,rectDef_s const *,rectDef_s const *,float * const):loc_48E28E/r
                                                                                 // CG_RegisterGraphics+245/w
@@ -1296,9 +1281,8 @@ struct cgMedia_t // sizeof=0x31BC
         Material *offscreenObjectivePointer;
                                                                                 // XREF: DrawOffscreenViewableWaypoint+7BE/r
                                                                                 // CG_RegisterGraphics+579/w
-#ifdef KISAK_SP
+        // One-IPA pilot: superset layout — SP-only field, now always present.
         Material *onscreenObjectivePointer;
-#endif
         Material *demoTimelineFaded;                // XREF: CG_RegisterGraphics+58D/w
                                                                                 // CG_DrawDemoControls+4A2/r
         Material *demoTimelineSolid;                // XREF: CG_RegisterGraphics+5A1/w

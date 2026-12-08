@@ -1,6 +1,9 @@
 #pragma once
-#ifdef KISAK_SP
 
+// One-IPA pilot: unguarded — actorState_s is part of the superset cgame
+// layout (snapshot_s.actors in cg_local_mp.h), so it must exist in MP builds
+// too. Layout is the SP layout (static_asserts below); no behavior change.
+// Included unconditionally by bg_local.h, which is included in both modes.
 #include <cstddef>
 #include <game/teams.h>
 
@@ -33,5 +36,3 @@ static_assert(offsetof(actorState_s, actorNum) == 0);
 static_assert(offsetof(actorState_s, entityNum) == 4);
 static_assert(offsetof(actorState_s, animScriptedAnimTime) == 0x74);
 static_assert(offsetof(actorState_s, lookAtEntNum) == 0x7c);
-
-#endif

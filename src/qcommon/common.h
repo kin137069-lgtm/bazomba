@@ -193,6 +193,18 @@ void __cdecl Com_UnloadLevelFastFiles();
 void __cdecl Com_LoadLevelFastFiles(char *mapName);
 char *__cdecl Com_GetLevelSharedFastFile(char *mapName);
 void Com_LoadCommonFastFile();
+// One-IPA pilot (Phase 1): launch-time mode flag. 1 = SP frontend (Campaign /
+// Zombies solo: the frontend IS the "frontend" map), 0 = MP frontend
+// (Zombies co-op menu stack). Set once, before Com_Init, from the cmdline
+// ("+set com_spMode 0" — the form the iOS mode picker appends); defaults to
+// 1 when unset, so existing SP behavior is unchanged. A plain global, not a
+// preprocessor define and not a dvar: it must be readable before
+// Com_Init_Try_Block_Function, where Com_InitCodeXAssets loads the code zone
+// — before any +set is applied by Com_StartupVariable/Com_AddStartupCommands.
+// (The +set line itself is still executed later as a console command; with no
+// registered dvar by that name it auto-registers a harmless "External Dvar"
+// string mirror. The global below is the boot-time source of truth.)
+extern int com_spMode;
 void __cdecl Com_LoadFrontEnd();
 void __cdecl Com_UnloadFrontEnd();
 void __cdecl Com_AssetLoadUI();

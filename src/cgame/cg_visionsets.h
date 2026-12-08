@@ -236,15 +236,15 @@ enum visionSetMode_t : __int32
         VISIONSETMODE_INFRARED = 0x3,
         VISIONSETMODE_TVGUIDED = 0x4,
         VISIONSETMODE_EXTRACAM = 0x5,
-#ifdef KISAK_SP
+        // One-IPA pilot: superset layout — the SP vision modes exist in both
+        // modes now (cg_s vision arrays are sized [VISIONSETMODECOUNT] = 10
+        // in both modes; the MP [6] size was the smaller fork). MP code only
+        // ever produces modes 0-5, so the extra slots stay unused in MP.
         VISIONSETMODE_LASTSTAND = 0x6,
         VISIONSETMODE_DEATH = 0x7,
         VISIONSETMODE_LOWHEALTH = 0x8,
         VISIONSETMODE_UNDERWATER = 0x9,
         VISIONSETMODECOUNT = 0xA,
-#else
-        VISIONSETMODECOUNT         = 0x6,
-#endif
 };
 
 struct visionSetLerpData_t // sizeof=0xC
