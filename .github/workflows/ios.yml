@@ -1,10 +1,11 @@
-# bazomba — iOS MP build (Zombies co-op ONLY, no competitive MP).
-# Same engine as the SP build but KISAK_MP + KISAK_DIRECT_CONNECT, so one
-# phone hosts a Zombies game and others join by IP (Tailscale over the
-# internet). Separate app (com.bazomba.online, "bazomba online") so it sits
-# next to the SP build. Built by workflow_dispatch on this branch only —
-# the branch is NOT in the push list, so pushing does not start a build
-# (macOS runners are scarce; fix-28's SP run goes first).
+# bazomba — iOS one-IPA pilot branch (ios-oneipa).
+# Merged base of SP (ios, fix-31b) + MP Zombies co-op (ios-mp). The workflow
+# verifies BOTH configure modes from this one branch: push builds SP by
+# default; workflow_dispatch takes a `mode` input (sp / mp). MP mode is
+# KISAK_MP + direct-connect with split-screen OFF (co-op is networked,
+# separate phones — no splitscreen prototype). Bundle stays com.bazomba.bo1
+# / BO1 for the combined app (Phase 2); the MP-mode CI build is compile
+# verification only and is never delivered.
 # Unsigned IPA, no game data in the artifact. Game data comes from the
 # private repo kin137069-lgtm/bazomba-data via GAME_DATA_TOKEN when it
 # exists; the build tolerates it being missing (code-only build).
@@ -12,8 +13,14 @@ name: iOS
 
 on:
   push:
-    branches: [ios]
+    branches: [ios-oneipa]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "Build mode to verify"
+        type: choice
+        options: [sp, mp]
+        default: sp
 
 jobs:
   ios:
@@ -94,14 +101,20 @@ jobs:
           # TODO: download bazomba-data release, convert zones, transcode textures.
           exit 0
 
-      - name: Configure (iOS, MP Zombies co-op)
+      - name: Configure (iOS, mode from dispatch input, SP by default)
         run: |
+          MODE="${{ github.event.inputs.mode || 'sp' }}"
+          echo "oneipa build mode: $MODE"
+          if [ "$MODE" = "mp" ]; then
+            MODE_FLAGS="-DIOS_SP=OFF -DIOS_MP=ON -DKISAK_DIRECT_CONNECT=ON -DKISAK_EXPERIMENTAL_SPLITSCREEN=OFF"
+          else
+            MODE_FLAGS="-DIOS_SP=ON"
+          fi
           cmake -S . -B build-ios -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DIOS=ON -DIOS_SP=OFF -DIOS_MP=ON -DIOS_DXVK=ON \
-            -DKISAK_DIRECT_CONNECT=ON \
+            -DIOS=ON $MODE_FLAGS -DIOS_DXVK=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DMOLTENVK_DIR=$GITHUB_WORKSPACE/deps/moltenvk \
             -DIOS_DXVK_SAREK_DIR=$GITHUB_WORKSPACE/deps/dxvk-sarek-1.14.1 \
@@ -121,12 +134,15 @@ jobs:
         run: |
           APP=$(find build-ios -name "*.app" -type d | head -1)
           if [ -z "$APP" ]; then echo "No .app produced — see build log"; exit 1; fi
+          MODE="${{ github.event.inputs.mode || 'sp' }}"
+          IPA="bazomba-oneipa-${MODE}-unsigned.ipa"
           mkdir -p Payload && cp -r "$APP" Payload/
-          zip -r bazomba-online-unsigned.ipa Payload
-          ls -lh bazomba-online-unsigned.ipa
+          zip -r "$IPA" Payload
+          ls -lh "$IPA"
+          echo "IPA_NAME=$IPA" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: bazomba-online-unsigned
-          path: bazomba-online-unsigned.ipa
+          name: bazomba-oneipa-${{ github.event.inputs.mode || 'sp' }}-unsigned
+          path: bazomba-oneipa-${{ github.event.inputs.mode || 'sp' }}-unsigned.ipa
           if-no-files-found: warn
