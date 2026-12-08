@@ -24,6 +24,10 @@ set(CMAKE_CXX_USE_RESPONSE_FILE_FOR_LIBRARIES 0)
 set(IOS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/ios")
 option(IOS_SP "Build the single-player / Zombies executable (KISAK_SP)" ON)
 option(IOS_DXVK "Use DXVK D3D9 -> Vulkan -> static MoltenVK -> Metal" ON)
+option(IOS_METAL "Use native Metal D3D9 backend (DESIGN.md §7)" OFF)
+if(IOS_DXVK AND IOS_METAL)
+    message(FATAL_ERROR "IOS_DXVK and IOS_METAL are mutually exclusive — pick one renderer")
+endif()
 
 file(GLOB IOS_SOURCES CONFIGURE_DEPENDS
     "${IOS_DIR}/*.cpp"
@@ -88,8 +92,12 @@ target_compile_definitions(${BIN_NAME} PUBLIC
     # Without it the engine references global ::IDirect3DDevice9::CreateTexture
     # etc. and the link fails with ~120 undefined D3D9 symbols. Mirrors
     # cmake/switch.cmake, which defines NX_DXVK for the engine target.
-    $<$<BOOL:${IOS_DXVK}>:NX_DXVK>
+    # TRAP: NX_DXVK must stay defined for Metal builds too — the Metal
+    # backend implements the same facade (DESIGN.md §7). The define follows
+    # the OR of the two renderer options, not IOS_DXVK alone.
+    $<BOOL:$<OR:${IOS_DXVK},${IOS_METAL}>>:NX_DXVK
     $<$<BOOL:${IOS_DXVK}>:IOS_DXVK>
+    $<$<BOOL:${IOS_METAL}>:IOS_METAL>
     OPENBLOPS_OFFLINE_MENUS
     # No Steam on iOS: skip Steam auth (CL_CDKeyValidate returns true and
     # the Steam ticket paths in client_mp compile out) instead of hitting
@@ -182,6 +190,14 @@ if(IOS_DXVK)
     target_link_libraries(${BIN_NAME} PRIVATE
         ios_d3d9_bridge
         "${MOLTENVK_DIR}/lib/libMoltenVK.a")
+endif()
+
+# Renderer: native Metal D3D9 backend (DESIGN.md §7). Mutually exclusive
+# with IOS_DXVK (checked above). Adds the src/ios/metal/ sources and
+# generates nx_renderer_build.h with the Metal label/cache/config. The
+# DXVK block above is untouched, so the ios branch build is unaffected.
+if(IOS_METAL)
+    include("${CMAKE_CURRENT_LIST_DIR}/metal-ios.cmake")
 endif()
 
 # zstd decompresses .kbz zones; only its decoder is built.
