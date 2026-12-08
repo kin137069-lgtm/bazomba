@@ -821,14 +821,19 @@ bool Metal_WriteFile(const char *path, const char *data, size_t len) {
 // (the original loadDef pointer is borrowed and must never be free()d).
 std::unordered_set<const DWORD *> g_ownedBytecode;
 
-// Binary archive (best-effort compiled-library cache) + its library, kept
-// for the session. The library is a snapshot of the archive file as loaded;
-// functions added to the archive during this session are invisible to it,
-// which is fine — we already hold those functions from their source
-// compiles and never need to look them up again this session.
+// Binary archive (best-effort compiled-function cache), kept for the
+// session. Functions compiled this session are added to it (step (f)
+// below) and serialized to disk; a later session reuses them through
+// MTLFunctionDescriptor.binaryArchives / pipeline-descriptor
+// .binaryArchives at pipeline creation time — that is the only public
+// way to consume a binary archive. There is NO public API to build an
+// MTLLibrary from a binary archive ([device
+// newLibraryWithBinaryArchive:error:] does not exist), so no
+// archive-hit function lookup is possible here; the MSL source cache
+// (step (d)) is what skips re-translation, and the compile still runs
+// once per session per shader.
 id<MTLBinaryArchive> g_archive = nil;
 id<MTLDevice> g_archiveDevice = nil;
-id<MTLLibrary> g_archiveLibrary = nil;
 std::chrono::steady_clock::time_point g_lastArchiveSerialize =
     std::chrono::steady_clock::time_point::min();
 
@@ -843,7 +848,6 @@ id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
     if (g_archive && g_archiveDevice == device) return g_archive;
     g_archive = nil;
     g_archiveDevice = nil;
-    g_archiveLibrary = nil;
     const char *dir = Metal_CacheDir();
     if (!dir || !*dir || !device) return nil;
     char path[1024];
@@ -869,23 +873,6 @@ id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
     g_archive = archive;
     g_archiveDevice = device;
     return g_archive;
-}
-
-// The library built from the session archive, created once (lazily) and
-// reused for every archive lookup. Caller holds g_shaderMutex.
-id<MTLLibrary> Metal_ArchiveLibrary(id<MTLDevice> device) {
-    if (g_archiveLibrary && g_archiveDevice == device) return g_archiveLibrary;
-    id<MTLBinaryArchive> archive = Metal_GetArchive(device);
-    if (!archive) return nil;
-    NSError *err = nil;
-    id<MTLLibrary> lib = [device newLibraryWithBinaryArchive:archive error:&err];
-    if (!lib) {
-        Metal_Log("shader cache: newLibraryWithBinaryArchive failed (%s)",
-                  err ? [[err localizedDescription] UTF8String] : "unknown error");
-        return nil;
-    }
-    g_archiveLibrary = lib;
-    return lib;
 }
 
 // Serialize the session archive to disk, throttled to one write per 5 s
@@ -988,32 +975,11 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
     hash = Metal_Fnv1a(&stage, 1, hash);
     const char *fnName = sh->isPixel ? "fragment_main" : "vertex_main";
 
-    // (c) Binary archive (best-effort): a hit skips the Metal compile.
-    // Reflection still comes from a (cheap, CPU-only) translation.
-    id<MTLLibrary> archiveLib = Metal_ArchiveLibrary(device);
-    if (archiveLib) {
-        id<MTLFunction> fn = [archiveLib newFunctionWithName:[NSString stringWithUTF8String:fnName]];
-        if (fn) {
-            MslShaderInfo info;
-            char *msl = Metal_TranslateD3D9ShaderToMSL(copy, tokenCount, &info);
-            if (msl) {
-                free(sh->mslSource);
-                sh->mslSource = msl;
-                Metal_FillReflection(sh, &info);
-                Metal_LogShaderWarnings(hash, sh, &info);
-                sh->library = archiveLib;
-                sh->function = fn;
-                sh->compiled = true;
-                sh->compileFailed = false;
-                return true;
-            }
-            // Translation failed on an archive hit: fall through to the
-            // source path, which fails the same way (keeps the invariant
-            // "translation failure = compile failure").
-            Metal_Log("shader %016llx: archive hit but translation failed, falling through",
-                      (unsigned long long)hash);
-        }
-    }
+    // (c) Binary archive: no hit lookup here. There is no public API to
+    // fetch a function from an MTLBinaryArchive by name (see the note on
+    // g_archive above); the archive is only consumed later, at pipeline
+    // creation, via descriptor.binaryArchives. Compiled functions are
+    // still added to the archive in step (f) so a later phase can use it.
 
     // (d) MSL source cache: hit -> load the source; miss -> translate and
     // write it. Either way the translation also yields the reflection.
