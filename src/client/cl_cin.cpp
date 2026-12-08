@@ -19,10 +19,11 @@ void __cdecl SCR_DrawCinematic()
     static int s_movieWasPlaying = -1;
     int movieNow = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
     if (s_movieWasPlaying != movieNow) {
-        // IOS_DiagNote is declared in ios_diag.h (included via client.h
-        // chain on the iOS build); guard so a non-iOS build still links.
+        // ios_diag.h is not included here, so declare it locally with C
+        // linkage (ios_diag.h wraps it in extern "C"): a plain extern
+        // in this C++ file would mangle the name and fail at link.
 #ifdef KISAK_IOS
-        extern void IOS_DiagNote(const char *, ...);
+        extern "C" void IOS_DiagNote(const char *, ...);
         IOS_DiagNote("movie: %s (com_movieIsPlaying %d -> %d)",
                      movieNow ? "START" : "STOP",
                      s_movieWasPlaying, movieNow);
