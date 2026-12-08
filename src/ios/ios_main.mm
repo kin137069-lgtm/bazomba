@@ -1209,6 +1209,28 @@ static int BO1LoadButtonLayout(CGRect *fireFrame, CGRect *skipFrame,
                                CGRect *menuEnterFrame,
                                CGFloat sw, CGFloat sh) {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    // fix-17e: one-time heal for the fix-15 global Size slider. In
+    // fix-15 the Size slider set EVERY button to the same size, so a
+    // saved layout can have all buttons at ~150 pt — they render huge
+    // and overlap (see the fix-16 screenshot). Fix-16's per-button
+    // slider can only shrink them one at a time. Reset the saved sizes
+    // to each button's default once; positions are untouched, and after
+    // this the per-button slider/pinch sizes are respected normally.
+    if (![d boolForKey:@"BO1SizeHealDone"]) {
+        [d setFloat:110.0f forKey:@"BO1FireSize"];
+        [d setFloat:110.0f forKey:@"BO1SkipSize"];
+        [d setFloat:110.0f forKey:@"BO1KnifeSize"];
+        [d setFloat:110.0f forKey:@"BO1UseSize"];
+        [d setFloat:100.0f forKey:@"BO1RunSize"];
+        [d setFloat:80.0f forKey:@"BO1EscSize"];
+        [d setFloat:110.0f forKey:@"BO1AimSize"];
+        [d setFloat:110.0f forKey:@"BO1ChangeGunSize"];
+        [d setFloat:100.0f forKey:@"BO1GrenadeSize"];
+        [d setBool:YES forKey:@"BO1SizeHealDone"];
+        [d synchronize];
+        printf("bazomba layout: one-time size heal — button sizes reset to defaults\n");
+        fflush(stdout);
+    }
     if (!BO1LoadOneButton(d, @"BO1Fire", sw, sh, fireFrame, 1))
         return 0;
     if (!BO1LoadOneButton(d, @"BO1Skip", sw, sh, skipFrame, 1))
