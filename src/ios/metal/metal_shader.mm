@@ -76,6 +76,11 @@
 //     <Metal_CacheDir()>/pipelines-msl1.metallibarchive, loaded lazily
 //     once, added to after each source compile, serialized throttled
 //     (only if >5 s since the last serialize) or on Metal_FlushShaderCache().
+//     Load-vs-create (WWDC 2020 session 10615): desc.url loads an
+//     EXISTING archive file; url = nil creates a new, empty archive.
+//     A URL pointing at a file that does not exist yet fails with
+//     "Invalid URL", so first launch creates the archive in memory and
+//     serializeToURL writes the file; later launches load it.
 //     Any archive failure falls back to the source path and NEVER breaks
 //     the build or the shader path.
 //   Compile is SYNCHRONOUS on first use (Phase 1); the render thread
@@ -831,9 +836,12 @@ std::unordered_set<const DWORD *> g_ownedBytecode;
 // newLibraryWithBinaryArchive:error:] does not exist), so no
 // archive-hit function lookup is possible here; the MSL source cache
 // (step (d)) is what skips re-translation, and the compile still runs
-// once per session per shader.
+// once per session per shader. Metal_GetShaderArchive (file scope,
+// below) exposes the session archive so Metal_BuildPipeline can set
+// desc.binaryArchives.
 id<MTLBinaryArchive> g_archive = nil;
 id<MTLDevice> g_archiveDevice = nil;
+id<MTLDevice> g_archiveFailedDevice = nil; // creation failed for this device: don't retry every shader (log once)
 std::chrono::steady_clock::time_point g_lastArchiveSerialize =
     std::chrono::steady_clock::time_point::min();
 
@@ -844,31 +852,49 @@ std::mutex g_shaderMutex;
 
 // Load (or create) the session archive for this device. Caller holds
 // g_shaderMutex. Returns nil on any failure — the source path carries on.
+//
+// URL contract (WWDC 2020 session 10615): desc.url selects load-vs-
+// create. url = nil creates a new, empty in-memory archive; url set
+// loads the archive from that file. A URL pointing at a file that does
+// NOT exist yet is neither: Metal tries to memory-map it and fails
+// with "Invalid URL". That is what happened on every first launch —
+// the archive file never existed, so the archive was never created,
+// never populated and never serialized (the old delete-and-retry
+// repeated the same failing load). So: point url at the file only when
+// it already exists; otherwise create in memory and let
+// Metal_MaybeSerializeArchive write the file via serializeToURL:.
 id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
     if (g_archive && g_archiveDevice == device) return g_archive;
+    if (device && g_archiveFailedDevice == device) return nil; // already failed this session: stay quiet
     g_archive = nil;
     g_archiveDevice = nil;
     const char *dir = Metal_CacheDir();
     if (!dir || !*dir || !device) return nil;
     char path[1024];
     Metal_ArchivePath(path, sizeof(path));
-    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+    NSString *pathStr = [NSString stringWithUTF8String:path];
+    NSURL *url = [NSURL fileURLWithPath:pathStr];
     MTLBinaryArchiveDescriptor *desc = [[MTLBinaryArchiveDescriptor alloc] init];
-    desc.url = url;
+    // Only a file that already exists can be loaded; a missing file is
+    // NOT a create path (see the contract above) — leave desc.url nil
+    // and Metal creates a new, empty archive in memory.
+    bool fileExists = [[NSFileManager defaultManager] fileExistsAtPath:pathStr];
+    if (fileExists) desc.url = url;
     NSError *err = nil;
     id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
-    if (!archive) {
-        // Missing or corrupt archive file: remove it and start fresh.
-        // (A missing file normally loads as an empty archive; this path is
-        // for a corrupt/stale file, or a missing cache directory.)
+    if (!archive && fileExists) {
+        // Existing file but unloadable (corrupt/stale): drop it and
+        // start fresh in memory; the next serialize rewrites the file.
         [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
+        desc.url = nil;
         err = nil;
         archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
-        if (!archive) {
-            Metal_Log("shader cache: binary archive unavailable (%s)",
-                      err ? [[err localizedDescription] UTF8String] : "unknown error");
-            return nil;
-        }
+    }
+    if (!archive) {
+        Metal_Log("shader cache: binary archive unavailable (%s)",
+                  err ? [[err localizedDescription] UTF8String] : "unknown error");
+        g_archiveFailedDevice = device;
+        return nil;
     }
     g_archive = archive;
     g_archiveDevice = device;
@@ -925,6 +951,18 @@ void Metal_LogShaderWarnings(uint64_t hash, MetalShader *sh, const MslShaderInfo
 
 } // namespace
 
+// File-scope accessor for the pipeline builder (metal_device.mm):
+// returns the session binary archive, creating it (in memory, when no
+// archive file exists yet) or loading it (when one does) as needed.
+// Takes g_shaderMutex itself, unlike Metal_GetArchive. Declare in
+// metal_internal.h; returns nil when the archive is unavailable — the
+// caller must tolerate nil (set desc.binaryArchives only when non-nil).
+id<MTLBinaryArchive> Metal_GetShaderArchive(id<MTLDevice> device)
+{
+    std::lock_guard<std::mutex> lock(g_shaderMutex);
+    return Metal_GetArchive(device);
+}
+
 // Translate + compile one shader (synchronous, Phase 1). The draws agent
 // calls this with the device the shader will run on; CreateVertexShader /
 // CreatePixelShader leave compiled=false until this runs.
@@ -978,8 +1016,10 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
     // (c) Binary archive: no hit lookup here. There is no public API to
     // fetch a function from an MTLBinaryArchive by name (see the note on
     // g_archive above); the archive is only consumed later, at pipeline
-    // creation, via descriptor.binaryArchives. Compiled functions are
-    // still added to the archive in step (f) so a later phase can use it.
+    // creation, via descriptor.binaryArchives (Metal_GetShaderArchive
+    // exposes the session archive for that wiring). Compiled functions
+    // are still added to the archive in step (f) so a later phase can
+    // use it.
 
     // (d) MSL source cache: hit -> load the source; miss -> translate and
     // write it. Either way the translation also yields the reflection.

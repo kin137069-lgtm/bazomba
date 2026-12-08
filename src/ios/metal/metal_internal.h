@@ -353,4 +353,10 @@ void Metal_Log(const char *fmt, ...);
 // DXVK shader-cache location). Created by NX_MetalConfigure.
 const char *Metal_CacheDir(void);
 
+// Session binary archive (metal_shader.mm): the persisted MTLBinaryArchive
+// for this device, created in memory when no archive file exists yet or
+// loaded from it when one does. Returns nil when unavailable — callers must
+// tolerate nil (only set desc.binaryArchives when non-nil).
+id<MTLBinaryArchive> Metal_GetShaderArchive(id<MTLDevice> device);
+
 #endif // BAZOMBA_METAL_INTERNAL_H

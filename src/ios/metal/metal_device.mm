@@ -605,6 +605,12 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
     MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
     desc.vertexFunction = vs->function;
     desc.fragmentFunction = ps->function;
+    // Binary archive: let pipeline creation consult the persisted shader
+    // cache first (miss falls through to normal compile). Nil-safe: the
+    // archive is nil until first created/loaded, and the source cache
+    // carries on regardless.
+    id<MTLBinaryArchive> shaderArchive = Metal_GetShaderArchive(state->device);
+    if (shaderArchive) desc.binaryArchives = @[ shaderArchive ];
     desc.vertexDescriptor = decl->vertexDesc;
     // Colour attachment: the RT's D3D format via the shared mapping
     // (sRGB note: textures are created _LDR always; D3DSAMP_SRGBTEXTURE
