@@ -1632,7 +1632,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-24\n");
+    printf("bazomba diag: build fix-25\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
@@ -1883,18 +1883,36 @@ static void BO1UpdateHideButton(void) {
         float mcx = [d floatForKey:@"BO1MoveStickCenterX"];
         float mcy = [d floatForKey:@"BO1MoveStickCenterY"];
         if (mcx > 0 && mcy > 0) {
-            // Saved centre is landscape; convert to the portrait-launch
-            // frame the same way the buttons are (left/bottom anchor).
-            // fix-23 (no stick): clamp the saved centre to the visible
-            // screen first — a stale/bad save (e.g. from the old
-            // 480x320 compat mode) could place the stick off-screen,
-            // and then it is gone in gameplay AND in edit mode.
-            if (mcx < 0) mcx = 0;
-            if (mcx > 812) mcx = 812;
-            if (mcy < 0) mcy = 0;
-            if (mcy > 375) mcy = 375;
+            // fix-25 (stick STILL missing in fix-23): the saved centre
+            // is in LANDSCAPE coords, and the app launches DIRECTLY in
+            // landscape (812x375 — every ios-diag log shows that at
+            // 0.0s), so the old "+437 portrait-launch" conversion was
+            // wrong: a saved (110,265) became (110,702), 327 px below
+            // the 375-tall screen. The stick was off-screen, not
+            // hidden. Fix-23's clamp didn't help — it clamped mcy
+            // BEFORE the +437. Only add the offset if the superview is
+            // actually portrait, and clamp the FINAL centre to the
+            // superview's real bounds so it can never leave the screen.
             CGFloat px = mcx;
-            CGFloat py = mcy + 437;
+            CGFloat py = mcy;
+            if (stick.superview
+                && stick.superview.bounds.size.width
+                       < stick.superview.bounds.size.height) {
+                py = mcy + 437;
+            }
+            if (stick.superview) {
+                CGFloat sw = stick.superview.bounds.size.width;
+                CGFloat sh = stick.superview.bounds.size.height;
+                if (px < 0) px = 0;
+                if (px > sw) px = sw;
+                if (py < 0) py = 0;
+                if (py > sh) py = sh;
+            } else {
+                if (px < 0) px = 0;
+                if (px > 812) px = 812;
+                if (py < 0) py = 0;
+                if (py > 375) py = 375;
+            }
             stick.center = CGPointMake(px, py);
             IOS_SetMoveStickCenter(mcx, mcy);
         } else {

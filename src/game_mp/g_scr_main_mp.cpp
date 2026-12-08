@@ -19662,6 +19662,12 @@ static void __cdecl GScr_Start3DCinematic_SP()
             break;
         }
     }
+    // fix-25 (dark TVs): log every 3D-cinematic broadcast. The
+    // interrogation TVs are black and no "SP cinematic target" line
+    // ever appears in the logs — this shows whether the server even
+    // sends the frontend/int_screens call, or whether the GSC never
+    // calls it / the broadcast is lost before the client.
+    Com_Printf(14, "SP start3dcinematic: server broadcast name='%s' flags=0x%x\n", name, flags);
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("%c %s %i", '<', name, flags));
 }
 
