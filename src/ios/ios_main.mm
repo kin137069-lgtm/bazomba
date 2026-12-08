@@ -1182,8 +1182,14 @@ static int BO1LoadOneButton(NSUserDefaults *d, NSString *prefix, CGFloat sw, CGF
     if (size < 48 || size > 160)
         return 0;
     // fix-17: reject off-screen saved positions (poisoned fix-15 layout).
-    CGFloat landW = sh; // landscape width = portrait height
-    CGFloat landH = sw; // landscape height = portrait width
+    // fix-20: the window is built with landscape bounds (812x375 on
+    // the 11 Pro), so sw IS the landscape width and sh IS the landscape
+    // height. The old swap (landW = sh, landH = sw) made the check far
+    // too strict for right-anchored buttons on the LEFT side: NADE
+    // (edge 542) was rejected because 542 > 375-100, so it reset to its
+    // default place on every launch even though the move was saved.
+    CGFloat landW = MAX(sw, sh); // landscape width (812 on the 11 Pro)
+    CGFloat landH = MIN(sw, sh); // landscape height (375 on the 11 Pro)
     if (edge < 0 || edge > landW - size || bottom < 0 || bottom > landH - size) {
         printf("bazomba layout: %s saved off-screen (edge=%.0f bottom=%.0f size=%.0f) — using default\n",
                [prefix UTF8String], edge, bottom, size);
@@ -1212,8 +1218,14 @@ static int BO1LoadOneButtonRect(NSUserDefaults *d, NSString *prefix, CGFloat sw,
     float h = [d floatForKey:[prefix stringByAppendingString:@"Height"]];
     if (w < 48 || w > 200 || h < 48 || h > 200)
         return 0;
-    CGFloat landW = sh; // landscape width = portrait height
-    CGFloat landH = sw; // landscape height = portrait width
+    // fix-20: the window is built with landscape bounds (812x375 on
+    // the 11 Pro), so sw IS the landscape width and sh IS the landscape
+    // height. The old swap (landW = sh, landH = sw) made the check far
+    // too strict for right-anchored buttons on the LEFT side: NADE
+    // (edge 542) was rejected because 542 > 375-100, so it reset to its
+    // default place on every launch even though the move was saved.
+    CGFloat landW = MAX(sw, sh); // landscape width (812 on the 11 Pro)
+    CGFloat landH = MIN(sw, sh); // landscape height (375 on the 11 Pro)
     if (edge < 0 || edge > landW - w || bottom < 0 || bottom > landH - h) {
         printf("bazomba layout: %s saved off-screen (edge=%.0f bottom=%.0f %.0fx%.0f) — using default\n",
                [prefix UTF8String], edge, bottom, w, h);
@@ -1611,7 +1623,7 @@ static void BO1UpdateHideButton(void) {
     IOS_LogInit([logPath UTF8String]);
     // DIAG: build stamp — every log now names the build that wrote it, so a
     // log can never again leave us guessing which IPA produced it.
-    printf("bazomba diag: build fix-19\n");
+    printf("bazomba diag: build fix-20\n");
     fflush(stdout);
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
