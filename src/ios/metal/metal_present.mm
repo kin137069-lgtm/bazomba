@@ -37,6 +37,8 @@ bool Metal_FrameSlotWaited();
 void Metal_PresentPassSetup(MetalDeviceState *state);
 void Metal_EndFrameBookkeeping(MetalDeviceState *state);
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
+// Render-pass agent (defined in metal_target.mm).
+void Metal_EndRenderPass(MetalDeviceState *state);
 
 namespace {
 
