@@ -1868,7 +1868,16 @@ void __cdecl Com_InitUIAndCommonXAssets()
 
 unsigned int __cdecl Com_CalculateStreamBuffer()
 {
-    return 402653184;
+    // fix-34: 384 MB -> 256 MB. The Campaign (cuba) bar scene jetsams at
+    // 38 s / 2214 MB (compressed 1118 MB, Metal 784 MB, texmem 187 MB) —
+    // the app allocates ~900 MB in 10 s during the bar scene, and the
+    // 384 MB stream buffer is the biggest single fixed allocation
+    // (hunk is 15 MB, geometry ~31 MB). Cutting it to 256 MB saves
+    // 128 MB. Trade-off: textures may stream slightly slower / pop in
+    // more, but the game already has ~100 s pop-in and RAM is the
+    // priority. If the Campaign still jetsams, cut further (192 MB);
+    // if streaming breaks badly, revert to 384 MB.
+    return 268435456;
 }
 
 void __cdecl Com_Init(char *commandLine)
