@@ -383,14 +383,6 @@ id<MTLTexture> s_fallbackNeutralS14 = nil;
 // below for why this is the neutral secondary: it makes the shader's
 // reconstructed light balanced white.
 id<MTLTexture> s_fallbackNeutralS13 = nil;
-// 1x1 neutral env-cube fallback texture (envcube (C) diagnostic):
-// MTLTextureTypeCube, RGBA8, grey {128, 128, 128, 255} on all 6 faces.
-// See Metal_FallbackNeutralEnvCube below.
-id<MTLTexture> s_fallbackNeutralEnvCube = nil;
-// 1x1x1 neutral probe fallback texture (probediag (D) diagnostic):
-// MTLTextureType3D, RGBA8, mid-grey {128, 128, 128, 255}. See
-// Metal_FallbackNeutralProbe below.
-id<MTLTexture> s_fallbackNeutralProbe = nil;
 // Scratch buffers for fan conversion (DrawPrimitive) and UP draws.
 id<MTLBuffer> s_fanIndexBuf = nil;
 unsigned s_fanIndexCap = 0; // indices
@@ -432,19 +424,10 @@ unsigned s_lastOffscreenH = 0;
 // substitution status, lightmap UV range, cumulative draws.
 bool s_uvDiagReady = false;
 float s_uvLmuMin[2] = {0, 0}, s_uvLmuMax[2] = {0, 0};
-bool s_lightSubstActive = false;
-// diffwhite (B) diagnostic: set when the s0 (diffuse) substitution
-// fires — the shader is seeing WHITE 1x1 at stage 0. Reported in
-// texsum's subst= alongside the lightmap substitutions.
-bool s_diffSubstActive = false;
-// envcube (C) diagnostic: set when the s15 (env cube) substitution
-// fires — the shader is seeing the NEUTRAL GREY 1x1 cube at stage 15.
-// Reported in texsum's subst=.
-bool s_envSubstActive = false;
-// probediag (D) diagnostic: set when the s11 (model-lighting volume)
-// substitution fires — the shader is seeing the NEUTRAL GREY 1x1x1
-// probe at stage 11. Reported in texsum's subst=.
-bool s_probeSubstActive = false;
+// texsum subst= is always OFF now: every diagnostic substitution
+// (lightdiag3, diffwhite, envcube, probediag) has been removed — the
+// real diffuse, real lightmaps, real env cube and real model-lighting
+// volume are bound. See Metal_TexSumSubst.
 bool s_texSumUvPending = false;
 unsigned long long s_totalDraws = 0;
 // Last lightmap binding printed by texsum/binddiag (fmt,W,H per slot;
@@ -1062,83 +1045,6 @@ id<MTLTexture> Metal_FallbackNeutralS13(MetalDeviceState *state)
     return tex;
 }
 
-// Neutral env-cube fallback texture (envcube (C) diagnostic): 1x1
-// MTLTextureTypeCube, RGBA8Unorm, grey {128, 128, 128, 255} on all 6
-// faces. The [11] LIT_SUN shader samples s15 with texldl (reflection
-// vector) and squares the sample, so a mid-grey cube gives a uniform,
-// hue-neutral env term (0.5^2 = 0.25 magnitude) — the world keeps some
-// env light but no spatial variation and no hue from the cube. Cube
-// textures MUST have depth 1 in Metal (the 6 faces are implied by
-// MTLTextureTypeCube); each face is uploaded with slice=face, the same
-// convention as Metal_UploadRegion.
-id<MTLTexture> Metal_FallbackNeutralEnvCube(MetalDeviceState *state)
-{
-    if (s_fallbackNeutralEnvCube)
-        return s_fallbackNeutralEnvCube;
-    if (!state->device)
-        return nil;
-    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
-    desc.textureType = MTLTextureTypeCube;
-    desc.pixelFormat = MTLPixelFormatRGBA8Unorm;
-    desc.width = 1;
-    desc.height = 1;
-    desc.mipmapLevelCount = 1;
-    desc.usage = MTLTextureUsageShaderRead;
-    desc.storageMode = MTLStorageModeShared;
-    id<MTLTexture> tex = [state->device newTextureWithDescriptor:desc];
-    if (!tex)
-        return nil;
-    const uint8_t grey[4] = {128, 128, 128, 255};
-    for (unsigned face = 0; face < 6; ++face) {
-        [tex replaceRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1)
-             mipmapLevel:0
-                   slice:face
-               withBytes:grey
-             bytesPerRow:4
-           bytesPerImage:4];
-    }
-    tex.label = @"MetalFallbackNeutralEnvCube";
-    s_fallbackNeutralEnvCube = tex;
-    return tex;
-}
-
-// Neutral 1x1x1 3D probe texture (probediag (D) diagnostic): a mid-grey
-// volume gives a uniform, hue-neutral model light — the lprobe shader
-// samples s11 twice and squares the sample, so 0.5^2 = 0.25 magnitude
-// with no spatial variation and no hue from the probe. Models keep
-// their true diffuse colours but lose their per-entry lighting
-// variation. A 1x1x1 MTLTextureType3D sampled with CLAMP (the s11
-// sampler state, 0xE2) returns the same grey texel for any coord.
-id<MTLTexture> Metal_FallbackNeutralProbe(MetalDeviceState *state)
-{
-    if (s_fallbackNeutralProbe)
-        return s_fallbackNeutralProbe;
-    if (!state->device)
-        return nil;
-    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
-    desc.textureType = MTLTextureType3D;
-    desc.pixelFormat = MTLPixelFormatRGBA8Unorm;
-    desc.width = 1;
-    desc.height = 1;
-    desc.depth = 1;
-    desc.mipmapLevelCount = 1;
-    desc.usage = MTLTextureUsageShaderRead;
-    desc.storageMode = MTLStorageModeShared;
-    id<MTLTexture> tex = [state->device newTextureWithDescriptor:desc];
-    if (!tex)
-        return nil;
-    const uint8_t grey[4] = {128, 128, 128, 255};
-    [tex replaceRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1)
-         mipmapLevel:0
-               slice:0
-           withBytes:grey
-         bytesPerRow:4
-       bytesPerImage:4];
-    tex.label = @"MetalFallbackNeutralProbe";
-    s_fallbackNeutralProbe = tex;
-    return tex;
-}
-
 // Resolve the MTLTexture to bind for one sampler slot.
 //   - A texture never uploaded yet gets Metal_TextureEnsureGPU (covers
 //     the INTZ depth texture, which is never locked).
@@ -1206,126 +1112,16 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
 {
     id<MTLRenderCommandEncoder> enc = state->encoder;
     // PS samplers 0..15 -> [[texture/sampler(0..15)]] (fragment stage).
+    // s11 fix (2026-12-09): all diagnostic substitutions are REMOVED —
+    // the real s11 model-lighting volume (persistent CPU shadow in
+    // LockBox/UnlockBox), the real s15 env cube, the real diffuse (s0)
+    // and the real lightmaps (s12/s13/s14) are bound. The rainbow hunt
+    // is over: lightmaps exonerated (lmapdiag/lightdiag3), diffuse
+    // exonerated (diffwhite), env cube a major contributor (envcube),
+    // s11 the last source (probediag — fresh-malloc LockBox broke
+    // D3D9 MANAGED lock semantics, now fixed with the shadow).
     for (unsigned i = 0; i < 16; ++i) {
-        id<MTLTexture> tex;
-        if (i == 11) {
-            // probediag (D) diagnostic: substitute a NEUTRAL GREY 1x1x1
-            // probe for the s11 model-lighting volume, keeping the
-            // envcube s15 substitution (the world is mostly correct
-            // with it) and the REAL diffuse (s0) and REAL lightmaps
-            // (s12/s13/s14). ONE variable changed from the envcube
-            // test, no global white — the world still looks like a
-            // world.
-            //
-            // Why s11: after envcube, the BSP world is correct but
-            // LOCALISED rainbow patches remain on MODEL surfaces only
-            // (statue, foliage, the viewmodel gun — which flips
-            // white<->bright green between screenshots while the hands
-            // stay correct). The BSP [11] shader never samples s11;
-            // the model shaders do (lprobe samples it twice and
-            // squares it, treecanopy samples s0/s1/s11 only), and it
-            // is their DOMINANT colour term. And the Metal backend has
-            // a PROVEN defect in its update path: LockBox allocates a
-            // FRESH malloc staging buffer on every lock (the fix-7
-            // leak plug keeps no persistent CPU shadow copy for
-            // D3DPOOL_MANAGED), UnlockBox uploads the ENTIRE 1 MB
-            // volume from that buffer and frees it — but
-            // RB_PatchModelLighting writes only the patched entries'
-            // 4x4x4 blocks into the locked box. D3D9 MANAGED semantics
-            // guarantee a lock returns the texture's current contents;
-            // the Metal backend breaks that guarantee, so every entry
-            // NOT in that frame's patch list gets heap garbage
-            // interpreted as A8R8G8B8 light, then squared by the
-            // shader into saturated psychedelic colours. Entries
-            // patched most recently look correct; older ones are
-            // clobbered; the pattern changes as the player moves (the
-            // gun flips hue when its entry is re-patched, then
-            // clobbered again). DXVK keeps the MANAGED sysmem copy,
-            // so this is Metal-specific — and it matches the symptom
-            // exactly (localised patches, correct neighbours, BSP
-            // correct, models wrong).
-            // Only volume textures are substituted: if s11 holds a 2D
-            // texture (a material that does not use the probe volume),
-            // it binds normally — a 3D fallback on a 2D-declared
-            // sampler would be a type mismatch. A volume is
-            // faces == 1 && depth > 1 (CreateVolumeTexture sets
-            // depth; cubes have faces == 6 and depth 1; 2D has
-            // depth 1). If the patches clear, s11 is convicted and
-            // the fix is a persistent CPU shadow buffer for the volume
-            // (or uploading only the patched slices). If they remain,
-            // s11 is exonerated and the next bisect is s3 (specular /
-            // gloss) — see the shader worker's ranking. Judge on
-            // SPATIAL VARIATION and the gun's hue stability across
-            // several angles in the same spot, not exact hue.
-            // Diagnostic only — remove once the rainbow cause is named.
-            MetalTexture *bound11 = state->boundTexture[11]
-                ? Metal_Unwrap<MetalTexture>(state->boundTexture[11]) : nullptr;
-            if (bound11 && bound11->faces == 1 && bound11->depth > 1) {
-                // Record for texsum: the substitution is unconditional
-                // for volume textures bound at s11, so every model
-                // draw sees the neutral grey probe at 11 in this build.
-                s_probeSubstActive = true;
-                static bool probeLogged = false;
-                if (!probeLogged) {
-                    probeLogged = true;
-                    Metal_Log("probediag: stage 11 (model-lighting volume) substituted with NEUTRAL GREY 1x1x1 probe {128,128,128,255} (bound was s11 fmt=%u %ux%ux%u levels=%u)",
-                              unsigned(bound11->format), bound11->width, bound11->height, bound11->depth, bound11->levels);
-                }
-                tex = Metal_FallbackNeutralProbe(state);
-            } else {
-                tex = Metal_TextureForBinding(state, state->boundTexture[11]);
-            }
-        } else if (i == 15) {
-            // envcube (C) diagnostic: substitute a NEUTRAL GREY 1x1 cube
-            // for the s15 reflection-probe env cube, restoring the REAL
-            // diffuse (s0) and the REAL lightmaps (s12/s13/s14). The
-            // lightdiag3 test (neutral lightmaps + real diffuse + real
-            // s15) came back STILL SPATIALLY RAINBOW, and the diffwhite
-            // test (white diffuse + neutral lightmaps + real s15) came
-            // back STILL RAINBOW in patches — so the rainbow is NOT from
-            // the lightmaps and NOT from the diffuse alone. The [11]
-            // LIT_SUN shader samples s15 with texldl (reflection
-            // vector), squares the sample, and multiplies it into the
-            // final colour — so a wrong env cube directly adds wrong,
-            // spatially-varying colour. The cube is a Metal-specific
-            // upload path (D3D9 cube -> Metal cube) with a history of
-            // bugs in this project (the transcoder CUBE BUG), so it is
-            // the strongest remaining suspect. The v2 fog colour was
-            // considered and deprioritised: it is computed from
-            // engine-side constants (c65/c67) identical for DXVK and
-            // Metal, and the VS varying routing was verified 0
-            // mismatches across 2,240 pairs. This build changes ONE
-            // variable (s15 only) and leaves the world looking like a
-            // world — no global white. If the world goes correctly
-            // coloured, s15 was the source. If the world is STILL
-            // rainbow, s15 is exonerated and the next bisect is the v2
-            // tint (or the VS translation of the v2 computation).
-            // Judge on SPATIAL VARIATION, not exact hue. Diagnostic
-            // only — remove once the rainbow cause is named.
-            // Only cube textures are substituted: if s15 holds a 2D
-            // texture (a material that does not use an env cube), it
-            // binds normally — a cube fallback on a 2D-declared sampler
-            // would be a type mismatch.
-            MetalTexture *bound15 = state->boundTexture[15]
-                ? Metal_Unwrap<MetalTexture>(state->boundTexture[15]) : nullptr;
-            if (bound15 && bound15->faces == 6) {
-                // Record for texsum: the substitution is unconditional
-                // for cube textures bound at s15, so every world draw
-                // sees the neutral grey cube at 15 in this build.
-                s_envSubstActive = true;
-                static bool envCubeLogged = false;
-                if (!envCubeLogged) {
-                    envCubeLogged = true;
-                    Metal_Log("envcube: stage 15 (env cube) substituted with NEUTRAL GREY 1x1 cube {128,128,128,255} (bound was s15 fmt=%u %ux%u levels=%u)",
-                              unsigned(bound15->format), bound15->width, bound15->height, bound15->levels);
-                }
-                tex = Metal_FallbackNeutralEnvCube(state);
-            } else {
-                tex = Metal_TextureForBinding(state, state->boundTexture[15]);
-            }
-        } else {
-            tex = Metal_TextureForBinding(state, state->boundTexture[i]);
-        }
+        id<MTLTexture> tex = Metal_TextureForBinding(state, state->boundTexture[i]);
         [enc setFragmentTexture:tex atIndex:i];
         id<MTLSamplerState> sampler = Metal_SamplerFor(state, i);
         if (sampler)
@@ -1740,26 +1536,13 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // 60 frames (once per second at 60 fps — the 600-frame interval never
 // surfaced in device logs).
 // texsum subst= string: which diagnostic substitutions are active
-// in this build. probediag (D) reports NEUTRAL(11) when the s11
-// model-lighting-volume substitution fires, alongside NEUTRAL(15)
-// when the envcube s15 substitution fires; the older
-// lightdiag3/diffwhite strings are kept for the record but never fire
-// in this build (their branches were removed — the real diffuse and
-// real lightmaps are restored).
+// in this build. Always OFF now — every diagnostic substitution
+// (lightdiag3, diffwhite, envcube, probediag) has been removed and the
+// s11 volume fix is in, so the real diffuse, real lightmaps, real env
+// cube and real model-lighting volume are bound. Kept as a function so
+// texsum's format stays stable.
 static const char *Metal_TexSumSubst()
 {
-    if (s_probeSubstActive && s_envSubstActive)
-        return "NEUTRAL(11)+NEUTRAL(15)";
-    if (s_probeSubstActive)
-        return "NEUTRAL(11)";
-    if (s_envSubstActive)
-        return "NEUTRAL(15)";
-    if (s_lightSubstActive && s_diffSubstActive)
-        return "WHITE(0)+WHITE(12)+NEUTRAL(13,14)";
-    if (s_lightSubstActive)
-        return "WHITE(12)+NEUTRAL(13,14)";
-    if (s_diffSubstActive)
-        return "WHITE(0)";
     return "OFF";
 }
 
@@ -1802,8 +1585,8 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         // A8R8G8B8=21, DXT1=827611204, DXT5=894720068,
         // ASTC4X4=1129599809 (MAKEFOURCC values).
         // texsum (same trigger): the decisive texture facts in ONE
-        // line — s12/s13/s14 fmt+size, substitution status (including
-        // the envcube s15 substitution, if active), lightmap
+        // line — s12/s13/s14 fmt+size, substitution status (OFF now —
+        // all diagnostics removed, real textures bound), lightmap
         // UV range (from uvdiag, "unknown" until it fires), cumulative
         // draws. Grep "texsum" for the whole story.
         {

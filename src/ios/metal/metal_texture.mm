@@ -1,11 +1,18 @@
 // metal_texture.mm — textures / cubes / volumes / surfaces for the native
 // Metal backend (Phase 1 resources: real texture upload).
 //
-// Upload discipline (fix-7 leak plug): LockRect/LockBox allocate a CPU
-// staging buffer; UnlockRect/UnlockBox create the MTLTexture on first
-// unlock (MTLStorageModeShared for sampled textures) and push the bytes
-// in with replaceRegion, then FREE the staging buffer. No persistent CPU
-// shadow copy is kept for D3DPOOL_MANAGED textures.
+// Upload discipline (fix-7 leak plug): LockRect allocates a CPU staging
+// buffer; UnlockRect creates the MTLTexture on first unlock
+// (MTLStorageModeShared for sampled textures) and pushes the bytes in
+// with replaceRegion, then FREEs the staging buffer. No persistent CPU
+// shadow copy is kept for D3DPOOL_MANAGED 2D/cube textures.
+// EXCEPTION (s11 fix, 2026-12-09): VOLUME textures keep a persistent CPU
+// shadow (MetalTexture::volumeShadow). LockBox returns a pointer into it
+// and UnlockBox uploads from it WITHOUT freeing it — D3D9 MANAGED lock
+// semantics (a lock returns the texture's current contents). Without the
+// shadow, RB_PatchModelLighting's partial 4x4x4-block writes left the rest
+// of the 1 MB model-lighting volume as heap garbage, which the shader
+// squared into rainbow colours. See LockBox below.
 //
 // DXT fallback: DXT1/3/5 bytes are NOT valid ASTC — they are CPU-decoded
 // with the tree's ios_decode_bc (src/ios/ios_bc_decode.{h,cpp}, already
@@ -153,9 +160,15 @@ id<MTLCommandQueue> Metal_UploadQueue(id<MTLDevice> device)
 // (nxDestroy deletes the struct).
 MetalTexture::~MetalTexture()
 {
-    std::free(staging);
+    // staging and volumeShadow may alias (destroy-while-locked on a
+    // volume): free each pointer at most once.
+    if (staging != volumeShadow)
+        std::free(staging);
     staging = nullptr;
     stagingSize = 0;
+    std::free(volumeShadow);
+    volumeShadow = nullptr;
+    volumeShadowSize = 0;
 }
 
 MetalSurface::~MetalSurface()
@@ -998,7 +1011,7 @@ HRESULT IDirect3DCubeTexture9::GetCubeMapSurface(D3DCUBEMAP_FACES face, UINT lev
 // ---------------------------------------------------------------------------
 HRESULT IDirect3DVolumeTexture9::LockBox(UINT level, D3DLOCKED_BOX *lockedBox, const D3DBOX *box, DWORD flags)
 {
-    (void)box; (void)flags;
+    (void)flags;
     MetalTexture *tex = Metal_Unwrap<MetalTexture>(this);
     if (!tex || !lockedBox || level >= tex->levels)
         return D3DERR_INVALIDCALL;
@@ -1017,9 +1030,30 @@ HRESULT IDirect3DVolumeTexture9::LockBox(UINT level, D3DLOCKED_BOX *lockedBox, c
         slicePitch = rowPitch * h;
     }
     size = (size_t)slicePitch * d;
-    void *bits = std::malloc(size ? size : 1);
-    if (!bits)
-        return E_OUTOFMEMORY;
+    // s11 fix (2026-12-09): persistent CPU shadow for volume textures.
+    // The old code malloc'd a FRESH buffer on every lock and UnlockBox
+    // uploaded the whole volume from it and freed it — so a lock did NOT
+    // return the texture's current contents (D3D9 MANAGED semantics).
+    // RB_PatchModelLighting locks the model-lighting volume and writes
+    // only the patched entries' 4x4x4 blocks; every entry NOT in that
+    // frame's patch list then read heap garbage as A8R8G8B8 light, which
+    // the shader squared into saturated psychedelic colours (statue,
+    // foliage, viewmodel gun rainbow; BSP correct). The shadow is
+    // calloc'd (zero = black light, deterministic, never garbage) and
+    // kept across locks; UnlockBox uploads from it without freeing it.
+    // Keyed by (level, size): the only volume the engine partially
+    // updates is the model-lighting volume (level 0, 1 level); every
+    // other volume is fully written on each lock (image load), so
+    // reallocating on a level change is safe.
+    if (!tex->volumeShadow || tex->volumeShadowLevel != level || tex->volumeShadowSize != size) {
+        std::free(tex->volumeShadow);
+        tex->volumeShadow = std::calloc(size ? size : 1, 1);
+        if (!tex->volumeShadow)
+            return E_OUTOFMEMORY;
+        tex->volumeShadowSize = size;
+        tex->volumeShadowLevel = level;
+    }
+    void *bits = tex->volumeShadow;
     tex->staging = bits;
     tex->stagingLevel = level;
     tex->stagingFace = 0;
@@ -1027,7 +1061,16 @@ HRESULT IDirect3DVolumeTexture9::LockBox(UINT level, D3DLOCKED_BOX *lockedBox, c
     tex->stagingRowPitch = rowPitch;
     lockedBox->RowPitch = (INT)rowPitch;
     lockedBox->SlicePitch = (INT)slicePitch;
-    lockedBox->pBits = bits;
+    // D3D9: a sub-box lock returns a pointer to the box origin, with
+    // pitches of the whole level. The engine passes box == NULL for
+    // volume locks (full-volume lock); honour a non-NULL box anyway
+    // for uncompressed formats.
+    uint8_t *pBits = (uint8_t *)bits;
+    if (box && !Metal_FormatIsCompressed(tex->format)) {
+        const unsigned bpp = Metal_BytesPerPixel(tex->format);
+        pBits += (size_t)box->Front * slicePitch + (size_t)box->Top * rowPitch + (size_t)box->Left * bpp;
+    }
+    lockedBox->pBits = pBits;
     return D3D_OK;
 }
 
@@ -1044,12 +1087,20 @@ HRESULT IDirect3DVolumeTexture9::UnlockBox(UINT level)
     tex->staging = nullptr;
     tex->stagingSize = 0;
     tex->stagingRowPitch = 0;
+    // s11 fix: staging IS the persistent volume shadow — keep it so the
+    // next LockBox returns the preserved contents. Free only a
+    // non-shadow staging buffer (cannot happen for volumes now, but
+    // keep the branch explicit so a future caller change cannot
+    // double-free or leak the shadow).
+    const bool isShadow = (staging == tex->volumeShadow);
     if (Metal_FormatIsDepth(tex->format)) {
-        std::free(staging);
+        if (!isShadow)
+            std::free(staging);
         return D3D_OK;
     }
     if (!Metal_CreateGPUTexture(tex)) {
-        std::free(staging);
+        if (!isShadow)
+            std::free(staging);
         return D3DERR_INVALIDCALL;
     }
     // Slice pitch in the staging buffer (same formula as LockBox).
@@ -1078,7 +1129,10 @@ HRESULT IDirect3DVolumeTexture9::UnlockBox(UINT level)
         ok = Metal_UploadRegion(tex, level, 0, w, h, z, 1, bytes, pitch, bytesPerImage);
         std::free(temp);
     }
-    std::free(staging);
+    // s11 fix: do NOT free the staging buffer — it is the persistent
+    // volume shadow (see LockBox); the next lock must see these bytes.
+    if (!isShadow)
+        std::free(staging);
     return ok ? D3D_OK : D3DERR_INVALIDCALL;
 }
 

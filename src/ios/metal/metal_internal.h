@@ -148,6 +148,20 @@ struct MetalTexture {
     unsigned stagingFace = 0;
     size_t stagingSize = 0;
     unsigned stagingRowPitch = 0;
+    // Persistent CPU shadow for VOLUME textures only (s11 fix, 2026-12-09):
+    // LockBox returns a pointer into this buffer and UnlockBox uploads
+    // from it WITHOUT freeing it, so a later lock sees the preserved
+    // contents — D3D9 MANAGED semantics. Without it, RB_PatchModelLighting's
+    // partial 4x4x4-block writes left the rest of the 1 MB model-lighting
+    // volume as heap garbage, which the shader squared into rainbow
+    // colours (probediag convicted s11). Single buffer keyed by
+    // (level, size): the only volume the engine partially updates is the
+    // model-lighting volume (level 0, 1 level); every other volume is
+    // fully written on each lock (image load), so reallocating on a
+    // level change is safe. calloc'd (zero = black light, not garbage).
+    void *volumeShadow = nullptr;
+    size_t volumeShadowSize = 0;
+    unsigned volumeShadowLevel = 0;
     // For render-target / depth textures the MTLTexture is created at
     // CreateTexture time (not lazily); for sampled textures it is created
     // on first UnlockRect once the format/dimensions are known.
