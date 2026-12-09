@@ -15,6 +15,7 @@
 #include <clientscript/scr_const.h>
 #include <bgame/bg_misc.h>
 #include <bgame/bg_perks.h>
+#include <game/statindex.h> // hitlog: STAT_HEALTH for predictedPlayerState.stats
 #include <universal/com_math_anglevectors.h>
 #include <cgame_mp/cg_servercmds_mp.h>
 #include "cg_event.h"
@@ -199,7 +200,7 @@ void __cdecl CG_DamageFeedback(int localClientNum, int yawByte, int pitchByte, i
     Com_Printf(14, "hitlog: t=%d dmg=%d yawB=%d pitchB=%d kick=%.2f v_dmg_pitch=%.2f v_dmg_roll=%.2f v_dmg_time=%d health=%d vis=%s filmEn=%d bloomCs=%.3g/%.3g/%.3g\n",
                cgameGlob->time, damage, yawByte, pitchByte, kick,
                cgameGlob->v_dmg_pitch, cgameGlob->v_dmg_roll, cgameGlob->v_dmg_time,
-               cgameGlob->predictedPlayerState.health,
+               cgameGlob->predictedPlayerState.stats[STAT_HEALTH],
                cgameGlob->visionSetCurrent[VISIONSETMODE_NAKED].name,
                cgameGlob->refdef.visionset.film.enabled ? 1 : 0,
                cgameGlob->refdef.visionset.bloom.bloomColorScale[0],
