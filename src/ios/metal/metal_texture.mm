@@ -15,6 +15,15 @@
 // treated as BC2 and DXT4 as BC3 (the premultiplied-alpha distinction is
 // lost; neither format arrives per the Phase 0 census).
 //
+// Luminance expansion (2026-12-09, Zombies texture round): D3D9 samples
+// L8 as (L,L,L,1) and A8L8 as (L,L,L,A), but Metal has no luminance
+// format that replicates — R8Unorm samples as (L,0,0,1) and RG8Unorm as
+// (L,A,0,1). So L8/A8L8 are CPU-expanded to BGRA8 on upload (same pattern
+// as DXT/R8G8B8) and the texture is created as BGRA8Unorm. Without this
+// the primary lightmap (*lightmap0_primary, L8) sampled as .rgb is
+// red-only on every lit world surface — the Shangri-La rainbow. A8 is
+// NOT expanded: Metal A8Unorm already samples as (0,0,0,A), matching D3D.
+//
 // sRGB: the facade stores no sRGB flag at CreateTexture time, and the
 // per-sampler D3DSAMP_SRGBTEXTURE state is applied at draw time, so
 // textures are created with the _LDR variant (ASTC_4x4_LDR, BGRA8Unorm).
@@ -107,12 +116,16 @@ unsigned Metal_BytesPerPixel(D3DFORMAT fmt)
 // R8G8B8 this is NOT Metal_PixelFormatForD3D's raw mapping — those
 // formats are converted on upload (DXT -> BGRA8 via ios_decode_bc,
 // R8G8B8 -> BGRA8 with A=255) and the texture holds the converted data.
+// L8/A8L8 are likewise expanded to BGRA8 on upload (D3D replicates
+// luminance to RGB; Metal R8/RG8 does not), so they also create BGRA8.
 MTLPixelFormat Metal_EffectivePixelFormat(D3DFORMAT fmt)
 {
     if (Metal_IsDXTFormat(fmt))
         return MTLPixelFormatBGRA8Unorm; // decoded upload format (see above)
     if (fmt == D3DFMT_R8G8B8)
         return MTLPixelFormatBGRA8Unorm; // expanded on upload, A=255
+    if (fmt == D3DFMT_L8 || fmt == D3DFMT_A8L8)
+        return MTLPixelFormatBGRA8Unorm; // expanded on upload, L replicated to RGB
     return Metal_PixelFormatForD3D(fmt, false);
 }
 
@@ -409,6 +422,56 @@ const void *Metal_PrepareSliceBytes(D3DFORMAT fmt, const void *src, unsigned w, 
             d[3] = 255;
             s += 3;
             d += 4;
+        }
+        *outTemp = expanded;
+        *outPitch = w * 4;
+        *outBytesPerImage = (size_t)w * h * 4;
+        return expanded;
+    }
+    if (fmt == D3DFMT_L8) {
+        // Luminance -> BGRA8, replicating L to RGB (D3D9 samples L8 as
+        // (L,L,L,1); Metal R8Unorm would give (L,0,0,1)). Rows are read
+        // at srcRowPitch so a padded staging pitch stays correct.
+        uint8_t *expanded = (uint8_t *)std::malloc((size_t)w * h * 4);
+        if (!expanded)
+            return nullptr;
+        const uint8_t *s = (const uint8_t *)src;
+        uint8_t *d = expanded;
+        for (unsigned y = 0; y < h; ++y) {
+            const uint8_t *row = s + (size_t)y * srcRowPitch;
+            for (unsigned x = 0; x < w; ++x) {
+                const uint8_t l = row[x];
+                d[0] = l;
+                d[1] = l;
+                d[2] = l;
+                d[3] = 255;
+                d += 4;
+            }
+        }
+        *outTemp = expanded;
+        *outPitch = w * 4;
+        *outBytesPerImage = (size_t)w * h * 4;
+        return expanded;
+    }
+    if (fmt == D3DFMT_A8L8) {
+        // (L,A) pairs -> BGRA8 (L,L,L,A). D3D9 samples A8L8 as
+        // (L,L,L,A); Metal RG8Unorm would give (L,A,0,1).
+        uint8_t *expanded = (uint8_t *)std::malloc((size_t)w * h * 4);
+        if (!expanded)
+            return nullptr;
+        const uint8_t *s = (const uint8_t *)src;
+        uint8_t *d = expanded;
+        for (unsigned y = 0; y < h; ++y) {
+            const uint8_t *row = s + (size_t)y * srcRowPitch;
+            for (unsigned x = 0; x < w; ++x) {
+                const uint8_t l = row[2 * x];
+                const uint8_t a = row[2 * x + 1];
+                d[0] = l;
+                d[1] = l;
+                d[2] = l;
+                d[3] = a;
+                d += 4;
+            }
         }
         *outTemp = expanded;
         *outPitch = w * 4;

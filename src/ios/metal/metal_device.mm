@@ -1377,7 +1377,6 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // surfaced in device logs).
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
 {
-    (void)state;
     s_constRingSlot = (s_constRingSlot + 1) % kConstRingSlots;
     s_constRingCursor[s_constRingSlot] = 0;
     ++s_constEpoch; // invalidates all ring offsets from the old slot
@@ -1398,6 +1397,35 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                   s_frameDraws, s_frameSkipped, s_frameCmdBufsCommitted,
                   s_frameDrawsBackbuffer, s_frameDrawsOffscreen,
                   s_lastOffscreenFmt, s_lastOffscreenW, s_lastOffscreenH);
+        // Binding diagnostic (Zombies texture round, 2026-12-09): once per
+        // 60 frames, log what is actually bound to each PS sampler slot —
+        // D3D format number, WxH, levels — so a wrong-texture-in-a-slot
+        // mix-up shows up in the log. Slots 12/13/14 are the lightmaps
+        // (primary L8, secondary R5G6B5, secondaryB G16R16); slot 0 is
+        // the diffuse. Unbound slots are omitted. The sample is
+        // end-of-frame, so slot 0 shows the last-bound texture (often
+        // UI), while 12-14 retain the last world surface's lightmaps.
+        // D3D format numbers: L8=50, A8L8=51, R5G6B5=23, G16R16=34,
+        // A8R8G8B8=21, DXT1=827611204, DXT5=894720068,
+        // ASTC4X4=1129599809 (MAKEFOURCC values).
+        {
+            char bindBuf[1024];
+            size_t bindLen = 0;
+            bindLen += (size_t)snprintf(bindBuf + bindLen, sizeof(bindBuf) - bindLen,
+                                        "binddiag %u:", s_frameIndex);
+            for (unsigned i = 0; i < 16 && state; ++i) {
+                IDirect3DBaseTexture9 *handle = state->boundTexture[i];
+                MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
+                if (!mt)
+                    continue;
+                bindLen += (size_t)snprintf(bindBuf + bindLen, sizeof(bindBuf) - bindLen,
+                                            " s%u:fmt%u %ux%ux%u", i, unsigned(mt->format),
+                                            mt->width, mt->height, mt->levels);
+                if (bindLen >= sizeof(bindBuf) - 64)
+                    break;
+            }
+            Metal_Log("%s", bindBuf);
+        }
     }
     s_frameDraws = 0;
     s_frameSkipped = 0;
