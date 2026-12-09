@@ -1615,7 +1615,7 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // the washlog in rb_fog.cpp can print it (extern declaration there).
 const char *Metal_TexSumSubst()
 {
-    return "SCOPELOG+BLOOMFIX2+DOFKILL+LINEFIX2+HEADLOG+HITLOG+BLOOMDIAG";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX2+HEADLOG+HITLOG+BLOOMDIAG+FLASHPROBE";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,

@@ -37,6 +37,13 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<!-- Game Mode: iOS warns "LSSupportsGameMode key not found in
+	     Info.plist. This key will become required to be eligible for
+	     Game Mode in a future OS release." (seen in the build O
+	     screenshots). It does not affect the game now, but this
+	     removes the warning. -->
+	<key>LSSupportsGameMode</key>
+	<true/>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UISupportedInterfaceOrientations~ipad</key>

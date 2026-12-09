@@ -281,10 +281,21 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   gfxCmdBufSourceState.input.consts[128][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? 0.0f : v11 / 32.0;
   gfxCmdBufSourceState.input.consts[128][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? 0.0f : v10 / 32.0;
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL7);
-  gfxCmdBufSourceState.input.consts[129][0] = (viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f) ? (float)((32.0 - v13) / 32.0) * 0.25f : (float)(32.0 - v13) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][1] = (viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f) ? (float)((32.0 - v12) / 32.0) * 0.25f : (float)(32.0 - v12) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) * 0.25f : (float)(32.0 - v11) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) * 0.25f : (float)(32.0 - v10) / 32.0;
+  // bloomfix3 (P): trim the lo-branch gain further, 1/4 -> 1/10, for
+  // channels whose STOCK breakpoint is below the 1.0 floor. Build O
+  // proved the hi-branch kill took (c128=0) but the wash is still
+  // there, and the bloomdiag dump shows PING=0.005 (not 0) — the lo
+  // branch still passes mid-tones, and 64 x 0.005 = 0.32 in the apply
+  // is enough to wash out dark pixels. The streak (Change 1 below) is
+  // the prime suspect for the residual, but the lo branch passes
+  // mid-tones too, so trim it to 1/10 to help in brighter areas
+  // (looking at the sky, a bright wall). Campaign is bit-identical
+  // (bp (1,1,1,1) -> no channel qualifies). The hi-branch kill (c128)
+  // and the bp floor 1.0 stay.
+  gfxCmdBufSourceState.input.consts[129][0] = (viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f) ? (float)((32.0 - v13) / 32.0) * 0.10f : (float)(32.0 - v13) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][1] = (viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f) ? (float)((32.0 - v12) / 32.0) * 0.10f : (float)(32.0 - v12) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) * 0.10f : (float)(32.0 - v11) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) * 0.10f : (float)(32.0 - v10) / 32.0;
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8);
   v26 = viewInfo->bloom.bloomExpansionWeights[1] / 16.0;
   v27 = viewInfo->bloom.bloomExpansionWeights[2] / 16.0;
@@ -323,10 +334,10 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // clamp took. bpClamped is v17..v14 / 4.0 (the clamped breakpoint
   // per channel); c123/c128/c129 are the derived constants. Expected:
   // temple bpIn=(0.158,0.161,0.158,1) bpClamped=(1,1,1,1) c123=8
-  // c128=0.000 c129=0.219 (build O: hi branch killed, lo branch
-  // trimmed for floored channels); Campaign bpIn=(1,1,1,1)
+  // c128=0.000 c129=0.088 (build P: hi branch killed, lo branch
+  // trimmed to 1/10 for floored channels); Campaign bpIn=(1,1,1,1)
   // bpClamped=(1,1,1,1) c123=8 c128=0.125 c129=0.875 (the floor and
-  // the O trim are both no-ops there).
+  // the O/P trims are both no-ops there).
   {
       static unsigned int s_bloomfixLastMs = 0;
       unsigned int nowMs = Sys_Milliseconds();
@@ -1498,7 +1509,47 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     RB_Filter(rgp.bloomBlurY, viewInfo);
     srcRt = R_RENDERTARGET_BLOOM_MIP3_PING;
     dstRt = R_RENDERTARGET_BLOOM_MIP3_PONG;
-    RB_BloomStreak(viewInfo, &srcRt, &dstRt);
+    // bloomfix3 (P): skip the streak when the breakpoint floor engages
+    // (stock bp < 1.0 on any RGB channel). Build O proved the hi-branch
+    // kill took (c128=0, 114 bloomfix lines) but the wash is still
+    // there, and the bloomdiag dump shows PING=0.005 (not 0) — the
+    // streak, applied after the remap/blur, is the prime suspect for
+    // that residual (it contributes ~5% of the bloom term, and
+    // 64 x 0.005 = 0.32 in the apply is enough to wash out dark
+    // pixels). Skipping it is safe for the RT flow: RB_BloomStreak
+    // swaps srcRt/dstRt internally, and the smooth pass below reads
+    // srcRt (PING, the blurred remap) and writes dstRt (PONG) — with
+    // the streak skipped those are exactly the values it expects.
+    // Campaign bp is (1,1,1,1) -> no skip there, bit-identical.
+    // Gated on RGB channels only: bp[3] dips below 1.0 in Campaign
+    // blend lines, so the alpha channel must not gate.
+    bool streakSkipped = false;
+    if ( viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f
+        || viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f
+        || viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f )
+    {
+        streakSkipped = true;
+    }
+    else
+    {
+        RB_BloomStreak(viewInfo, &srcRt, &dstRt);
+    }
+    // streakskip: throttled proof line (1/sec) — skipped=1 in the
+    // temple (the floor engages), skipped=0 in Campaign (bp 1.0).
+    {
+        static unsigned int s_streakskipLastMs = 0;
+        unsigned int nowMs = Sys_Milliseconds();
+        if ( nowMs - s_streakskipLastMs >= 1000 )
+        {
+            s_streakskipLastMs = nowMs;
+            Com_Printf(14, "streakskip: skipped=%d bp=(%.3f,%.3f,%.3f,%.3f)\n",
+                       streakSkipped ? 1 : 0,
+                       viewInfo->bloom.bloomCurveBreakpoint[0],
+                       viewInfo->bloom.bloomCurveBreakpoint[1],
+                       viewInfo->bloom.bloomCurveBreakpoint[2],
+                       viewInfo->bloom.bloomCurveBreakpoint[3]);
+        }
+    }
     v4 = 0.5 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].height;
     v5 = 0.5 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].width;
     v6 = -1.5 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].height;

@@ -120,6 +120,43 @@ void __cdecl CG_DrawFlashDamage(const cg_s *cgameGlob)
             (float)displayWidth + sidebuffer,
             (float)displayHeight + sidebuffer,
             col);
+        // flashprobe (P): visual material probe. The flashlog whiteprobe
+        // proved the white image is white (pxRGBA 255,255,255,255) and
+        // the packed colour + SRCALPHA/INVSRCALPHA blend are correct, so
+        // the gray-dim is sub-cause (a): the technique-4 shader drops
+        // the vertex-colour RGB on Metal. This probe shows WHICH
+        // material path loses RGB: three 32x32 squares in the top-left
+        // corner, drawn with the same CL_DrawStretchPicPhysical ->
+        // R_AddCmdDrawStretchPicW -> RB_DrawStretchPicW (technique 4)
+        // path as the flash. (a) white material + red (0.2,0,0,0.7) —
+        // the flash colour. (b) font material + red (0.2,0,0,0.7).
+        // (c) cgMedia.damageMaterial + white (1,1,1,0.7). One screenshot
+        // during a flash shows it: (a) gray + (b) red -> the white
+        // material's technique-4 shader drops RGB; (a) + (b) both gray
+        // -> technique 4 drops RGB for all materials; (c) red + (a)
+        // gray -> the damage material path works, the white path does
+        // not. Only while a flash is active (inside this if block).
+        // Placed at y=40 to clear the top-left debug text overlay.
+        {
+            static int s_flashprobeFlashId = -1;
+            int flashId = cgameGlob->v_dmg_time;
+            if (flashId != s_flashprobeFlashId)
+            {
+                s_flashprobeFlashId = flashId;
+                Com_Printf(14, "flashprobe: t=%d redFlash=%.2f flash active, probe drawn\n", cgameGlob->time, redFlash);
+            }
+            float probeRed[4] = { 0.2f, 0.0f, 0.0f, 0.7f };
+            float probeWhite[4] = { 1.0f, 1.0f, 1.0f, 0.7f };
+            Material *probeWhiteMat = Material_RegisterHandle("white", 3);
+            Font_s *probeFont = R_RegisterFont("fonts/consoleFont", 1);
+            Material *probeFontMat = probeFont ? probeFont->material : NULL;
+            if (probeWhiteMat)
+                CL_DrawStretchPicPhysical(10.0f, 40.0f, 32.0f, 32.0f, 0.0f, 0.0f, 1.0f, 1.0f, probeRed, probeWhiteMat);
+            if (probeFontMat)
+                CL_DrawStretchPicPhysical(10.0f, 76.0f, 32.0f, 32.0f, 0.0f, 0.0f, 1.0f, 1.0f, probeRed, probeFontMat);
+            if (cgMedia.damageMaterial)
+                CL_DrawStretchPicPhysical(10.0f, 112.0f, 32.0f, 32.0f, 0.0f, 0.0f, 1.0f, 1.0f, probeWhite, cgMedia.damageMaterial);
+        }
     }
 }
 
