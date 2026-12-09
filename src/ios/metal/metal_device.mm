@@ -425,6 +425,10 @@ unsigned s_lastOffscreenH = 0;
 bool s_uvDiagReady = false;
 float s_uvLmuMin[2] = {0, 0}, s_uvLmuMax[2] = {0, 0};
 bool s_lightSubstActive = false;
+// diffwhite (B) diagnostic: set when the s0 (diffuse) substitution
+// fires — the shader is seeing WHITE 1x1 at stage 0. Reported in
+// texsum's subst= alongside the lightmap substitutions.
+bool s_diffSubstActive = false;
 bool s_texSumUvPending = false;
 unsigned long long s_totalDraws = 0;
 // Last lightmap binding printed by texsum/binddiag (fmt,W,H per slot;
@@ -1111,7 +1115,51 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
     // PS samplers 0..15 -> [[texture/sampler(0..15)]] (fragment stage).
     for (unsigned i = 0; i < 16; ++i) {
         id<MTLTexture> tex;
-        if (i == 12 || i == 13 || i == 14) {
+        if (i == 0) {
+            // diffwhite (B) diagnostic: substitute WHITE 1x1 for the
+            // diffuse (stage 0), keeping the lightdiag3 neutral
+            // lightmaps (s12 white, s13 neutral {64,128,64,255}, s14
+            // neutral {8,8,0,255}) so the light stays uniform, sane,
+            // and hue-neutral. The lightdiag3 test came back STILL
+            // SPATIALLY RAINBOW with that neutral light, which
+            // convicts the diffuse (or something downstream of it:
+            // normal / specular maps, the s15 env cube, the v2 tint,
+            // constants). This build isolates the diffuse itself: if
+            // the world goes flat (white/grey, no rainbow) under
+            // white-s0, the diffuse is the source, and the next step
+            // is a per-material diffuse investigation. If the world
+            // is STILL rainbow under white-s0, the colour comes from
+            // constants / env / normal / specular / s15, NOT the
+            // diffuse at all — the next bisect is then the s15 env
+            // cube or the v2 tint (name it from the result; do not
+            // build it yet). Judge on SPATIAL VARIATION, not exact
+            // hue. Diagnostic only — remove once the rainbow cause
+            // is named.
+            // Render targets bound at s0 (post-process / reflection
+            // passes) are NOT substituted: Metal_TextureForBinding
+            // keeps the feedback guard and the depth-copy rule
+            // intact for those. Only static diffuse textures are
+            // whited.
+            MetalTexture *bound0 = state->boundTexture[0]
+                ? Metal_Unwrap<MetalTexture>(state->boundTexture[0]) : nullptr;
+            if (bound0 && bound0->isRenderTarget) {
+                tex = Metal_TextureForBinding(state, state->boundTexture[0]);
+            } else {
+                // Record for texsum: the substitution is unconditional
+                // for static diffuse textures, so every world draw
+                // sees white at s0 in this build.
+                s_diffSubstActive = true;
+                static bool diffWhiteLogged = false;
+                if (!diffWhiteLogged) {
+                    diffWhiteLogged = true;
+                    Metal_Log("diffwhite: stage 0 (diffuse) substituted with WHITE 1x1 (bound was s0 fmt=%u %ux%u)",
+                              bound0 ? unsigned(bound0->format) : 0,
+                              bound0 ? bound0->width : 0,
+                              bound0 ? bound0->height : 0);
+                }
+                tex = Metal_FallbackTexture(state);
+            }
+        } else if (i == 12 || i == 13 || i == 14) {
             // Record for texsum: the substitution is unconditional, so
             // every world draw sees the substitute at 12/13/14 in this build.
             s_lightSubstActive = true;
@@ -1581,6 +1629,20 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // un-applied pending clear, and log a one-line frame summary every
 // 60 frames (once per second at 60 fps — the 600-frame interval never
 // surfaced in device logs).
+// texsum subst= string: which diagnostic substitutions are active
+// in this build. diffwhite (B) adds WHITE(0) alongside the
+// lightdiag3 lightmap substitutions.
+static const char *Metal_TexSumSubst()
+{
+    if (s_lightSubstActive && s_diffSubstActive)
+        return "WHITE(0)+WHITE(12)+NEUTRAL(13,14)";
+    if (s_lightSubstActive)
+        return "WHITE(12)+NEUTRAL(13,14)";
+    if (s_diffSubstActive)
+        return "WHITE(0)";
+    return "OFF";
+}
+
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
 {
     s_constRingSlot = (s_constRingSlot + 1) % kConstRingSlots;
@@ -1620,7 +1682,8 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         // A8R8G8B8=21, DXT1=827611204, DXT5=894720068,
         // ASTC4X4=1129599809 (MAKEFOURCC values).
         // texsum (same trigger): the decisive texture facts in ONE
-        // line — s12/s13/s14 fmt+size, substitution status, lightmap
+        // line — s12/s13/s14 fmt+size, substitution status (including
+        // the diffwhite s0 substitution, if active), lightmap
         // UV range (from uvdiag, "unknown" until it fires), cumulative
         // draws. Grep "texsum" for the whole story.
         {
@@ -1659,13 +1722,13 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 if (s_uvDiagReady) {
                     Metal_Log("texsum: s12=fmt%u %ux%u s13=fmt%u %ux%u s14=fmt%u %ux%u subst=%s uv=u[%.4f,%.4f] v[%.4f,%.4f] draws=%llu",
                               lmFmt[0], lmW[0], lmH[0], lmFmt[1], lmW[1], lmH[1], lmFmt[2], lmW[2], lmH[2],
-                              s_lightSubstActive ? "WHITE(12)+NEUTRAL(13,14)" : "OFF",
+                              Metal_TexSumSubst(),
                               s_uvLmuMin[0], s_uvLmuMax[0], s_uvLmuMin[1], s_uvLmuMax[1],
                               s_totalDraws);
                 } else {
                     Metal_Log("texsum: s12=fmt%u %ux%u s13=fmt%u %ux%u s14=fmt%u %ux%u subst=%s uv=unknown draws=%llu",
                               lmFmt[0], lmW[0], lmH[0], lmFmt[1], lmW[1], lmH[1], lmFmt[2], lmW[2], lmH[2],
-                              s_lightSubstActive ? "WHITE(12)+NEUTRAL(13,14)" : "OFF",
+                              Metal_TexSumSubst(),
                               s_totalDraws);
                 }
             }
