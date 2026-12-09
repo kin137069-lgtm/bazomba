@@ -11,6 +11,8 @@
 #ifdef KISAK_IOS
 // bloomkill (L): Com_Printf for the bloomkill proof log.
 #include <qcommon/common.h>
+// scopelog (M): Sys_Milliseconds for the dofApply throttle.
+#include <win32/win_shared.h>
 #endif
 
 static void RB_BlurScreen(const GfxViewInfo *viewInfo, float blurRadius, bool sceneAlreadyResolved);
