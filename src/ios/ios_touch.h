@@ -116,19 +116,17 @@ void IOS_SetButtonRun(int held);
 int IOS_RunButtonHeld(void);
 int IOS_SprintHeld(void);
 
-// fix-17 (AIM toggle, aim down sights / scope, gamepad left trigger).
-// Single tap: aim turns ON and stays on (sticky) until FIRE is
-// released, or until the player STARTS running (sprinting cancels
-// aim), or until AIM is tapped again. Double-tap (two taps within
-// 300 ms): aim LOCKS on until AIM is tapped once to unlock. The lock
-// survives FIRE release and sprinting. IOS_AimHeld drives the left
-// trigger in XInput (ios_xinput.cpp). IOS_AimTap is called on every
-// AIM tap; IOS_AimReleaseCheck drops sticky (not locked) aim and is
-// called on FIRE release and on sprint start.
-void IOS_AimTap(void);
+// AIM two-mode toggle (user order 2026-12-09): the AIM button is a
+// MODE toggle, not hold-to-aim. Mode ON ("scope with fire"): the
+// scope appears while FIRE is held. Mode OFF ("fire without scope"):
+// the scope never auto-appears and FIRE just shoots. The mode lives
+// in ios_touch.cpp (IOS_AimScopeWithFire / IOS_SetAimScopeWithFire),
+// is persisted by ios_main.mm in NSUserDefaults
+// (BO1AimScopeWithFire), and IOS_AimHeld (mode AND fire-held) drives
+// the left trigger in XInput (ios_xinput.cpp).
 int IOS_AimHeld(void);
-int IOS_AimLocked(void);
-void IOS_AimReleaseCheck(void);
+int IOS_AimScopeWithFire(void);
+void IOS_SetAimScopeWithFire(int on);
 
 // fix-17 (new buttons): Change gun (weapon switch, gamepad Y) and
 // Grenade (frag grenade, gamepad right shoulder). Tap buttons — held

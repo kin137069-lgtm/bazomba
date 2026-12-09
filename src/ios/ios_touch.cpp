@@ -76,54 +76,24 @@ static float s_moveSpeed = 1.0f;   // move-speed multiplier, 0.5-2.0
 static int s_editMode = 0;
 static int s_fireHeld = 0;
 
-// fix-17 (AIM toggle, aim down sights / scope, gamepad left trigger).
-// Single tap: aim turns ON and stays on (sticky) until FIRE is
-// released, or until the player STARTS running (sprinting cancels
-// aim), or until AIM is tapped again. Double-tap (two taps within
-// 300 ms): aim LOCKS on until AIM is tapped once to unlock; the lock
-// survives FIRE release and sprinting. IOS_AimHeld drives the left
-// trigger.
-static int s_aimOn = 0;      // aim currently active (sticky or locked)
-static int s_aimLocked = 0;  // aim locked by double-tap
-static unsigned int s_aimLastTapMs = 0;
-#define IOS_AIM_DOUBLE_TAP_MS 300
-extern "C" int IOS_AimHeld(void) { return s_aimOn; }
-extern "C" int IOS_AimLocked(void) { return s_aimLocked; }
-extern "C" void IOS_AimTap(void) {
-    unsigned int now = Sys_Milliseconds();
-    unsigned int dt = now - s_aimLastTapMs;
-    s_aimLastTapMs = now;
-    if (s_aimLocked) {
-        // Locked: any tap unlocks and turns aim off.
-        s_aimLocked = 0; s_aimOn = 0;
-        printf("bazomba diag: AIM unlocked (tap)\n");
-    } else if (s_aimOn && dt < IOS_AIM_DOUBLE_TAP_MS) {
-        // Aim is on and this is a fast second tap: lock it on.
-        s_aimLocked = 1;
-        printf("bazomba diag: AIM LOCKED (double-tap)\n");
-    } else {
-        // Plain toggle: on -> off, off -> on (sticky).
-        s_aimOn = !s_aimOn;
-        printf("bazomba diag: AIM %s (tap)\n", s_aimOn ? "ON" : "OFF");
-    }
-    fflush(stdout);
-}
-// Called when FIRE is released, or when sprint STARTS (user
-// correction 2026-12-08: running cancels aim, it is not the RUN
-// release that does it). Sticky aim (not locked) drops.
-extern "C" void IOS_AimReleaseCheck(void) {
-    if (s_aimOn && !s_aimLocked) {
-        s_aimOn = 0;
-        printf("bazomba diag: AIM OFF (fire/run released)\n");
-        fflush(stdout);
-    }
-}
+// AIM two-mode toggle (user order 2026-12-09): the AIM button is a
+// MODE toggle, not hold-to-aim. Tap once: mode ON ("scope with
+// fire") — while FIRE is held the scope/aim is active; releasing
+// FIRE drops the aim. Tap again: mode OFF ("fire without scope") —
+// the scope never auto-appears and FIRE just shoots. The mode is
+// persisted by ios_main.mm in NSUserDefaults (BO1AimScopeWithFire)
+// and handed in here via IOS_SetAimScopeWithFire. IOS_AimHeld is
+// derived (mode AND fire-held) and drives the left trigger in
+// XInput (ios_xinput.cpp). This replaces the fix-17 sticky /
+// double-tap-lock behaviour entirely.
+static int s_aimScopeWithFire = 0; // mode: 1 = scope appears while firing
+extern "C" int IOS_AimScopeWithFire(void) { return s_aimScopeWithFire; }
+extern "C" void IOS_SetAimScopeWithFire(int on) { s_aimScopeWithFire = on ? 1 : 0; }
+// Aim is active only while the mode is ON and FIRE is held.
+extern "C" int IOS_AimHeld(void) { return (s_aimScopeWithFire && s_fireHeld) ? 1 : 0; }
 
 extern "C" void IOS_SetFire(int held) {
-    int was = s_fireHeld;
     s_fireHeld = held ? 1 : 0;
-    // fix-17: releasing FIRE drops sticky (not locked) aim.
-    if (was && !s_fireHeld) IOS_AimReleaseCheck();
 }
 extern "C" int IOS_FireHeld(void) { return s_fireHeld; }
 
@@ -215,16 +185,7 @@ static int s_moveStickVisible = 1;
 static int s_movePositional = 0;
 static float s_moveX = 0, s_moveY = 0; // -1..1
 extern "C" int IOS_SprintHeld(void) {
-    int sprint = (s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
-    // fix-17 (user correction 2026-12-08): single-tap AIM drops when
-    // the player STARTS running (sprinting cancels aim, like CoD) —
-    // NOT when RUN is released. Detect the 0->1 sprint transition
-    // here (XInput polls this every frame, so it catches both the RUN
-    // button press and the move-stick run zone). Locked aim survives.
-    static int s_prevSprint = 0;
-    if (sprint && !s_prevSprint) IOS_AimReleaseCheck();
-    s_prevSprint = sprint;
-    return sprint;
+    return (s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
 }
 
 // View (drag-to-look) state. The view follows the finger: the delta

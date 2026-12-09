@@ -75,9 +75,11 @@ static BO1ActionButton *s_knifeButton;
 static BO1ActionButton *s_useButton;
 static BO1ActionButton *s_runButton;
 static BO1ActionButton *s_escButton; // fix-12: ESC (pause / back), always visible
-// fix-17: AIM toggle (aim down sights / scope, left trigger), Change gun
-// (weapon switch, gamepad Y), Grenade (frag grenade, gamepad right
-// shoulder). Gameplay buttons, like Knife/Use/Run.
+// AIM two-mode toggle (user order 2026-12-09): tap to switch
+// between "scope with fire" (scope appears while FIRE is held) and
+// "fire without scope". Change gun (weapon switch, gamepad Y),
+// Grenade (frag grenade, gamepad right shoulder). Gameplay buttons,
+// like Knife/Use/Run.
 static BO1ActionButton *s_aimButton;
 static BO1ActionButton *s_changeGunButton;
 static BO1ActionButton *s_grenadeButton;
@@ -108,9 +110,9 @@ static void BO1SaveButtonLayout(void);
 // (not all of them together). Forward-declared here because the button
 // classes call it from touchesBegan; defined after the statics below.
 static void BO1SelectForEdit(UIView *view, NSString *name);
-// fix-17: AIM toggle appearance — the button stays bright while aiming
-// (sticky) and brightest while locked, dim when off, so the player can
-// see at a glance whether the scope is up. Called from the AIM held
+// AIM two-mode toggle appearance — the button stays bright while
+// the "scope with fire" mode is ON, dim when OFF, so the player can
+// see at a glance which mode it is in. Called from the AIM held
 // block (after the toggle) and from IOS_UpdateButtonVisibility.
 static void BO1UpdateAimButton(void);
 // fix-17: per-button hide — in edit mode the player can hide a button
@@ -933,8 +935,9 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (s_aimButton) s_aimButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Aim");
     if (s_changeGunButton) s_changeGunButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1ChangeGun");
     if (s_grenadeButton) s_grenadeButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Grenade");
-    // fix-17: re-apply the AIM button's appearance (bright while
-    // aiming, brightest while locked) whenever visibility is refreshed.
+    // Re-apply the AIM button's appearance (bright while the
+    // "scope with fire" mode is ON, dim while OFF) whenever
+    // visibility is refreshed.
     BO1UpdateAimButton();
     if (s_moveStickView) s_moveStickView.hidden = (shown != 1) || !IOS_MoveStickVisible();
     // fix-15: menu nav buttons are the OPPOSITE — shown in menus,
@@ -1106,16 +1109,15 @@ static void BO1SelectForEdit(UIView *view, NSString *name) {
     BO1UpdateHideButton();
 }
 
-// fix-17: AIM toggle appearance. The AIM button's base colour is teal;
-// it stays bright (alpha 0.75) while aiming (sticky) and brightest
-// (alpha 1.0) while locked, dim (0.35) when off. Called from the AIM
-// held block after every tap, and from IOS_UpdateButtonVisibility so
-// the state is re-applied when the controls are reshown.
+// AIM two-mode toggle appearance (user order 2026-12-09). The AIM
+// button's base colour is teal; it stays BRIGHT (alpha 1.0) while
+// the "scope with fire" mode is ON and DIM (0.35) while OFF, so the
+// mode is visible at a glance. Called from the AIM held block after
+// every tap, and from IOS_UpdateButtonVisibility so the state is
+// re-applied when the controls are reshown.
 static void BO1UpdateAimButton(void) {
     if (!s_aimButton) return;
-    CGFloat alpha = 0.35f;
-    if (IOS_AimLocked()) alpha = 1.0f;
-    else if (IOS_AimHeld()) alpha = 0.75f;
+    CGFloat alpha = IOS_AimScopeWithFire() ? 1.0f : 0.35f;
     s_aimButton.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:alpha];
 }
 
@@ -1943,24 +1945,33 @@ static void BO1UpdateHideButton(void) {
     [root addSubview:esc];
     s_escButton = esc;
     BO1ApplySavedOpacity(esc, layoutDefaults, @"BO1Esc");
-    // fix-17: AIM toggle (aim down sights / scope, left trigger).
-    // Single tap: aim ON (sticky) until FIRE or RUN is released, or
-    // until AIM is tapped again. Double-tap (two taps within 300 ms):
-    // aim LOCKS on until AIM is tapped once to unlock. The button
-    // stays bright while aiming and brightest while locked
-    // (BO1UpdateAimButton), dim when off. The held block only acts on
-    // the press (held=YES); the release just re-applies the look
-    // (setHeld dimmed it). Teal so it stands out from the other
+    // AIM two-mode toggle (user order 2026-12-09). The AIM button is
+    // a MODE toggle, not hold-to-aim. Tap once: mode ON ("scope with
+    // fire") — the scope appears while the finger is on FIRE; tap
+    // again: mode OFF ("fire without scope") — FIRE shoots without
+    // aiming. The mode persists in NSUserDefaults
+    // (BO1AimScopeWithFire) and is restored at creation. The button
+    // is bright while the mode is ON, dim while OFF
+    // (BO1UpdateAimButton). Teal so it stands out from the other
     // buttons.
     BO1ActionButton *aim = [[BO1ActionButton alloc] initWithFrame:aimFrame
         title:@"AIM" color:[UIColor systemTealColor] held:^(BOOL held) {
-            if (held) IOS_AimTap();
+            if (held) {
+                int on = !IOS_AimScopeWithFire();
+                IOS_SetAimScopeWithFire(on);
+                [[NSUserDefaults standardUserDefaults] setBool:(on ? YES : NO) forKey:@"BO1AimScopeWithFire"];
+                printf("bazomba diag: AIM scope-with-fire %s (tap)\n", on ? "ON" : "OFF");
+                fflush(stdout);
+            }
             BO1UpdateAimButton();
         }];
     aim.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [aim setEditName:@"AIM"];
     [root addSubview:aim];
     s_aimButton = aim;
+    // Restore the saved mode (default OFF) before applying the look.
+    IOS_SetAimScopeWithFire([[NSUserDefaults standardUserDefaults] boolForKey:@"BO1AimScopeWithFire"] ? 1 : 0);
+    BO1UpdateAimButton();
     BO1ApplySavedOpacity(aim, layoutDefaults, @"BO1Aim");
     // fix-17: Change gun (weapon switch, gamepad Y) and Grenade (frag
     // grenade, gamepad right shoulder). Tap buttons — held while the
