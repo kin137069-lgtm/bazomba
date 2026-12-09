@@ -383,6 +383,13 @@ id<MTLTexture> s_fallbackNeutralS14 = nil;
 // below for why this is the neutral secondary: it makes the shader's
 // reconstructed light balanced white.
 id<MTLTexture> s_fallbackNeutralS13 = nil;
+// 1x1x1 neutral-s11 probe (s11diag diagnostic, 2026-12-09): 3D RGBA8
+// texture, bytes {128, 128, 128, 255} = mid-grey (0.5). The lprobe
+// shader squares the sample then multiplies by 31.875, so 0.5 gives
+// 0.25 x 31.875 = 7.97 — bright, but uniform and hue-neutral (the
+// probediag build proved the world goes flat white/grey with it and
+// the rainbow patches vanish). This is a DIAGNOSTIC, not a fix.
+id<MTLTexture> s_fallbackNeutralProbe = nil;
 // Scratch buffers for fan conversion (DrawPrimitive) and UP draws.
 id<MTLBuffer> s_fanIndexBuf = nil;
 unsigned s_fanIndexCap = 0; // indices
@@ -1045,6 +1052,43 @@ id<MTLTexture> Metal_FallbackNeutralS13(MetalDeviceState *state)
     return tex;
 }
 
+// Neutral-s11 probe (s11diag diagnostic, 2026-12-09): 1x1x1 3D RGBA8
+// texture, bytes {128, 128, 128, 255} = mid-grey (0.5). The lprobe /
+// treecanopy shaders sample s11 (the model-lighting volume), square
+// the sample, then multiply by 31.875 — so a mid-grey probe gives a
+// uniform, hue-neutral model light. A 1x1x1 3D texture sampled with
+// CLAMP (the s11 sampler state, 0xE2) returns the same grey texel for
+// any coord. This is the missing control the bloom hunt needs:
+// probediag neutralised BOTH s11 and s15, envcube neutralised s15
+// only — neutral s11 + REAL s15 was never run. If the milky haze
+// vanishes with a neutral s11, the live s11 VALUES are the source
+// (too bright for the shader's 31.875 scale); if it stays, s11 is
+// exonerated and the haze is s15/fog/bloom.
+id<MTLTexture> Metal_FallbackNeutralProbe(MetalDeviceState *state)
+{
+    if (s_fallbackNeutralProbe)
+        return s_fallbackNeutralProbe;
+    if (!state->device)
+        return nil;
+    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+    desc.textureType = MTLTextureType3D;
+    desc.pixelFormat = MTLPixelFormatRGBA8Unorm;
+    desc.width = 1;
+    desc.height = 1;
+    desc.depth = 1;
+    desc.mipmapLevelCount = 1;
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [state->device newTextureWithDescriptor:desc];
+    if (!tex)
+        return nil;
+    const uint8_t grey[4] = {128, 128, 128, 255};
+    [tex replaceRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1) mipmapLevel:0 slice:0 withBytes:grey bytesPerRow:4 bytesPerImage:4];
+    tex.label = @"MetalFallbackNeutralProbe";
+    s_fallbackNeutralProbe = tex;
+    return tex;
+}
+
 // Resolve the MTLTexture to bind for one sampler slot.
 //   - A texture never uploaded yet gets Metal_TextureEnsureGPU (covers
 //     the INTZ depth texture, which is never locked).
@@ -1112,16 +1156,40 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
 {
     id<MTLRenderCommandEncoder> enc = state->encoder;
     // PS samplers 0..15 -> [[texture/sampler(0..15)]] (fragment stage).
-    // s11 fix (2026-12-09): all diagnostic substitutions are REMOVED —
-    // the real s11 model-lighting volume (persistent CPU shadow in
-    // LockBox/UnlockBox), the real s15 env cube, the real diffuse (s0)
-    // and the real lightmaps (s12/s13/s14) are bound. The rainbow hunt
-    // is over: lightmaps exonerated (lmapdiag/lightdiag3), diffuse
-    // exonerated (diffwhite), env cube a major contributor (envcube),
-    // s11 the last source (probediag — fresh-malloc LockBox broke
-    // D3D9 MANAGED lock semantics, now fixed with the shadow).
+    // s11diag (2026-12-09): the s11 model-lighting volume is
+    // substituted with a neutral grey 1x1x1 probe (see the i == 11
+    // branch below) — the missing control for the bloom hunt. The
+    // s15 env cube, the diffuse (s0) and the lightmaps (s12/s13/s14)
+    // stay REAL. The s11 volume fix (persistent CPU shadow in
+    // LockBox/UnlockBox) is still in; only the RENDERED s11 is
+    // neutralised, and the live shadow's texel histogram is logged
+    // from UnlockBox (s11hist:) so the real values are still visible.
     for (unsigned i = 0; i < 16; ++i) {
         id<MTLTexture> tex = Metal_TextureForBinding(state, state->boundTexture[i]);
+        // s11diag (2026-12-09): substitute a NEUTRAL GREY 1x1x1 probe
+        // for the model-lighting volume at s11 ONLY. The s15 env cube,
+        // the diffuse (s0) and the lightmaps (s12/s13/s14) stay REAL —
+        // this is the missing control (probediag neutralised both s11
+        // and s15; envcube neutralised s15 only). Only VOLUME textures
+        // bound at s11 are substituted (guard faces == 1 && depth > 1
+        // — the s11 volume is 256x256x4; cubes have faces == 6 and
+        // depth 1; 2D has depth 1). If s11 holds a 2D texture, it
+        // binds normally. New once-only s11diag: log line with the
+        // bound s11 fmt/size/depth/levels.
+        if (i == 11) {
+            MetalTexture *bound11 = state->boundTexture[i] ? Metal_Unwrap<MetalTexture>(state->boundTexture[i]) : nullptr;
+            if (bound11 && bound11->faces == 1 && bound11->depth > 1) {
+                static bool s11diagLogged = false;
+                if (!s11diagLogged) {
+                    s11diagLogged = true;
+                    Metal_Log("s11diag: stage 11 (model-lighting volume) substituted with NEUTRAL GREY 1x1x1 probe {128,128,128,255} (bound was s11 fmt=%u %ux%ux%u levels=%u)",
+                              unsigned(bound11->format), bound11->width, bound11->height, bound11->depth, bound11->levels);
+                }
+                id<MTLTexture> probe = Metal_FallbackNeutralProbe(state);
+                if (probe)
+                    tex = probe;
+            }
+        }
         [enc setFragmentTexture:tex atIndex:i];
         id<MTLSamplerState> sampler = Metal_SamplerFor(state, i);
         if (sampler)
@@ -1536,14 +1604,13 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // 60 frames (once per second at 60 fps — the 600-frame interval never
 // surfaced in device logs).
 // texsum subst= string: which diagnostic substitutions are active
-// in this build. Always OFF now — every diagnostic substitution
-// (lightdiag3, diffwhite, envcube, probediag) has been removed and the
-// s11 volume fix is in, so the real diffuse, real lightmaps, real env
-// cube and real model-lighting volume are bound. Kept as a function so
-// texsum's format stays stable.
+// in this build. NEUTRAL(11) now — the s11diag diagnostic substitutes
+// a neutral grey 1x1x1 probe for the model-lighting volume at s11
+// only; the s15 env cube, the diffuse and the lightmaps stay real.
+// Kept as a function so texsum's format stays stable.
 static const char *Metal_TexSumSubst()
 {
-    return "OFF";
+    return "NEUTRAL(11)";
 }
 
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)

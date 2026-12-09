@@ -1129,6 +1129,44 @@ HRESULT IDirect3DVolumeTexture9::UnlockBox(UINT level)
         ok = Metal_UploadRegion(tex, level, 0, w, h, z, 1, bytes, pitch, bytesPerImage);
         std::free(temp);
     }
+    // s11diag (2026-12-09): log the live s11 volume's texel histogram
+    // so the real VALUES are visible even though the rendered s11 is
+    // neutralised (the bind substitution replaces it at draw time).
+    // The lprobe shader squares the sample then multiplies by 31.875,
+    // so a texel must be ~0.17 (byte ~44) for sane output; a texel of
+    // 0.5 (byte 128) gives a probe term of ~8.0 and saturates the model
+    // to white. Mean byte > ~64 means the values are too bright for
+    // the shader. The shadow is A8R8G8B8 (D3D layout: bytes [B,G,R,A]
+    // per texel). Log the 1st unlock and every 300th thereafter
+    // (~every 5 s at 60 fps — RB_PatchModelLighting unlocks every
+    // frame); the texsum trigger already proves the bind, this proves
+    // the values.
+    if (ok && !Metal_FormatIsCompressed(tex->format) && tex->format == D3DFMT_A8R8G8B8 && d > 1) {
+        static unsigned s11histUnlocks = 0;
+        ++s11histUnlocks;
+        if (s11histUnlocks == 1 || s11histUnlocks % 300 == 0) {
+            const uint8_t *bytes = (const uint8_t *)staging;
+            const size_t texels = (size_t)w * h * d;
+            unsigned mn[4] = {255, 255, 255, 255}, mx[4] = {0, 0, 0, 0};
+            uint64_t sum[4] = {0, 0, 0, 0};
+            for (size_t t = 0; t < texels; ++t) {
+                const uint8_t *px = bytes + t * 4;
+                // D3D A8R8G8B8 in memory: [B, G, R, A].
+                const unsigned ch[4] = {px[2], px[1], px[0], px[3]}; // R, G, B, A
+                for (int c = 0; c < 4; ++c) {
+                    if (ch[c] < mn[c]) mn[c] = ch[c];
+                    if (ch[c] > mx[c]) mx[c] = ch[c];
+                    sum[c] += ch[c];
+                }
+            }
+            Metal_Log("s11hist: s11 %ux%ux%u fmt=%u unlock#%u texels=%zu R[%u,%u,%.1f] G[%u,%u,%.1f] B[%u,%u,%.1f] A[%u,%u,%.1f]",
+                      w, h, d, unsigned(tex->format), s11histUnlocks, texels,
+                      mn[0], mx[0], texels ? (double)sum[0] / texels : 0.0,
+                      mn[1], mx[1], texels ? (double)sum[1] / texels : 0.0,
+                      mn[2], mx[2], texels ? (double)sum[2] / texels : 0.0,
+                      mn[3], mx[3], texels ? (double)sum[3] / texels : 0.0);
+        }
+    }
     // s11 fix: do NOT free the staging buffer — it is the persistent
     // volume shadow (see LockBox); the next lock must see these bytes.
     if (!isShadow)
