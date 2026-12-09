@@ -2520,6 +2520,18 @@ static void BO1UpdateHideButton(void) {
         // for the first frame.)
         "+set r_allow_intz 0 +set r_allow_null_rt 0 "
         "+set r_shaderPrecache 0 "
+        // fogdiag (G) diagnostic (2026-12-09): the bloom hunt's next
+        // bisect is fog. The fog worker proved the VS fog math clean
+        // (a 5-degree yaw moves the fog factor < 0.0001; fog is exactly
+        // zero at 1-3 m for plausible values), so the expected outcome
+        // is the wash STAYS — but this closes the case empirically in
+        // one cheap dvar. With r_fog off, R_SetFrameFog zeroes FOG/FOG2
+        // so the PS fog tail becomes identity; distant haze vanishes
+        // too (expected for a diagnostic). If the near wash is gone,
+        // fog is convicted and the mechanism must be a VALUE error in
+        // the fog constants. Diagnostic only — remove once the bloom
+        // cause is named.
+        "+set r_fog 0 "
 #ifdef IOS_DXVK
         "+set bo1_vk_async 1 " // DXVK-only async-presentation dvar; the
                                // Metal backend has no such path.

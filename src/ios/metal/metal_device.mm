@@ -383,10 +383,6 @@ id<MTLTexture> s_fallbackNeutralS14 = nil;
 // below for why this is the neutral secondary: it makes the shader's
 // reconstructed light balanced white.
 id<MTLTexture> s_fallbackNeutralS13 = nil;
-// 1x1 neutral env-cube fallback texture (bloomcube (F) diagnostic,
-// 2026-12-09): MTLTextureTypeCube, RGBA8, grey {128, 128, 128, 255}
-// on all 6 faces. See Metal_FallbackNeutralEnvCube below.
-id<MTLTexture> s_fallbackNeutralEnvCube = nil;
 // Scratch buffers for fan conversion (DrawPrimitive) and UP draws.
 id<MTLBuffer> s_fanIndexBuf = nil;
 unsigned s_fanIndexCap = 0; // indices
@@ -428,10 +424,10 @@ unsigned s_lastOffscreenH = 0;
 // substitution status, lightmap UV range, cumulative draws.
 bool s_uvDiagReady = false;
 float s_uvLmuMin[2] = {0, 0}, s_uvLmuMax[2] = {0, 0};
-// texsum subst= is always OFF now: every diagnostic substitution
-// (lightdiag3, diffwhite, envcube, probediag) has been removed — the
-// real diffuse, real lightmaps, real env cube and real model-lighting
-// volume are bound. See Metal_TexSumSubst.
+// texsum subst= is FOGOFF in this build: every texture substitution
+// from the bloom hunt has been removed — the real diffuse, real
+// lightmaps, real env cube and real model-lighting volume are bound.
+// Only fog is off (r_fog 0 at startup). See Metal_TexSumSubst.
 bool s_texSumUvPending = false;
 unsigned long long s_totalDraws = 0;
 // Last lightmap binding printed by texsum/binddiag (fmt,W,H per slot;
@@ -1049,50 +1045,6 @@ id<MTLTexture> Metal_FallbackNeutralS13(MetalDeviceState *state)
     return tex;
 }
 
-// Neutral env-cube fallback texture (bloomcube (F) diagnostic,
-// 2026-12-09): 1x1 MTLTextureTypeCube, RGBA8Unorm, grey
-// {128, 128, 128, 255} on all 6 faces. The [11] LIT_SUN shader
-// samples s15 with texldl (reflection vector) and squares the
-// sample, so a mid-grey cube gives a uniform, hue-neutral env term
-// (0.5^2 = 0.25 magnitude) — the world keeps some env light but no
-// spatial variation and no hue from the cube. Cube textures MUST
-// have depth 1 in Metal (the 6 faces are implied by
-// MTLTextureTypeCube); each face is uploaded with slice=face, the
-// same convention as Metal_UploadRegion. This is a DIAGNOSTIC, not
-// a fix — the s11 model-lighting volume stays REAL (its fix is
-// confirmed working for the rainbow; the s11diag substitution was
-// diagnostic-only and is removed in this build).
-id<MTLTexture> Metal_FallbackNeutralEnvCube(MetalDeviceState *state)
-{
-    if (s_fallbackNeutralEnvCube)
-        return s_fallbackNeutralEnvCube;
-    if (!state->device)
-        return nil;
-    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
-    desc.textureType = MTLTextureTypeCube;
-    desc.pixelFormat = MTLPixelFormatRGBA8Unorm;
-    desc.width = 1;
-    desc.height = 1;
-    desc.mipmapLevelCount = 1;
-    desc.usage = MTLTextureUsageShaderRead;
-    desc.storageMode = MTLStorageModeShared;
-    id<MTLTexture> tex = [state->device newTextureWithDescriptor:desc];
-    if (!tex)
-        return nil;
-    const uint8_t grey[4] = {128, 128, 128, 255};
-    for (unsigned face = 0; face < 6; ++face) {
-        [tex replaceRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1)
-             mipmapLevel:0
-                   slice:face
-               withBytes:grey
-             bytesPerRow:4
-           bytesPerImage:4];
-    }
-    tex.label = @"MetalFallbackNeutralEnvCube";
-    s_fallbackNeutralEnvCube = tex;
-    return tex;
-}
-
 // Resolve the MTLTexture to bind for one sampler slot.
 //   - A texture never uploaded yet gets Metal_TextureEnsureGPU (covers
 //     the INTZ depth texture, which is never locked).
@@ -1160,57 +1112,8 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
 {
     id<MTLRenderCommandEncoder> enc = state->encoder;
     // PS samplers 0..15 -> [[texture/sampler(0..15)]] (fragment stage).
-    // bloomcube (F) diagnostic (2026-12-09): the s15 env cube is
-    // substituted with a neutral grey 1x1 cube (see the i == 15 branch
-    // below) — the bloom hunt's next bisect. The s11 model-lighting
-    // volume (persistent CPU shadow fix), the diffuse (s0) and the
-    // lightmaps (s12/s13/s14) stay REAL. The s11diag test (neutral s11
-    // + real s15) came back with the haze STILL there, and the s11hist
-    // RGB means (~28, below the 64 threshold) prove the live s11
-    // values are sane — so s11 is EXONERATED as the bloom source.
-    // Hamza then sent two screenshots of the SAME spot with only a
-    // SLIGHT camera move between them: one has the warm milky wash,
-    // the other is crisp. That sharp angle-flip points at a
-    // reflection: a slight move changes the reflection vector, which
-    // samples a different part of the cube — if the cube has a bright
-    // spot (sun/sky), the vector moves on/off it and the whole scene
-    // washes out at once. A fullscreen bloom pass or fog would change
-    // smoothly, not flip. So s15 is the leading suspect now.
     for (unsigned i = 0; i < 16; ++i) {
         id<MTLTexture> tex = Metal_TextureForBinding(state, state->boundTexture[i]);
-        // bloomcube (F) diagnostic: substitute a NEUTRAL GREY 1x1 cube
-        // for the s15 reflection-probe env cube ONLY. The s11 volume,
-        // the diffuse (s0) and the lightmaps (s12/s13/s14) stay REAL.
-        // The [11] LIT_SUN shader samples s15 with texldl (reflection
-        // vector), squares the sample, and multiplies it into the
-        // final colour — so a bright cube spot directly adds a bright,
-        // angle-dependent wash. This build changes ONE variable (s15
-        // only) and leaves the world looking like a world — no global
-        // white. Judge on the haze at BOTH angles of Hamza's pair:
-        // if the wash is gone at both, s15 was the source; if it
-        // stays, s15 is exonerated and the next bisect is fog, then
-        // bloom via nx_bloom 0. Diagnostic only — remove once the
-        // bloom cause is named.
-        // Only cube textures are substituted: if s15 holds a 2D
-        // texture (a material that does not use an env cube), it
-        // binds normally — a cube fallback on a 2D-declared sampler
-        // would be a type mismatch.
-        if (i == 15) {
-            MetalTexture *bound15 = state->boundTexture[15]
-                ? Metal_Unwrap<MetalTexture>(state->boundTexture[15]) : nullptr;
-            if (bound15 && bound15->faces == 6) {
-                // Record for texsum: the substitution is unconditional
-                // for cube textures bound at s15, so every world draw
-                // sees the neutral grey cube at 15 in this build.
-                static bool bloomCubeLogged = false;
-                if (!bloomCubeLogged) {
-                    bloomCubeLogged = true;
-                    Metal_Log("bloomcube: stage 15 (env cube) substituted with NEUTRAL GREY 1x1 cube {128,128,128,255} (bound was s15 fmt=%u %ux%u levels=%u)",
-                              unsigned(bound15->format), bound15->width, bound15->height, bound15->levels);
-                }
-                tex = Metal_FallbackNeutralEnvCube(state);
-            }
-        }
         [enc setFragmentTexture:tex atIndex:i];
         id<MTLSamplerState> sampler = Metal_SamplerFor(state, i);
         if (sampler)
@@ -1625,14 +1528,15 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // 60 frames (once per second at 60 fps — the 600-frame interval never
 // surfaced in device logs).
 // texsum subst= string: which diagnostic substitutions are active
-// in this build. NEUTRAL(15) now — the bloomcube (F) diagnostic
-// substitutes a neutral grey 1x1 cube for the s15 env cube only; the
-// s11 volume (fix confirmed), the diffuse and the lightmaps stay
-// real. The s11diag NEUTRAL(11) substitution is removed.
+// in this build. FOGOFF now — the fogdiag (G) diagnostic forces
+// r_fog 0 at startup (ios_main.mm cmdline); every substitution from
+// the bloom hunt (lightdiag3, diffwhite, envcube, probediag,
+// s11diag, bloomcube) is removed — the real diffuse, real
+// lightmaps, real env cube and real model-lighting volume are bound.
 // Kept as a function so texsum's format stays stable.
 static const char *Metal_TexSumSubst()
 {
-    return "NEUTRAL(15)";
+    return "FOGOFF";
 }
 
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
