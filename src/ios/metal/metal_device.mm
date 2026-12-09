@@ -373,13 +373,16 @@ id<MTLTexture> s_fallbackTex = nil;
 // engine stores value/31.875 as 16-bit and the shader multiplies the
 // sampled value by 31.875 to recover it. 31.875 = 255/8 exactly, so byte
 // 8 recovers scale 1.0 exactly (8/255 x 31.875 = 1.0). White (255) would
-// recover scale 31.875 — the maximum — which is why the lightdiag build
-// (all three lightmaps white) came back uniformly magenta: the 32x green
-// blow-out plus the 1/sqrt HDR encode crushes green into magenta.
-// R = G = 8 makes this swap-proof (the real s14 has an R<->G swap on
-// Metal, but swapping two equal values is the identity). B = 0, A = 255
-// mimics a real RG16Unorm texture's sampling exactly.
+// recover scale 31.875 — the maximum. R = G = 8 makes this swap-proof
+// (the real s14 has an R<->G swap on Metal, but swapping two equal
+// values is the identity). B = 0, A = 255 mimics a real RG16Unorm
+// texture's sampling exactly.
 id<MTLTexture> s_fallbackNeutralS14 = nil;
+// 1x1 neutral-s13 fallback texture (lightdiag3 diagnostic): RGBA8 bytes
+// {64, 128, 64, 255} = (0.25, 0.5, 0.25). See Metal_FallbackNeutralS13
+// below for why this is the neutral secondary: it makes the shader's
+// reconstructed light balanced white.
+id<MTLTexture> s_fallbackNeutralS13 = nil;
 // Scratch buffers for fan conversion (DrawPrimitive) and UP draws.
 id<MTLBuffer> s_fanIndexBuf = nil;
 unsigned s_fanIndexCap = 0; // indices
@@ -1001,6 +1004,44 @@ id<MTLTexture> Metal_FallbackNeutralS14(MetalDeviceState *state)
     return tex;
 }
 
+// Neutral-s13 fallback texture (lightdiag3 diagnostic): 1x1 RGBA8Unorm
+// with bytes {64, 128, 64, 255}, i.e. (0.25, 0.5, 0.25). Worker 1
+// disassembled the real [11] LIT_SUN shader and proved white s13 is
+// NOT neutral: the shader reconstructs the light's green channel as
+// (1 - s13.r - s13.b), so white s13 (r=b=1) forces green to -1 for any
+// positive s14 scale — that, not the s14 scale, is what makes the hue
+// magenta (the _sat then clips it to (1,0,1)). (0.25, 0.5, 0.25) makes
+// the reconstructed light balanced white: R = 4*0.25*S = S, G =
+// 2*S*(1-0.25-0.25) = S, B = S. The G channel (0.5) is also the
+// direction weight (r3 = G*4-2 = 0, neutral direction). So s13 neutral
+// (0.25,0.5,0.25) + s14 neutral (scale 1.0) + s12 white gives a
+// spatially uniform, sane, AND hue-neutral light. Lightdiag2 (s13
+// white + s14 neutral) would still be magenta — that is why this build
+// supersedes it before delivery.
+id<MTLTexture> Metal_FallbackNeutralS13(MetalDeviceState *state)
+{
+    if (s_fallbackNeutralS13)
+        return s_fallbackNeutralS13;
+    if (!state->device)
+        return nil;
+    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+    desc.textureType = MTLTextureType2D;
+    desc.pixelFormat = MTLPixelFormatRGBA8Unorm;
+    desc.width = 1;
+    desc.height = 1;
+    desc.mipmapLevelCount = 1;
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [state->device newTextureWithDescriptor:desc];
+    if (!tex)
+        return nil;
+    const uint8_t neutral[4] = {64, 128, 64, 255};
+    [tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:neutral bytesPerRow:4];
+    tex.label = @"MetalFallbackNeutralS13";
+    s_fallbackNeutralS13 = tex;
+    return tex;
+}
+
 // Resolve the MTLTexture to bind for one sampler slot.
 //   - A texture never uploaded yet gets Metal_TextureEnsureGPU (covers
 //     the INTZ depth texture, which is never locked).
@@ -1074,35 +1115,43 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
             // Record for texsum: the substitution is unconditional, so
             // every world draw sees the substitute at 12/13/14 in this build.
             s_lightSubstActive = true;
-            // lightdiag2: substitute WHITE 1x1 for the primary (12) and
-            // secondary (13) lightmaps, and the NEUTRAL 1x1 ({8,8,0,255},
-            // secondaryB scale exactly 1.0) for secondaryB (14).
-            // The lightdiag build (all three white) came back uniformly
-            // magenta, not flat-lit correct: white s14 is NOT neutral —
-            // s14 is a scale (the shader multiplies it by 31.875), so
-            // white recovers the maximum scale 31.875, and the 1/sqrt
-            // HDR encode crushes the over-bright green into magenta.
-            // This build changes ONLY s14 (1.0 -> 1/31.875), so any
-            // change in outcome is attributable to s14 alone. Flat
-            // uniform tint with recognisable diffuse colours -> the
-            // lightmap system is the variation source (s14-scale
-            // hypothesis confirmed). Still spatially rainbow -> the
-            // diffuse is convicted (light is now spatially uniform AND
-            // sane). Uniform magenta again -> the s14-scale hypothesis
-            // is dead; the hue lives in constants/env/HDR encode.
-            // Judge on SPATIAL VARIATION, not exact hue: s12/s13 white
-            // add only a constant offset. Diagnostic only — remove once
-            // the rainbow cause is named.
-            static bool lightDiag2Logged = false;
-            if (!lightDiag2Logged) {
-                lightDiag2Logged = true;
+            // lightdiag3: substitute WHITE 1x1 for the primary (12), the
+            // NEUTRAL 1x1 {64,128,64,255} (0.25,0.5,0.25) for the
+            // secondary (13), and the NEUTRAL 1x1 {8,8,0,255}
+            // (secondaryB scale exactly 1.0) for secondaryB (14).
+            // Worker 1 disassembled the real [11] LIT_SUN shader and
+            // proved BOTH lightdiag2 premises wrong: (a) white s13 is
+            // NOT neutral — the shader reconstructs the light's green
+            // channel as (1 - s13.r - s13.b), so white s13 (r=b=1)
+            // forces green to -1 for ANY positive s14 scale; that, not
+            // the s14 scale, is what makes the hue magenta (the final
+            // _sat clips it to (1,0,1)). The s14 scale is only the
+            // amplifier (white s14 = max scale 31.875, so the light is
+            // huge and spatially constant). (b) The HDR encode is
+            // sqrt, NOT 1/sqrt (rsq then rcp compose to sqrt) — it is
+            // monotonic and innocent. So lightdiag2 (s13 white + s14
+            // neutral) would STILL be magenta, and a magenta lightdiag2
+            // must NOT be read as exonerating s14 or convicting
+            // constants/env. This build makes BOTH secondaries neutral,
+            // so the light is spatially uniform, sane, AND hue-neutral
+            // (sim predicts flat-lit correct: stone (237,223,207),
+            // foliage (159,205,146)). Flat-lit correct -> the diffuse
+            // is fine; the rainbow was in the lightmap system. Still
+            // spatially rainbow -> the diffuse is convicted (light is
+            // now uniform, sane, and hue-neutral). Uniform magenta
+            // again -> worker 1's model is wrong somewhere; look at
+            // constants/env. Judge on SPATIAL VARIATION, not exact hue.
+            // Diagnostic only — remove once the rainbow cause is named.
+            static bool lightDiag3Logged = false;
+            if (!lightDiag3Logged) {
+                lightDiag3Logged = true;
                 MetalTexture *bound12 = state->boundTexture[12]
                     ? Metal_Unwrap<MetalTexture>(state->boundTexture[12]) : nullptr;
                 MetalTexture *bound13 = state->boundTexture[13]
                     ? Metal_Unwrap<MetalTexture>(state->boundTexture[13]) : nullptr;
                 MetalTexture *bound14 = state->boundTexture[14]
                     ? Metal_Unwrap<MetalTexture>(state->boundTexture[14]) : nullptr;
-                Metal_Log("lightdiag2: stages 12/13 substituted with WHITE 1x1, stage 14 with NEUTRAL 1x1 {8,8,0,255} (secondaryB scale 1.0) (bound was s12 fmt=%u %ux%u, s13 fmt=%u %ux%u, s14 fmt=%u %ux%u)",
+                Metal_Log("lightdiag3: stage 12 substituted with WHITE 1x1, stage 13 with NEUTRAL 1x1 {64,128,64,255} (0.25,0.5,0.25), stage 14 with NEUTRAL 1x1 {8,8,0,255} (secondaryB scale 1.0) (bound was s12 fmt=%u %ux%u, s13 fmt=%u %ux%u, s14 fmt=%u %ux%u)",
                           bound12 ? unsigned(bound12->format) : 0,
                           bound12 ? bound12->width : 0,
                           bound12 ? bound12->height : 0,
@@ -1113,7 +1162,9 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
                           bound14 ? bound14->width : 0,
                           bound14 ? bound14->height : 0);
             }
-            tex = (i == 14) ? Metal_FallbackNeutralS14(state) : Metal_FallbackTexture(state);
+            tex = (i == 12) ? Metal_FallbackTexture(state)
+                : (i == 13) ? Metal_FallbackNeutralS13(state)
+                : Metal_FallbackNeutralS14(state);
         } else {
             tex = Metal_TextureForBinding(state, state->boundTexture[i]);
         }
@@ -1608,13 +1659,13 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 if (s_uvDiagReady) {
                     Metal_Log("texsum: s12=fmt%u %ux%u s13=fmt%u %ux%u s14=fmt%u %ux%u subst=%s uv=u[%.4f,%.4f] v[%.4f,%.4f] draws=%llu",
                               lmFmt[0], lmW[0], lmH[0], lmFmt[1], lmW[1], lmH[1], lmFmt[2], lmW[2], lmH[2],
-                              s_lightSubstActive ? "WHITE(12,13)+NEUTRAL(14)" : "OFF",
+                              s_lightSubstActive ? "WHITE(12)+NEUTRAL(13,14)" : "OFF",
                               s_uvLmuMin[0], s_uvLmuMax[0], s_uvLmuMin[1], s_uvLmuMax[1],
                               s_totalDraws);
                 } else {
                     Metal_Log("texsum: s12=fmt%u %ux%u s13=fmt%u %ux%u s14=fmt%u %ux%u subst=%s uv=unknown draws=%llu",
                               lmFmt[0], lmW[0], lmH[0], lmFmt[1], lmW[1], lmH[1], lmFmt[2], lmW[2], lmH[2],
-                              s_lightSubstActive ? "WHITE(12,13)+NEUTRAL(14)" : "OFF",
+                              s_lightSubstActive ? "WHITE(12)+NEUTRAL(13,14)" : "OFF",
                               s_totalDraws);
                 }
             }
