@@ -1399,8 +1399,12 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                   s_lastOffscreenFmt, s_lastOffscreenW, s_lastOffscreenH);
         // Binding diagnostic (Zombies texture round, 2026-12-09): once per
         // 60 frames, log what is actually bound to each PS sampler slot —
-        // D3D format number, WxH, levels — so a wrong-texture-in-a-slot
-        // mix-up shows up in the log. Slots 12/13/14 are the lightmaps
+        // D3D format number, WxH, levels, usage — so a wrong-texture-in-a-slot
+        // mix-up shows up in the log. usage is the D3DUSAGE_* flags from
+        // creation (0 = static, 1 = RENDERTARGET, 2 = DEPTHSTENCIL,
+        // 512 = DYNAMIC); it distinguishes render targets / dynamic
+        // textures from static ones.
+        // Slots 12/13/14 are the lightmaps
         // (primary L8, secondary R5G6B5, secondaryB G16R16); slot 0 is
         // the diffuse. Unbound slots are omitted. The sample is
         // end-of-frame, so slot 0 shows the last-bound texture (often
@@ -1419,8 +1423,8 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 if (!mt)
                     continue;
                 bindLen += (size_t)snprintf(bindBuf + bindLen, sizeof(bindBuf) - bindLen,
-                                            " s%u:fmt%u %ux%ux%u", i, unsigned(mt->format),
-                                            mt->width, mt->height, mt->levels);
+                                            " s%u:fmt%u %ux%ux%u usage%u", i, unsigned(mt->format),
+                                            mt->width, mt->height, mt->levels, unsigned(mt->usage));
                 if (bindLen >= sizeof(bindBuf) - 64)
                     break;
             }
@@ -1889,6 +1893,24 @@ HRESULT IDirect3DDevice9::CreateTexture(UINT width, UINT height, UINT levels, DW
     native->isRenderTarget = (usage & D3DUSAGE_RENDERTARGET) != 0;
     native->isDepthStencil = (usage & D3DUSAGE_DEPTHSTENCIL) != 0;
     native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
+    // Diagnostic (Zombies lightmap format, 2026-12-09): log once per
+    // unique (format, W, H) for textures >= 256px in either dimension.
+    // Key question: is an L8 (fmt50) 1024x1024 / 1024x2048 / 2048x2048
+    // texture EVER created? If yes, the primary lightmap IS L8 and the
+    // binddiag s12=fmt21 needs re-interpretation; if no, the primary
+    // lightmap is genuinely A8R8G8B8 and the L8 theory is wrong.
+    // D3D format numbers: L8=50, A8L8=51, R5G6B5=23, G16R16=34,
+    // A8R8G8B8=21, DXT1=827611204, DXT5=894720068, ASTC4X4=1129599809.
+    if (width >= 256 || height >= 256) {
+        static std::mutex texCreateLogMutex;
+        static std::unordered_set<uint64_t> texCreateLogged;
+        const uint64_t key = (uint64_t(uint32_t(format)) << 32) |
+                             (uint64_t(width) << 16) | uint64_t(height);
+        std::lock_guard<std::mutex> lock(texCreateLogMutex);
+        if (texCreateLogged.insert(key).second) {
+            Metal_Log("texcreate fmt%u %ux%u", unsigned(format), width, height);
+        }
+    }
     HRESULT hr = Metal_Wrap(native, texture);
     if (SUCCEEDED(hr)) {
         std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
