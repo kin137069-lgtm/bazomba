@@ -4402,6 +4402,20 @@ void __cdecl R_SetDepthOfField(GfxViewInfo *viewInfo, const GfxSceneParms *scene
         viewInfo->dof.nearBlur = 0.0;
         viewInfo->dof.farBlur = 0.0;
     }
+#ifdef KISAK_IOS
+    // bloomkill (L): DOF-kill proof — r_dof_enable defaults to 0 on
+    // iOS (Switch precedent), so the ADS background blur is off and
+    // the scope stays fully sharp. Once-only.
+    {
+        static bool s_dofkillLogged = false;
+        if ( !s_dofkillLogged )
+        {
+            s_dofkillLogged = true;
+            Com_Printf(14, "dofkill: r_dof_enable=%d nearBlur=%g\n",
+                       r_dof_enable->current.enabled, viewInfo->dof.nearBlur);
+        }
+    }
+#endif
     if ( r_dof_showdebug->current.enabled )
     {
         font = R_RegisterFont("fonts/consoleFont", 1);

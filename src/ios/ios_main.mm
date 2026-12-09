@@ -2538,21 +2538,15 @@ static void BO1UpdateHideButton(void) {
         // at 2 m, i.e. fog contributes ~0.4% at near range and cannot
         // be the near-wash cause. Say that plainly — the exoneration
         // rests on the washlog numbers, NOT on the disable test.
-        // bloomdiag (H) diagnostic (2026-12-09): the fogdiag (G) test
-        // was INVALID — r_fog is cheat-protected (flags 0x80), so +set
-        // r_fog 0 was rejected and fog was NEVER off, so it exonerated
-        // nothing. Fog is exonerated for the NEAR wash on the washlog
-        // evidence (fogF=0.0038 at 2 m), not on any disable test.
-        // RB_BloomLDR (rb_postfx.cpp:1351-1480) already handles
-        // nx_bloom 0: it skips the downsample/blur/streak passes and
-        // binds rgp.blackImage at slot 0x23 in the apply, so the apply
-        // still runs but adds nothing — a clean off-switch, no code
-        // change needed. The dvar is registered with flags 0 (not
-        // cheat-protected) and dvar_cmds.cpp has zero "cheat" hits, so
-        // +set applies. If the wash is gone, bloom is convicted; if it
-        // stays, bloom is exonerated and the hunt moves on.
-        // Diagnostic only — remove once the bloom cause is named.
-        "+set nx_bloom 0 "
+        // bloomkill (L) fix build (2026-12-09): the bloomdiag (H)
+        // reasoning was WRONG — nx_bloom is registered only under
+        // #ifdef KISAK_NX (r_dvars.cpp:2247), never on iOS, so the
+        // "+set nx_bloom 0 " that used to be here was a no-op in EVERY
+        // iOS build and bloom has NEVER been off on iOS. The kill is now code-level
+        // in RB_BloomLDR (rb_postfx.cpp): on KISAK_IOS the downsample/
+        // blur/streak passes are skipped and rgp.blackImage is bound
+        // at slot 0x23 in the apply, exactly like the NX off-path.
+        // The dead +set is removed here — do NOT re-add it.
 #ifdef IOS_DXVK
         "+set bo1_vk_async 1 " // DXVK-only async-presentation dvar; the
                                // Metal backend has no such path.

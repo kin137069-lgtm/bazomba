@@ -424,11 +424,14 @@ unsigned s_lastOffscreenH = 0;
 // substitution status, lightmap UV range, cumulative draws.
 bool s_uvDiagReady = false;
 float s_uvLmuMin[2] = {0, 0}, s_uvLmuMax[2] = {0, 0};
-// texsum subst= is SUNFIX+SUNVIS in this build: every texture
+// texsum subst= is SUNFIX+BLOOMKILL+DOFKILL in this build: every texture
 // substitution from the bloom hunt has been removed — the real diffuse,
 // real lightmaps, real env cube and real model-lighting volume are
 // bound. The c19 sun specular zero is re-applied (scope-blur fix) and
-// the sun visibility uses the engine's no-query path (brown-wash fix).
+// the sun visibility uses the engine's no-query path with the sight
+// trace removed (rect area only). Bloom is killed code-level in
+// RB_BloomLDR (nx_bloom was never registered on iOS) and DOF defaults
+// off on iOS (Switch precedent).
 // Fog is NOT off in this build — the fogdiag2 r_fog_disable 1 +set
 // never took effect, and fog is exonerated for the near wash on the
 // washlog evidence (fogF=0.0038 at 2 m), not on a disable test. See
@@ -1533,10 +1536,15 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // 60 frames (once per second at 60 fps — the 600-frame interval never
 // surfaced in device logs).
 // texsum subst= string: which substitutions/fixes are active in this
-// build. SUNFIX+SUNVIS now — the sunfix (K) fix build: the c19 sun
-// specular zero is re-applied (scope-blur fix, proven by the fogdiag2
-// A/B) and the sun visibility uses the engine's no-query path instead
-// of the lying Metal occlusion query (brown-wash fix). The fogdiag2 (J)
+// build. SUNFIX+BLOOMKILL+DOFKILL now — the bloomkill (L) fix build:
+// the c19 sun specular zero is re-applied (scope-blur fix, proven by
+// the fogdiag2 A/B), the sun visibility uses the engine's no-query path
+// with the sight trace removed (rect area only — the trace always hit
+// through the sealed map, so lastVis was always 0), bloom is killed
+// code-level in RB_BloomLDR (nx_bloom was never registered on iOS, so
+// bloom has never been off until now), and DOF defaults off on iOS
+// (Switch precedent — removes the designed ADS background blur, which
+// the user complained about when scoping). The fogdiag2 (J)
 // r_fog_disable 1 diagnostic is removed — it never took effect (the
 // fogdiag proof lines showed r_fog_disable=0, fogSettings COPIED), and
 // the washlog instead proves fogF=0.0038 at 2 m, i.e. fog contributes
@@ -1551,7 +1559,7 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // the washlog in rb_fog.cpp can print it (extern declaration there).
 const char *Metal_TexSumSubst()
 {
-    return "SUNFIX+SUNVIS";
+    return "SUNFIX+BLOOMKILL+DOFKILL";
 }
 
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)

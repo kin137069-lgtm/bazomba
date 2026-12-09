@@ -208,12 +208,13 @@ void __cdecl RB_DrawSunQuerySprite(SunFlareDynamic *sunFlare)
     // (metal_query.mm fallback), so lastVisibility is always 1.0 and
     // the sun flare/glare is drawn even when the sun is behind temple
     // geometry — the brown-wash suspect. Use the engine's own designed
-    // no-query path instead: on-screen fraction of the 16x16 sun rect,
-    // then a sight trace toward the sun that zeroes visibility when
-    // occluded. Coronas/superflare are untouched (separate queries).
-    // metal_query.mm's 1-pixel fallback is deliberately left alone —
-    // zeroing it would also cull coronas/superflare, and this is the
-    // wrong layer to fix it in.
+    // no-query path instead: on-screen fraction of the 16x16 sun rect
+    // only (bloomkill (L) removed the sight trace — it always hit
+    // through the sealed map, so lastVis was always 0 and the sun
+    // never flared even in the open). Coronas/superflare are untouched
+    // (separate queries). metal_query.mm's 1-pixel fallback is
+    // deliberately left alone — zeroing it would also cull
+    // coronas/superflare, and this is the wrong layer to fix it in.
     RB_UpdateSunVisibilityWithoutQuery(sunFlare);
     return;
 #endif
@@ -396,30 +397,24 @@ void __cdecl RB_TessSunBillboard(float widthInClipSpace, float heightInClipSpace
 
 void __cdecl RB_UpdateSunVisibilityWithoutQuery(SunFlareDynamic *sunFlare)
 {
-    float sunTraceEnd[3]; // [esp+8h] [ebp-Ch] BYREF
-
     if (!sunFlare
         && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\rb_sky.cpp", 297, 0, "%s", "sunFlare"))
     {
         __debugbreak();
     }
+    // bloomkill (L): Gate 2 (the sight trace) REMOVED. The trace
+    // endpoint is 262144 * sunFxPosition, and through a sealed map it
+    // always hits, so lastVisibility was always 0 and the sun never
+    // flared even in the open — the sunfix (K) sunvis log proved it
+    // (lastVis=0.00 everywhere). Gate 1 (on-screen rect area) is the
+    // only gate now: lastVis≈1.0 looking at the open sun, 0.0 looking
+    // away. Honest trade-off: an on-screen sun behind temple geometry
+    // flares again (pre-sunfix behaviour for that case); the real fix
+    // is genuine occlusion queries in metal_query.mm (separate job).
+    // Do NOT fully revert to the query path — that restores
+    // lastVisibility = 1.0 always, even with the sun off-screen or
+    // behind the camera (the pre-sunfix bug).
     sunFlare->lastVisibility = RB_GetSunSampleRectRelativeArea(16, 16);
-    if (sunFlare->lastVisibility != 0.0)
-    {
-        sunTraceEnd[0] = (float)(262144.0 * rgp.world->sun.sunFxPosition[0]) + gfxCmdBufSourceState.viewParms3D->origin[0];
-        sunTraceEnd[1] = (float)(262144.0 * rgp.world->sun.sunFxPosition[1]) + gfxCmdBufSourceState.viewParms3D->origin[1];
-        sunTraceEnd[2] = (float)(262144.0 * rgp.world->sun.sunFxPosition[2]) + gfxCmdBufSourceState.viewParms3D->origin[2];
-        sunFlare->hitNum = CM_BoxSightTrace(
-            sunFlare->hitNum,
-            gfxCmdBufSourceState.viewParms3D->origin,
-            sunTraceEnd,
-            vec3_origin,
-            vec3_origin,
-            0,
-            8195);
-        if (sunFlare->hitNum)
-            sunFlare->lastVisibility = 0.0f;
-    }
 }
 
 double __cdecl RB_GetSunSampleRectRelativeArea(int widthInPixels, int heightInPixels)

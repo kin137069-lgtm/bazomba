@@ -8,6 +8,11 @@
 #include "rb_pixelcost.h"
 #include "r_scene.h"
 
+#ifdef KISAK_IOS
+// bloomkill (L): Com_Printf for the bloomkill proof log.
+#include <qcommon/common.h>
+#endif
+
 static void RB_BlurScreen(const GfxViewInfo *viewInfo, float blurRadius, bool sceneAlreadyResolved);
 
 bool __cdecl RB_UsingDepthOfFieldFX(const GfxViewInfo *viewInfo)
@@ -1368,13 +1373,28 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
 
     PROF_SCOPED("LDR Bloom");
 
-#ifdef KISAK_NX
-    // nx_bloom 0: skip the downsample, blur and streak passes and add black,
-    // to tell bloom artifacts from the scene's own (README-SWITCH, renderer).
+#if defined(KISAK_NX) || defined(KISAK_IOS)
+    // BLOOMKILL (L): nx_bloom is KISAK_NX-only (r_dvars.cpp:2247), so
+    // +set nx_bloom 0 is a no-op on iOS and bloom has never been off
+    // here. Skip the downsample/blur/streak passes and add black,
+    // exactly like the NX off-path. The apply + film/color-correction
+    // below still run, so only the bloom ADD goes to zero.
+#ifdef KISAK_IOS
+    const bool nxBloomOff = true;
+#else
     const bool nxBloomOff = nx_bloom && !nx_bloom->current.enabled;
+#endif
     srcRt = R_RENDERTARGET_BLOOM_MIP3_PING;
     if ( nxBloomOff )
+    {
+        static bool s_bloomkillLogged = false;
+        if ( !s_bloomkillLogged )
+        {
+            s_bloomkillLogged = true;
+            Com_Printf(14, "bloomkill: bloom passes skipped, black bound at 0x23\n");
+        }
         goto apply;
+    }
 #endif
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP1);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP1);
@@ -1453,15 +1473,15 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     tmp = srcRt;
     srcRt = dstRt;
     dstRt = tmp;
-#ifdef KISAK_NX
-apply:
+#if defined(KISAK_NX) || defined(KISAK_IOS)
+apply: ; // null statement: a label must precede a statement, not a declaration
 #endif
     const GfxRenderTargetId bloomOutput = renderBloomToTexture ? R_RENDERTARGET_BLOOM_APPLIED : R_RENDERTARGET_SCENE;
     R_SetRenderTargetSize(&gfxCmdBufSourceState, bloomOutput);
     R_SetRenderTarget(gfxCmdBufContext, bloomOutput);
     RB_SetFilmCurveConstants(viewInfo);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
     if ( nxBloomOff )
         R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x23u, rgp.blackImage);
     else

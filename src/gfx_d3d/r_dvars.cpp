@@ -1797,8 +1797,12 @@ void __cdecl R_RegisterDvars()
                                              2.0,
                                              0x5000u,
                                              "water wave speed");
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
     // Switch: off by default, an extra full-screen blur pass (ADS, cutscenes).
+    // bloomkill (L): iOS defaults off too (Switch precedent) — removes
+    // the game's designed ADS background blur, which the user
+    // complained about when scoping, and saves a fullscreen blur pass
+    // on a 4 GB phone. Dvar default, not a removal — reversible.
     r_dof_enable = _Dvar_RegisterBool("r_dof_enable", 0, 0x4001u, "Enable the depth of field effect");
 #else
     r_dof_enable = _Dvar_RegisterBool("r_dof_enable", 1, 0x4001u, "Enable the depth of field effect");

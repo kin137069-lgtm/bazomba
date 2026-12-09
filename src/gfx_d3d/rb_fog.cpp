@@ -91,6 +91,12 @@ void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
             // ground normal (0,0,1), gloss 64, times |c19|. Rough
             // indicator only — it rises when the camera looks toward
             // the sun and the spec lobe can fire at the camera.
+            // bloomkill (L): read the CONSTANT ARRAY, not the BSP sun
+            // struct — the shader receives input->consts, and the c19
+            // zero is written there (r_scene.cpp:2174, KISAK_IOS).
+            // The old read (sun->specularColor, the map's real value)
+            // printed c19=(12.13,6.39,2.77) even with the zero in
+            // effect, which made the washlog misleading.
             hx = sunDirX - fwd[0];
             hy = sunDirY - fwd[1];
             hz = sunDirZ - fwd[2];
@@ -98,7 +104,7 @@ void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
             specProxy = 0.0f;
             if ( hLen > 0.0f && hz > 0.0f )
             {
-                c19mag = sqrtf(sun->specularColor[0] * sun->specularColor[0] + sun->specularColor[1] * sun->specularColor[1] + sun->specularColor[2] * sun->specularColor[2]);
+                c19mag = sqrtf(input->consts[CONST_SRC_CODE_SUN_SPECULAR][0] * input->consts[CONST_SRC_CODE_SUN_SPECULAR][0] + input->consts[CONST_SRC_CODE_SUN_SPECULAR][1] * input->consts[CONST_SRC_CODE_SUN_SPECULAR][1] + input->consts[CONST_SRC_CODE_SUN_SPECULAR][2] * input->consts[CONST_SRC_CODE_SUN_SPECULAR][2]);
                 specProxy = powf(hz / hLen, 64.0f) * c19mag;
             }
             // Fog factor at 2 m (near wash distance), simple exp
@@ -113,8 +119,12 @@ void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
                        origin[0], origin[1], origin[2],
                        yawDeg, pitchDeg,
                        sunDirX, sunDirY, sunDirZ, sunAngDeg,
-                       sun->diffuseColor[0], sun->diffuseColor[1], sun->diffuseColor[2],
-                       sun->specularColor[0], sun->specularColor[1], sun->specularColor[2],
+                       // bloomkill (L): c18/c19 from the constant
+                       // array (what the shader actually receives),
+                       // not the BSP sun struct — see the specProxy
+                       // note above. Expect c19=(0.00,0.00,0.00).
+                       input->consts[CONST_SRC_CODE_SUN_DIFFUSE][0], input->consts[CONST_SRC_CODE_SUN_DIFFUSE][1], input->consts[CONST_SRC_CODE_SUN_DIFFUSE][2],
+                       input->consts[CONST_SRC_CODE_SUN_SPECULAR][0], input->consts[CONST_SRC_CODE_SUN_SPECULAR][1], input->consts[CONST_SRC_CODE_SUN_SPECULAR][2],
                        fog->density, fog->fogStart,
                        fog->color[0], fog->color[1], fog->color[2],
                        fogF, specProxy, Metal_TexSumSubst());
