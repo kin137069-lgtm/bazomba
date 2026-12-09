@@ -596,6 +596,21 @@ static UITouch *s_runFallbackTouch = nil;
     // view (IOS_LookDelta), while the button stays held (still firing).
     UITouch *t = [touches anyObject];
     _aimLast = [t locationInView:self.superview];
+    // fix-36 diagnostic: a touch that lands inside RUN's frame but is
+    // delivered to a different button (overlap) — log it so the next
+    // test proves whether the overlap still eats RUN touches. With
+    // RUN brought to front this should go silent; if it still fires,
+    // the overlap is elsewhere.
+    if (self != s_runButton && s_runButton && s_runButton.superview) {
+        CGPoint pSuper = [t locationInView:self.superview];
+        if (CGRectContainsPoint(s_runButton.frame, pSuper)) {
+            printf("bazomba diag: RUN MISSED — touch at (%.0f,%.0f) inside RUN frame (%.0f,%.0f %.0fx%.0f) delivered to %s instead\n",
+                   pSuper.x, pSuper.y, s_runButton.frame.origin.x, s_runButton.frame.origin.y,
+                   s_runButton.frame.size.width, s_runButton.frame.size.height,
+                   _editName ? [_editName UTF8String] : "?");
+            fflush(stdout);
+        }
+    }
     [self setHeld:YES];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -948,6 +963,18 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (s_menuLeftButton) s_menuLeftButton.hidden = (shown != 0);
     if (s_menuRightButton) s_menuRightButton.hidden = (shown != 0);
     if (s_menuEnterButton) s_menuEnterButton.hidden = (shown != 0);
+    // fix-36 (RUN works only when small): RUN sits directly above the
+    // move stick and next to NADE, and it is created BEFORE both, so
+    // both are in front of it. When RUN is resized/moved, its frame
+    // can overlap NADE's frame (and the stick's frame), and a touch in
+    // the overlap goes to the frontmost view — NADE — not to RUN. A
+    // small RUN fits clear of the overlap and works; a large RUN does
+    // not. Bring RUN to the front whenever gameplay controls are
+    // shown, so hit-testing returns RUN for any touch on it, at any
+    // size. The stick view has userInteractionEnabled=NO in gameplay
+    // so it never eats a touch, but NADE does — this removes that.
+    if (shown == 1 && s_runButton && s_runButton.superview)
+        [s_runButton.superview bringSubviewToFront:s_runButton];
     printf("bazomba controls: %s (menu=%d paused=%d loading=%d)\n",
            shown == 1 ? "shown (gameplay)" : shown == 0 ? "hidden (menu/pause)" : "hidden (loading)",
            menu, paused, loading);

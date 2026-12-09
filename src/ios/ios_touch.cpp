@@ -267,7 +267,22 @@ extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, floa
         s_moveTouch = touchId;
         s_moveDownX = x; s_moveDownY = y;
         s_moveX = 0; s_moveY = 0;
-        s_runZoneActive = 0;
+        // fix-36 (RUN works only when small): the run zone was only
+        // evaluated in IOS_TouchMove, so a finger that goes down
+        // inside the RUN button's frame and holds still never
+        // sprinted — it needed a move event to enter the zone. And
+        // when RUN is large its frame overlaps the stick / NADE, so a
+        // direct press can be routed here (as a move touch) instead
+        // of to the button. Evaluate the zone on touch-down too, so a
+        // press that lands inside the zone sprints immediately, at
+        // any RUN size, even without moving.
+        s_runZoneActive = (s_runW > 0 && x >= s_runX && x <= s_runX + s_runW &&
+                           y >= s_runY && y <= s_runY + s_runH) ? 1 : 0;
+        if (s_runZoneActive) {
+            printf("bazomba diag: RUN zone ENTER (touch down at %.0f,%.0f in zone %.0f,%.0f %.0fx%.0f)\n",
+                   x, y, s_runX, s_runY, s_runW, s_runH);
+            fflush(stdout);
+        }
     } else if (s_viewTouch < 0) {
         // Drag-to-look: the view follows this finger. The last position
         // is the anchor; the delta since then is the look delta.
@@ -324,8 +339,22 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
         }
         // Run zone: the move finger inside the Run button's frame holds
         // sprint (L3). Leaving the frame releases it (walk again).
-        s_runZoneActive = (s_runW > 0 && x >= s_runX && x <= s_runX + s_runW &&
-                           y >= s_runY && y <= s_runY + s_runH) ? 1 : 0;
+        // fix-36: log ENTER/EXIT so the next test proves the zone fires
+        // (and at which size) instead of guessing from the sprint feel.
+        {
+            int inZone = (s_runW > 0 && x >= s_runX && x <= s_runX + s_runW &&
+                          y >= s_runY && y <= s_runY + s_runH) ? 1 : 0;
+            if (inZone && !s_runZoneActive) {
+                printf("bazomba diag: RUN zone ENTER (slide to %.0f,%.0f in zone %.0f,%.0f %.0fx%.0f)\n",
+                       x, y, s_runX, s_runY, s_runW, s_runH);
+                fflush(stdout);
+            } else if (!inZone && s_runZoneActive) {
+                printf("bazomba diag: RUN zone EXIT (slide to %.0f,%.0f left zone %.0f,%.0f %.0fx%.0f)\n",
+                       x, y, s_runX, s_runY, s_runW, s_runH);
+                fflush(stdout);
+            }
+            s_runZoneActive = inZone;
+        }
     } else if (touchId == s_viewTouch) {
         // fix-12: drag-to-look is GAMEPLAY ONLY. In a menu a drag does
         // nothing — no look deltas, no arrow keys — so the view never
