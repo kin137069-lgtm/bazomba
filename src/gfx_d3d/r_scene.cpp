@@ -2163,24 +2163,14 @@ void __cdecl R_SetSunConstants(GfxCmdBufInput *input)
     }
     R_SetInputCodeConstantFromVec4(input, CONST_SRC_CODE_SUN_POSITION, (float*)sun->dir);
     R_SetInputCodeConstant(input, CONST_SRC_CODE_SUN_DIFFUSE, sun->diffuseColor[0], sun->diffuseColor[1], sun->diffuseColor[2], 1.0);
-#ifdef KISAK_IOS
-    // sundiag (I): sun specular zeroed — the [11] LIT_SUN world shader's
-    // spec term is the wash suspect (c19 = (12.13, 6.39, 2.77), strongly
-    // orange, added to every [11] surface). c17 (position) and c18
-    // (diffuse) are untouched; only c19 is forced to (0,0,0,1).
-    R_SetInputCodeConstant(input, CONST_SRC_CODE_SUN_SPECULAR, 0.0f, 0.0f, 0.0f, 1.0f);
-    {
-        static bool s_sundiagLogged = false;
-        if ( !s_sundiagLogged )
-        {
-            s_sundiagLogged = true;
-            Com_Printf(14, "sundiag: sunSpecular=(0,0,0) sunDiffuse=(%g,%g,%g)\n",
-                       sun->diffuseColor[0], sun->diffuseColor[1], sun->diffuseColor[2]);
-        }
-    }
-#else
+    // fogdiag2 (J): the sundiag (I) c19 zero is REVERTED for a clean fog
+    // verdict — one variable (r_fog_disable 1) against the s11fix
+    // baseline, which has real specular. The c19 zero is a proven fix
+    // for the scope blur (and it removed the pervasive orange wash);
+    // it lives in commit 71bb3a2 and will be re-applied with the real
+    // fix. The brown wash that remains is spot-specific, not the
+    // pervasive orange — judge it at the spots where it appears.
     R_SetInputCodeConstant(input, CONST_SRC_CODE_SUN_SPECULAR, sun->specularColor[0], sun->specularColor[1], sun->specularColor[2], 1.0);
-#endif
 }
 
 void __cdecl R_SetInputCodeConstant(GfxCmdBufInput *input, unsigned int constant, float x, float y, float z, float w)
@@ -3000,6 +2990,25 @@ void __cdecl R_UpdateFrameFog(unsigned int localClientNum)
         memcpy(&frontEndDataOut->fogSettings, &f->settings[2], sizeof(frontEndDataOut->fogSettings));
     else
         memset(&frontEndDataOut->fogSettings, 0, sizeof(frontEndDataOut->fogSettings));
+#ifdef KISAK_IOS
+    // fogdiag2 (J) retest: one-time proof that r_fog_disable took
+    // effect. When it is on, the lerped world-fog settings are NOT
+    // copied into frontEndDataOut — they are zeroed instead — so
+    // R_SetFrameFog reads density 0 and FOG/FOG2 go to (0,0,0,0).
+    // Gated on f->index so it fires for a real world fog, not the menu.
+    {
+        static bool s_fogdiagLogged = false;
+        if ( !s_fogdiagLogged && f->index )
+        {
+            s_fogdiagLogged = true;
+            Com_Printf(14, "fogdiag: r_fog_disable=%d f_index=%d fogSettings %s (density=%g fogStart=%g color=(%g,%g,%g))\n",
+                       r_fog_disable->current.enabled, f->index,
+                       r_fog_disable->current.enabled ? "ZEROED" : "COPIED",
+                       f->settings[2].density, f->settings[2].fogStart,
+                       f->settings[2].color[0], f->settings[2].color[1], f->settings[2].color[2]);
+        }
+    }
+#endif
 }
 
 double __cdecl lerp(float from, float to, float t)

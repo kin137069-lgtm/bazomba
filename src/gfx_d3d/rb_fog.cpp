@@ -2,6 +2,16 @@
 #include "r_dvars.h"
 #include "r_scene.h"
 #include "r_state.h"
+#include <cmath>
+#include <qcommon/common.h>
+#include <win32/win_shared.h>
+
+#ifdef KISAK_IOS
+// fogdiag2 (J): the texsum subst string lives in the Metal layer
+// (metal_device.mm); the washlog below prints it so a washlog line
+// can be matched to a build/screenshot without cross-referencing.
+extern const char *Metal_TexSumSubst(void);
+#endif
 
 void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
 {
@@ -23,11 +33,97 @@ void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
     //v26 = a1;
     //inputa = (GfxCmdBufInput *)vars0;
 
+    // (fogdiag2) hoisted: the fog settings are read up front so the
+    // diagnostic log lines below can use them in either branch.
+    data = input->data;
+    iassert(data);
+    fog = &data->fogSettings;
+
+#ifdef KISAK_IOS
+    // fogdiag2 (J) retest: one-time proof of the FOG/FOG2 constants the
+    // shader receives. When r_fog_disable is on, R_UpdateFrameFog
+    // zeroes frontEndDataOut->fogSettings, so density==0 here and
+    // FOG/FOG2 go to (0,0,0,0) — fog off. (The first call may be the
+    // menu, but the zeroed/live state is the same in any map when the
+    // disable is on, because the settings are zeroed, not copied.)
+    {
+        static bool s_fogdiagFOGLogged = false;
+        if ( !s_fogdiagFOGLogged )
+        {
+            s_fogdiagFOGLogged = true;
+            Com_Printf(14, "fogdiag: FOG/FOG2 %s (r_fog=%d r_fog_disable=%d fogDensity=%g)\n",
+                       (!r_fog->current.enabled || fog->density == 0.0f) ? "zeroed" : "live",
+                       r_fog->current.enabled, r_fog_disable->current.enabled, fog->density);
+        }
+    }
+    // washlog (J): per-second brown-wash correlation log (user order
+    // 2026-12-09 ~19:07 — "Build a log that tell you this"). One line
+    // per second, kisakblack, tag washlog:. Camera pos/yaw/pitch, sun
+    // dir, view-vs-sun angle, c18/c19 actually in use, fog settings,
+    // a ground-spec proxy, and the texsum subst string, so a line can
+    // be matched to a screenshot by camera/time. Read-only
+    // instrumentation — it changes no rendering, so it cannot affect
+    // the fog verdict.
+    {
+        static unsigned int s_washlogLastMs = 0;
+        unsigned int nowMs = Sys_Milliseconds();
+        if ( nowMs - s_washlogLastMs >= 1000 )
+        {
+            const float *origin = viewInfo->cullViewInfo.viewParms.origin;
+            const float *fwd = viewInfo->cullViewInfo.viewParms.axis[0];
+            const GfxLight *sun = &input->data->sunLight;
+            float yawDeg, pitchDeg, sunLen, sunDirX, sunDirY, sunDirZ;
+            float dot, sunAngDeg, hx, hy, hz, hLen, specProxy, c19mag, fogF;
+            s_washlogLastMs = nowMs;
+            // yaw/pitch from the forward vector (CoD convention:
+            // forward = (cos p * cos y, cos p * sin y, -sin p)).
+            yawDeg = atan2f(fwd[1], fwd[0]) * (180.0f / 3.14159265f);
+            pitchDeg = -asinf(fwd[2]) * (180.0f / 3.14159265f);
+            sunLen = sqrtf(sun->dir[0] * sun->dir[0] + sun->dir[1] * sun->dir[1] + sun->dir[2] * sun->dir[2]);
+            sunDirX = sunLen > 0.0f ? sun->dir[0] / sunLen : 0.0f;
+            sunDirY = sunLen > 0.0f ? sun->dir[1] / sunLen : 0.0f;
+            sunDirZ = sunLen > 0.0f ? sun->dir[2] / sunLen : 0.0f;
+            dot = fwd[0] * sunDirX + fwd[1] * sunDirY + fwd[2] * sunDirZ;
+            if ( dot > 1.0f ) dot = 1.0f;
+            if ( dot < -1.0f ) dot = -1.0f;
+            sunAngDeg = acosf(dot) * (180.0f / 3.14159265f);
+            // Ground-spec proxy: Blinn half-vector for a horizontal
+            // ground normal (0,0,1), gloss 64, times |c19|. Rough
+            // indicator only — it rises when the camera looks toward
+            // the sun and the spec lobe can fire at the camera.
+            hx = sunDirX - fwd[0];
+            hy = sunDirY - fwd[1];
+            hz = sunDirZ - fwd[2];
+            hLen = sqrtf(hx * hx + hy * hy + hz * hz);
+            specProxy = 0.0f;
+            if ( hLen > 0.0f && hz > 0.0f )
+            {
+                c19mag = sqrtf(sun->specularColor[0] * sun->specularColor[0] + sun->specularColor[1] * sun->specularColor[1] + sun->specularColor[2] * sun->specularColor[2]);
+                specProxy = powf(hz / hLen, 64.0f) * c19mag;
+            }
+            // Fog factor at 2 m (near wash distance), simple exp
+            // model: fogF = 1 - exp(-density * 2). ~0 at near range
+            // for the map's density — that is the point (fog cannot
+            // wash the near ground). 0 when fog is off or density 0.
+            fogF = 0.0f;
+            if ( r_fog->current.enabled && fog->density > 0.0f )
+                fogF = 1.0f - expf(-fog->density * 2.0f);
+            Com_Printf(14, "washlog: t=%.1f pos=(%.1f,%.1f,%.1f) yaw=%.1f pitch=%.1f sunDir=(%.3f,%.3f,%.3f) sunAng=%.1f c18=(%.2f,%.2f,%.2f) c19=(%.2f,%.2f,%.2f) fogDens=%g fogStart=%g fogColor=(%.2f,%.2f,%.2f) fogF=%.4f specProxy=%.3f subst=%s\n",
+                       nowMs / 1000.0f,
+                       origin[0], origin[1], origin[2],
+                       yawDeg, pitchDeg,
+                       sunDirX, sunDirY, sunDirZ, sunAngDeg,
+                       sun->diffuseColor[0], sun->diffuseColor[1], sun->diffuseColor[2],
+                       sun->specularColor[0], sun->specularColor[1], sun->specularColor[2],
+                       fog->density, fog->fogStart,
+                       fog->color[0], fog->color[1], fog->color[2],
+                       fogF, specProxy, Metal_TexSumSubst());
+        }
+    }
+#endif
+
     if (r_fog->current.enabled)
     {
-        data = input->data;
-        iassert(data);
-        fog = &data->fogSettings;
         R_SetInputCodeConstantFromVec4(input, CONST_SRC_CODE_SUN_FOG_COLOR, data->fogSettings.sunFogColor);
         R_SetInputCodeConstantFromVec4(input, CONST_SRC_CODE_SUN_FOG_DIR, data->fogSettings.sunFogDir);
         slopeAng = 1.0e7;

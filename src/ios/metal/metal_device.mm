@@ -424,10 +424,11 @@ unsigned s_lastOffscreenH = 0;
 // substitution status, lightmap UV range, cumulative draws.
 bool s_uvDiagReady = false;
 float s_uvLmuMin[2] = {0, 0}, s_uvLmuMax[2] = {0, 0};
-// texsum subst= is FOGOFF in this build: every texture substitution
-// from the bloom hunt has been removed — the real diffuse, real
-// lightmaps, real env cube and real model-lighting volume are bound.
-// Only fog is off (r_fog 0 at startup). See Metal_TexSumSubst.
+// texsum subst= is BLOOMOFF+FOGDISABLE in this build: every texture
+// substitution from the bloom hunt has been removed — the real diffuse,
+// real lightmaps, real env cube and real model-lighting volume are
+// bound. Only fog is off (r_fog_disable 1 at startup). See
+// Metal_TexSumSubst.
 bool s_texSumUvPending = false;
 unsigned long long s_totalDraws = 0;
 // Last lightmap binding printed by texsum/binddiag (fmt,W,H per slot;
@@ -1528,19 +1529,21 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // 60 frames (once per second at 60 fps — the 600-frame interval never
 // surfaced in device logs).
 // texsum subst= string: which diagnostic substitutions are active
-// in this build. BLOOMOFF+SPECZERO now — the bloomdiag (H) diagnostic
-// forces nx_bloom 0 at startup (ios_main.mm cmdline); the sundiag (I)
-// diagnostic additionally zeroes the sun specular constant c19 in
-// R_SetSunConstants (r_scene.cpp). r_fog 0 is kept from fogdiag (fog is
-// exonerated, so its state cannot affect the wash).
-// Every substitution from the bloom hunt (lightdiag3, diffwhite,
-// envcube, probediag, s11diag, bloomcube) is removed — the real
-// diffuse, real lightmaps, real env cube and real model-lighting
+// in this build. BLOOMOFF+FOGDISABLE now — the bloomdiag (H) diagnostic
+// forces nx_bloom 0 at startup (ios_main.mm cmdline; a no-op on iOS —
+// nx_bloom is #ifdef KISAK_NX, never registered here); the fogdiag2 (J)
+// diagnostic disables fog via r_fog_disable 1 (r_fog 0 was a rejected
+// no-op — r_fog is cheat-protected). The sundiag (I) c19 zero is
+// REVERTED in this build, so SPECZERO is gone and the sun specular is
+// real again. Every substitution from the bloom hunt (lightdiag3,
+// diffwhite, envcube, probediag, s11diag, bloomcube) is removed — the
+// real diffuse, real lightmaps, real env cube and real model-lighting
 // volume are bound.
-// Kept as a function so texsum's format stays stable.
-static const char *Metal_TexSumSubst()
+// Kept as a function so texsum's format stays stable. Non-static so
+// the washlog in rb_fog.cpp can print it (extern declaration there).
+const char *Metal_TexSumSubst()
 {
-    return "BLOOMOFF+SPECZERO";
+    return "BLOOMOFF+FOGDISABLE";
 }
 
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)

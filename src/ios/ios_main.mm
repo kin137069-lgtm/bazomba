@@ -2520,18 +2520,23 @@ static void BO1UpdateHideButton(void) {
         // for the first frame.)
         "+set r_allow_intz 0 +set r_allow_null_rt 0 "
         "+set r_shaderPrecache 0 "
-        // fogdiag (G) diagnostic (2026-12-09): the bloom hunt's next
-        // bisect is fog. The fog worker proved the VS fog math clean
-        // (a 5-degree yaw moves the fog factor < 0.0001; fog is exactly
-        // zero at 1-3 m for plausible values), so the expected outcome
-        // is the wash STAYS — but this closes the case empirically in
-        // one cheap dvar. With r_fog off, R_SetFrameFog zeroes FOG/FOG2
-        // so the PS fog tail becomes identity; distant haze vanishes
-        // too (expected for a diagnostic). If the near wash is gone,
-        // fog is convicted and the mechanism must be a VALUE error in
-        // the fog constants. Diagnostic only — remove once the bloom
-        // cause is named.
-        "+set r_fog 0 "
+        // fogdiag2 (J) retest (2026-12-09): the fogdiag (G) test was
+        // INVALID — r_fog is cheat-protected (flags 0x80), so +set
+        // r_fog 0 was rejected and fog was NEVER off. This retest uses
+        // r_fog_disable 1 instead (flags 0x5000, no 0x80 bit, so not
+        // cheat-protected). R_UpdateFrameFog zeroes
+        // frontEndDataOut->fogSettings when it is on, so R_SetFrameFog
+        // reads density 0 and FOG/FOG2 go to (0,0,0,0). The fog
+        // worker's math says fog is a weak suspect for the near wash
+        // (factor exactly zero at 1-3 m), and the brown wash that
+        // remains is spot-specific (angle-dependent), not the
+        // pervasive orange — so the expected outcome is the wash
+        // STAYS at the brown spots. Judge the BROWN wash at the spots
+        // where it appears, not everywhere. If it is gone, fog is
+        // convicted; if it stays, fog is exonerated and the hunt moves
+        // to the bloom retest (r_bloomTweaks). Diagnostic only —
+        // remove once the wash cause is named.
+        "+set r_fog_disable 1 "
         // bloomdiag (H) diagnostic (2026-12-09): fog is EXONERATED
         // (the wash stayed with r_fog 0 at both angles of Hamza's
         // pair), so the next bisect is bloom via nx_bloom 0.
@@ -2541,10 +2546,9 @@ static void BO1UpdateHideButton(void) {
         // still runs but adds nothing — a clean off-switch, no code
         // change needed. The dvar is registered with flags 0 (not
         // cheat-protected) and dvar_cmds.cpp has zero "cheat" hits, so
-        // +set applies. r_fog 0 is KEPT: fog is exonerated, so its
-        // state cannot affect the wash, and keeping it makes this a
-        // one-variable bisect against fogdiag (the only change is
-        // bloom). If the wash is gone, bloom is convicted; if it
+        // +set applies. r_fog 0 is REMOVED in fogdiag2 (J) (it was a
+        // rejected no-op); the fog retest uses r_fog_disable 1 instead.
+        // If the wash is gone, bloom is convicted; if it
         // stays, bloom is exonerated and the hunt moves on.
         // Diagnostic only — remove once the bloom cause is named.
         "+set nx_bloom 0 "
