@@ -187,6 +187,24 @@ void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
                        bloom->bloomExpansionWeights[0], bloom->bloomExpansionWeights[1], bloom->bloomExpansionWeights[2], bloom->bloomExpansionWeights[3],
                        bloom->bloomExpansionSource, bloom->bloomBlurRadius, bloom->bloomPersistence,
                        r_bloomTweaks->current.enabled ? 1 : 0);
+            // bloomdiag (O): streak tints/levels were unlogged; the
+            // streak pass overwrites consts[135]/[136] (the apply reads
+            // only postFxControl0..2, the remap only 0..8, so the
+            // overwrite cannot be the wash — but the values were never
+            // on the record, and the next round needs them to rule the
+            // streak path out completely).
+            Com_Printf(14, "scopelog: t=%.1f streak xTint=(%.3g,%.3g,%.3g) xInner=(%.3g,%.3g,%.3g) xOuter=(%.3g,%.3g,%.3g) xLv0=(%.3g,%.3g,%.3g,%.3g) xLv1=(%.3g,%.3g,%.3g,%.3g) yTint=(%.3g,%.3g,%.3g) yInner=(%.3g,%.3g,%.3g) yOuter=(%.3g,%.3g,%.3g) yLv0=(%.3g,%.3g,%.3g,%.3g) yLv1=(%.3g,%.3g,%.3g,%.3g)\n",
+                       nowMs / 1000.0f,
+                       bloom->bloomStreakXTint[0], bloom->bloomStreakXTint[1], bloom->bloomStreakXTint[2],
+                       bloom->bloomStreakXInnerTint[0], bloom->bloomStreakXInnerTint[1], bloom->bloomStreakXInnerTint[2],
+                       bloom->bloomStreakXOuterTint[0], bloom->bloomStreakXOuterTint[1], bloom->bloomStreakXOuterTint[2],
+                       bloom->bloomStreakXLevels0[0], bloom->bloomStreakXLevels0[1], bloom->bloomStreakXLevels0[2], bloom->bloomStreakXLevels0[3],
+                       bloom->bloomStreakXLevels1[0], bloom->bloomStreakXLevels1[1], bloom->bloomStreakXLevels1[2], bloom->bloomStreakXLevels1[3],
+                       bloom->bloomStreakYTint[0], bloom->bloomStreakYTint[1], bloom->bloomStreakYTint[2],
+                       bloom->bloomStreakYInnerTint[0], bloom->bloomStreakYInnerTint[1], bloom->bloomStreakYInnerTint[2],
+                       bloom->bloomStreakYOuterTint[0], bloom->bloomStreakYOuterTint[1], bloom->bloomStreakYOuterTint[2],
+                       bloom->bloomStreakYLevels0[0], bloom->bloomStreakYLevels0[1], bloom->bloomStreakYLevels0[2], bloom->bloomStreakYLevels0[3],
+                       bloom->bloomStreakYLevels1[0], bloom->bloomStreakYLevels1[1], bloom->bloomStreakYLevels1[2], bloom->bloomStreakYLevels1[3]);
             Com_Printf(14, "scopelog: t=%.1f bloomCurve loBlk=(%.3g,%.3g,%.3g,%.3g) loGam=(%.3g,%.3g,%.3g,%.3g) loWht=(%.3g,%.3g,%.3g,%.3g) loRBlk=(%.3g,%.3g,%.3g,%.3g) loRWht=(%.3g,%.3g,%.3g,%.3g) hiBlk=(%.3g,%.3g,%.3g,%.3g) hiGam=(%.3g,%.3g,%.3g,%.3g) hiWht=(%.3g,%.3g,%.3g,%.3g) hiRBlk=(%.3g,%.3g,%.3g,%.3g) hiRWht=(%.3g,%.3g,%.3g,%.3g)\n",
                        nowMs / 1000.0f,
                        bloom->bloomCurveLoBlack[0], bloom->bloomCurveLoBlack[1], bloom->bloomCurveLoBlack[2], bloom->bloomCurveLoBlack[3],

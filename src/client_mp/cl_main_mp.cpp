@@ -30,6 +30,9 @@
 #include <qcommon/threads.h>
 #include <gfx_d3d/r_rendercmds.h>
 #include <gfx_d3d/r_image.h> // fix-26: R_FreeLoadImagesExcept for the load-start free
+#include <gfx_d3d/r_material.h> // whitefix: Material/textureTable for the $white check
+#include <gfx_d3d/r_image_load_obj.h> // whitefix: Image_LoadWhite
+#include <gfx_d3d/r_init.h> // whitefix: rgp.whiteImage fallback
 #include <qcommon/mem_track.h>
 #include <live/live_storage_win.h>
 #include <client/splitscreen.h>
@@ -3943,6 +3946,44 @@ void __cdecl CL_InitRenderer()
     R_BeginRegistration(&cls.vidConfig);
     CL_SetupViewport();
     cls.whiteMaterial = Material_RegisterHandle("white", 3);
+#ifdef KISAK_IOS
+    // whitefix (O): guarantee a solid-white diffuse for the "white"
+    // material on Metal. The gray-dim flash is the designed dark-red
+    // damage veil reaching the framebuffer with RGB zeroed while alpha
+    // blends correctly; one suspect is the white material's diffuse
+    // image ($white) sampling black on Metal, so tex*colour = black.
+    // Check the diffuse image's first GPU pixel here (at registration,
+    // when the image is loaded): if it is not white (black, missing,
+    // or the readback fails), re-upload it via Image_LoadWhite, which
+    // regenerates the 1x1 white pixels and re-uploads them. If it is
+    // already white, this is a no-op — white stays white, zero risk.
+    // The flashlog whiteprobe (cg_draw_indicators.cpp) re-checks the
+    // same image at hit time and settles whether the texture or the
+    // shader is at fault. Do NOT change the flash colour values.
+    {
+        GfxImage *whiteImg = nullptr;
+        if (cls.whiteMaterial && cls.whiteMaterial->textureCount > 0)
+            whiteImg = cls.whiteMaterial->textureTable[0].u.image;
+        if (!whiteImg)
+            whiteImg = rgp.whiteImage;
+        unsigned char px[4] = { 0, 0, 0, 0 };
+        bool pxOk = whiteImg ? Metal_ReadImageFirstPixel(whiteImg, px) : false;
+        if (pxOk && px[0] == 255 && px[1] == 255 && px[2] == 255 && px[3] == 255)
+        {
+            Com_Printf(14, "whitefix: $white already white pxRGBA=(255,255,255,255) — no-op\n");
+        }
+        else if (whiteImg)
+        {
+            Com_Printf(14, "whitefix: $white NOT white (readOk=%d pxRGBA=(%d,%d,%d,%d)) — re-uploading via Image_LoadWhite\n",
+                       (int)pxOk, pxOk ? (int)px[0] : -1, pxOk ? (int)px[1] : -1, pxOk ? (int)px[2] : -1, pxOk ? (int)px[3] : -1);
+            Image_LoadWhite(whiteImg);
+        }
+        else
+        {
+            Com_Printf(14, "whitefix: no $white image found — nothing to fix\n");
+        }
+    }
+#endif
     cls.consoleMaterial = Material_RegisterHandle("console", 3);
     cls.spinnerMaterial = Material_RegisterHandle("spinner_wedge", 3);
     cls.consoleFont = R_RegisterFont("fonts/consoleFont", 3);

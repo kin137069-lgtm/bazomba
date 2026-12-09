@@ -264,15 +264,27 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   gfxCmdBufSourceState.input.consts[127][2] = 1.0 / v3;
   gfxCmdBufSourceState.input.consts[127][3] = 1.0 / v2;
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL6);
-  gfxCmdBufSourceState.input.consts[128][0] = v13 / 32.0;
-  gfxCmdBufSourceState.input.consts[128][1] = v12 / 32.0;
-  gfxCmdBufSourceState.input.consts[128][2] = v11 / 32.0;
-  gfxCmdBufSourceState.input.consts[128][3] = v10 / 32.0;
+  // bloomfix2 (O): kill the hi branch + trim the lo-branch gain for
+  // channels whose STOCK breakpoint is below the 1.0 floor (the temple
+  // vision's bp is ~0.16; Campaign's is 1.0, so no channel qualifies
+  // there and Campaign is bit-identical). The build N floor alone could
+  // not fix the wash: the remap is a near-identity passthrough — the hi
+  // branch, weighted by c128 = bp/8, restores below-knee content, so
+  // the knee thresholds nothing (the floor changed the remap output by
+  // <5%). Zeroing c128 makes the remap a true (x - knee) threshold
+  // (darks -> 0); trimming c129 to 1/4 keeps highlights blooming
+  // (1.0 -> 0.22 -> 64x = 14 in the apply) while mids stop saturating.
+  // Gated on the RAW stock bp, not the floored value, so visions
+  // already at bp >= 1.0 are untouched. The floor (build N) stays.
+  gfxCmdBufSourceState.input.consts[128][0] = (viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f) ? 0.0f : v13 / 32.0;
+  gfxCmdBufSourceState.input.consts[128][1] = (viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f) ? 0.0f : v12 / 32.0;
+  gfxCmdBufSourceState.input.consts[128][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? 0.0f : v11 / 32.0;
+  gfxCmdBufSourceState.input.consts[128][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? 0.0f : v10 / 32.0;
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL7);
-  gfxCmdBufSourceState.input.consts[129][0] = (float)(32.0 - v13) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][1] = (float)(32.0 - v12) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][2] = (float)(32.0 - v11) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][3] = (float)(32.0 - v10) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][0] = (viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f) ? (float)((32.0 - v13) / 32.0) * 0.25f : (float)(32.0 - v13) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][1] = (viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f) ? (float)((32.0 - v12) / 32.0) * 0.25f : (float)(32.0 - v12) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) * 0.25f : (float)(32.0 - v11) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) * 0.25f : (float)(32.0 - v10) / 32.0;
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8);
   v26 = viewInfo->bloom.bloomExpansionWeights[1] / 16.0;
   v27 = viewInfo->bloom.bloomExpansionWeights[2] / 16.0;
@@ -309,22 +321,25 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // values, which the clamp does not modify), so it still reads
   // bp=(0.158,...) in the temple — this line is the proof the
   // clamp took. bpClamped is v17..v14 / 4.0 (the clamped breakpoint
-  // per channel); c123/c128 are the derived constants. Expected:
+  // per channel); c123/c128/c129 are the derived constants. Expected:
   // temple bpIn=(0.158,0.161,0.158,1) bpClamped=(1,1,1,1) c123=8
-  // c128=0.125; Campaign bpIn=(1,1,1,1) bpClamped=(1,1,1,1)
-  // (the floor is a no-op there).
+  // c128=0.000 c129=0.219 (build O: hi branch killed, lo branch
+  // trimmed for floored channels); Campaign bpIn=(1,1,1,1)
+  // bpClamped=(1,1,1,1) c123=8 c128=0.125 c129=0.875 (the floor and
+  // the O trim are both no-ops there).
   {
       static unsigned int s_bloomfixLastMs = 0;
       unsigned int nowMs = Sys_Milliseconds();
       if ( nowMs - s_bloomfixLastMs >= 1000 )
       {
           s_bloomfixLastMs = nowMs;
-          Com_Printf(14, "bloomfix: bpIn=(%.3f,%.3f,%.3f,%.3f) bpClamped=(%.3f,%.3f,%.3f,%.3f) c123=%.3f c128=%.3f\n",
+          Com_Printf(14, "bloomfix: bpIn=(%.3f,%.3f,%.3f,%.3f) bpClamped=(%.3f,%.3f,%.3f,%.3f) c123=%.3f c128=%.3f c129=%.3f\n",
                      viewInfo->bloom.bloomCurveBreakpoint[0], viewInfo->bloom.bloomCurveBreakpoint[1],
                      viewInfo->bloom.bloomCurveBreakpoint[2], viewInfo->bloom.bloomCurveBreakpoint[3],
                      v17 / 4.0f, v16 / 4.0f, v15 / 4.0f, v14 / 4.0f,
                      gfxCmdBufSourceState.input.consts[123][0],
-                     gfxCmdBufSourceState.input.consts[128][0]);
+                     gfxCmdBufSourceState.input.consts[128][0],
+                     gfxCmdBufSourceState.input.consts[129][0]);
       }
   }
   return (float)((float)((float)(viewInfo->bloom.bloomExpansionWeights[0] + viewInfo->bloom.bloomExpansionWeights[1])

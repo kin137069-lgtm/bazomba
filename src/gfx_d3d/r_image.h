@@ -108,6 +108,17 @@ GfxImage *R_InitCodeImages();
 void __cdecl R_ImageList_Output();
 bool __cdecl imagecompare(GfxImage *image1, GfxImage *image2);
 _D3DFORMAT __cdecl R_ImagePixelFormat(GfxImage *image);
+#ifdef KISAK_IOS
+// whiteprobe (O): reads the first pixel of a GfxImage's level-0 GPU
+// texture. The $white image is 1x1 A8R8G8B8 with a known source pixel
+// (0xFFFFFFFF from Image_LoadWhite); if the GPU texture holds anything
+// else, the upload/translation lost it and the flash quad's tex*colour
+// is black. Returns false when the image or its GPU texture is missing
+// (never uploaded) or the readback fails. outRGBA is (R,G,B,A) 0-255.
+// Implemented in src/ios/metal/metal_texture.mm (self-contained: builds
+// its own staging texture + command queue from the texture's device).
+bool __cdecl Metal_ReadImageFirstPixel(struct GfxImage *image, unsigned char outRGBA[4]);
+#endif
 void __cdecl R_DownsampleMipMapBilinear(
                 const unsigned __int8 *src,
                 int srcWidth,

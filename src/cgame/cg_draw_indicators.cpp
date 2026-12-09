@@ -14,6 +14,10 @@
 #include <bgame/bg_weapons_def.h>
 #include <bgame/bg_misc.h>
 #include <gfx_d3d/r_rendercmds.h>
+#include <gfx_d3d/r_material.h>
+#include <gfx_d3d/r_image.h>
+#include <qcommon/common.h>
+#include <win32/win_shared.h>
 
 unsigned int g_hudGrenadeCount;
 HudGrenade g_hudGrenades[32];
@@ -40,6 +44,65 @@ void __cdecl CG_DrawFlashDamage(const cg_s *cgameGlob)
         col[1] = 0.0f;
         col[2] = 0.0f;
         col[3] = (float)(redFlash / 5.0) * 0.69999999;
+        // flashlog (O): whiteprobe. The gray-dim flash is the designed
+        // dark-red damage veil (col above) reaching the framebuffer with
+        // RGB zeroed while alpha blends correctly (pixel proof: G/B fit a
+        // black veil at alpha ~0.64, but the +32.7 red lift is absent).
+        // Two suspects: (a) the white material's technique-4 pixel shader
+        // drops the vertex-colour RGB on Metal; (b) the white material's
+        // diffuse image ($white) samples black on Metal, so tex*colour =
+        // black while alpha still blends. The whiteprobe settles (a) vs
+        // (b) in a single hit: a white pixel (255,255,255) + SRCALPHA(5) /
+        // INVSRCALPHA(6) blend => shader/varying fault; a black pixel or
+        // a missing image => texture fault. Throttled: first frame of each
+        // flash (v_dmg_time jumps on a hit) + at most once per second while
+        // a flash is active (the probe does a 1x1 readback). A failed read
+        // prints (-1,-1,-1,-1) so it is distinguishable from a black pixel.
+        {
+            static int s_flashlogLastMs = 0;
+            static int s_flashlogFlashId = -1;
+            int nowMs = Sys_Milliseconds();
+            int flashId = cgameGlob->v_dmg_time;
+            if (flashId != s_flashlogFlashId || nowMs - s_flashlogLastMs >= 1000)
+            {
+                s_flashlogFlashId = flashId;
+                s_flashlogLastMs = nowMs;
+                Material *whiteMat = Material_RegisterHandle("white", 3);
+                const char *matName = whiteMat ? whiteMat->info.name : "(null)";
+                int tech4src = -1, tech4dst = -1;
+                const char *whiteImgName = "(null)";
+                unsigned int whiteImgW = 0, whiteImgH = 0;
+                int whiteImgFmt = -1;
+                unsigned char px[4] = { 0, 0, 0, 0 };
+                bool pxOk = false;
+                if (whiteMat)
+                {
+                    unsigned int stateBits = whiteMat->stateBitsTable[whiteMat->stateBitsEntry[4]].loadBits[0];
+                    tech4src = (int)(stateBits & 0xF);
+                    tech4dst = (int)((stateBits >> 4) & 0xF);
+                    if (whiteMat->textureCount > 0)
+                    {
+                        GfxImage *whiteImg = whiteMat->textureTable[0].u.image;
+                        if (whiteImg)
+                        {
+                            whiteImgName = whiteImg->name;
+                            whiteImgW = whiteImg->width;
+                            whiteImgH = whiteImg->height;
+                            whiteImgFmt = (int)R_ImagePixelFormat(whiteImg);
+                            pxOk = Metal_ReadImageFirstPixel(whiteImg, px);
+                        }
+                    }
+                }
+                unsigned int packed = ((unsigned int)(col[3] * 255.0f) << 24) |
+                                      ((unsigned int)(col[0] * 255.0f) << 16) |
+                                      ((unsigned int)(col[1] * 255.0f) << 8) |
+                                      ((unsigned int)(col[2] * 255.0f));
+                Com_Printf(14, "flashlog: t=%d redFlash=%.2f col=(%.2f,%.2f,%.2f,%.2f) packed=0x%08x mat=%s tech4blend=src%d/dst%d whiteImg=%s %ux%u fmt=%d pxRGBA=(%d,%d,%d,%d)\n",
+                           cgameGlob->time, redFlash, col[0], col[1], col[2], col[3],
+                           packed, matName, tech4src, tech4dst, whiteImgName, whiteImgW, whiteImgH, whiteImgFmt,
+                           pxOk ? (int)px[0] : -1, pxOk ? (int)px[1] : -1, pxOk ? (int)px[2] : -1, pxOk ? (int)px[3] : -1);
+            }
+        }
         sidebuffer = 10.0f;
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
         if (CL_SplitGuestHasView())

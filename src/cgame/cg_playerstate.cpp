@@ -187,6 +187,24 @@ void __cdecl CG_DamageFeedback(int localClientNum, int yawByte, int pitchByte, i
     }
     cgameGlob->v_dmg_time = cgameGlob->time + 500;
     cgameGlob->damageTime = feedbackTime;
+    // hitlog (O): the line that did not exist. Fires only on a real hit
+    // (CG_DamageFeedback runs only when damageEvent changes and
+    // damageCount is set), never per-frame. Proves the hit happened and
+    // what the vision/film/bloom state was at that moment, so the
+    // gray-dim flash can be correlated with (or ruled out from) a vision
+    // change. vis is the base gameplay vision (NAKED channel); DEATH /
+    // LOWHEALTH only engage on death / low health. film/bloom are the
+    // live refdef values — the same ones the renderer builds viewInfo
+    // from, so they match the scopelog.
+    Com_Printf(14, "hitlog: t=%d dmg=%d yawB=%d pitchB=%d kick=%.2f v_dmg_pitch=%.2f v_dmg_roll=%.2f v_dmg_time=%d health=%d vis=%s filmEn=%d bloomCs=%.3g/%.3g/%.3g\n",
+               cgameGlob->time, damage, yawByte, pitchByte, kick,
+               cgameGlob->v_dmg_pitch, cgameGlob->v_dmg_roll, cgameGlob->v_dmg_time,
+               cgameGlob->predictedPlayerState.health,
+               cgameGlob->visionSetCurrent[VISIONSETMODE_NAKED].name,
+               cgameGlob->refdef.visionset.film.enabled ? 1 : 0,
+               cgameGlob->refdef.visionset.bloom.bloomColorScale[0],
+               cgameGlob->refdef.visionset.bloom.bloomColorScale[1],
+               cgameGlob->refdef.visionset.bloom.bloomColorScale[2]);
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
     // Guest damage uses the same kick/indicator state, without activating the
     // host-owned menu context or assuming a second full CG/UI initialization.

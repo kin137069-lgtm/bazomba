@@ -56,6 +56,8 @@
 
 #include "metal_internal.h"
 #include "../ios_bc_decode.h"
+#include <gfx_d3d/r_material.h> // GfxImage (whiteprobe pixel read)
+#include <gfx_d3d/r_image.h> // MAPTYPE_2D (whiteprobe pixel read)
 
 namespace {
 
@@ -1192,3 +1194,84 @@ HRESULT IDirect3DVolumeTexture9::GetLevelDesc(UINT level, D3DVOLUME_DESC *desc)
 }
 
 } // namespace kisak_d3d9
+
+// whiteprobe (O): read the first pixel of a GfxImage's level-0 GPU
+// texture. The $white image is 1x1 A8R8G8B8 with a known source pixel
+// (0xFFFFFFFF from Image_LoadWhite); if the GPU texture holds anything
+// else, the upload/translation lost it and the flash quad's tex*colour
+// is black. Returns false when the image or its GPU texture is missing
+// (never uploaded), the image is not a 2D texture, the pixel format is
+// not 8-bit RGBA, or the readback fails. Self-contained: builds its own
+// staging texture + command queue from the texture's device, so it can
+// be called from cgame/client code without a MetalDeviceState. (The
+// blit is a copy, not a draw — it runs outside any render pass and
+// does not disturb the frame in flight.)
+bool Metal_ReadImageFirstPixel(GfxImage *image, unsigned char outRGBA[4])
+{
+    if (!image || !outRGBA)
+        return false;
+    if (image->mapType != MAPTYPE_2D)
+        return false;
+    if (!image->texture.map)
+        return false;
+    MetalTexture *tex = Metal_Unwrap<MetalTexture>(image->texture.map);
+    if (!tex || !tex->tex)
+        return false;
+    id<MTLDevice> device = tex->device;
+    if (!device)
+        device = MTLCreateSystemDefaultDevice();
+    if (!device)
+        return false;
+    const MTLPixelFormat fmt = tex->tex.pixelFormat;
+    // Only 8-bit RGBA formats are supported by the probe (the $white
+    // image is A8R8G8B8 -> BGRA8Unorm).
+    if (fmt != MTLPixelFormatBGRA8Unorm && fmt != MTLPixelFormatBGRA8Unorm_sRGB &&
+        fmt != MTLPixelFormatRGBA8Unorm && fmt != MTLPixelFormatRGBA8Unorm_sRGB)
+        return false;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt width:1 height:1 mipmapped:NO];
+    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> staging = [device newTextureWithDescriptor:desc];
+    if (!staging)
+        return false;
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    if (!queue)
+        return false;
+    id<MTLCommandBuffer> cmdBuf = [queue commandBuffer];
+    if (!cmdBuf)
+        return false;
+    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    if (!blit)
+        return false;
+    [blit copyFromTexture:tex->tex
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(1, 1, 1)
+                toTexture:staging
+         destinationSlice:0
+         destinationLevel:0
+        destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+    [cmdBuf commit];
+    [cmdBuf waitUntilCompleted];
+    unsigned char px[4] = { 0, 0, 0, 0 };
+    [staging getBytes:px bytesPerRow:4 fromRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0];
+    if (fmt == MTLPixelFormatBGRA8Unorm || fmt == MTLPixelFormatBGRA8Unorm_sRGB)
+    {
+        // bytes are B,G,R,A
+        outRGBA[0] = px[2];
+        outRGBA[1] = px[1];
+        outRGBA[2] = px[0];
+        outRGBA[3] = px[3];
+    }
+    else
+    {
+        // bytes are R,G,B,A
+        outRGBA[0] = px[0];
+        outRGBA[1] = px[1];
+        outRGBA[2] = px[2];
+        outRGBA[3] = px[3];
+    }
+    return true;
+}

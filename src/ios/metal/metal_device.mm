@@ -59,6 +59,8 @@
 
 #include "metal_internal.h"
 
+#include <gfx_d3d/r_rendertarget.h> // gfxRenderTargets (bloomdiag MIP3 dump)
+
 namespace kisak_d3d9 {
 // Device-caps filler (defined in metal_factory.mm).
 void Metal_FillDeviceCaps(UINT adapter, D3DCAPS9 *caps);
@@ -1527,7 +1529,15 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 {
     if (!state)
         return;
-    if (s_pendingClearValid && s_pendingClearRT == state->renderTarget &&
+    // linefix2 (O): a null stored RT is ambiguous — a scene-RT clear
+    // issued while the backend still held null (previous frame's
+    // target) must not match the backbuffer pass (whose renderTarget
+    // is also null), or the scene clear suppresses the black synthesis
+    // and the line survives. Require a non-null stored RT; genuine
+    // backbuffer clears issued with null RT are still covered because
+    // the synthesis fires black (SCR_ClearScreen is black).
+    if (s_pendingClearValid && s_pendingClearRT != nullptr &&
+        s_pendingClearRT == state->renderTarget &&
         s_pendingClearDS == state->depthStencil) {
         MetalClearParams params = s_pendingClearParams;
         s_pendingClearValid = false;
@@ -1605,7 +1615,108 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // the washlog in rb_fog.cpp can print it (extern declaration there).
 const char *Metal_TexSumSubst()
 {
-    return "SCOPELOG+BLOOMFIX+DOFKILL+LINEFIX+HEADLOG";
+    return "SCOPELOG+BLOOMFIX2+DOFKILL+LINEFIX2+HEADLOG+HITLOG+BLOOMDIAG";
+}
+
+// bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
+// read BLOOM_MIP3 (pre-remap, never overwritten after the convolution),
+// BLOOM_MIP3_PING and BLOOM_MIP3_PONG and log mean RGB + max per RT.
+// PING mean ~= MIP3 mean (bright) -> the remap passes the scene
+// on-device (expected; confirms the wash mechanism). PING mean ~= 0 ->
+// the remap thresholds on-device, contradicting the shader math ->
+// next suspect is the Metal translator's LOG/EXP/_sat handling or the
+// constant routing. The PING/MIP3 ratio measures the true remap+blur
+// gain, which sets the fix's gain factor for the next round (the
+// downsample-chain gain is the one number not pinned from code alone:
+// 0.53x vs ~0.125x, both consistent with the wash).
+// The RTs are D3DFMT_A16B16G16R16 (UNORM16, 8 B/px -> RGBA16Unorm, so
+// each pixel is uint16_t[4] = {R,G,B,A}); no half-float conversion is
+// needed. The readback uses Metal_GetRenderTargetData (the proven path:
+// blit into a staging texture, commit+wait, copy into the dest
+// surface's persistent readbackBits) and LockRect to read it. The dest
+// is a single persistent 1x1 container surface — GetRenderTargetData
+// sizes readbackBits from the SOURCE, so the dest's own size/format
+// are never used, and no GPU texture is allocated for it. Each
+// readback does a GPU sync (waitUntilCompleted), so this costs a brief
+// hitch once per second; it is a diagnostic, not a shipping path.
+static IDirect3DSurface9 *Metal_BloomDiagDestSurface(MetalDeviceState *state)
+{
+    static IDirect3DSurface9 *s_dest = nullptr;
+    if (s_dest)
+        return s_dest;
+    MetalSurface *native = new(std::nothrow) MetalSurface;
+    if (!native)
+        return nullptr;
+    native->format = D3DFMT_A16B16G16R16;
+    native->width = 1;
+    native->height = 1;
+    native->isDepth = false;
+    native->device = state ? state->device : nil;
+    native->usage = 0;
+    // No GPU texture: the dest is a readback container only.
+    if (Metal_Wrap(native, &s_dest) != S_OK)
+    {
+        delete native;
+        s_dest = nullptr;
+        return nullptr;
+    }
+    return s_dest;
+}
+
+// Reads one bloom RT and returns mean RGB (0-1) + max (0-1) + size.
+// Returns false when the RT has no surface or the readback fails.
+static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
+                                  float &meanR, float &meanG, float &meanB, float &maxV,
+                                  unsigned &w, unsigned &h)
+{
+    meanR = meanG = meanB = maxV = 0.0f;
+    w = h = 0;
+    if (rtId < 0 || rtId >= R_RENDERTARGET_COUNT)
+        return false;
+    IDirect3DSurface9 *rtSurf = gfxRenderTargets[rtId].surface.color;
+    if (!rtSurf)
+        return false;
+    MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(rtSurf);
+    if (!srcSurf || !srcSurf->tex)
+        return false;
+    w = srcSurf->width;
+    h = srcSurf->height;
+    if (w == 0 || h == 0)
+        return false;
+    // Only the UNORM16 bloom format is supported by the probe.
+    if (srcSurf->format != D3DFMT_A16B16G16R16)
+        return false;
+    IDirect3DSurface9 *destSurf = Metal_BloomDiagDestSurface(state);
+    if (!destSurf)
+        return false;
+    if (Metal_GetRenderTargetData(state, rtSurf, destSurf) != D3D_OK)
+        return false;
+    D3DLOCKED_RECT locked = {};
+    if (destSurf->LockRect(&locked, nullptr, 0) != D3D_OK)
+        return false;
+    const unsigned char *bits = (const unsigned char *)locked.pBits;
+    const unsigned pitch = (unsigned)locked.Pitch;
+    double sumR = 0.0, sumG = 0.0, sumB = 0.0, maxD = 0.0;
+    const double count = (double)w * (double)h;
+    for (unsigned y = 0; y < h; ++y)
+    {
+        const unsigned short *row = (const unsigned short *)(bits + (size_t)y * pitch);
+        for (unsigned x = 0; x < w; ++x)
+        {
+            const unsigned short *px = row + (size_t)x * 4; // R,G,B,A
+            double r = px[0] / 65535.0, g = px[1] / 65535.0, b = px[2] / 65535.0;
+            sumR += r; sumG += g; sumB += b;
+            if (r > maxD) maxD = r;
+            if (g > maxD) maxD = g;
+            if (b > maxD) maxD = b;
+        }
+    }
+    destSurf->UnlockRect();
+    meanR = (float)(sumR / count);
+    meanG = (float)(sumG / count);
+    meanB = (float)(sumB / count);
+    maxV = (float)maxD;
+    return true;
 }
 
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
@@ -1731,6 +1842,22 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 }
             }
         }
+    }
+    // bloomdiag (O): MIP3-content dump, once per second (~30 frames at
+    // 30fps). Reads the three bloom mip-3 RTs at end of frame (after
+    // the postfx chain has written them) and logs mean RGB + max.
+    if (s_frameIndex % 30 == 0)
+    {
+        float m3r = 0.0f, m3g = 0.0f, m3b = 0.0f, m3max = 0.0f, pgr = 0.0f, pgg = 0.0f, pgb = 0.0f, pgmax = 0.0f,
+              por = 0.0f, pog = 0.0f, pob = 0.0f, pomax = 0.0f;
+        unsigned m3w = 0, m3h = 0, pgw = 0, pgh = 0, pow = 0, poh = 0;
+        bool m3ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3, m3r, m3g, m3b, m3max, m3w, m3h);
+        bool pgok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PING, pgr, pgg, pgb, pgmax, pgw, pgh);
+        bool pook = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PONG, por, pog, pob, pomax, pow, poh);
+        Metal_Log("bloomdiag: MIP3 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f PING %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f PONG %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f",
+                  m3ok ? "ok" : "FAIL", m3w, m3h, m3r, m3g, m3b, m3max,
+                  pgok ? "ok" : "FAIL", pgw, pgh, pgr, pgg, pgb, pgmax,
+                  pook ? "ok" : "FAIL", pow, poh, por, pog, pob, pomax);
     }
     s_totalDraws += s_frameDraws; // cumulative draws for texsum
     s_frameDraws = 0;
@@ -1875,7 +2002,12 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
     }
     const MetalClearParams *clear = nullptr;
     MetalClearParams params;
-    if (s_pendingClearValid && s_pendingClearRT == state->renderTarget &&
+    // linefix2 (O): see Metal_PresentPassSetup — a null stored RT is
+    // ambiguous and must not match (the backbuffer's renderTarget is
+    // also null, so null == null would apply a scene-RT clear to the
+    // backbuffer pass and suppress the black synthesis).
+    if (s_pendingClearValid && s_pendingClearRT != nullptr &&
+        s_pendingClearRT == state->renderTarget &&
         s_pendingClearDS == state->depthStencil) {
         params = s_pendingClearParams;
         clear = &params;
