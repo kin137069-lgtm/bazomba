@@ -2,8 +2,9 @@
 //
 // The player should not have to check Analytics or take screenshots for
 // us. This module checks everything the diagnosis needs, from inside the
-// app, and writes it to Documents/ios-diag.log (append-only, small, never
-// rotated away by the 5 MB game-log cap). The player sends that one file
+// app, and writes it to Documents/ios-diag.log (append-only, rotated to
+// ios-diag-old.log at a 2 MB cap so it stays sendable; it is NOT covered
+// by the 5 MB game-log cap). The player sends that one file
 // with the usual logs and the diagnosis is in it.
 //
 // What it checks:

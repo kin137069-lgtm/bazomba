@@ -9,6 +9,12 @@
 #include "rb_corona.h"
 #include "rb_pixelcost.h"
 
+#ifdef KISAK_IOS
+// sunfix (K): Com_Printf / Sys_Milliseconds for the sunvis proof log.
+#include <qcommon/common.h>
+#include <win32/win_shared.h>
+#endif
+
 SunFlareDynamic sunFlareArray[4];
 
 unsigned int __cdecl RB_CalcSunSpriteSamples()
@@ -197,6 +203,20 @@ void __cdecl RB_DrawSunQuerySprite(SunFlareDynamic *sunFlare)
     {
         __debugbreak();
     }
+#ifdef KISAK_IOS
+    // sunfix (K): the Metal occlusion query always returns 1 pixel
+    // (metal_query.mm fallback), so lastVisibility is always 1.0 and
+    // the sun flare/glare is drawn even when the sun is behind temple
+    // geometry — the brown-wash suspect. Use the engine's own designed
+    // no-query path instead: on-screen fraction of the 16x16 sun rect,
+    // then a sight trace toward the sun that zeroes visibility when
+    // occluded. Coronas/superflare are untouched (separate queries).
+    // metal_query.mm's 1-pixel fallback is deliberately left alone —
+    // zeroing it would also cull coronas/superflare, and this is the
+    // wrong layer to fix it in.
+    RB_UpdateSunVisibilityWithoutQuery(sunFlare);
+    return;
+#endif
     queryIndex = r_glob.backEndFrameCount % 2;
     if ((unsigned int)(r_glob.backEndFrameCount % 2) >= 2
         && !Assert_MyHandler(
@@ -519,6 +539,26 @@ void __cdecl RB_DrawSunPostEffects(unsigned int localClientNum, float sunVisibil
             RB_DrawBlindAndGlare(sunFlare, frameTime);
         }
     }
+#ifdef KISAK_IOS
+    // sunfix (K): once-per-second sun-visibility proof log. At the
+    // brown spots we expect lastVis=0.00 glare=0.000 blind=0.000 (sun
+    // occluded, no glare); looking at the open sun we expect
+    // lastVis~1.00 glare>0. Same 1000 ms throttle pattern as the
+    // washlog (rb_fog.cpp). If the wash stays AND this log shows
+    // lastVis=0 / glare=0 at the brown spots, glare is exonerated and
+    // the next build is a code-level bloom kill.
+    {
+        static unsigned int s_sunvisLastMs = 0;
+        unsigned int nowMs = Sys_Milliseconds();
+        if ( nowMs - s_sunvisLastMs >= 1000 )
+        {
+            s_sunvisLastMs = nowMs;
+            Com_Printf(14, "sunvis: lastVis=%.2f glare=%.3f blind=%.3f sunDot=%.2f\n",
+                       sunFlare->lastVisibility, sunFlare->currentGlare,
+                       sunFlare->currentBlind, sunFlare->lastDot);
+        }
+    }
+#endif
 }
 
 double __cdecl R_UpdateOverTime_0(float fCurrent, float fGoal, int iFadeInTime, int iFadeOutTime, int frametime)

@@ -2163,14 +2163,27 @@ void __cdecl R_SetSunConstants(GfxCmdBufInput *input)
     }
     R_SetInputCodeConstantFromVec4(input, CONST_SRC_CODE_SUN_POSITION, (float*)sun->dir);
     R_SetInputCodeConstant(input, CONST_SRC_CODE_SUN_DIFFUSE, sun->diffuseColor[0], sun->diffuseColor[1], sun->diffuseColor[2], 1.0);
-    // fogdiag2 (J): the sundiag (I) c19 zero is REVERTED for a clean fog
-    // verdict — one variable (r_fog_disable 1) against the s11fix
-    // baseline, which has real specular. The c19 zero is a proven fix
-    // for the scope blur (and it removed the pervasive orange wash);
-    // it lives in commit 71bb3a2 and will be re-applied with the real
-    // fix. The brown wash that remains is spot-specific, not the
-    // pervasive orange — judge it at the spots where it appears.
+#ifdef KISAK_IOS
+    // sunfix (K): sun specular zeroed — the [11] LIT_SUN world shader's
+    // spec term is the scope-blur cause (c19 = (12.13, 6.39, 2.77),
+    // strongly orange, added to every [11] surface). Proven by the
+    // fogdiag2 (J) A/B: c19 zeroed (sundiag I) -> scope blur gone;
+    // c19 real (fogdiag2 J) -> blur back in specific places. c17
+    // (position) and c18 (diffuse) are untouched; only c19 is forced
+    // to (0,0,0,1).
+    R_SetInputCodeConstant(input, CONST_SRC_CODE_SUN_SPECULAR, 0.0f, 0.0f, 0.0f, 1.0f);
+    {
+        static bool s_sunfixLogged = false;
+        if ( !s_sunfixLogged )
+        {
+            s_sunfixLogged = true;
+            Com_Printf(14, "sunfix: sunSpecular=(0,0,0) sunDiffuse=(%g,%g,%g)\n",
+                       sun->diffuseColor[0], sun->diffuseColor[1], sun->diffuseColor[2]);
+        }
+    }
+#else
     R_SetInputCodeConstant(input, CONST_SRC_CODE_SUN_SPECULAR, sun->specularColor[0], sun->specularColor[1], sun->specularColor[2], 1.0);
+#endif
 }
 
 void __cdecl R_SetInputCodeConstant(GfxCmdBufInput *input, unsigned int constant, float x, float y, float z, float w)

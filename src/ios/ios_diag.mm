@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <math.h>
 #include <mach/mach.h>
@@ -126,6 +127,27 @@ void IOS_DiagInit(const char *gameDir) {
     s_t0 = diagNow();
     snprintf(s_diagLog, sizeof(s_diagLog), "%s/../ios-diag.log", gameDir);
     snprintf(s_marker, sizeof(s_marker), "%s/../ios-diag-running", gameDir);
+    // sunfix (K): rotate ios-diag.log at a 2 MB cap. The log is
+    // append-only and reached 8 MB, too big for Hamza to send through
+    // the chat. Mirror the kisakblack rotation (ios_log.cpp
+    // rotateLog): drop any existing ios-diag-old.log, rename the
+    // current log to it, then write a rotation header. Per-line
+    // open/close in diagWrite is load-bearing (a kill never loses
+    // buffered output), so writes are NOT routed through the
+    // ios_log.cpp capped writer. One session writes only a few KB
+    // (tick every 10 s, one line per sample, plus geometry/settings
+    // lines), so the file stays well under ~2 MB and sendable.
+    {
+        static char s_diagOld[1100];
+        struct stat st;
+        snprintf(s_diagOld, sizeof(s_diagOld), "%s/../ios-diag-old.log", gameDir);
+        if ( stat(s_diagLog, &st) == 0 && st.st_size > 2L * 1024 * 1024 )
+        {
+            remove(s_diagOld);
+            rename(s_diagLog, s_diagOld);
+            diagWrite("--- ios-diag.log rotated at 2 MB; previous content kept in ios-diag-old.log ---");
+        }
+    }
     // A leftover marker means the previous session never backgrounded or
     // terminated cleanly — it was killed while in the foreground. That is
     // the silent death the crash reporter cannot see (no signal) and

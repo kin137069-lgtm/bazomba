@@ -424,10 +424,14 @@ unsigned s_lastOffscreenH = 0;
 // substitution status, lightmap UV range, cumulative draws.
 bool s_uvDiagReady = false;
 float s_uvLmuMin[2] = {0, 0}, s_uvLmuMax[2] = {0, 0};
-// texsum subst= is BLOOMOFF+FOGDISABLE in this build: every texture
+// texsum subst= is SUNFIX+SUNVIS in this build: every texture
 // substitution from the bloom hunt has been removed — the real diffuse,
 // real lightmaps, real env cube and real model-lighting volume are
-// bound. Only fog is off (r_fog_disable 1 at startup). See
+// bound. The c19 sun specular zero is re-applied (scope-blur fix) and
+// the sun visibility uses the engine's no-query path (brown-wash fix).
+// Fog is NOT off in this build — the fogdiag2 r_fog_disable 1 +set
+// never took effect, and fog is exonerated for the near wash on the
+// washlog evidence (fogF=0.0038 at 2 m), not on a disable test. See
 // Metal_TexSumSubst.
 bool s_texSumUvPending = false;
 unsigned long long s_totalDraws = 0;
@@ -1528,22 +1532,26 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // un-applied pending clear, and log a one-line frame summary every
 // 60 frames (once per second at 60 fps — the 600-frame interval never
 // surfaced in device logs).
-// texsum subst= string: which diagnostic substitutions are active
-// in this build. BLOOMOFF+FOGDISABLE now — the bloomdiag (H) diagnostic
-// forces nx_bloom 0 at startup (ios_main.mm cmdline; a no-op on iOS —
-// nx_bloom is #ifdef KISAK_NX, never registered here); the fogdiag2 (J)
-// diagnostic disables fog via r_fog_disable 1 (r_fog 0 was a rejected
-// no-op — r_fog is cheat-protected). The sundiag (I) c19 zero is
-// REVERTED in this build, so SPECZERO is gone and the sun specular is
-// real again. Every substitution from the bloom hunt (lightdiag3,
-// diffwhite, envcube, probediag, s11diag, bloomcube) is removed — the
-// real diffuse, real lightmaps, real env cube and real model-lighting
-// volume are bound.
+// texsum subst= string: which substitutions/fixes are active in this
+// build. SUNFIX+SUNVIS now — the sunfix (K) fix build: the c19 sun
+// specular zero is re-applied (scope-blur fix, proven by the fogdiag2
+// A/B) and the sun visibility uses the engine's no-query path instead
+// of the lying Metal occlusion query (brown-wash fix). The fogdiag2 (J)
+// r_fog_disable 1 diagnostic is removed — it never took effect (the
+// fogdiag proof lines showed r_fog_disable=0, fogSettings COPIED), and
+// the washlog instead proves fogF=0.0038 at 2 m, i.e. fog contributes
+// ~0.4% at near range and cannot be the near-wash cause; that washlog
+// evidence (not the disable test) is what exonerates fog for the near
+// wash. Every substitution from the bloom hunt (lightdiag3, diffwhite,
+// envcube, probediag, s11diag, bloomcube) is removed — the real diffuse,
+// real lightmaps, real env cube and real model-lighting volume are
+// bound. This string is a hardcoded build label, NOT proof — it proves
+// nothing by itself; the sunfix:/sunvis: log lines are the proof.
 // Kept as a function so texsum's format stays stable. Non-static so
 // the washlog in rb_fog.cpp can print it (extern declaration there).
 const char *Metal_TexSumSubst()
 {
-    return "BLOOMOFF+FOGDISABLE";
+    return "SUNFIX+SUNVIS";
 }
 
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)

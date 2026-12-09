@@ -2520,35 +2520,36 @@ static void BO1UpdateHideButton(void) {
         // for the first frame.)
         "+set r_allow_intz 0 +set r_allow_null_rt 0 "
         "+set r_shaderPrecache 0 "
-        // fogdiag2 (J) retest (2026-12-09): the fogdiag (G) test was
-        // INVALID — r_fog is cheat-protected (flags 0x80), so +set
-        // r_fog 0 was rejected and fog was NEVER off. This retest uses
-        // r_fog_disable 1 instead (flags 0x5000, no 0x80 bit, so not
-        // cheat-protected). R_UpdateFrameFog zeroes
-        // frontEndDataOut->fogSettings when it is on, so R_SetFrameFog
-        // reads density 0 and FOG/FOG2 go to (0,0,0,0). The fog
-        // worker's math says fog is a weak suspect for the near wash
-        // (factor exactly zero at 1-3 m), and the brown wash that
-        // remains is spot-specific (angle-dependent), not the
-        // pervasive orange — so the expected outcome is the wash
-        // STAYS at the brown spots. Judge the BROWN wash at the spots
-        // where it appears, not everywhere. If it is gone, fog is
-        // convicted; if it stays, fog is exonerated and the hunt moves
-        // to the bloom retest (r_bloomTweaks). Diagnostic only —
-        // remove once the wash cause is named.
-        "+set r_fog_disable 1 "
-        // bloomdiag (H) diagnostic (2026-12-09): fog is EXONERATED
-        // (the wash stayed with r_fog 0 at both angles of Hamza's
-        // pair), so the next bisect is bloom via nx_bloom 0.
+        // sunfix (K) fix build (2026-12-09): three fixes, no diagnostic.
+        // (1) c19 sun specular zero re-applied — the scope-blur fix,
+        // proven by the fogdiag2 (J) A/B (c19 zeroed -> blur gone;
+        // c19 real -> blur back in specific places). (2) Sun visibility
+        // via the engine's no-query path — the brown-wash fix (the
+        // Metal occlusion query always returns 1 pixel, so the flare/
+        // glare is drawn even when the sun is behind temple geometry).
+        // (3) ios-diag.log rotation at a 2 MB cap — the append-only
+        // log reached 8 MB and Hamza could not send it.
+        // Fog: the fogdiag2 (J) retest was INVALID — +set r_fog_disable 1
+        // never took effect (the fogdiag proof lines showed
+        // r_fog_disable=0, fogSettings COPIED), so the +set is removed
+        // here; do NOT use cmdline +set for renderer dvars (they are
+        // registered after cmdline processing). Fog is exonerated for
+        // the NEAR wash on the washlog evidence instead: fogF=0.0038
+        // at 2 m, i.e. fog contributes ~0.4% at near range and cannot
+        // be the near-wash cause. Say that plainly — the exoneration
+        // rests on the washlog numbers, NOT on the disable test.
+        // bloomdiag (H) diagnostic (2026-12-09): the fogdiag (G) test
+        // was INVALID — r_fog is cheat-protected (flags 0x80), so +set
+        // r_fog 0 was rejected and fog was NEVER off, so it exonerated
+        // nothing. Fog is exonerated for the NEAR wash on the washlog
+        // evidence (fogF=0.0038 at 2 m), not on any disable test.
         // RB_BloomLDR (rb_postfx.cpp:1351-1480) already handles
         // nx_bloom 0: it skips the downsample/blur/streak passes and
         // binds rgp.blackImage at slot 0x23 in the apply, so the apply
         // still runs but adds nothing — a clean off-switch, no code
         // change needed. The dvar is registered with flags 0 (not
         // cheat-protected) and dvar_cmds.cpp has zero "cheat" hits, so
-        // +set applies. r_fog 0 is REMOVED in fogdiag2 (J) (it was a
-        // rejected no-op); the fog retest uses r_fog_disable 1 instead.
-        // If the wash is gone, bloom is convicted; if it
+        // +set applies. If the wash is gone, bloom is convicted; if it
         // stays, bloom is exonerated and the hunt moves on.
         // Diagnostic only — remove once the bloom cause is named.
         "+set nx_bloom 0 "
