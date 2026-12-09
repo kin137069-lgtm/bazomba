@@ -1012,23 +1012,36 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
     // PS samplers 0..15 -> [[texture/sampler(0..15)]] (fragment stage).
     for (unsigned i = 0; i < 16; ++i) {
         id<MTLTexture> tex;
-        if (i == 12) {
-            // lmapdiag: substitute WHITE 1x1 for the primary lightmap
-            // (stage 12). Decisive isolator: if the world renders
-            // correctly (flat-lit) with this on, the lightmap (its
-            // content or its UV) is the rainbow culprit and the diffuse
-            // is fine. If the world is STILL rainbow, the diffuse (or
-            // something else) is the culprit and the lightmap is innocent.
+        if (i == 12 || i == 13 || i == 14) {
+            // lightdiag: substitute WHITE 1x1 for ALL lightmaps
+            // (stage 12 primary, 13 secondary, 14 secondaryB).
+            // lmapdiag proved the primary (s12) innocent: with s12
+            // white the world is still rainbow. This build removes
+            // ALL lightmap colour, so the only colour source left is
+            // the diffuse (s0) plus constants. If the world renders
+            // correctly coloured (flat-lit), the diffuse is fine and
+            // the rainbow was in the secondaries. If the world is
+            // STILL rainbow, the diffuse is the culprit, proven.
             // Diagnostic only — remove once the rainbow cause is named.
-            static bool lmapDiagLogged = false;
-            if (!lmapDiagLogged) {
-                lmapDiagLogged = true;
+            static bool lightDiagLogged = false;
+            if (!lightDiagLogged) {
+                lightDiagLogged = true;
                 MetalTexture *bound12 = state->boundTexture[12]
                     ? Metal_Unwrap<MetalTexture>(state->boundTexture[12]) : nullptr;
-                Metal_Log("lmapdiag: stage 12 substituted with WHITE 1x1 (bound was fmt=%u %ux%u)",
+                MetalTexture *bound13 = state->boundTexture[13]
+                    ? Metal_Unwrap<MetalTexture>(state->boundTexture[13]) : nullptr;
+                MetalTexture *bound14 = state->boundTexture[14]
+                    ? Metal_Unwrap<MetalTexture>(state->boundTexture[14]) : nullptr;
+                Metal_Log("lightdiag: stages 12/13/14 substituted with WHITE 1x1 (bound was s12 fmt=%u %ux%u, s13 fmt=%u %ux%u, s14 fmt=%u %ux%u)",
                           bound12 ? unsigned(bound12->format) : 0,
                           bound12 ? bound12->width : 0,
-                          bound12 ? bound12->height : 0);
+                          bound12 ? bound12->height : 0,
+                          bound13 ? unsigned(bound13->format) : 0,
+                          bound13 ? bound13->width : 0,
+                          bound13 ? bound13->height : 0,
+                          bound14 ? unsigned(bound14->format) : 0,
+                          bound14 ? bound14->width : 0,
+                          bound14 ? bound14->height : 0);
             }
             tex = Metal_FallbackTexture(state);
         } else {
