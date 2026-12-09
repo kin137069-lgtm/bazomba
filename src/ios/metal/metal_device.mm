@@ -402,6 +402,23 @@ unsigned s_lastOffscreenFmt = 0;
 unsigned s_lastOffscreenW = 0;
 unsigned s_lastOffscreenH = 0;
 
+// Texture-summary diagnostics (log-style round, 2026-12-09): the
+// decisive texture facts in ONE grep-able line, logged only when the
+// lightmap binding changes (or when the UV range first becomes known),
+// never repeated unchanged. texsum carries: s12/s13/s14 fmt+size,
+// substitution status, lightmap UV range, cumulative draws.
+bool s_uvDiagReady = false;
+float s_uvLmuMin[2] = {0, 0}, s_uvLmuMax[2] = {0, 0};
+bool s_lightSubstActive = false;
+bool s_texSumUvPending = false;
+unsigned long long s_totalDraws = 0;
+// Last lightmap binding printed by texsum/binddiag (fmt,W,H per slot;
+// fmt 0 = unbound). Change detection for the "log once per change" rule.
+unsigned s_texSumLastFmt[3] = {0, 0, 0};
+unsigned s_texSumLastW[3] = {0, 0, 0};
+unsigned s_texSumLastH[3] = {0, 0, 0};
+bool s_texSumFirst = true;
+
 // Classify a just-encoded draw by its render target. Backbuffer = no
 // RT set, or the RT is the backbuffer placeholder surface.
 void Metal_NoteDrawTarget(MetalDeviceState *state)
@@ -1013,6 +1030,9 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
     for (unsigned i = 0; i < 16; ++i) {
         id<MTLTexture> tex;
         if (i == 12 || i == 13 || i == 14) {
+            // Record for texsum: the substitution is unconditional, so
+            // every world draw sees white at 12/13/14 in this build.
+            s_lightSubstActive = true;
             // lightdiag: substitute WHITE 1x1 for ALL lightmaps
             // (stage 12 primary, 13 secondary, 14 secondaryB).
             // lmapdiag proved the primary (s12) innocent: with s12
@@ -1336,6 +1356,11 @@ bool Metal_BindVertexBuffers(MetalDeviceState *state, UINT startVertex)
                     }
                     if (n > 0) {
                         uvDiagLogged = true;
+                        // Cache the range for texsum (end-of-frame summary).
+                        s_uvLmuMin[0] = lmuMin[0]; s_uvLmuMin[1] = lmuMin[1];
+                        s_uvLmuMax[0] = lmuMax[0]; s_uvLmuMax[1] = lmuMax[1];
+                        s_uvDiagReady = true;
+                        s_texSumUvPending = true;
                         Metal_Log("uvdiag: world vtx stride=44 n=%u firstTC0=(%.4f,%.4f,%.4f,%.4f) diffuseUV x[%.4f,%.4f] y[%.4f,%.4f] lmapUV u[%.4f,%.4f] v[%.4f,%.4f]",
                                   n, firstTC[0], firstTC[1], firstTC[2], firstTC[3],
                                   duMin[0], duMax[0], duMin[1], duMax[1],
@@ -1477,40 +1502,75 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                   s_frameDraws, s_frameSkipped, s_frameCmdBufsCommitted,
                   s_frameDrawsBackbuffer, s_frameDrawsOffscreen,
                   s_lastOffscreenFmt, s_lastOffscreenW, s_lastOffscreenH);
-        // Binding diagnostic (Zombies texture round, 2026-12-09): once per
-        // 60 frames, log what is actually bound to each PS sampler slot —
-        // D3D format number, WxH, levels, usage — so a wrong-texture-in-a-slot
-        // mix-up shows up in the log. usage is the D3DUSAGE_* flags from
-        // creation (0 = static, 1 = RENDERTARGET, 2 = DEPTHSTENCIL,
-        // 512 = DYNAMIC); it distinguishes render targets / dynamic
-        // textures from static ones.
-        // Slots 12/13/14 are the lightmaps
-        // (primary L8, secondary R5G6B5, secondaryB G16R16); slot 0 is
+        // Binding diagnostic (Zombies texture round, 2026-12-09):
+        // log what is actually bound to each PS sampler slot — but
+        // ONLY when the lightmap binding (s12/s13/s14 fmt+size)
+        // CHANGES, or the first time (log-style round: never repeat
+        // an unchanged fact hundreds of times). usage is the
+        // D3DUSAGE_* flags from creation (0 = static,
+        // 1 = RENDERTARGET, 2 = DEPTHSTENCIL, 512 = DYNAMIC); it
+        // distinguishes render targets / dynamic textures from
+        // static ones. Slots 12/13/14 are the lightmaps
+        // (primary, secondary R5G6B5, secondaryB G16R16); slot 0 is
         // the diffuse. Unbound slots are omitted. The sample is
         // end-of-frame, so slot 0 shows the last-bound texture (often
         // UI), while 12-14 retain the last world surface's lightmaps.
         // D3D format numbers: L8=50, A8L8=51, R5G6B5=23, G16R16=34,
         // A8R8G8B8=21, DXT1=827611204, DXT5=894720068,
         // ASTC4X4=1129599809 (MAKEFOURCC values).
+        // texsum (same trigger): the decisive texture facts in ONE
+        // line — s12/s13/s14 fmt+size, substitution status, lightmap
+        // UV range (from uvdiag, "unknown" until it fires), cumulative
+        // draws. Grep "texsum" for the whole story.
         {
-            char bindBuf[1024];
-            size_t bindLen = 0;
-            bindLen += (size_t)snprintf(bindBuf + bindLen, sizeof(bindBuf) - bindLen,
-                                        "binddiag %u:", s_frameIndex);
-            for (unsigned i = 0; i < 16 && state; ++i) {
-                IDirect3DBaseTexture9 *handle = state->boundTexture[i];
+            unsigned lmFmt[3] = {0, 0, 0}, lmW[3] = {0, 0, 0}, lmH[3] = {0, 0, 0};
+            for (unsigned k = 0; k < 3; ++k) {
+                IDirect3DBaseTexture9 *handle = state ? state->boundTexture[12 + k] : nullptr;
                 MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
-                if (!mt)
-                    continue;
-                bindLen += (size_t)snprintf(bindBuf + bindLen, sizeof(bindBuf) - bindLen,
-                                            " s%u:fmt%u %ux%ux%u usage%u", i, unsigned(mt->format),
-                                            mt->width, mt->height, mt->levels, unsigned(mt->usage));
-                if (bindLen >= sizeof(bindBuf) - 64)
-                    break;
+                if (mt) { lmFmt[k] = unsigned(mt->format); lmW[k] = mt->width; lmH[k] = mt->height; }
             }
-            Metal_Log("%s", bindBuf);
+            bool lmChanged = s_texSumFirst;
+            for (unsigned k = 0; k < 3 && !lmChanged; ++k)
+                lmChanged = (lmFmt[k] != s_texSumLastFmt[k] || lmW[k] != s_texSumLastW[k] || lmH[k] != s_texSumLastH[k]);
+            if (lmChanged || s_texSumUvPending) {
+                s_texSumFirst = false;
+                s_texSumUvPending = false;
+                for (unsigned k = 0; k < 3; ++k) {
+                    s_texSumLastFmt[k] = lmFmt[k]; s_texSumLastW[k] = lmW[k]; s_texSumLastH[k] = lmH[k];
+                }
+                char bindBuf[1024];
+                size_t bindLen = 0;
+                bindLen += (size_t)snprintf(bindBuf + bindLen, sizeof(bindBuf) - bindLen,
+                                            "binddiag %u:", s_frameIndex);
+                for (unsigned i = 0; i < 16 && state; ++i) {
+                    IDirect3DBaseTexture9 *handle = state->boundTexture[i];
+                    MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
+                    if (!mt)
+                        continue;
+                    bindLen += (size_t)snprintf(bindBuf + bindLen, sizeof(bindBuf) - bindLen,
+                                                " s%u:fmt%u %ux%ux%u usage%u", i, unsigned(mt->format),
+                                                mt->width, mt->height, mt->levels, unsigned(mt->usage));
+                    if (bindLen >= sizeof(bindBuf) - 64)
+                        break;
+                }
+                Metal_Log("%s", bindBuf);
+                // texsum: one line, all decisive texture facts.
+                if (s_uvDiagReady) {
+                    Metal_Log("texsum: s12=fmt%u %ux%u s13=fmt%u %ux%u s14=fmt%u %ux%u subst=%s uv=u[%.4f,%.4f] v[%.4f,%.4f] draws=%llu",
+                              lmFmt[0], lmW[0], lmH[0], lmFmt[1], lmW[1], lmH[1], lmFmt[2], lmW[2], lmH[2],
+                              s_lightSubstActive ? "WHITE(12,13,14)" : "OFF",
+                              s_uvLmuMin[0], s_uvLmuMax[0], s_uvLmuMin[1], s_uvLmuMax[1],
+                              s_totalDraws);
+                } else {
+                    Metal_Log("texsum: s12=fmt%u %ux%u s13=fmt%u %ux%u s14=fmt%u %ux%u subst=%s uv=unknown draws=%llu",
+                              lmFmt[0], lmW[0], lmH[0], lmFmt[1], lmW[1], lmH[1], lmFmt[2], lmW[2], lmH[2],
+                              s_lightSubstActive ? "WHITE(12,13,14)" : "OFF",
+                              s_totalDraws);
+                }
+            }
         }
     }
+    s_totalDraws += s_frameDraws; // cumulative draws for texsum
     s_frameDraws = 0;
     s_frameSkipped = 0;
     s_constOverflowCount = 0;
