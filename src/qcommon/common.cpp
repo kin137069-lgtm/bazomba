@@ -2305,6 +2305,20 @@ void __cdecl Com_Init_Try_Block_Function(char *commandLine)
         Com_StartupConfigs(localClientNum);
     }
 
+#ifdef KISAK_IOS
+    // scopelog (M): force r_dof_enable off AFTER the config exec.
+    // The saved config.cfg has `seta r_dof_enable "1"` (archive
+    // dvar, flags 0x4001), which overrides the new default 0 on
+    // every boot — that is why the bloomkill DOF kill did not take
+    // (device log read `dofkill: r_dof_enable=1 nearBlur=6`).
+    // Forcing it here overwrites the saved 1, and the per-frame
+    // Com_WriteConfiguration then persists `seta r_dof_enable "0"`
+    // back to config.cfg. (The point-of-use force in
+    // R_SetDepthOfField is the bulletproof half; this half makes the
+    // dvar itself read 0 everywhere else.)
+    Dvar_SetBoolByName("r_dof_enable", false);
+#endif
+
     ControllerIndex = Com_LocalClient_GetControllerIndex(0);
     Cbuf_Execute(0, ControllerIndex);
     Con_Restricted_InitLists();

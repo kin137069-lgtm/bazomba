@@ -2,6 +2,7 @@
 #include "r_dvars.h"
 #include "r_scene.h"
 #include "r_state.h"
+#include "rb_postfx.h"
 #include <cmath>
 #include <qcommon/common.h>
 #include <win32/win_shared.h>
@@ -128,6 +129,93 @@ void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
                        fog->density, fog->fogStart,
                        fog->color[0], fog->color[1], fog->color[2],
                        fogF, specProxy, Metal_TexSumSubst());
+        }
+    }
+    // scopelog (M): per-second scope + bloom diagnostic (user order
+    // 2026-12-09 ~20:39 — "Make a log that give you everything about
+    // tge scoop and bloom"). One set of lines per second, kisakblack,
+    // tag scopelog:. The scope/DOF line (is DOF running, what are the
+    // DOF values, is r_dof_enable actually 0), the bloom lines (the
+    // viewInfo->bloom values — the discriminator between (A) map
+    // vision values and (B) a Metal remap error), and the film line.
+    // Plus a transition line the moment the DOF-running signal flips
+    // (the renderer-side proxy for scope on/off — there is no ADS
+    // flag in the renderer structs, so BG_UsingSniperScope /
+    // fWeaponPosFrac / adsRequested / weapon name / overlayReticle /
+    // adsDofStart/End and the vision name are cgame-side and are NOT
+    // logged here; the renderer-side proxy covers the blur question).
+    // Read-only instrumentation — it changes no rendering.
+    // Note: the bloomkill goto apply skips RB_SetBloomConstants, so
+    // the derived consts[121]-[136] are stale under the kill — these
+    // lines log viewInfo->bloom (kill-independent, the discriminator).
+    {
+        static unsigned int s_scopelogLastMs = 0;
+        static int s_scopeDofFXPrev = -1;
+        unsigned int nowMs = Sys_Milliseconds();
+        int dofFX = RB_UsingDepthOfFieldFX(viewInfo) ? 1 : 0;
+        // Transition line — unthrottled, so the parent sees exactly
+        // when the blur starts/stops.
+        if ( s_scopeDofFXPrev != -1 && dofFX != s_scopeDofFXPrev )
+        {
+            Com_Printf(14, "scopelog: TRANSITION dofFX %d->%d t=%.1f vm=%.2f/%.2f nearBlur=%.2f farBlur=%.2f\n",
+                       s_scopeDofFXPrev, dofFX, nowMs / 1000.0f,
+                       viewInfo->dof.viewModelStart, viewInfo->dof.viewModelEnd,
+                       viewInfo->dof.nearBlur, viewInfo->dof.farBlur);
+        }
+        s_scopeDofFXPrev = dofFX;
+        if ( nowMs - s_scopelogLastMs >= 1000 )
+        {
+            const GfxBloom *bloom = &viewInfo->bloom;
+            const GfxFilm *film = &viewInfo->film;
+            s_scopelogLastMs = nowMs;
+            Com_Printf(14, "scopelog: t=%.1f scope dofFX=%d dofEn=%d dofTweak=%d vm=%.2f/%.2f near=%.2f/%.2f/%.2f far=%.2f/%.2f/%.2f bias=%.3f\n",
+                       nowMs / 1000.0f,
+                       dofFX,
+                       r_dof_enable->current.enabled ? 1 : 0,
+                       r_dof_tweak->current.enabled ? 1 : 0,
+                       viewInfo->dof.viewModelStart, viewInfo->dof.viewModelEnd,
+                       viewInfo->dof.nearStart, viewInfo->dof.nearEnd, viewInfo->dof.nearBlur,
+                       viewInfo->dof.farStart, viewInfo->dof.farEnd, viewInfo->dof.farBlur,
+                       r_dof_bias->current.value);
+            Com_Printf(14, "scopelog: t=%.1f bloom cs=(%.3g,%.3g,%.3g,%.3g) ts=(%.3g,%.3g,%.3g,%.3g) bp=(%.3g,%.3g,%.3g,%.3g) tw=(%.3g,%.3g,%.3g,%.3g) expCtl=(%.3g,%.3g,%.3g,%.3g) expW=(%.3g,%.3g,%.3g,%.3g) expSrc=%d blurR=%.3g persist=%.3g tweaks=%d\n",
+                       nowMs / 1000.0f,
+                       bloom->bloomColorScale[0], bloom->bloomColorScale[1], bloom->bloomColorScale[2], bloom->bloomColorScale[3],
+                       bloom->bloomTintScale[0], bloom->bloomTintScale[1], bloom->bloomTintScale[2], bloom->bloomTintScale[3],
+                       bloom->bloomCurveBreakpoint[0], bloom->bloomCurveBreakpoint[1], bloom->bloomCurveBreakpoint[2], bloom->bloomCurveBreakpoint[3],
+                       bloom->bloomTintWeights[0], bloom->bloomTintWeights[1], bloom->bloomTintWeights[2], bloom->bloomTintWeights[3],
+                       bloom->bloomExpansionControl[0], bloom->bloomExpansionControl[1], bloom->bloomExpansionControl[2], bloom->bloomExpansionControl[3],
+                       bloom->bloomExpansionWeights[0], bloom->bloomExpansionWeights[1], bloom->bloomExpansionWeights[2], bloom->bloomExpansionWeights[3],
+                       bloom->bloomExpansionSource, bloom->bloomBlurRadius, bloom->bloomPersistence,
+                       r_bloomTweaks->current.enabled ? 1 : 0);
+            Com_Printf(14, "scopelog: t=%.1f bloomCurve loBlk=(%.3g,%.3g,%.3g,%.3g) loGam=(%.3g,%.3g,%.3g,%.3g) loWht=(%.3g,%.3g,%.3g,%.3g) loRBlk=(%.3g,%.3g,%.3g,%.3g) loRWht=(%.3g,%.3g,%.3g,%.3g) hiBlk=(%.3g,%.3g,%.3g,%.3g) hiGam=(%.3g,%.3g,%.3g,%.3g) hiWht=(%.3g,%.3g,%.3g,%.3g) hiRBlk=(%.3g,%.3g,%.3g,%.3g) hiRWht=(%.3g,%.3g,%.3g,%.3g)\n",
+                       nowMs / 1000.0f,
+                       bloom->bloomCurveLoBlack[0], bloom->bloomCurveLoBlack[1], bloom->bloomCurveLoBlack[2], bloom->bloomCurveLoBlack[3],
+                       bloom->bloomCurveLoGamma[0], bloom->bloomCurveLoGamma[1], bloom->bloomCurveLoGamma[2], bloom->bloomCurveLoGamma[3],
+                       bloom->bloomCurveLoWhite[0], bloom->bloomCurveLoWhite[1], bloom->bloomCurveLoWhite[2], bloom->bloomCurveLoWhite[3],
+                       bloom->bloomCurveLoRemapBlack[0], bloom->bloomCurveLoRemapBlack[1], bloom->bloomCurveLoRemapBlack[2], bloom->bloomCurveLoRemapBlack[3],
+                       bloom->bloomCurveLoRemapWhite[0], bloom->bloomCurveLoRemapWhite[1], bloom->bloomCurveLoRemapWhite[2], bloom->bloomCurveLoRemapWhite[3],
+                       bloom->bloomCurveHiBlack[0], bloom->bloomCurveHiBlack[1], bloom->bloomCurveHiBlack[2], bloom->bloomCurveHiBlack[3],
+                       bloom->bloomCurveHiGamma[0], bloom->bloomCurveHiGamma[1], bloom->bloomCurveHiGamma[2], bloom->bloomCurveHiGamma[3],
+                       bloom->bloomCurveHiWhite[0], bloom->bloomCurveHiWhite[1], bloom->bloomCurveHiWhite[2], bloom->bloomCurveHiWhite[3],
+                       bloom->bloomCurveHiRemapBlack[0], bloom->bloomCurveHiRemapBlack[1], bloom->bloomCurveHiRemapBlack[2], bloom->bloomCurveHiRemapBlack[3],
+                       bloom->bloomCurveHiRemapWhite[0], bloom->bloomCurveHiRemapWhite[1], bloom->bloomCurveHiRemapWhite[2], bloom->bloomCurveHiRemapWhite[3]);
+            Com_Printf(14, "scopelog: t=%.1f film en=%d mid=%.2f/%.2f darkF=%.2f lightF=%.2f bleach=(%.2f,%.2f,%.2f) temp=(%.2f,%.2f,%.2f) hue=(%.2f,%.2f,%.2f) sat=(%.2f,%.2f,%.2f) darkT=(%.2f,%.2f,%.2f) midT=(%.2f,%.2f,%.2f) lightT=(%.2f,%.2f,%.2f) contrast=(%.2f,%.2f,%.2f) lut=%.2f sCurve=%g shoulder=%.3g linear=%.3g/%.3g toe=%.3g/%.3g/%.3g\n",
+                       nowMs / 1000.0f,
+                       film->enabled ? 1 : 0,
+                       film->filmMidStart, film->filmMidEnd,
+                       film->filmDarkFeather, film->filmLightFeather,
+                       film->filmBleach[0], film->filmBleach[1], film->filmBleach[2],
+                       film->filmColorTemp[0], film->filmColorTemp[1], film->filmColorTemp[2],
+                       film->filmHue[0], film->filmHue[1], film->filmHue[2],
+                       film->filmSaturation[0], film->filmSaturation[1], film->filmSaturation[2],
+                       film->filmDarkTint[0], film->filmDarkTint[1], film->filmDarkTint[2],
+                       film->filmMidTint[0], film->filmMidTint[1], film->filmMidTint[2],
+                       film->filmLightTint[0], film->filmLightTint[1], film->filmLightTint[2],
+                       film->filmContrast[0], film->filmContrast[1], film->filmContrast[2],
+                       film->filmLut, film->sCurveEnable,
+                       film->sCurveShoulderStrength,
+                       film->sCurveLinearStrength, film->sCurveLinearAngle,
+                       film->sCurveToeStrength, film->sCurveToeNumerator, film->sCurveToeDenominator);
         }
     }
 #endif

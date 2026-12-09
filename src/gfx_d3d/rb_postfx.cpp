@@ -2822,6 +2822,25 @@ void    RB_ApplyDepthOfField(const GfxViewInfo *viewInfo)
     R_UpdateCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_DOF_ROW_DELTA, 0.0, 1.0 / (double)vidConfig.sceneHeight, 0.0, 0.0);
     smallFrac = RB_GetDepthOfFieldBlurFraction(viewInfo, 1.4);
     mediumFrac = RB_GetDepthOfFieldBlurFraction(viewInfo, 3.5999999);
+#ifdef KISAK_IOS
+    // scopelog (M): the DOF blur fractions actually used — the
+    // discriminator for whether the scope blur is the DOF pass.
+    // Throttled to 1/sec (this runs every frame while DOF is on).
+    // Note: after the scopelog DOF kill (R_SetDepthOfField forces
+    // the DOF struct to zero on iOS), this function is never called
+    // and this line never fires — its absence IS the proof DOF is
+    // off. It fires only if DOF ever runs again.
+    {
+        static unsigned int s_scopeDofLastMs = 0;
+        unsigned int nowMs = Sys_Milliseconds();
+        if ( nowMs - s_scopeDofLastMs >= 1000 )
+        {
+            s_scopeDofLastMs = nowMs;
+            Com_Printf(14, "scopelog: dofApply smallFrac=%.4f mediumFrac=%.4f nearBlur=%.2f farBlur=%.2f\n",
+                       smallFrac, mediumFrac, viewInfo->dof.nearBlur, viewInfo->dof.farBlur);
+        }
+    }
+#endif
     if (smallFrac <= 0.0 || mediumFrac <= smallFrac || mediumFrac >= 1.0)
     {
         if (!Assert_MyHandler(

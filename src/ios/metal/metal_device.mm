@@ -466,6 +466,11 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
 }
 bool s_frameHadPass = false;
 bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
+// scopelog (M): last halfPixel uniform written by
+// Metal_BindShaderUniforms (expect 0,0 after the half-pixel fix).
+// Read by the Metal scopelog line in Metal_EndFrameBookkeeping.
+float s_lastHalfPixelX = 0.0f;
+float s_lastHalfPixelY = 0.0f;
 std::unordered_set<MetalDeviceState *> s_defaultsDone;
 
 // Single cached swap chain (the app creates one device).
@@ -1271,8 +1276,32 @@ void Metal_BindShaderUniforms(MetalDeviceState *state)
     const float w = state->viewportSet ? (float)state->viewport.Width : (float)rtW;
     const float h = state->viewportSet ? (float)state->viewport.Height : (float)rtH;
     Metal_ShaderUniforms u;
-    u.halfPixelX = (w != 0.0f) ? (-1.0f / w) : 0.0f;
-    u.halfPixelY = (h != 0.0f) ? (1.0f / h) : 0.0f;
+    // scopelog (M): half-pixel fix — the Metal translator adds
+    // D3D9's half-pixel offset to every VS (metal_shader.mm:704),
+    // but Metal rasterizes like OpenGL (pixel centres on
+    // half-integers), so the offset shifts every fullscreen quad by
+    // (-0.5,-0.5) and the top-left fill rule leaves the last row and
+    // last column unwritten (the thin line at the bottom/right on
+    // the round-start transition). Zero it; the epilogue becomes a
+    // no-op. Do NOT flip the sign (+1/W,-1/H) — that moves the gap
+    // to the top row + left column. Do NOT delete the epilogue —
+    // that would need an msl tag bump and a full shader-cache
+    // retranslate for no benefit.
+    u.halfPixelX = 0.0f;
+    u.halfPixelY = 0.0f;
+    (void)w;
+    (void)h;
+    s_lastHalfPixelX = u.halfPixelX;
+    s_lastHalfPixelY = u.halfPixelY;
+    // scopelog (M): one-time halfPixel proof (expect 0,0).
+    {
+        static bool s_halfPixelLogged = false;
+        if ( !s_halfPixelLogged )
+        {
+            s_halfPixelLogged = true;
+            Metal_Log("scopelog: halfPixel=(%.4f,%.4f)", u.halfPixelX, u.halfPixelY);
+        }
+    }
     u.alphaTestFunc = (state->renderState[D3DRS_ALPHATESTENABLE] != 0)
                           ? (int32_t)state->renderState[D3DRS_ALPHAFUNC]
                           : 0;
@@ -1542,9 +1571,15 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // with the sight trace removed (rect area only — the trace always hit
 // through the sealed map, so lastVis was always 0), bloom is killed
 // code-level in RB_BloomLDR (nx_bloom was never registered on iOS, so
-// bloom has never been off until now), and DOF defaults off on iOS
-// (Switch precedent — removes the designed ADS background blur, which
-// the user complained about when scoping). The fogdiag2 (J)
+// bloom has never been off until now), DOF is forced off on iOS at the
+// point of use in R_SetDepthOfField plus a startup force after the
+// config exec (the bloomkill default change alone did not take — the
+// saved config.cfg overrides it with `seta r_dof_enable "1"`), the
+// half-pixel uniform is zeroed (the Metal translator's D3D9 offset
+// left the last row/column unwritten — the round-start bottom line),
+// and a per-second scopelog reports the scope/DOF state, the bloom
+// values, the film curve, and the Metal viewport/backbuffer state.
+// The fogdiag2 (J)
 // r_fog_disable 1 diagnostic is removed — it never took effect (the
 // fogdiag proof lines showed r_fog_disable=0, fogSettings COPIED), and
 // the washlog instead proves fogF=0.0038 at 2 m, i.e. fog contributes
@@ -1559,7 +1594,7 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // the washlog in rb_fog.cpp can print it (extern declaration there).
 const char *Metal_TexSumSubst()
 {
-    return "SUNFIX+BLOOMKILL+DOFKILL";
+    return "SCOPELOG+BLOOMKILL+DOFKILL+HALFPIX";
 }
 
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
@@ -1584,6 +1619,33 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                   s_frameDraws, s_frameSkipped, s_frameCmdBufsCommitted,
                   s_frameDrawsBackbuffer, s_frameDrawsOffscreen,
                   s_lastOffscreenFmt, s_lastOffscreenW, s_lastOffscreenH);
+        // scopelog (M): Metal-side viewport/backbuffer state — the
+        // discriminator for the round-start bottom line (and the
+        // background/foreground drawable-size problem). Every 60
+        // frames (~2s at 30fps); the engine scopelog is per-second,
+        // correlated by the kisakblack timestamp. viewport = the
+        // D3D9 viewport the engine set; bb = the drawable-backed
+        // backbuffer surface; layer = the CAMetalLayer drawableSize
+        // and contentsScale (the two writers disagree on this build
+        // — 812x375 vs 1624x750 — so both are logged); halfPixel =
+        // the uniform actually written (expect 0,0 after the fix);
+        // hadPass = a render pass ran this frame (drawable touched);
+        // pendClear = a clear is still pending (not applied).
+        {
+            MetalSurface *bb = state ? Metal_BackbufferSurface(state) : nullptr;
+            unsigned bbW = bb ? bb->width : 0, bbH = bb ? bb->height : 0;
+            float layerW = (state && state->layer) ? (float)state->layer.drawableSize.width : 0.0f;
+            float layerH = (state && state->layer) ? (float)state->layer.drawableSize.height : 0.0f;
+            float layerScale = (state && state->layer) ? (float)state->layer.contentsScale : 0.0f;
+            Metal_Log("scopelog: metal viewport=%ux%u set=%d bb=%ux%u cfg=%ux%u layer=%.0fx%.0f scale=%.2f halfPixel=(%.4f,%.4f) draws=%u hadPass=%d pendClear=%d",
+                      state ? state->viewport.Width : 0, state ? state->viewport.Height : 0,
+                      state ? (int)state->viewportSet : 0,
+                      bbW, bbH,
+                      state ? state->backBufferWidth : 0, state ? state->backBufferHeight : 0,
+                      layerW, layerH, layerScale,
+                      s_lastHalfPixelX, s_lastHalfPixelY,
+                      s_frameDraws, (int)s_frameHadPass, (int)s_pendingClearValid);
+        }
         // Binding diagnostic (Zombies texture round, 2026-12-09):
         // log what is actually bound to each PS sampler slot — but
         // ONLY when the lightmap binding (s12/s13/s14 fmt+size)

@@ -4365,7 +4365,21 @@ void __cdecl R_SetDepthOfField(GfxViewInfo *viewInfo, const GfxSceneParms *scene
     float x; // [esp+238h] [ebp-8h]
     float y; // [esp+23Ch] [ebp-4h]
 
-    if ( r_dof_tweak->current.enabled )
+#ifdef KISAK_IOS
+    // scopelog (M): DOF kill, point-of-use. The r_dof_enable default
+    // change in bloomkill (L) did not take: the saved config.cfg has
+    // `seta r_dof_enable "1"` (archive dvar, flags 0x4001), which
+    // overrides the new default 0 on every boot (Com_StartupConfigs
+    // execs config.cfg after R_RegisterDvars). Ignoring the dvar here
+    // makes DOF impossible regardless of dvar, config, or menu state.
+    // The startup force in Com_Init is the second half — it makes the
+    // dvar itself read 0 everywhere else (and the per-frame config
+    // write then persists `seta r_dof_enable "0"`).
+    const bool dofOff = true;
+#else
+    const bool dofOff = false;
+#endif
+    if ( !dofOff && r_dof_tweak->current.enabled )
     {
         if ( r_dof_nearBlur->current.value < 4.0
             && !Assert_MyHandler(
@@ -4387,7 +4401,7 @@ void __cdecl R_SetDepthOfField(GfxViewInfo *viewInfo, const GfxSceneParms *scene
         viewInfo->dof.nearBlur = r_dof_nearBlur->current.value;
         viewInfo->dof.farBlur = r_dof_farBlur->current.value;
     }
-    else if ( r_dof_enable->current.enabled )
+    else if ( !dofOff && r_dof_enable->current.enabled )
     {
         memcpy(&viewInfo->dof, &sceneParms->dof, sizeof(viewInfo->dof));
     }
@@ -4403,9 +4417,12 @@ void __cdecl R_SetDepthOfField(GfxViewInfo *viewInfo, const GfxSceneParms *scene
         viewInfo->dof.farBlur = 0.0;
     }
 #ifdef KISAK_IOS
-    // bloomkill (L): DOF-kill proof — r_dof_enable defaults to 0 on
-    // iOS (Switch precedent), so the ADS background blur is off and
-    // the scope stays fully sharp. Once-only.
+    // scopelog (M): DOF-kill proof — the point-of-use force above
+    // zeroes the DOF struct on iOS regardless of the dvar, and the
+    // startup force in Com_Init makes r_dof_enable itself read 0
+    // (the bloomkill default change alone did not take: the saved
+    // config.cfg overrides it with `seta r_dof_enable "1"`). Expect
+    // `dofkill: r_dof_enable=0 nearBlur=0`. Once-only.
     {
         static bool s_dofkillLogged = false;
         if ( !s_dofkillLogged )
