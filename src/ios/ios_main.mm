@@ -2532,6 +2532,22 @@ static void BO1UpdateHideButton(void) {
         // the fog constants. Diagnostic only — remove once the bloom
         // cause is named.
         "+set r_fog 0 "
+        // bloomdiag (H) diagnostic (2026-12-09): fog is EXONERATED
+        // (the wash stayed with r_fog 0 at both angles of Hamza's
+        // pair), so the next bisect is bloom via nx_bloom 0.
+        // RB_BloomLDR (rb_postfx.cpp:1351-1480) already handles
+        // nx_bloom 0: it skips the downsample/blur/streak passes and
+        // binds rgp.blackImage at slot 0x23 in the apply, so the apply
+        // still runs but adds nothing — a clean off-switch, no code
+        // change needed. The dvar is registered with flags 0 (not
+        // cheat-protected) and dvar_cmds.cpp has zero "cheat" hits, so
+        // +set applies. r_fog 0 is KEPT: fog is exonerated, so its
+        // state cannot affect the wash, and keeping it makes this a
+        // one-variable bisect against fogdiag (the only change is
+        // bloom). If the wash is gone, bloom is convicted; if it
+        // stays, bloom is exonerated and the hunt moves on.
+        // Diagnostic only — remove once the bloom cause is named.
+        "+set nx_bloom 0 "
 #ifdef IOS_DXVK
         "+set bo1_vk_async 1 " // DXVK-only async-presentation dvar; the
                                // Metal backend has no such path.

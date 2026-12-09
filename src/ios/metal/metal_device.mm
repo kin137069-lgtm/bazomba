@@ -1528,15 +1528,17 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // 60 frames (once per second at 60 fps — the 600-frame interval never
 // surfaced in device logs).
 // texsum subst= string: which diagnostic substitutions are active
-// in this build. FOGOFF now — the fogdiag (G) diagnostic forces
-// r_fog 0 at startup (ios_main.mm cmdline); every substitution from
-// the bloom hunt (lightdiag3, diffwhite, envcube, probediag,
-// s11diag, bloomcube) is removed — the real diffuse, real
-// lightmaps, real env cube and real model-lighting volume are bound.
+// in this build. BLOOMOFF now — the bloomdiag (H) diagnostic forces
+// nx_bloom 0 at startup (ios_main.mm cmdline); r_fog 0 is kept from
+// fogdiag (fog is exonerated, so its state cannot affect the wash).
+// Every substitution from the bloom hunt (lightdiag3, diffwhite,
+// envcube, probediag, s11diag, bloomcube) is removed — the real
+// diffuse, real lightmaps, real env cube and real model-lighting
+// volume are bound.
 // Kept as a function so texsum's format stays stable.
 static const char *Metal_TexSumSubst()
 {
-    return "FOGOFF";
+    return "BLOOMOFF";
 }
 
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
