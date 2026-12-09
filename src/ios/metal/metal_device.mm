@@ -505,6 +505,7 @@ void Metal_RenderTargetSize(MetalDeviceState *state, unsigned *w, unsigned *h);
 struct Metal_PipelineKeyData {
     uint64_t vs, ps, decl, device;
     uint32_t rtFormat, depthFormat;
+    uint32_t streamStride0, streamStride1, streamStride2;
     uint32_t blendEnable, srcBlend, dstBlend, blendOp;
     uint32_t sepAlphaEnable, srcBlendAlpha, dstBlendAlpha, blendOpAlpha;
     uint32_t colorWriteMask;
@@ -524,6 +525,13 @@ uint64_t Metal_PipelineKey(MetalDeviceState *state)
     d.ps = (uint64_t)(uintptr_t)state->pixelShader;
     d.decl = (uint64_t)(uintptr_t)state->vertexDecl;
     d.device = (uint64_t)(uintptr_t)state->device;
+    // Stream strides are part of the key: the same declaration is used
+    // with different vertex sizes (world 44, model 32, particle 8...),
+    // and the pipeline's vertex-descriptor stride must match the live
+    // SetStreamSource stride, not the declaration's element sum.
+    d.streamStride0 = state->streamStride[0];
+    d.streamStride1 = state->streamStride[1];
+    d.streamStride2 = state->streamStride[2];
     // Render-target formats come from the D3D formats (via the shared
     // mapping), so the key stays valid even when the surface tex is nil.
     if (state->renderTarget) {
@@ -653,7 +661,47 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
     // carries on regardless.
     id<MTLBinaryArchive> shaderArchive = Metal_GetShaderArchive(state->device);
     if (shaderArchive) desc.binaryArchives = @[ shaderArchive ];
-    desc.vertexDescriptor = decl->vertexDesc;
+    // Vertex descriptor: a COPY of the declaration's descriptor with the
+    // layout strides replaced by the live SetStreamSource strides.
+    //
+    // WHY: Metal_BuildVertexDescriptor computes each stream's stride as
+    // the SUM of its declaration elements' sizes. But the engine builds
+    // each material's declaration from a per-material routing SUBSET
+    // (Material_LoadPassVertexDecl: only the fields that shader reads),
+    // while the vertex buffer still holds FULL vertices at the
+    // SetStreamSource stride (world 44, model 32, ...). Whenever the
+    // routing omits a field — e.g. a depth-prepass/shadow VS that reads
+    // position only — the summed stride is SMALLER than the real vertex
+    // size, so Metal reads every vertex after the first from the wrong
+    // bytes: vertices drift, triangles stretch into long streaks across
+    // the screen, colours smear. That is the garbled scene on the
+    // drawdiag IPA (logs 2026-12-09 00:44: dip == encoded, cmdBufs=1,
+    // bb=2081, constOverflow=0, geometry 27.1 MB — everything reaches
+    // the drawable, only the vertex stepping is wrong).
+    //
+    // D3D9 semantics: the stride is the SetStreamSource stride, period;
+    // the declaration only carries formats/offsets. The copy keeps the
+    // shared descriptor untouched (it is also read by
+    // Metal_BindVertexBuffers for the base offset).
+    MTLVertexDescriptor *vd = [decl->vertexDesc copy];
+    for (unsigned s = 0; s < 3; ++s) {
+        const unsigned live = state->streamStride[s];
+        const unsigned summed = (unsigned)decl->vertexDesc.layouts[s].stride;
+        if (live) {
+            vd.layouts[s].stride = live;
+            vd.layouts[s].stepFunction = MTLVertexStepFunctionPerVertex;
+            vd.layouts[s].stepRate = 1;
+        }
+        // Diagnostic: prove the mismatch on device, once per decl.
+        if (live && summed && live != summed) {
+            static std::unordered_set<const void *> loggedDecls;
+            if (loggedDecls.insert((const void *)decl).second) {
+                Metal_Log("stride: decl %p stream %u summed=%u live=%u — using live SetStreamSource stride",
+                          (const void *)decl, s, summed, live);
+            }
+        }
+    }
+    desc.vertexDescriptor = vd;
     // Colour attachment: the RT's D3D format via the shared mapping
     // (sRGB note: textures are created _LDR always; D3DSAMP_SRGBTEXTURE
     // is draw-time state — see the report, do not guess a fix here).
@@ -1207,7 +1255,13 @@ bool Metal_BindVertexBuffers(MetalDeviceState *state, UINT startVertex)
             }
             return false;
         }
-        const unsigned stride = declStride[s] ? declStride[s] : state->streamStride[s];
+        // The base offset for startVertex must step by the LIVE
+        // SetStreamSource stride, not the declaration's summed element
+        // sizes (see the note in Metal_BuildPipeline: the routing is a
+        // per-material subset, so the sum can be smaller than the real
+        // vertex size). Fall back to the summed stride only when the
+        // engine never called SetStreamSource for this stream.
+        const unsigned stride = state->streamStride[s] ? state->streamStride[s] : declStride[s];
         const NSUInteger offset = (NSUInteger)state->streamOffset[s] + (NSUInteger)startVertex * stride;
         [enc setVertexBuffer:mb->buf offset:offset atIndex:s];
     }
@@ -1375,7 +1429,13 @@ namespace {
 // Build the MTLVertexDescriptor from the D3DVERTEXELEMENT9 array:
 // attribute index = NX_ShaderAttribLocation(usage, usageIndex), buffer
 // index = stream, offset = element Offset; per-stream stride = sum of
-// the element sizes on that stream. Streams 0-2 only (DESIGN §1b).
+// the element sizes on that stream — a FALLBACK ONLY. The real stride
+// is the live SetStreamSource stride (Metal_BuildPipeline overrides
+// the layout stride from state->streamStride at pipeline creation, and
+// Metal_BindVertexBuffers steps the base offset by it): the engine
+// builds each material's declaration from a per-material routing
+// subset, so the sum can be smaller than the vertex size (world 44,
+// model 32). Streams 0-2 only (DESIGN §1b).
 void Metal_BuildVertexDescriptor(MetalVertexDecl *decl)
 {
     MTLVertexDescriptor *vd = [[MTLVertexDescriptor alloc] init];
