@@ -422,6 +422,16 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
     [blit endEncoding];
     if (own)
         [cmdBuf commit];
+    // Black-screen diagnostic: the postfx chain resolves SCENE (= the
+    // backbuffer drawable) into RESOLVED_SCENE ~2x/frame and then paints
+    // fullscreen quads over the world. If this line never appears during
+    // a black map frame, the resolve never runs; if it appears and the
+    // screen is still black, the blit copied black or the quads output
+    // black — not the target flow.
+    Metal_Log("StretchRect OK srcBB=%d fmt %u %ux%u -> fmt %u %ux%u",
+              (int)(srcSurf == Metal_BackbufferSurface(state)),
+              (unsigned)srcTex.pixelFormat, srcW, srcH,
+              (unsigned)dstTex.pixelFormat, dstW, dstH);
     return D3D_OK;
 }
 

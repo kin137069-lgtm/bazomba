@@ -118,6 +118,7 @@ HRESULT Metal_Present(MetalDeviceState *state)
                 }];
             }
             [state->cmdBuf commit];
+            Metal_NotePresentCommit(); // drawdiag: command buffer committed
             state->cmdBuf = nil;
         } else if (waited) {
             Metal_SignalFrameSlot(state);
@@ -146,6 +147,7 @@ HRESULT Metal_Present(MetalDeviceState *state)
     }
     [state->cmdBuf presentDrawable:state->drawable];
     [state->cmdBuf commit];
+    Metal_NotePresentCommit(); // drawdiag: command buffer committed
     state->cmdBuf = nil;
     state->drawable = nil;
     Metal_EndFrameBookkeeping(state);

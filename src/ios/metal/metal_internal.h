@@ -349,6 +349,10 @@ inline Native *Metal_Unwrap(const Handle *handle)
 // Logging (mirror the bridge's [nx-dxvk] prefix style, but [nx-metal]).
 void Metal_Log(const char *fmt, ...);
 
+// Draw-submission diagnostic counter: called from Metal_Present
+// (metal_present.mm) after each command-buffer commit.
+void Metal_NotePresentCommit(void);
+
 // Pipeline cache directory (Application Support/BO1/metal, mirroring the
 // DXVK shader-cache location). Created by NX_MetalConfigure.
 const char *Metal_CacheDir(void);

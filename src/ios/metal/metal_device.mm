@@ -114,18 +114,15 @@ constexpr unsigned kPSConstBufferIndex = 29; // [[buffer(29)]] — PS float4 con
 // parameter is out of bounds). 29 is free (streams 0..2, uniforms 3,
 // VS consts 30) and adjacent to the VS constants.
 constexpr unsigned kConstRingSlots = 3;      // one slot per frame in flight
-// 1 MB per slot. Sizing: the MSL declares constants as POINTERS
-// (constant float4 *vsc [[buffer(30)]]), so each upload must carry
-// registers [0, maxConst] from the start — a dirty-range sub-buffer
-// would shift every index. Census: ~84 KB/frame of NEW engine constant
-// bytes, ~2,700 Set* calls/frame, low-thousands of draws; a prefix
-// upload re-sends unchanged low registers, so ring traffic is ~10x the
-// new-byte rate (~0.5-1 MB/frame). 256 KB (the brief's first guess,
-// sized for the dirty-range idea) would overflow on most frames and
-// defeat the ring; 3 MB total is negligible on a 4 GB phone. A
-// transient buffer is still allocated if a frame ever overflows it,
-// and the frame summary logs the overflow count.
-constexpr size_t kConstRingSize = 1024 * 1024;
+// 8 MB per slot. The old 1 MB slot overflowed ~1400x per 60 frames on
+// Shangri-La (TEXCOORD9 session, frames 3540-4740), allocating a
+// transient MTLBuffer per overflow. The transient path binds correct
+// values, but under memory pressure the allocation can fail and the
+// shader then reads stale constants (wrong view-projection -> black
+// world). 8 MB kills the overflow storm outright (24 MB max for 3
+// slots, ~1% of footprint). A transient buffer is still allocated if
+// a frame ever overflows it, and the frame summary logs the count.
+constexpr size_t kConstRingSize = 8 * 1024 * 1024;
 constexpr unsigned kPipelineCacheCap = 300; // BO1_IOS_PIPELINE_CAP (DESIGN §6)
 constexpr unsigned kSamplerCacheCap = 128;
 // D3DVERTEXTEXTURESAMPLER0..3 are stages 257..260 (D3D9 standard; the
@@ -388,6 +385,48 @@ IDirect3DSurface9 *s_pendingClearDS = nullptr;
 unsigned s_frameIndex = 0;
 unsigned s_frameDraws = 0;
 unsigned s_frameSkipped = 0;
+// Draw-submission diagnostic (black-screen investigation): counts of
+// D3D9 draw CALLS (before any early return) vs draws actually encoded,
+// command buffers committed at Present, and draws split by render
+// target (backbuffer vs offscreen, with the last offscreen RT's format
+// and size). If dipCalls >> draws, the backend is dropping draws; if
+// draws go offscreen and never reach the backbuffer, the resolve is
+// the bug; if cmdBufs is 0 while draws > 0, nothing is committed.
+unsigned s_frameDipCalls = 0;
+unsigned s_frameDrawPrimCalls = 0;
+unsigned s_frameDrawPrimUpCalls = 0;
+unsigned s_frameCmdBufsCommitted = 0;
+unsigned s_frameDrawsBackbuffer = 0;
+unsigned s_frameDrawsOffscreen = 0;
+unsigned s_lastOffscreenFmt = 0;
+unsigned s_lastOffscreenW = 0;
+unsigned s_lastOffscreenH = 0;
+
+// Classify a just-encoded draw by its render target. Backbuffer = no
+// RT set, or the RT is the backbuffer placeholder surface.
+void Metal_NoteDrawTarget(MetalDeviceState *state)
+{
+    if (!state->renderTarget) {
+        ++s_frameDrawsBackbuffer;
+        return;
+    }
+    MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
+    MetalSurface *bb = Metal_BackbufferSurface(state);
+    if (!rt || rt == bb) {
+        ++s_frameDrawsBackbuffer;
+        return;
+    }
+    ++s_frameDrawsOffscreen;
+    s_lastOffscreenFmt = rt->format;
+    s_lastOffscreenW = rt->width;
+    s_lastOffscreenH = rt->height;
+}
+
+// Called from Metal_Present (metal_present.mm) after each commit.
+void Metal_NotePresentCommit(void)
+{
+    ++s_frameCmdBufsCommitted;
+}
 bool s_frameHadPass = false;
 bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
 std::unordered_set<MetalDeviceState *> s_defaultsDone;
@@ -870,6 +909,18 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
     if (!mt)
         return fallback;
     if (!mt->tex) {
+        // C-probe (black-screen diagnostic): a texture bound before its
+        // first upload gets an EMPTY texture from EnsureGPU and samples
+        // black, silently. Log the first 8 such binds (format/size/
+        // levels/render-target flag) — if this never fires during the
+        // world draws, every bound world texture was uploaded via
+        // unlock and hypothesis C is fully ruled out.
+        static int neverUploadedLogged = 0;
+        if (neverUploadedLogged < 8) {
+            ++neverUploadedLogged;
+            Metal_Log("texture: bound NEVER-UPLOADED texture fmt=%u %ux%u levels=%u rt=%d — empty black texture bound",
+                      unsigned(mt->format), mt->width, mt->height, mt->levels, (int)mt->isRenderTarget);
+        }
         if (!Metal_TextureEnsureGPU(mt) || !mt->tex) {
             static bool logged = false;
             if (!logged) {
@@ -926,7 +977,7 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
 
 // ---------------------------------------------------------------------------
 // Constants — the hot path (census: ~84 KB/frame, ~2,700 calls/frame).
-// Ring of 3 x 1 MB shared buffers, one slot per frame in flight.
+// Ring of 3 x 8 MB shared buffers, one slot per frame in flight.
 //
 // The MSL declares constants as POINTERS (constant float4 *vsc
 // [[buffer(30)]] / *psc [[buffer(29)]]), so the bound buffer MUST
@@ -1281,10 +1332,25 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         Metal_Log("frame %u: draws=%u skipped=%u pipelines=%zu constOverflow=%u",
                   s_frameIndex, s_frameDraws, s_frameSkipped,
                   s_pipelineCache.size(), s_constOverflowCount);
+        // Draw-submission diagnostic: dip/dp/dup = D3D9 draw CALLS
+        // reaching the backend; cmdBufs = command buffers committed at
+        // Present; bb/off = encoded draws by render target (offscreen
+        // RT format WxH is the last offscreen target seen).
+        Metal_Log("drawdiag %u: dip=%u dp=%u dup=%u encoded=%u skipped=%u cmdBufs=%u bb=%u off=%u offRT=fmt%u %ux%u",
+                  s_frameIndex, s_frameDipCalls, s_frameDrawPrimCalls, s_frameDrawPrimUpCalls,
+                  s_frameDraws, s_frameSkipped, s_frameCmdBufsCommitted,
+                  s_frameDrawsBackbuffer, s_frameDrawsOffscreen,
+                  s_lastOffscreenFmt, s_lastOffscreenW, s_lastOffscreenH);
     }
     s_frameDraws = 0;
     s_frameSkipped = 0;
     s_constOverflowCount = 0;
+    s_frameDipCalls = 0;
+    s_frameDrawPrimCalls = 0;
+    s_frameDrawPrimUpCalls = 0;
+    s_frameCmdBufsCommitted = 0;
+    s_frameDrawsBackbuffer = 0;
+    s_frameDrawsOffscreen = 0;
     s_frameHadPass = false;
     s_frameWaitDone = false;
     s_pendingClearValid = false;
@@ -1505,6 +1571,19 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
         vp.zfar = 1.0;
     }
     [enc setViewport:vp];
+    // B-probe (black-screen diagnostic): once per 60-frame window, on
+    // the first draw, log the viewport + VS maxConst + the first VS
+    // constant rows actually bound. A sane full-screen viewport with
+    // non-degenerate constants closes hypothesis B (viewport/matrix);
+    // a zero viewport or all-zero constants names the fault.
+    if (s_frameIndex % 60 == 0 && s_frameDraws == 0) {
+        MetalShader *probeVs = state->vertexShader ? Metal_Unwrap<MetalShader>(state->vertexShader) : nullptr;
+        Metal_Log("B-probe: vp=(%.0f,%.0f %.0fx%.0f z %.3f..%.3f) vsMax=%u vsC0=(%g %g %g %g) vsC1=(%g %g %g %g)",
+                  vp.originX, vp.originY, vp.width, vp.height, vp.znear, vp.zfar,
+                  probeVs ? probeVs->maxConst : 999u,
+                  state->vsConst[0][0], state->vsConst[0][1], state->vsConst[0][2], state->vsConst[0][3],
+                  state->vsConst[1][0], state->vsConst[1][1], state->vsConst[1][2], state->vsConst[1][3]);
+    }
     // Scissor (only when SCISSORTESTENABLE; clamped to the target, so a
     // bad rect cannot trip Metal validation).
     if (rs[D3DRS_SCISSORTESTENABLE]) {
@@ -2236,6 +2315,7 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
+    ++s_frameDrawPrimCalls; // diag: calls reaching the backend (before any early return)
     if (type != D3DPT_TRIANGLEFAN) {
         static bool logged = false;
         if (!logged) {
@@ -2280,6 +2360,7 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
                                baseVertex:0
                                baseInstance:0];
     ++s_frameDraws;
+    Metal_NoteDrawTarget(state);
     return D3D_OK;
 }
 
@@ -2290,6 +2371,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
+    ++s_frameDipCalls; // diag: calls reaching the backend (before any early return)
     if (type != D3DPT_TRIANGLELIST) {
         static bool logged = false;
         if (!logged) {
@@ -2327,6 +2409,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                                baseVertex:(NSInteger)baseVertexIndex
                                baseInstance:0];
     ++s_frameDraws;
+    Metal_NoteDrawTarget(state);
     return D3D_OK;
 }
 
@@ -2335,6 +2418,7 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveC
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
+    ++s_frameDrawPrimUpCalls; // diag: calls reaching the backend (before any early return)
     // INTZ depth-resolve trigger: a POINTLIST draw with the POINTSIZE
     // magic 0x7fa05000 is not a draw at all — it tells the backend to
     // copy the live depth buffer into the shader-readable depth-copy
@@ -2411,6 +2495,7 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveC
                 vertexCount:vertexCount];
     }
     ++s_frameDraws;
+    Metal_NoteDrawTarget(state);
     return D3D_OK;
 }
 
