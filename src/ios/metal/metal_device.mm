@@ -1011,7 +1011,30 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
     id<MTLRenderCommandEncoder> enc = state->encoder;
     // PS samplers 0..15 -> [[texture/sampler(0..15)]] (fragment stage).
     for (unsigned i = 0; i < 16; ++i) {
-        [enc setFragmentTexture:Metal_TextureForBinding(state, state->boundTexture[i]) atIndex:i];
+        id<MTLTexture> tex;
+        if (i == 12) {
+            // lmapdiag: substitute WHITE 1x1 for the primary lightmap
+            // (stage 12). Decisive isolator: if the world renders
+            // correctly (flat-lit) with this on, the lightmap (its
+            // content or its UV) is the rainbow culprit and the diffuse
+            // is fine. If the world is STILL rainbow, the diffuse (or
+            // something else) is the culprit and the lightmap is innocent.
+            // Diagnostic only — remove once the rainbow cause is named.
+            static bool lmapDiagLogged = false;
+            if (!lmapDiagLogged) {
+                lmapDiagLogged = true;
+                MetalTexture *bound12 = state->boundTexture[12]
+                    ? Metal_Unwrap<MetalTexture>(state->boundTexture[12]) : nullptr;
+                Metal_Log("lmapdiag: stage 12 substituted with WHITE 1x1 (bound was fmt=%u %ux%u)",
+                          bound12 ? unsigned(bound12->format) : 0,
+                          bound12 ? bound12->width : 0,
+                          bound12 ? bound12->height : 0);
+            }
+            tex = Metal_FallbackTexture(state);
+        } else {
+            tex = Metal_TextureForBinding(state, state->boundTexture[i]);
+        }
+        [enc setFragmentTexture:tex atIndex:i];
         id<MTLSamplerState> sampler = Metal_SamplerFor(state, i);
         if (sampler)
             [enc setFragmentSamplerState:sampler atIndex:i];
@@ -1264,6 +1287,50 @@ bool Metal_BindVertexBuffers(MetalDeviceState *state, UINT startVertex)
         const unsigned stride = state->streamStride[s] ? state->streamStride[s] : declStride[s];
         const NSUInteger offset = (NSUInteger)state->streamOffset[s] + (NSUInteger)startVertex * stride;
         [enc setVertexBuffer:mb->buf offset:offset atIndex:s];
+
+        // uvdiag: log the world-vertex TEXCOORD0 range once (stride 44 =
+        // GfxWorldVertex). TEXCOORD0 is a float4 at offset 20: .xy =
+        // diffuse UV, .zw = lightmap UV. If .zw is garbage (huge/NaN/
+        // far out of range) while .xy is sane, the lightmap UV is wrong.
+        // If both are sane, the UV reaching the shader is fine and the
+        // rainbow is in the texture content or the sampling.
+        if (s == 0 && stride == 44) {
+            static bool uvDiagLogged = false;
+            if (!uvDiagLogged) {
+                const uint8_t *base = (const uint8_t *)[mb->buf contents];
+                const NSUInteger bufLen = [mb->buf length];
+                if (base && bufLen > 0) {
+                    float lmuMin[2] = {1e30f, 1e30f}, lmuMax[2] = {-1e30f, -1e30f};
+                    float duMin[2] = {1e30f, 1e30f}, duMax[2] = {-1e30f, -1e30f};
+                    float firstTC[4] = {0, 0, 0, 0};
+                    unsigned n = 0;
+                    for (unsigned vi = 0; vi < 64; ++vi) {
+                        NSUInteger vo = offset + (NSUInteger)vi * stride + 20;
+                        if (vo + 16 > bufLen)
+                            break;
+                        const float *tc = (const float *)(base + vo);
+                        if (vi == 0) {
+                            firstTC[0] = tc[0]; firstTC[1] = tc[1];
+                            firstTC[2] = tc[2]; firstTC[3] = tc[3];
+                        }
+                        for (int c = 0; c < 2; ++c) {
+                            if (tc[c] < duMin[c]) duMin[c] = tc[c];
+                            if (tc[c] > duMax[c]) duMax[c] = tc[c];
+                            if (tc[2 + c] < lmuMin[c]) lmuMin[c] = tc[2 + c];
+                            if (tc[2 + c] > lmuMax[c]) lmuMax[c] = tc[2 + c];
+                        }
+                        ++n;
+                    }
+                    if (n > 0) {
+                        uvDiagLogged = true;
+                        Metal_Log("uvdiag: world vtx stride=44 n=%u firstTC0=(%.4f,%.4f,%.4f,%.4f) diffuseUV x[%.4f,%.4f] y[%.4f,%.4f] lmapUV u[%.4f,%.4f] v[%.4f,%.4f]",
+                                  n, firstTC[0], firstTC[1], firstTC[2], firstTC[3],
+                                  duMin[0], duMax[0], duMin[1], duMax[1],
+                                  lmuMin[0], lmuMax[0], lmuMin[1], lmuMax[1]);
+                    }
+                }
+            }
+        }
     }
     return true;
 }
