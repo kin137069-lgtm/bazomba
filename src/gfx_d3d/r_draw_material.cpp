@@ -10,6 +10,12 @@
 #include "r_warn.h"
 #include "rb_draw3d.h"
 #include <universal/profile.h>
+// headlog (N): Com_Printf for the black-faces diagnostic,
+// Sys_Milliseconds for its 1/sec throttle, strstr for the
+// "head" material filter.
+#include <qcommon/common.h>
+#include <win32/win_shared.h>
+#include <cstring>
 
 unsigned __int8 gNvFloatZTech_Intz[70] =
 {
@@ -218,6 +224,55 @@ LABEL_38:
             }
             if ( dx.supportsIntZ && context.state->renderTargetId != 22 )
                 actualTechType = R_Get_NvFloatZLitTech(rgp.sortedMaterials[drawSurf.fields.materialSortedIndex], actualTechType);
+            // headlog (N): Campaign black-faces diagnostic — log which
+            // technique the head submeshes actually draw with under
+            // INTZ-off, and which primary light lights them (sun vs
+            // interior light — the Woods/Bowman-dark vs Mason-lit
+            // split). Read-only instrumentation: it only reads values
+            // case 0xA already computes and calls Com_Printf; it
+            // writes nothing to renderer state, sets no dvar, and
+            // adds no branch to the rendering path. One line per
+            // distinct head material per second. If no headlog:
+            // lines appear in a Campaign session, drop the strstr
+            // and log all skinned-XModel lit submeshes.
+            {
+                static unsigned int s_headlogLastMs = 0;
+                static unsigned int s_headlogSeen[64];
+                static unsigned int s_headlogSeenCount = 0;
+                unsigned int nowMs = Sys_Milliseconds();
+                if ( nowMs - s_headlogLastMs >= 1000 )
+                {
+                    s_headlogLastMs = nowMs;
+                    s_headlogSeenCount = 0;
+                }
+                if ( surfType == 0x8 || surfType == 0x9 )
+                {
+                    const char *matName = rgp.sortedMaterials[drawSurf.fields.materialSortedIndex]->info.name;
+                    if ( matName && strstr(matName, "head") )
+                    {
+                        bool seen = false;
+                        for ( unsigned int i = 0; i < s_headlogSeenCount; ++i )
+                        {
+                            if ( s_headlogSeen[i] == (unsigned int)drawSurf.fields.materialSortedIndex )
+                            {
+                                seen = true;
+                                break;
+                            }
+                        }
+                        if ( !seen && s_headlogSeenCount < 64 )
+                        {
+                            s_headlogSeen[s_headlogSeenCount++] = (unsigned int)drawSurf.fields.materialSortedIndex;
+                            Com_Printf(14, "headlog: t=%.1f mat=%s surf=%u tech=%u (%s) pli=%u charred=%d intz=%d rt=%d\n",
+                                       nowMs / 1000.0f, matName, surfType,
+                                       (unsigned int)actualTechType, RB_LogTechniqueType(actualTechType),
+                                       (unsigned int)drawSurf.fields.primaryLightIndex,
+                                       needsCharredTech ? 1 : 0,
+                                       dx.supportsIntZ ? 1 : 0,
+                                       (unsigned int)context.state->renderTargetId);
+                        }
+                    }
+                }
+            }
             result = actualTechType;
             break;
         case 0x73u:

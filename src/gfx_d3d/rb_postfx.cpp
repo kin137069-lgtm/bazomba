@@ -9,9 +9,10 @@
 #include "r_scene.h"
 
 #ifdef KISAK_IOS
-// bloomkill (L): Com_Printf for the bloomkill proof log.
+// bloomfix (N): Com_Printf for the bloomfix proof log (the bloom
+// kill from L is gone — bloom is back on with the breakpoint
+// floor); Sys_Milliseconds for the log throttles.
 #include <qcommon/common.h>
-// scopelog (M): Sys_Milliseconds for the dofApply throttle.
 #include <win32/win_shared.h>
 #endif
 
@@ -146,22 +147,35 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
     v18 = v19;
   else
     v18 = v20 + 0.000030517578;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0) >= 0.000030517578 )
+  // bloomfix (N): breakpoint floor 1.0 per channel. The scopelog
+  // proved the temple's breakpoint is ~0.16 — 6.3x below the
+  // engine's own default r_bloomCurveBreakpoint (1,1,1,1). The
+  // remap knee sits at bp/8, so 0.16 means the knee is at ~2% of
+  // scene brightness and most of the scene blooms — the brown wash.
+  // Floor each channel's bp*4 at 4.0 (bp 1.0, knee 12.5%, the
+  // shipped default). A floor, not a set value: visions already at
+  // bp >= 1.0 (Campaign is 1.0) are untouched. Upper clamp (32.0)
+  // untouched. No bloomColorScale clamp — Campaign's steady-state
+  // cs is 1.88 (peak 3.68) with bp=1.0, the stock vision's intended
+  // strong glow on brights; clamping cs would change Campaign's
+  // look while leaving the Zombies wash untouched (temple cs is
+  // already <= 0.197).
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0) >= 4.0 )
     v17 = viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0;
   else
-    v17 = 0.000030517578f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0) >= 0.000030517578 )
+    v17 = 4.0f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0) >= 4.0 )
     v16 = viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0;
   else
-    v16 = 0.000030517578f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0) >= 0.000030517578 )
+    v16 = 4.0f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0) >= 4.0 )
     v15 = viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0;
   else
-    v15 = 0.000030517578f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0) >= 0.000030517578 )
+    v15 = 4.0f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0) >= 4.0 )
     v14 = viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0;
   else
-    v14 = 0.000030517578f;
+    v14 = 4.0f;
   if ( v17 <= 32.0 )
     v13 = v17;
   else
@@ -290,6 +304,29 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
     viewInfo->bloom.bloomTintScale[2],
     0.03125);
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROLF);
+  // bloomfix (N): throttled proof that the breakpoint floor took.
+  // The scopelog bloom line logs viewInfo->bloom (the raw vision
+  // values, which the clamp does not modify), so it still reads
+  // bp=(0.158,...) in the temple — this line is the proof the
+  // clamp took. bpClamped is v17..v14 / 4.0 (the clamped breakpoint
+  // per channel); c123/c128 are the derived constants. Expected:
+  // temple bpIn=(0.158,0.161,0.158,1) bpClamped=(1,1,1,1) c123=8
+  // c128=0.125; Campaign bpIn=(1,1,1,1) bpClamped=(1,1,1,1)
+  // (the floor is a no-op there).
+  {
+      static unsigned int s_bloomfixLastMs = 0;
+      unsigned int nowMs = Sys_Milliseconds();
+      if ( nowMs - s_bloomfixLastMs >= 1000 )
+      {
+          s_bloomfixLastMs = nowMs;
+          Com_Printf(14, "bloomfix: bpIn=(%.3f,%.3f,%.3f,%.3f) bpClamped=(%.3f,%.3f,%.3f,%.3f) c123=%.3f c128=%.3f\n",
+                     viewInfo->bloom.bloomCurveBreakpoint[0], viewInfo->bloom.bloomCurveBreakpoint[1],
+                     viewInfo->bloom.bloomCurveBreakpoint[2], viewInfo->bloom.bloomCurveBreakpoint[3],
+                     v17 / 4.0f, v16 / 4.0f, v15 / 4.0f, v14 / 4.0f,
+                     gfxCmdBufSourceState.input.consts[123][0],
+                     gfxCmdBufSourceState.input.consts[128][0]);
+      }
+  }
   return (float)((float)((float)(viewInfo->bloom.bloomExpansionWeights[0] + viewInfo->bloom.bloomExpansionWeights[1])
                        + viewInfo->bloom.bloomExpansionWeights[2])
                + viewInfo->bloom.bloomExpansionWeights[3]) != 0.0;
@@ -1375,17 +1412,13 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
 
     PROF_SCOPED("LDR Bloom");
 
-#if defined(KISAK_NX) || defined(KISAK_IOS)
-    // BLOOMKILL (L): nx_bloom is KISAK_NX-only (r_dvars.cpp:2247), so
-    // +set nx_bloom 0 is a no-op on iOS and bloom has never been off
-    // here. Skip the downsample/blur/streak passes and add black,
-    // exactly like the NX off-path. The apply + film/color-correction
-    // below still run, so only the bloom ADD goes to zero.
-#ifdef KISAK_IOS
-    const bool nxBloomOff = true;
-#else
+#if defined(KISAK_NX)
+    // BLOOMFIX (N): the iOS bloom kill (L) is gone — bloom is back
+    // on with the breakpoint floor in RB_SetBloomConstants. This
+    // guard is NX-only now: nx_bloom is KISAK_NX-only, and on iOS
+    // the downsample/remap/blur/streak/smooth passes run and 0x23
+    // binds the blurred srcRt (the pre-L stock flow).
     const bool nxBloomOff = nx_bloom && !nx_bloom->current.enabled;
-#endif
     srcRt = R_RENDERTARGET_BLOOM_MIP3_PING;
     if ( nxBloomOff )
     {
@@ -1475,7 +1508,7 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     tmp = srcRt;
     srcRt = dstRt;
     dstRt = tmp;
-#if defined(KISAK_NX) || defined(KISAK_IOS)
+#if defined(KISAK_NX)
 apply: ; // null statement: a label must precede a statement, not a declaration
 #endif
     const GfxRenderTargetId bloomOutput = renderBloomToTexture ? R_RENDERTARGET_BLOOM_APPLIED : R_RENDERTARGET_SCENE;
@@ -1483,7 +1516,7 @@ apply: ; // null statement: a label must precede a statement, not a declaration
     R_SetRenderTarget(gfxCmdBufContext, bloomOutput);
     RB_SetFilmCurveConstants(viewInfo);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
-#if defined(KISAK_NX) || defined(KISAK_IOS)
+#if defined(KISAK_NX)
     if ( nxBloomOff )
         R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x23u, rgp.blackImage);
     else

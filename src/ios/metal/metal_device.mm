@@ -1276,24 +1276,25 @@ void Metal_BindShaderUniforms(MetalDeviceState *state)
     const float w = state->viewportSet ? (float)state->viewport.Width : (float)rtW;
     const float h = state->viewportSet ? (float)state->viewport.Height : (float)rtH;
     Metal_ShaderUniforms u;
-    // scopelog (M): half-pixel fix — the Metal translator adds
-    // D3D9's half-pixel offset to every VS (metal_shader.mm:704),
-    // but Metal rasterizes like OpenGL (pixel centres on
-    // half-integers), so the offset shifts every fullscreen quad by
-    // (-0.5,-0.5) and the top-left fill rule leaves the last row and
-    // last column unwritten (the thin line at the bottom/right on
-    // the round-start transition). Zero it; the epilogue becomes a
-    // no-op. Do NOT flip the sign (+1/W,-1/H) — that moves the gap
-    // to the top row + left column. Do NOT delete the epilogue —
-    // that would need an msl tag bump and a full shader-cache
-    // retranslate for no benefit.
-    u.halfPixelX = 0.0f;
-    u.halfPixelY = 0.0f;
-    (void)w;
-    (void)h;
+    // bloomfix (N): half-pixel REVERT — the scopelog (M) zero was
+    // refuted on device: the bottom line stayed (same warm edge,
+    // pixel-proven) and the picture went measurably softer
+    // (sharpness ~half the bloomkill build). The D3D9 offset is
+    // NEEDED for sharp texel-centre sampling; zeroing it misaligns
+    // every sample by half a texel. Restore the original
+    // (-1/W, +1/H) offset — the value Campaign played correctly
+    // with (stride test, bar scene right). The line's real cause is
+    // the game's 2D projection (-0.5 px shift) + the backbuffer
+    // never being cleared; that is fixed on the clear side in
+    // Metal_BeginRenderPass (linefix, metal_target.mm), not here.
+    // Do NOT flip the sign (+1/W,-1/H) and do NOT delete the
+    // epilogue (that would need an msl tag bump and a full
+    // shader-cache retranslate).
+    u.halfPixelX = (w != 0.0f) ? (-1.0f / w) : 0.0f;
+    u.halfPixelY = (h != 0.0f) ? (1.0f / h) : 0.0f;
     s_lastHalfPixelX = u.halfPixelX;
     s_lastHalfPixelY = u.halfPixelY;
-    // scopelog (M): one-time halfPixel proof (expect 0,0).
+    // bloomfix (N): one-time halfPixel proof (expect -0.0012,0.0027 at 812x375 — the restored offset).
     {
         static bool s_halfPixelLogged = false;
         if ( !s_halfPixelLogged )
@@ -1569,16 +1570,26 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // the c19 sun specular zero is re-applied (scope-blur fix, proven by
 // the fogdiag2 A/B), the sun visibility uses the engine's no-query path
 // with the sight trace removed (rect area only — the trace always hit
-// through the sealed map, so lastVis was always 0), bloom is killed
-// code-level in RB_BloomLDR (nx_bloom was never registered on iOS, so
-// bloom has never been off until now), DOF is forced off on iOS at the
+// through the sealed map, so lastVis was always 0), bloom is BACK ON
+// with the breakpoint floor in RB_SetBloomConstants (bloomfix (N):
+// the scopelog proved the temple's breakpoint ~0.16 was far below
+// the engine's 1.0 default, so most of the scene bloomed — the
+// brown wash; the floor clamps it to 1.0 and the kill guards are
+// narrowed to NX-only), DOF is forced off on iOS at the
 // point of use in R_SetDepthOfField plus a startup force after the
 // config exec (the bloomkill default change alone did not take — the
 // saved config.cfg overrides it with `seta r_dof_enable "1"`), the
-// half-pixel uniform is zeroed (the Metal translator's D3D9 offset
-// left the last row/column unwritten — the round-start bottom line),
+// half-pixel uniform is RESTORED to the original (-1/W, +1/H) offset
+// (the scopelog zero was refuted on device: the line stayed and the
+// picture went softer), the bottom line is fixed on the clear side
+// in Metal_BeginRenderPass (the game's 2D projection shifts every
+// fullscreen quad by -0.5 px and the backbuffer was never cleared,
+// so the last row/column kept stale warm content — the first
+// backbuffer pass of the frame now synthesises a black clear),
 // and a per-second scopelog reports the scope/DOF state, the bloom
-// values, the film curve, and the Metal viewport/backbuffer state.
+// values, the film curve, and the Metal viewport/backbuffer state,
+// plus a bloomfix: line proving the breakpoint clamp and a headlog:
+// line for the Campaign black-faces diagnostic.
 // The fogdiag2 (J)
 // r_fog_disable 1 diagnostic is removed — it never took effect (the
 // fogdiag proof lines showed r_fog_disable=0, fogSettings COPIED), and
@@ -1594,7 +1605,7 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // the washlog in rb_fog.cpp can print it (extern declaration there).
 const char *Metal_TexSumSubst()
 {
-    return "SCOPELOG+BLOOMKILL+DOFKILL+HALFPIX";
+    return "SCOPELOG+BLOOMFIX+DOFKILL+LINEFIX+HEADLOG";
 }
 
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
@@ -1734,6 +1745,10 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     s_frameHadPass = false;
     s_frameWaitDone = false;
     s_pendingClearValid = false;
+    // linefix (N): re-arm the first-backbuffer-pass black clear for
+    // the next frame (see Metal_BeginRenderPass).
+    if (state)
+        state->firstBackbufferPass = true;
 }
 
 void Metal_StoreCreationParams(MetalDeviceState *state, const D3DDEVICE_CREATION_PARAMETERS &params)

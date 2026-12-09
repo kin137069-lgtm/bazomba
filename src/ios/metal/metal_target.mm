@@ -291,12 +291,42 @@ void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clea
         Metal_Log("Metal_BeginRenderPass: no colour texture (no render target, no drawable)");
         return;
     }
+    // linefix (N): first backbuffer pass of the frame with no
+    // pending clear — synthesise a black clear so the pass uses
+    // MTLLoadActionClear instead of MTLLoadActionLoad. The game's
+    // 2D projection shifts every fullscreen quad by (-0.5,-0.5) px
+    // (R_CmdBufSet2D), so the last row/column are never rasterised;
+    // on PC a per-frame clear hides the gap, but this backend never
+    // clears the backbuffer and Load preserves the recycled
+    // drawable's stale content — the warm line on black transition
+    // frames. A black clear makes the unpainted edges black.
+    // Safe: no pass samples the drawable before the first
+    // backbuffer draw of the frame (postfx reads offscreen RTs;
+    // SaveScreen/screenshot readbacks happen after the draws).
+    // When a pending clear exists, apply it as today. Depth and
+    // stencil keep the caller's clear (only the colour is forced).
+    const MetalClearParams *colorClear = clear;
+    MetalClearParams blackClear;
+    bool isBackbuffer = (colorTex && state->drawable && colorTex == state->drawable.texture);
+    if ( isBackbuffer && state->firstBackbufferPass )
+    {
+        state->firstBackbufferPass = false;
+        if ( !colorClear || !colorClear->clearColor )
+        {
+            blackClear.clearColor = true;
+            blackClear.clearColorValue[0] = 0.0f;
+            blackClear.clearColorValue[1] = 0.0f;
+            blackClear.clearColorValue[2] = 0.0f;
+            blackClear.clearColorValue[3] = 1.0f;
+            colorClear = &blackClear;
+        }
+    }
     MTLRenderPassDescriptor *desc = [MTLRenderPassDescriptor renderPassDescriptor];
     desc.colorAttachments[0].texture = colorTex;
-    desc.colorAttachments[0].loadAction = (clear && clear->clearColor) ? MTLLoadActionClear : MTLLoadActionLoad;
-    if (clear && clear->clearColor)
-        desc.colorAttachments[0].clearColor = MTLClearColorMake(clear->clearColorValue[0], clear->clearColorValue[1],
-                                                                clear->clearColorValue[2], clear->clearColorValue[3]);
+    desc.colorAttachments[0].loadAction = (colorClear && colorClear->clearColor) ? MTLLoadActionClear : MTLLoadActionLoad;
+    if (colorClear && colorClear->clearColor)
+        desc.colorAttachments[0].clearColor = MTLClearColorMake(colorClear->clearColorValue[0], colorClear->clearColorValue[1],
+                                                                colorClear->clearColorValue[2], colorClear->clearColorValue[3]);
     desc.colorAttachments[0].storeAction = MTLStoreActionStore;
     if (state->depthStencil) {
         MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);

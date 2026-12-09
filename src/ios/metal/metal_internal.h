@@ -108,6 +108,9 @@ struct MetalDeviceState {
     RECT scissor = {};
     bool scissorEnabled = false;
     bool inScene = false;                    // between BeginScene/EndScene
+    bool firstBackbufferPass = true;         // linefix (N): true until the first
+                                             // backbuffer pass of the frame begins;
+                                             // reset in Metal_EndFrameBookkeeping
 
     // Current pipeline (cached; rebuilt when VS/PS/decl/RT/state changes).
     id<MTLRenderPipelineState> pipeline = nil;
