@@ -383,6 +383,10 @@ id<MTLTexture> s_fallbackNeutralS14 = nil;
 // below for why this is the neutral secondary: it makes the shader's
 // reconstructed light balanced white.
 id<MTLTexture> s_fallbackNeutralS13 = nil;
+// 1x1 neutral env-cube fallback texture (envcube (C) diagnostic):
+// MTLTextureTypeCube, RGBA8, grey {128, 128, 128, 255} on all 6 faces.
+// See Metal_FallbackNeutralEnvCube below.
+id<MTLTexture> s_fallbackNeutralEnvCube = nil;
 // Scratch buffers for fan conversion (DrawPrimitive) and UP draws.
 id<MTLBuffer> s_fanIndexBuf = nil;
 unsigned s_fanIndexCap = 0; // indices
@@ -429,6 +433,10 @@ bool s_lightSubstActive = false;
 // fires — the shader is seeing WHITE 1x1 at stage 0. Reported in
 // texsum's subst= alongside the lightmap substitutions.
 bool s_diffSubstActive = false;
+// envcube (C) diagnostic: set when the s15 (env cube) substitution
+// fires — the shader is seeing the NEUTRAL GREY 1x1 cube at stage 15.
+// Reported in texsum's subst=.
+bool s_envSubstActive = false;
 bool s_texSumUvPending = false;
 unsigned long long s_totalDraws = 0;
 // Last lightmap binding printed by texsum/binddiag (fmt,W,H per slot;
@@ -1046,6 +1054,46 @@ id<MTLTexture> Metal_FallbackNeutralS13(MetalDeviceState *state)
     return tex;
 }
 
+// Neutral env-cube fallback texture (envcube (C) diagnostic): 1x1
+// MTLTextureTypeCube, RGBA8Unorm, grey {128, 128, 128, 255} on all 6
+// faces. The [11] LIT_SUN shader samples s15 with texldl (reflection
+// vector) and squares the sample, so a mid-grey cube gives a uniform,
+// hue-neutral env term (0.5^2 = 0.25 magnitude) — the world keeps some
+// env light but no spatial variation and no hue from the cube. Cube
+// textures MUST have depth 1 in Metal (the 6 faces are implied by
+// MTLTextureTypeCube); each face is uploaded with slice=face, the same
+// convention as Metal_UploadRegion.
+id<MTLTexture> Metal_FallbackNeutralEnvCube(MetalDeviceState *state)
+{
+    if (s_fallbackNeutralEnvCube)
+        return s_fallbackNeutralEnvCube;
+    if (!state->device)
+        return nil;
+    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+    desc.textureType = MTLTextureTypeCube;
+    desc.pixelFormat = MTLPixelFormatRGBA8Unorm;
+    desc.width = 1;
+    desc.height = 1;
+    desc.mipmapLevelCount = 1;
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [state->device newTextureWithDescriptor:desc];
+    if (!tex)
+        return nil;
+    const uint8_t grey[4] = {128, 128, 128, 255};
+    for (unsigned face = 0; face < 6; ++face) {
+        [tex replaceRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1)
+             mipmapLevel:0
+                   slice:face
+               withBytes:grey
+             bytesPerRow:4
+           bytesPerImage:4];
+    }
+    tex.label = @"MetalFallbackNeutralEnvCube";
+    s_fallbackNeutralEnvCube = tex;
+    return tex;
+}
+
 // Resolve the MTLTexture to bind for one sampler slot.
 //   - A texture never uploaded yet gets Metal_TextureEnsureGPU (covers
 //     the INTZ depth texture, which is never locked).
@@ -1115,104 +1163,54 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
     // PS samplers 0..15 -> [[texture/sampler(0..15)]] (fragment stage).
     for (unsigned i = 0; i < 16; ++i) {
         id<MTLTexture> tex;
-        if (i == 0) {
-            // diffwhite (B) diagnostic: substitute WHITE 1x1 for the
-            // diffuse (stage 0), keeping the lightdiag3 neutral
-            // lightmaps (s12 white, s13 neutral {64,128,64,255}, s14
-            // neutral {8,8,0,255}) so the light stays uniform, sane,
-            // and hue-neutral. The lightdiag3 test came back STILL
-            // SPATIALLY RAINBOW with that neutral light, which
-            // convicts the diffuse (or something downstream of it:
-            // normal / specular maps, the s15 env cube, the v2 tint,
-            // constants). This build isolates the diffuse itself: if
-            // the world goes flat (white/grey, no rainbow) under
-            // white-s0, the diffuse is the source, and the next step
-            // is a per-material diffuse investigation. If the world
-            // is STILL rainbow under white-s0, the colour comes from
-            // constants / env / normal / specular / s15, NOT the
-            // diffuse at all — the next bisect is then the s15 env
-            // cube or the v2 tint (name it from the result; do not
-            // build it yet). Judge on SPATIAL VARIATION, not exact
-            // hue. Diagnostic only — remove once the rainbow cause
-            // is named.
-            // Render targets bound at s0 (post-process / reflection
-            // passes) are NOT substituted: Metal_TextureForBinding
-            // keeps the feedback guard and the depth-copy rule
-            // intact for those. Only static diffuse textures are
-            // whited.
-            MetalTexture *bound0 = state->boundTexture[0]
-                ? Metal_Unwrap<MetalTexture>(state->boundTexture[0]) : nullptr;
-            if (bound0 && bound0->isRenderTarget) {
-                tex = Metal_TextureForBinding(state, state->boundTexture[0]);
-            } else {
+        if (i == 15) {
+            // envcube (C) diagnostic: substitute a NEUTRAL GREY 1x1 cube
+            // for the s15 reflection-probe env cube, restoring the REAL
+            // diffuse (s0) and the REAL lightmaps (s12/s13/s14). The
+            // lightdiag3 test (neutral lightmaps + real diffuse + real
+            // s15) came back STILL SPATIALLY RAINBOW, and the diffwhite
+            // test (white diffuse + neutral lightmaps + real s15) came
+            // back STILL RAINBOW in patches — so the rainbow is NOT from
+            // the lightmaps and NOT from the diffuse alone. The [11]
+            // LIT_SUN shader samples s15 with texldl (reflection
+            // vector), squares the sample, and multiplies it into the
+            // final colour — so a wrong env cube directly adds wrong,
+            // spatially-varying colour. The cube is a Metal-specific
+            // upload path (D3D9 cube -> Metal cube) with a history of
+            // bugs in this project (the transcoder CUBE BUG), so it is
+            // the strongest remaining suspect. The v2 fog colour was
+            // considered and deprioritised: it is computed from
+            // engine-side constants (c65/c67) identical for DXVK and
+            // Metal, and the VS varying routing was verified 0
+            // mismatches across 2,240 pairs. This build changes ONE
+            // variable (s15 only) and leaves the world looking like a
+            // world — no global white. If the world goes correctly
+            // coloured, s15 was the source. If the world is STILL
+            // rainbow, s15 is exonerated and the next bisect is the v2
+            // tint (or the VS translation of the v2 computation).
+            // Judge on SPATIAL VARIATION, not exact hue. Diagnostic
+            // only — remove once the rainbow cause is named.
+            // Only cube textures are substituted: if s15 holds a 2D
+            // texture (a material that does not use an env cube), it
+            // binds normally — a cube fallback on a 2D-declared sampler
+            // would be a type mismatch.
+            MetalTexture *bound15 = state->boundTexture[15]
+                ? Metal_Unwrap<MetalTexture>(state->boundTexture[15]) : nullptr;
+            if (bound15 && bound15->faces == 6) {
                 // Record for texsum: the substitution is unconditional
-                // for static diffuse textures, so every world draw
-                // sees white at s0 in this build.
-                s_diffSubstActive = true;
-                static bool diffWhiteLogged = false;
-                if (!diffWhiteLogged) {
-                    diffWhiteLogged = true;
-                    Metal_Log("diffwhite: stage 0 (diffuse) substituted with WHITE 1x1 (bound was s0 fmt=%u %ux%u)",
-                              bound0 ? unsigned(bound0->format) : 0,
-                              bound0 ? bound0->width : 0,
-                              bound0 ? bound0->height : 0);
+                // for cube textures bound at s15, so every world draw
+                // sees the neutral grey cube at 15 in this build.
+                s_envSubstActive = true;
+                static bool envCubeLogged = false;
+                if (!envCubeLogged) {
+                    envCubeLogged = true;
+                    Metal_Log("envcube: stage 15 (env cube) substituted with NEUTRAL GREY 1x1 cube {128,128,128,255} (bound was s15 fmt=%u %ux%u levels=%u)",
+                              unsigned(bound15->format), bound15->width, bound15->height, bound15->levels);
                 }
-                tex = Metal_FallbackTexture(state);
+                tex = Metal_FallbackNeutralEnvCube(state);
+            } else {
+                tex = Metal_TextureForBinding(state, state->boundTexture[15]);
             }
-        } else if (i == 12 || i == 13 || i == 14) {
-            // Record for texsum: the substitution is unconditional, so
-            // every world draw sees the substitute at 12/13/14 in this build.
-            s_lightSubstActive = true;
-            // lightdiag3: substitute WHITE 1x1 for the primary (12), the
-            // NEUTRAL 1x1 {64,128,64,255} (0.25,0.5,0.25) for the
-            // secondary (13), and the NEUTRAL 1x1 {8,8,0,255}
-            // (secondaryB scale exactly 1.0) for secondaryB (14).
-            // Worker 1 disassembled the real [11] LIT_SUN shader and
-            // proved BOTH lightdiag2 premises wrong: (a) white s13 is
-            // NOT neutral — the shader reconstructs the light's green
-            // channel as (1 - s13.r - s13.b), so white s13 (r=b=1)
-            // forces green to -1 for ANY positive s14 scale; that, not
-            // the s14 scale, is what makes the hue magenta (the final
-            // _sat clips it to (1,0,1)). The s14 scale is only the
-            // amplifier (white s14 = max scale 31.875, so the light is
-            // huge and spatially constant). (b) The HDR encode is
-            // sqrt, NOT 1/sqrt (rsq then rcp compose to sqrt) — it is
-            // monotonic and innocent. So lightdiag2 (s13 white + s14
-            // neutral) would STILL be magenta, and a magenta lightdiag2
-            // must NOT be read as exonerating s14 or convicting
-            // constants/env. This build makes BOTH secondaries neutral,
-            // so the light is spatially uniform, sane, AND hue-neutral
-            // (sim predicts flat-lit correct: stone (237,223,207),
-            // foliage (159,205,146)). Flat-lit correct -> the diffuse
-            // is fine; the rainbow was in the lightmap system. Still
-            // spatially rainbow -> the diffuse is convicted (light is
-            // now uniform, sane, and hue-neutral). Uniform magenta
-            // again -> worker 1's model is wrong somewhere; look at
-            // constants/env. Judge on SPATIAL VARIATION, not exact hue.
-            // Diagnostic only — remove once the rainbow cause is named.
-            static bool lightDiag3Logged = false;
-            if (!lightDiag3Logged) {
-                lightDiag3Logged = true;
-                MetalTexture *bound12 = state->boundTexture[12]
-                    ? Metal_Unwrap<MetalTexture>(state->boundTexture[12]) : nullptr;
-                MetalTexture *bound13 = state->boundTexture[13]
-                    ? Metal_Unwrap<MetalTexture>(state->boundTexture[13]) : nullptr;
-                MetalTexture *bound14 = state->boundTexture[14]
-                    ? Metal_Unwrap<MetalTexture>(state->boundTexture[14]) : nullptr;
-                Metal_Log("lightdiag3: stage 12 substituted with WHITE 1x1, stage 13 with NEUTRAL 1x1 {64,128,64,255} (0.25,0.5,0.25), stage 14 with NEUTRAL 1x1 {8,8,0,255} (secondaryB scale 1.0) (bound was s12 fmt=%u %ux%u, s13 fmt=%u %ux%u, s14 fmt=%u %ux%u)",
-                          bound12 ? unsigned(bound12->format) : 0,
-                          bound12 ? bound12->width : 0,
-                          bound12 ? bound12->height : 0,
-                          bound13 ? unsigned(bound13->format) : 0,
-                          bound13 ? bound13->width : 0,
-                          bound13 ? bound13->height : 0,
-                          bound14 ? unsigned(bound14->format) : 0,
-                          bound14 ? bound14->width : 0,
-                          bound14 ? bound14->height : 0);
-            }
-            tex = (i == 12) ? Metal_FallbackTexture(state)
-                : (i == 13) ? Metal_FallbackNeutralS13(state)
-                : Metal_FallbackNeutralS14(state);
         } else {
             tex = Metal_TextureForBinding(state, state->boundTexture[i]);
         }
@@ -1630,10 +1628,14 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // 60 frames (once per second at 60 fps — the 600-frame interval never
 // surfaced in device logs).
 // texsum subst= string: which diagnostic substitutions are active
-// in this build. diffwhite (B) adds WHITE(0) alongside the
-// lightdiag3 lightmap substitutions.
+// in this build. envcube (C) reports NEUTRAL(15) when the s15 env-cube
+// substitution fires; the older lightdiag3/diffwhite strings are kept
+// for the record but never fire in this build (their branches were
+// removed — the real diffuse and real lightmaps are restored).
 static const char *Metal_TexSumSubst()
 {
+    if (s_envSubstActive)
+        return "NEUTRAL(15)";
     if (s_lightSubstActive && s_diffSubstActive)
         return "WHITE(0)+WHITE(12)+NEUTRAL(13,14)";
     if (s_lightSubstActive)
@@ -1683,7 +1685,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         // ASTC4X4=1129599809 (MAKEFOURCC values).
         // texsum (same trigger): the decisive texture facts in ONE
         // line — s12/s13/s14 fmt+size, substitution status (including
-        // the diffwhite s0 substitution, if active), lightmap
+        // the envcube s15 substitution, if active), lightmap
         // UV range (from uvdiag, "unknown" until it fires), cumulative
         // draws. Grep "texsum" for the whole story.
         {
