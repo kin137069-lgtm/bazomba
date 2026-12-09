@@ -2163,7 +2163,24 @@ void __cdecl R_SetSunConstants(GfxCmdBufInput *input)
     }
     R_SetInputCodeConstantFromVec4(input, CONST_SRC_CODE_SUN_POSITION, (float*)sun->dir);
     R_SetInputCodeConstant(input, CONST_SRC_CODE_SUN_DIFFUSE, sun->diffuseColor[0], sun->diffuseColor[1], sun->diffuseColor[2], 1.0);
+#ifdef KISAK_IOS
+    // sundiag (I): sun specular zeroed — the [11] LIT_SUN world shader's
+    // spec term is the wash suspect (c19 = (12.13, 6.39, 2.77), strongly
+    // orange, added to every [11] surface). c17 (position) and c18
+    // (diffuse) are untouched; only c19 is forced to (0,0,0,1).
+    R_SetInputCodeConstant(input, CONST_SRC_CODE_SUN_SPECULAR, 0.0f, 0.0f, 0.0f, 1.0f);
+    {
+        static bool s_sundiagLogged = false;
+        if ( !s_sundiagLogged )
+        {
+            s_sundiagLogged = true;
+            Com_Printf(14, "sundiag: sunSpecular=(0,0,0) sunDiffuse=(%g,%g,%g)\n",
+                       sun->diffuseColor[0], sun->diffuseColor[1], sun->diffuseColor[2]);
+        }
+    }
+#else
     R_SetInputCodeConstant(input, CONST_SRC_CODE_SUN_SPECULAR, sun->specularColor[0], sun->specularColor[1], sun->specularColor[2], 1.0);
+#endif
 }
 
 void __cdecl R_SetInputCodeConstant(GfxCmdBufInput *input, unsigned int constant, float x, float y, float z, float w)
