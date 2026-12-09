@@ -257,6 +257,9 @@ int varyingLocation(int usage, int index) {
         {D3DDECLUSAGE_TEXCOORD,0},{D3DDECLUSAGE_TEXCOORD,1},{D3DDECLUSAGE_TEXCOORD,2},
         {D3DDECLUSAGE_TEXCOORD,3},{D3DDECLUSAGE_TEXCOORD,4},{D3DDECLUSAGE_TEXCOORD,5},
         {D3DDECLUSAGE_TEXCOORD,6},{D3DDECLUSAGE_TEXCOORD,7},{D3DDECLUSAGE_TEXCOORD,8},
+        {D3DDECLUSAGE_TEXCOORD,9},{D3DDECLUSAGE_TEXCOORD,10},{D3DDECLUSAGE_TEXCOORD,11},
+        {D3DDECLUSAGE_TEXCOORD,12},{D3DDECLUSAGE_TEXCOORD,13},{D3DDECLUSAGE_TEXCOORD,14},
+        {D3DDECLUSAGE_TEXCOORD,15},
         {D3DDECLUSAGE_COLOR,0},{D3DDECLUSAGE_COLOR,1},
         {D3DDECLUSAGE_NORMAL,0},{D3DDECLUSAGE_TANGENT,0},{D3DDECLUSAGE_BINORMAL,0},
         {D3DDECLUSAGE_BLENDWEIGHT,0},{D3DDECLUSAGE_BLENDINDICES,0},
@@ -608,7 +611,7 @@ char *Metal_TranslateD3D9ShaderToMSL(const DWORD *tok, unsigned tokenCount, MslS
     }
 
     std::ostringstream o;
-    o << "// bazomba DXBC -> MSL, tag msl2\n";
+    o << "// bazomba DXBC -> MSL, tag msl3\n";
     o << "#include <metal_stdlib>\nusing namespace metal;\n\n";
     // One 16-byte uniform block, bound at [[buffer(3)]] by the draws agent
     // for every draw (see the file header for the layout and the values).
@@ -756,16 +759,11 @@ uint64_t Metal_Fnv1a(const void *data, size_t len, uint64_t h = 1469598103934665
 }
 
 // Cache tag for the MSL source cache and the binary archive filename.
-// Bumped msl1 -> msl2 on 2026-12-08: the buffer(31)->buffer(29) fix
-// (3002bd7) changed what the translator emits, but the old binary had
-// already cached msl1 sources containing [[buffer(31)]] on the user's
-// phone, and the cache is authoritative on a hit (Metal_CompileShader
-// step (d) compiles the CACHED source and discards the fresh
-// translation). The 23:28 device test on HEAD 36040c8 therefore still
-// failed 600 shaders with buffer(31) even though the source emits
-// buffer(29). Bumping the tag abandons every stale msl1 source at once
-// (the designed invalidation mechanism — see the header comment).
-const char *kMetalShaderCacheTag = "msl2";
+// Bumped msl2 -> msl3 on 2026-12-09: the varying table gained TEXCOORD9-15
+// (the 00:05 device test failed 65 shaders with "no member named
+// 'v_TEXCOORD9' in 'vertex_out'"). The new varyings shift COLOR/NORMAL/...
+// locations, so every cached msl2 pipeline is abandoned at once.
+const char *kMetalShaderCacheTag = "msl3";
 
 // Walk the token stream to the END token (same advance logic as the census
 // walker / translator: opcode = token & 0xFFFF, length = (token>>24)&0xF
