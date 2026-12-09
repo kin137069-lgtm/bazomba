@@ -421,12 +421,6 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
     s_lastOffscreenW = rt->width;
     s_lastOffscreenH = rt->height;
 }
-
-// Called from Metal_Present (metal_present.mm) after each commit.
-void Metal_NotePresentCommit(void)
-{
-    ++s_frameCmdBufsCommitted;
-}
 bool s_frameHadPass = false;
 bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
 std::unordered_set<MetalDeviceState *> s_defaultsDone;
@@ -485,6 +479,15 @@ void Metal_EnsureStateDefaults(MetalDeviceState *state)
 }
 
 } // namespace
+
+// Called from Metal_Present (metal_present.mm) after each commit.
+// Defined here at global scope (not inside the anonymous namespace
+// above) so metal_present.mm can link to it; the counter itself lives
+// in the anonymous namespace with the other frame counters.
+void Metal_NotePresentCommit(void)
+{
+    ++s_frameCmdBufsCommitted;
+}
 
 namespace {
 
