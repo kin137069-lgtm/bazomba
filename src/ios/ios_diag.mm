@@ -232,6 +232,84 @@ void IOS_DiagMemoryNote(const char *tag) {
                  (unsigned long long)availMB);
 }
 
+// INSTALLDET (2026-12-10): detect whether this session runs inside
+// LiveContainer or as a direct sideload (SideStore), and say so in the
+// log on every launch. The two behave differently — SideStore 0.7.0
+// with a free Apple ID does NOT enable the Increased Memory Limit by
+// default, so its jetsam cap is lower than LiveContainer's — so every
+// crash/memory log needs the install method or the numbers cannot be
+// compared. Signals verified against LiveContainer's own repo
+// (LCBootstrap.m, LCAppInfo, LCSharedUtils): a guest app bundle lives
+// at $LC_HOME/Documents/Applications/<App>.app (shared apps under
+// <AppGroup>/LiveContainer/Applications/) with its data at
+// $LC_HOME/Documents/Data/Application/<UUID>/ (shared:
+// <AppGroup>/LiveContainer/Data/Application/<UUID>/), and LiveContainer
+// drops LCAppInfo.plist inside the guest bundle. A direct sideload runs
+// from /var/mobile/Containers/Bundle/Application/<UUID>/<App>.app with
+// home /var/mobile/Containers/Data/Application/<UUID>/. The guest app
+// does NOT carry LiveContainer's app-group entitlements, so no
+// containerURLForSecurityApplicationGroupIdentifier check is used here.
+// String checks only, no file writes, no new entitlements, no behaviour
+// change; every check is nil-guarded and a failed check falls back to
+// the path-based answer. If no LiveContainer signal fires, the method
+// is SideStore (direct sideload) — the only other install method used.
+static bool IOS_PathContains(NSString *path, const char *needle) {
+    if (!path || !needle) return false;
+    NSString *n = [NSString stringWithUTF8String:needle];
+    if (!n) return false;
+    return [path rangeOfString:n options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
+static void IOS_DetectInstall(char *method, size_t methodLen,
+                              char *signals, size_t signalsLen) {
+    char sig[256];
+    sig[0] = '\0';
+    bool isLC = false;
+    // Signal 1: LCAppInfo.plist inside our own bundle.
+    NSString *lcInfo = [[NSBundle mainBundle] pathForResource:@"LCAppInfo" ofType:@"plist"];
+    if (lcInfo) {
+        strncat(sig, "lcappinfo", sizeof(sig) - strlen(sig) - 1);
+        isLC = true;
+    }
+    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+    NSString *home = NSHomeDirectory();
+    // Signal 2: bundle under LiveContainer's guest-app storage.
+    if (IOS_PathContains(bundlePath, "/Documents/Applications/")) {
+        if (sig[0]) strncat(sig, ",", sizeof(sig) - strlen(sig) - 1);
+        strncat(sig, "bundle:lc-apps", sizeof(sig) - strlen(sig) - 1);
+        isLC = true;
+    }
+    if (IOS_PathContains(bundlePath, "/LiveContainer/Applications/")) {
+        if (sig[0]) strncat(sig, ",", sizeof(sig) - strlen(sig) - 1);
+        strncat(sig, "bundle:lc-shared", sizeof(sig) - strlen(sig) - 1);
+        isLC = true;
+    }
+    if (IOS_PathContains(bundlePath, "livecontainer")) {
+        if (sig[0]) strncat(sig, ",", sizeof(sig) - strlen(sig) - 1);
+        strncat(sig, "bundle:lc-name", sizeof(sig) - strlen(sig) - 1);
+        isLC = true;
+    }
+    // Signal 3: home under LiveContainer's guest data storage.
+    if (IOS_PathContains(home, "/Documents/Data/") ||
+        IOS_PathContains(home, "/LiveContainer/Data/")) {
+        if (sig[0]) strncat(sig, ",", sizeof(sig) - strlen(sig) - 1);
+        strncat(sig, "home:lc-data", sizeof(sig) - strlen(sig) - 1);
+        isLC = true;
+    }
+    if (IOS_PathContains(home, "livecontainer")) {
+        if (sig[0]) strncat(sig, ",", sizeof(sig) - strlen(sig) - 1);
+        strncat(sig, "home:lc-name", sizeof(sig) - strlen(sig) - 1);
+        isLC = true;
+    }
+    if (isLC) {
+        snprintf(method, methodLen, "LiveContainer");
+        snprintf(signals, signalsLen, "%s", sig);
+    } else {
+        snprintf(method, methodLen, "SideStore");
+        snprintf(signals, signalsLen, "path:clean");
+    }
+}
+
 void IOS_DiagInit(const char *gameDir) {
     s_t0 = diagNow();
     snprintf(s_diagLog, sizeof(s_diagLog), "%s/../ios-diag.log", gameDir);
@@ -276,14 +354,28 @@ void IOS_DiagInit(const char *gameDir) {
         fclose(m);
     }
     diagWrite("diag tool started (ios-diag.log, append-only)");
+    // INSTALLDET: install method on every launch, early, before the
+    // pre-warm starts — LiveContainer vs direct sideload (SideStore).
+    // Detected once here; the short form also rides on the diagsummary
+    // line below so it is visible next to the subst.
+    char installMethod[32], installSignals[256];
+    IOS_DetectInstall(installMethod, sizeof(installMethod),
+                      installSignals, sizeof(installSignals));
+    {
+        char iline[384];
+        const char *full = (strcmp(installMethod, "LiveContainer") == 0)
+            ? "LiveContainer" : "SideStore (direct sideload)";
+        snprintf(iline, sizeof(iline), "install: method=%s signals=%s", full, installSignals);
+        diagWrite(iline);
+    }
     // Phase 2 session header: build label + caps + streak state.
     // (The streakskip 1/s line retired to this once-per-session note:
     // the streak is off everywhere since build T, skipped=1 always.)
     {
         char hdr[512];
         snprintf(hdr, sizeof(hdr),
-                 "diagsummary: started build=%s streak=OFF caps=kisakblack5MB/ios-diag2MB",
-                 Metal_TexSumSubst());
+                 "diagsummary: started build=%s install=%s streak=OFF caps=kisakblack5MB/ios-diag2MB",
+                 Metal_TexSumSubst(), installMethod);
         diagWrite(hdr);
     }
 }
