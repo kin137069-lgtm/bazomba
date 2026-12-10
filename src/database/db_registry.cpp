@@ -3140,6 +3140,23 @@ XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allo
         // (same as DDL). Exempting SOUND hands the decision to DB_OverrideAsset just below,
         // which resolves it by zone priority. Without this, a fresh-install pre-warm sweep
         // dies at outro (one of the last zones) and can never complete.
+        //
+        // AUDITFIX (2026-12-10, proactive audit — no live crash yet): ASSET_TYPE_
+        // DESTRUCTIBLEDEF joins DDL/SOUND in the exemption. kbzdump --all over all 94
+        // .kbz files proves 43 DESTRUCTIBLEDEF assets ship in 2-8 zones each
+        // (e.g. 'dest_glo_barrel_explosive' in 8 zones: creek_1, cuba, flashpoint,
+        // khe_sanh, kowloon, pow, underwaterbase, vorkuta; 'dest_rus_computer_chair'
+        // in 6; 'dest_rus_desklamp_wmd' in 6) -- the same generic destructible is
+        // reused across maps by design, and retail SP loads those maps without
+        // crashing. DESTRUCTIBLEDEF has an empty g_defaultAssetName entry, so without
+        // this exemption any two resident zones sharing one would die here with
+        // "Attempting to override asset". It cannot fire in the current sweep
+        // (resident zones hold 0 DESTRUCTIBLEDEFs, companions hold 0, one map zone
+        // resident at a time -- all verified from the same dump), and the LINKFIX
+        // stale-entry guard already skips unloaded zones' entries, so this is
+        // defense in depth: it converts a future fatal Com_ERROR into a priority
+        // resolution (DB_OverrideAsset only compares zone flags, never
+        // dereferences the asset, so the exemption is safe).
 #ifdef KISAK_SP
         if ( type == ASSET_TYPE_SOUND )
         {
@@ -3148,8 +3165,15 @@ XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allo
                        g_zoneNames[existingEntrya->entry.zoneIndex].name,
                        g_zoneNames[newEntry->zoneIndex].name);
         }
+        if ( type == ASSET_TYPE_DESTRUCTIBLEDEF )
+        {
+            Com_Printf(16, "auditfix: DESTRUCTIBLEDEF override '%s' from zone '%s' with zone '%s' — resolved by priority\n",
+                       name,
+                       g_zoneNames[existingEntrya->entry.zoneIndex].name,
+                       g_zoneNames[newEntry->zoneIndex].name);
+        }
         if ( !*g_defaultAssetName[type] && type != ASSET_TYPE_RAWFILE && type != ASSET_TYPE_MAP_ENTS
-            && type != ASSET_TYPE_DDL && type != ASSET_TYPE_SOUND )
+            && type != ASSET_TYPE_DDL && type != ASSET_TYPE_SOUND && type != ASSET_TYPE_DESTRUCTIBLEDEF )
 #else
         if ( !*g_defaultAssetName[type] && type != ASSET_TYPE_RAWFILE && type != ASSET_TYPE_MAP_ENTS )
 #endif

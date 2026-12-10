@@ -862,6 +862,12 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 ++zonesFailed;
                 Metal_Log("prewarm: zone %s has no .ff on disk — skipping permanently",
                           zone);
+                // AUDITFIX: the same line to ios-diag as well. The
+                // kisakblack per-zone lines rotate away at 5 MB, so a
+                // failure reason that lives only there is lost; ios-diag
+                // is the log that survives to be read.
+                IOS_DiagNote("prewarm: zone %s has no .ff on disk — skipping permanently",
+                             zone);
                 PrewarmWriteManifest(st);
                 continue;
             }
@@ -926,6 +932,11 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 Metal_Log("prewarm: zone %s load returned but zone not resident — "
                           "marking failed (compiled=%u in this zone)",
                           zone, after.compiled - before.compiled);
+                // AUDITFIX: same line to ios-diag (see the no-.ff site
+                // above — kisakblack rotates, ios-diag survives).
+                IOS_DiagNote("prewarm: zone %s load returned but zone not resident — "
+                             "marking failed (compiled=%u in this zone)",
+                             zone, after.compiled - before.compiled);
                 PrewarmWriteManifest(st);
                 continue;
             }
@@ -938,6 +949,24 @@ extern "C" void Metal_PrewarmAllZones(void) {
             st.status[i] = 1;
             ++zonesDone;
             PrewarmWriteManifest(st);
+
+            // AUDITFIX (2026-12-10): a zone that loads with exactly 0
+            // shaders compiled is suspicious. A missing .kbz loads
+            // "empty" (DB_TryLoadKbz returns 0, the zone still counts as
+            // loaded, the sweep counts it done) and contributes nothing,
+            // so its shaders compile on demand mid-game instead of here
+            // -- the exact problem the pre-warm exists to solve. The
+            // smallest real zone (so_narrative6_frontend) compiles 56
+            // shaders, so 0 means the .kbz is missing or the zone is
+            // empty. Warn loudly (both logs) so a bad install is visible
+            // instead of silently counted done.
+            unsigned zoneCompiled = after.compiled - before.compiled;
+            if (zoneCompiled == 0) {
+                Metal_Log("prewarm: WARNING zone=%s compiled 0 shaders — missing .kbz or empty zone; its shaders will compile on demand",
+                          zone);
+                IOS_DiagNote("prewarm: WARNING zone=%s compiled 0 shaders — missing .kbz or empty zone; its shaders will compile on demand",
+                             zone);
+            }
 
             IOS_DiagSummary("prewarm",
                             "prewarmsum: zone=%s compiled=%u hit=%u miss=%u failed=%u "
@@ -979,18 +1008,49 @@ extern "C" void Metal_PrewarmAllZones(void) {
     }
 
     IOS_PrewarmOverlay(nullptr);
+    // AUDITFIX (2026-12-10): name the failed zones in the DONE line.
+    // The 2026-12-10 20:06 fresh-install sweep ended "done=35 failed=3"
+    // but the three failed zones were never identified: kisakblack.log
+    // rotates at 5 MB (the early per-zone lines were lost) and the
+    // ios-diag mixes sessions, so no log named them. The manifest on the
+    // device has them ("!zone" lines) but it is not sent with the logs.
+    // Naming them here makes the next log read identify them directly.
+    // Bounded: the list truncates with ",+" if it would overflow.
+    char failedList[512];
+    failedList[0] = '\0';
+    size_t failedLen = 0;
+    for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
+        if (st.status[i] != 2)
+            continue;
+        const char *zn = kPrewarmZones[i];
+        size_t zl = strlen(zn);
+        if (failedLen + zl + 2 >= sizeof(failedList)) {
+            if (failedLen + 2 < sizeof(failedList)) {
+                strcat(failedList, ",+");
+                failedLen += 2;
+            }
+            break;
+        }
+        if (failedLen > 0) {
+            strcat(failedList, ",");
+            failedLen += 1;
+        }
+        strcat(failedList, zn);
+        failedLen += zl;
+    }
     // The final proof line must NOT go through the throttled
     // IOS_DiagSummary hub (1/s per category): a fast final zone could
     // suppress it. Emit it unthrottled to BOTH logs instead — Metal_Log
     // (kisakblack.log) and IOS_DiagNote (ios-diag.log). Per-zone lines
     // above use the hub; a cold zone load takes seconds, so the 1/s
     // throttle does not drop them in the case that matters.
-    char doneLine[512];
+    char doneLine[1024];
     snprintf(doneLine, sizeof(doneLine),
-             "prewarmsum: DONE zones=%u done=%u failed=%u "
+             "prewarmsum: DONE zones=%u done=%u failed=%u failedZones=%s "
              "compiled=%u hit=%u miss=%u failedShaders=%u distinct=%u "
              "totalMs=%.0f sweepSec=%.1f",
              kPrewarmZoneCount, zonesDone, zonesFailed,
+             failedList[0] ? failedList : "(none)",
              endStats.compiled - baseStats.compiled,
              endStats.srcCacheHits - baseStats.srcCacheHits,
              endStats.srcCacheMisses - baseStats.srcCacheMisses,
