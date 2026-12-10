@@ -37,6 +37,9 @@ bool Metal_FrameSlotWaited();
 void Metal_PresentPassSetup(MetalDeviceState *state);
 void Metal_EndFrameBookkeeping(MetalDeviceState *state);
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
+// Build Q: screen size in points (ios_main.mm) — the contentsScale is
+// backBufferWidth / screenPointsWidth.
+extern "C" void IOS_ScreenSize(int *width, int *height);
 // Render-pass agent (defined in metal_target.mm).
 void Metal_EndRenderPass(MetalDeviceState *state);
 
@@ -76,7 +79,6 @@ void Metal_SetDrawableSize(MetalDeviceState *state)
     const unsigned w = state->backBufferWidth;
     const unsigned h = state->backBufferHeight;
     int sw = 0, sh = 0;
-    extern "C" void IOS_ScreenSize(int *width, int *height);
     IOS_ScreenSize(&sw, &sh);
     const CGFloat scale = (sw > 0) ? (CGFloat)w / (CGFloat)sw : 1.0;
     // Guard against the layer's CURRENT size (not a cached last-write):
