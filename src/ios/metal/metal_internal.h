@@ -422,8 +422,17 @@ struct MetalShaderCompileStats {
     unsigned srcCacheMisses = 0;
     unsigned failed = 0;
     double totalMs = 0.0;
+    unsigned archiveHits = 0; // LOADFIX: shaders served from the persisted binary archive (no source compile, no per-shader library retained)
 };
 void Metal_GetShaderCompileStats(MetalShaderCompileStats *out);
+
+// LOADFIX (2026-12-10): archive-only mode for the deferred frontend
+// warm-up — when set, Metal_CompileShader serves archive hits and SKIPS
+// any shader not in the archive (returns false without compiling, and
+// without marking the shader failed, so it still compiles on demand
+// later). Lets the warm-up touch the frontend's shaders at startup
+// without ever stalling a frame on a source compile.
+void Metal_SetShaderArchiveOnly(bool archiveOnly);
 
 // Phase 3 (shader pre-warm): sweep every game zone once, compiling
 // each material shader it contains, and persist the MSL source cache
@@ -440,5 +449,15 @@ extern "C" void Metal_PrewarmAllZones(void);
 // loaded from it when one does. Returns nil when unavailable — callers must
 // tolerate nil (only set desc.binaryArchives when non-nil).
 id<MTLBinaryArchive> Metal_GetShaderArchive(id<MTLDevice> device);
+
+// LOADFIX (2026-12-10): deferred frontend warm-up — runs
+// DB_BuildLoadedTechniqueSets once, the first time the frontend map is
+// actually loaded (the marker-valid warm-up in Metal_PrewarmAllZones
+// runs at Com_Init return, before the `map frontend` command has
+// executed, so it found 0 technique sets). Called from the WinMain
+// frame loop after Com_Frame(); no-op until the warm-up is pending and
+// the frontend's technique sets are registered. Implemented in
+// metal_prewarm.mm.
+extern "C" void Metal_MaybeWarmupFrontend(void);
 
 #endif // BAZOMBA_METAL_INTERNAL_H

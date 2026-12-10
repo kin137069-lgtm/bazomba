@@ -887,19 +887,32 @@ int __cdecl R_SetIndexData(GfxCmdBufPrimState *state, unsigned __int8 *indices, 
 static void R_NxCreateShaderLate(const GfxCmdBufState *state, const char *kind, const char *name)
 {
     static unsigned s_count;
-    if (++s_count <= 32) {
-        // VDESCFIX: name the map too, so the log pinpoints which zone's
-        // pre-warm missed this shader (e.g. the shadow-pass shaders for
-        // model materials — transform-only VS + null PS — created at first
-        // use during the sun shadow map draw on zombie_cosmodrome). The
-        // KBZ build step builds every technique in a zone's technique
-        // sets, but a technique set loaded from another zone (or loaded
-        // lazily) is never built — its shaders compile at first use
-        // instead. The shader class is the gap; the map names the zone.
-        const char *map = Dvar_GetString("mapname");
+    ++s_count;
+    // VDESCFIX: name the map too, so the log pinpoints which zone's
+    // pre-warm missed this shader (e.g. the shadow-pass shaders for
+    // model materials — transform-only VS + null PS — created at first
+    // use during the sun shadow map draw on zombie_cosmodrome). The
+    // KBZ build step builds every technique in a zone's technique
+    // sets, but a technique set loaded from another zone (or loaded
+    // lazily) is never built — its shaders compile at first use
+    // instead. The shader class is the gap; the map names the zone.
+    const char *map = Dvar_GetString("mapname");
+    const char *matName = state->material && state->material->info.name ? state->material->info.name : "?";
+    if (s_count <= 32) {
         Com_PrintWarning(8, "R_NxCreateShaderLate: %s shader '%s' created at first use (material '%s' map '%s') — shaderlate: pre-warm missed this shader class\n",
                          kind, name ? name : "?",
-                         state->material && state->material->info.name ? state->material->info.name : "?",
+                         matName,
+                         map && *map ? map : "?");
+    } else if ((s_count % 500) == 0) {
+        // LOADFIX (ultimate log): the first-32 cap hid the SCALE of a
+        // late-compile storm (5,834 late shaders in the Shangri-La
+        // load, only 32 named). Summarize every 500 so the total is
+        // visible and the most recent late shader is named — the log
+        // must explain the problem on its own, without the user having
+        // to describe it.
+        Com_PrintWarning(8, "shaderlate: %u late shaders so far (latest: %s shader '%s' material '%s' map '%s') — pre-warm missed these shader classes\n",
+                         s_count, kind, name ? name : "?",
+                         matName,
                          map && *map ? map : "?");
     }
 }

@@ -123,6 +123,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 #include <unordered_set>
 
 namespace {
@@ -920,6 +921,106 @@ unsigned g_shaderCompileMisses = 0;
 unsigned g_shaderCompileFailed = 0;
 double g_shaderCompileTotalMs = 0.0;
 std::unordered_set<uint64_t> g_shaderCompileHashes;
+// LOADFIX: archive-hit counter (shaders served from the persisted
+// binary archive with no source compile and no per-shader library
+// retained) + archive-miss counter (fell through to source compile).
+unsigned g_shaderArchiveHits = 0;
+unsigned g_shaderArchiveMisses = 0;
+
+// LOADFIX (2026-12-10): archive-only mode for the deferred frontend
+// warm-up (see Metal_SetShaderArchiveOnly below). When true,
+// Metal_CompileShader serves archive hits and SKIPS any shader not in
+// the archive — it returns false without compiling and WITHOUT marking
+// the shader failed, so the shader still compiles on demand later.
+// Lets the warm-up touch the frontend's shaders without stalling a
+// frame on a source compile.
+bool g_shaderArchiveOnly = false;
+
+// LOADFIX: unique entry-point name per shader hash.
+//
+// Every shader's MSL source uses the same entry-point name
+// ("vertex_main" / "fragment_main"), so a binary archive keyed by
+// function name would collapse all 5,834 shaders into ONE entry — the
+// archive as wired before this fix could never serve a second launch.
+// The unique name ("vertex_main_<16 hex hash>" /
+// "fragment_main_<16 hex hash>") makes each hash its own archive
+// entry. The pipeline uses the MTLFunction object, never the name, so
+// renaming is invisible to rendering. The rename happens on the MSL
+// source text before newLibraryWithSource (Metal_RenameEntryPoint
+// below); retrieval uses the same unique name.
+void Metal_UniqueEntryName(char *out, size_t outSize, bool isPixel, uint64_t hash) {
+    snprintf(out, outSize, "%s_%016llx",
+             isPixel ? "fragment_main" : "vertex_main",
+             (unsigned long long)hash);
+}
+
+// Rename the entry point in MSL source text: replace the first
+// occurrence of "<bare>(" (the definition site — the translator emits
+// "fragment fragment_out fragment_main(vertex_out v [[stage_in]]" /
+// "vertex vertex_out vertex_main(vertex_in vin [[stage_in]]") with
+// "<unique>(". Grows the buffer with realloc; *mslInOut is updated.
+// Returns false when the bare name was not found (caller falls back to
+// the bare name — fail-open, never fatal).
+bool Metal_RenameEntryPoint(char **mslInOut, bool isPixel, const char *uniqueName) {
+    if (!mslInOut || !*mslInOut || !uniqueName) return false;
+    char *msl = *mslInOut;
+    const char *bare = isPixel ? "fragment_main" : "vertex_main";
+    const size_t bareLen = strlen(bare);
+    // Find the definition site: the bare name followed (after optional
+    // whitespace) by '('. Any other occurrence (comments, strings) is
+    // skipped — only the definition is renamed.
+    char *p = strstr(msl, bare);
+    while (p) {
+        const char *q = p + bareLen;
+        while (*q == ' ' || *q == '\t') ++q;
+        if (*q == '(') break;
+        p = strstr(p + 1, bare);
+    }
+    if (!p) return false;
+    const size_t uniqLen = strlen(uniqueName);
+    const size_t tailLen = strlen(p + bareLen); // from just after the bare name to the NUL
+    const size_t oldLen = strlen(msl);
+    char *grown = (char *)realloc(msl, oldLen + (uniqLen - bareLen) + 1);
+    if (!grown) return false;
+    const ptrdiff_t off = p - msl; // realloc may have moved the buffer
+    p = grown + off;
+    memmove(p + uniqLen, p + bareLen, tailLen + 1); // shift the tail (incl. NUL) right
+    memcpy(p, uniqueName, uniqLen);
+    *mslInOut = grown;
+    return true;
+}
+
+// LOADFIX: receiver library for binary-archive retrieval.
+//
+// newFunctionWithDescriptor: is an MTLLibrary method — it needs SOME
+// library to call it on. The receiver's contents only matter on an
+// archive MISS (Metal then compiles the function from the receiver).
+// This stub library contains functions named "stub_vs" / "stub_ps" —
+// deliberately NOT "vertex_main" / "fragment_main" — so a miss cleanly
+// returns nil instead of a wrong stub function, and the caller falls
+// through to the source-compile path. Compiled once per session
+// (a trivial source, ~ms); a failure is fail-open (retrieval skipped).
+id<MTLLibrary> g_receiverLibrary = nil;
+id<MTLDevice> g_receiverDevice = nil;
+id<MTLLibrary> Metal_GetReceiverLibrary(id<MTLDevice> device) {
+    if (g_receiverLibrary && g_receiverDevice == device) return g_receiverLibrary;
+    if (!device) return nil;
+    static const char *kStubSrc =
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "vertex float4 stub_vs() { return float4(0); }\n"
+        "fragment float4 stub_ps() { return float4(0); }\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [device newLibraryWithSource:[NSString stringWithUTF8String:kStubSrc]
+                                               options:nil error:&err];
+    if (!lib) {
+        Metal_Log("archive: receiver library compile failed (%s) — retrieval disabled this session",
+                  err ? [[err localizedDescription] UTF8String] : "unknown error");
+        return nil;
+    }
+    g_receiverLibrary = lib;
+    g_receiverDevice = device;
+    return lib;
+}
 
 // Load (or create) the session archive for this device. Caller holds
 // g_shaderMutex. Returns nil on any failure — the source path carries on.
@@ -989,6 +1090,25 @@ void Metal_MaybeSerializeArchive(bool force) {
         return;
     }
     g_lastArchiveSerialize = now;
+    // LOADFIX: serialize SUCCESS was silent — only failures logged, so
+    // the 21:35 log had zero serialize lines and the archive state was
+    // unverifiable (the 13:43 session's "Nothing to serialize" proved
+    // the archive was empty, but nothing ever proved a non-empty one).
+    // Log the first success per session and then at most once per 60 s,
+    // with the file size, so the next test proves the archive is being
+    // populated: a growing byte count + archive hits on the next launch.
+    static unsigned s_archiveSerializeSuccesses = 0;
+    static std::chrono::steady_clock::time_point s_archiveSerializeLastLog =
+        std::chrono::steady_clock::time_point::min();
+    ++s_archiveSerializeSuccesses;
+    if (s_archiveSerializeSuccesses == 1 ||
+        now - s_archiveSerializeLastLog >= std::chrono::seconds(60)) {
+        s_archiveSerializeLastLog = now;
+        struct stat st;
+        long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : -1;
+        Metal_Log("shader cache: archive serialized ok (%u writes this session, %lld bytes)",
+                  s_archiveSerializeSuccesses, bytes);
+    }
 }
 
 // Fill MetalShader reflection from the translator info. samplerDim is
@@ -1034,14 +1154,41 @@ id<MTLBinaryArchive> Metal_GetShaderArchive(id<MTLDevice> device)
     return Metal_GetArchive(device);
 }
 
+// LOADFIX: set archive-only mode (see g_shaderArchiveOnly above).
+// Takes g_shaderMutex itself, like Metal_GetShaderArchive.
+void Metal_SetShaderArchiveOnly(bool archiveOnly)
+{
+    std::lock_guard<std::mutex> lock(g_shaderMutex);
+    g_shaderArchiveOnly = archiveOnly;
+}
+
+// LOADFIX: load a shader's reflection (MslShaderInfo) for a hash: from
+// the cached .info file when present, else translate once (cheap — the
+// translator walk, NOT a Metal compile) and write the .info for next
+// time. Returns false only when the translation itself fails (caller
+// fills zeros and carries on — a reflection miss must never fail a
+// compile). Used by the archive-hit path (which never touches the MSL
+// source) and by step (d) below.
+bool Metal_LoadReflection(uint64_t hash, bool isPixel, const DWORD *tokens, unsigned tokenCount, MslShaderInfo *out) {
+    char infoPath[1024];
+    Metal_CacheInfoPath(infoPath, sizeof(infoPath), hash, isPixel);
+    if (Metal_ReadInfoFile(infoPath, out)) return true;
+    char *fresh = Metal_TranslateD3D9ShaderToMSL(tokens, tokenCount, out);
+    if (!fresh) return false;
+    free(fresh); // the cached source (or the archive) is authoritative; only the reflection was needed
+    Metal_WriteInfoFile(infoPath, out);
+    return true;
+}
+
 // Translate + compile one shader (synchronous, Phase 1). The draws agent
 // calls this with the device the shader will run on; CreateVertexShader /
 // CreatePixelShader leave compiled=false until this runs.
 //
 // Steps: (a) own a copy of the token stream, (b) FNV-1a cache key,
-// (c) binary-archive lookup (best-effort), (d) MSL source-cache hit or
-// translate + write, (e) Metal source compile, (f) add the compiled
-// function to the archive (best-effort, throttled serialize).
+// (c) binary-archive retrieval (LOADFIX — see below), (d) MSL
+// source-cache hit or translate + write, (e) Metal source compile,
+// (f) add the compiled function to the archive (best-effort, throttled
+// serialize).
 // Returns true with sh->library/function filled and compiled=true on
 // success; on any failure sets compileFailed=true and returns false.
 // Never crashes on a bad shader.
@@ -1086,13 +1233,80 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
     hash = Metal_Fnv1a(&stage, 1, hash);
     const char *fnName = sh->isPixel ? "fragment_main" : "vertex_main";
 
-    // (c) Binary archive: no hit lookup here. There is no public API to
-    // fetch a function from an MTLBinaryArchive by name (see the note on
-    // g_archive above); the archive is only consumed later, at pipeline
-    // creation, via descriptor.binaryArchives (Metal_GetShaderArchive
-    // exposes the session archive for that wiring). Compiled functions
-    // are still added to the archive in step (f) so a later phase can
-    // use it.
+    // LOADFIX: unique entry-point name for this shader hash (see
+    // Metal_UniqueEntryName above). The archive is keyed by function
+    // name, so the bare name would collapse every shader into one
+    // entry; the unique name makes each hash its own entry.
+    char uniqueName[64];
+    Metal_UniqueEntryName(uniqueName, sizeof(uniqueName), sh->isPixel, hash);
+
+    // (c) Binary-archive retrieval (LOADFIX). Try the persisted archive
+    // FIRST, before the MSL source cache or any translation. The note
+    // on g_archive claimed no lookup API exists — that was wrong:
+    // WWDC21 session 10229 documents it (put the archive on the
+    // function descriptor's binaryArchives and call [library
+    // newFunctionWithDescriptor:]; a hit returns the compiled function
+    // immediately, with no recompile). The old code never retrieved:
+    // it added functions under the bare names and only wired the
+    // archive into pipeline descriptors, where it is a no-op because
+    // the functions are already compiled by then. That is why every
+    // launch re-ran newLibraryWithSource for all 5,834 map shaders
+    // (95.6 s in the Shangri-La load) even though the sweep had
+    // "compiled" them before — compiles are per-process, and only the
+    // archive survives a relaunch.
+    // On a hit there is no source compile and no per-shader library
+    // retained (sh->library stays nil — the function lives in the
+    // archive's memory-mapped backing, not in per-shader heap). That
+    // is what keeps Metal memory flat during map loads: each retained
+    // library was ~100-200 KB, and 5,834 of them were the ~790 MB
+    // climb (metal 395 -> 1,185 MB, footprint 1,333 -> 2,259 MB).
+    // Fail-open: any failure falls through to the source path below.
+    id<MTLBinaryArchive> archive = Metal_GetArchive(device);
+    if (archive) {
+        MTLFunctionDescriptor *fd = [[MTLFunctionDescriptor alloc] init];
+        fd.name = [NSString stringWithUTF8String:uniqueName];
+        fd.binaryArchives = @[ archive ];
+        fd.options = MTLFunctionOptionCompileToBinary;
+        id<MTLLibrary> receiver = Metal_GetReceiverLibrary(device);
+        NSError *rerr = nil;
+        id<MTLFunction> fn = receiver ? [receiver newFunctionWithDescriptor:fd error:&rerr] : nil;
+        if (fn) {
+            // Archive hit: no source compile, no per-shader library.
+            // Reflection is still needed for the draw path — load it
+            // from the .info cache (or translate once, cheap, if the
+            // .info is missing). The MSL source is never read on a hit.
+            MslShaderInfo info;
+            if (!Metal_LoadReflection(hash, sh->isPixel, copy, tokenCount, &info))
+                memset(&info, 0, sizeof(info));
+            Metal_FillReflection(sh, &info);
+            Metal_LogShaderWarnings(hash, sh, &info);
+            sh->function = fn;
+            sh->library = nil;
+            sh->compiled = true;
+            sh->compileFailed = false;
+            ++g_shaderCompileCount;
+            ++g_shaderArchiveHits;
+            g_shaderCompileHashes.insert(hash);
+            Metal_Log("shader %016llx: archive hit — compile skipped",
+                      (unsigned long long)hash);
+            return true;
+        }
+        ++g_shaderArchiveMisses;
+        if (g_shaderArchiveOnly) {
+            // Warm-up archive-only mode: do NOT compile from source
+            // here — the shader will compile on demand later. Not a
+            // failure: leave compileFailed clear so the retry happens.
+            // Throttled: one line per 500 skips, the count says the rest.
+            static unsigned s_archiveOnlySkipped = 0;
+            if ((++s_archiveOnlySkipped % 500) == 1)
+                Metal_Log("shader %016llx: archive miss, skipped (warm-up archive-only, %u skipped so far)",
+                          (unsigned long long)hash, s_archiveOnlySkipped);
+            return false;
+        }
+    } else if (g_shaderArchiveOnly) {
+        // No archive at all and the warm-up is archive-only: skip.
+        return false;
+    }
 
     // (d) MSL source cache: hit -> load the source (and the cached
     // reflection — WHITEFIX, see Metal_CacheInfoPath); miss -> translate
@@ -1155,6 +1369,17 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
                       (unsigned long long)hash);
     }
 
+    // LOADFIX: rename the entry point to the unique per-hash name before
+    // compiling, so the compiled function and the archive entry are
+    // keyed per hash (see Metal_UniqueEntryName). If the rename fails
+    // (unexpected source shape), fall back to the bare name — the
+    // compile still works, only the archive entry collides (fail-open).
+    bool renamed = Metal_RenameEntryPoint(&msl, sh->isPixel, uniqueName);
+    const char *compileName = renamed ? uniqueName : fnName;
+    if (!renamed)
+        Metal_Log("shader %016llx: entry-point rename failed (%s) — compiling under bare name (archive entry will collide)",
+                  (unsigned long long)hash, sh->isPixel ? "ps" : "vs");
+
     free(sh->mslSource);
     sh->mslSource = msl;
     Metal_FillReflection(sh, &info);
@@ -1190,10 +1415,40 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
         ++g_shaderCompileFailed; // phase 3: pre-warm counter
         return false;
     }
-    id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:fnName]];
+    // LOADFIX: create the function through a descriptor with
+    // MTLFunctionOptionCompileToBinary (the WWDC21 10229 flow) so the
+    // function is backend-compiled to binary form and step (f) can store
+    // it in the archive. The old path used newFunctionWithName (AIR
+    // only); adds from an AIR-only function stored NOTHING — the 13:43
+    // session logged zero "archive add failed" lines yet serialize
+    // failed "Nothing to serialize", i.e. every add returned YES and the
+    // archive still stayed empty. Fallback: if the descriptor path ever
+    // returns nil (e.g. if descriptor creation rejects an entry-point
+    // function), fall back to newFunctionWithName — rendering must never
+    // depend on the archive working. The fallback is throttled (first +
+    // every 500th) so a systematic failure names itself without flooding
+    // the log; the add-failure line in step (f) then carries Metal's
+    // exact error for the cause.
+    id<MTLFunction> fn = nil;
+    {
+        MTLFunctionDescriptor *fd = [[MTLFunctionDescriptor alloc] init];
+        fd.name = [NSString stringWithUTF8String:compileName];
+        fd.options = MTLFunctionOptionCompileToBinary;
+        NSError *derr = nil;
+        fn = [lib newFunctionWithDescriptor:fd error:&derr];
+        if (!fn) {
+            static unsigned s_descFallbacks = 0;
+            if ((++s_descFallbacks % 500) == 1)
+                Metal_Log("shader %016llx: newFunctionWithDescriptor (CompileToBinary) failed (%s) — falling back to newFunctionWithName (%u fallbacks so far)",
+                          (unsigned long long)hash,
+                          derr ? [[derr localizedDescription] UTF8String] : "unknown error",
+                          s_descFallbacks);
+            fn = [lib newFunctionWithName:[NSString stringWithUTF8String:compileName]];
+        }
+    }
     if (!fn) {
         Metal_Log("shader %016llx: compiled library has no %s function",
-                  (unsigned long long)hash, fnName);
+                  (unsigned long long)hash, compileName);
         sh->compileFailed = true;
         ++g_shaderCompileFailed; // phase 3: pre-warm counter
         return false;
@@ -1214,10 +1469,18 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
 
     // (f) Add the compiled function to the binary archive (best-effort) and
     // serialize throttled. An archive failure never fails the shader.
-    id<MTLBinaryArchive> archive = Metal_GetArchive(device);
+    // LOADFIX: the descriptor name is the UNIQUE per-hash name — the old
+    // code used the bare "vertex_main"/"fragment_main", so every shader
+    // overwrote the same single archive entry and retrieval could never
+    // work. `archive` is the session archive from step (c) above.
+    // The descriptor also carries MTLFunctionOptionCompileToBinary (the
+    // WWDC21 10229 flow): the function must be in binary form for the
+    // archive to store it — a plain descriptor stored nothing (see the
+    // 13:43 "Nothing to serialize" evidence in step (e) above).
     if (archive) {
         MTLFunctionDescriptor *fd = [[MTLFunctionDescriptor alloc] init];
-        fd.name = [NSString stringWithUTF8String:fnName];
+        fd.name = [NSString stringWithUTF8String:compileName];
+        fd.options = MTLFunctionOptionCompileToBinary;
         NSError *aerr = nil;
         if ([archive addFunctionWithDescriptor:fd library:lib error:&aerr]) {
             Metal_MaybeSerializeArchive(false);
@@ -1251,6 +1514,7 @@ void Metal_GetShaderCompileStats(MetalShaderCompileStats *out)
     out->srcCacheMisses = g_shaderCompileMisses;
     out->failed = g_shaderCompileFailed;
     out->totalMs = g_shaderCompileTotalMs;
+    out->archiveHits = g_shaderArchiveHits;
 }
 
 // Free the resources Metal_CompileShader owns for a shader: the owned

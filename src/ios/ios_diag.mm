@@ -609,6 +609,25 @@ void IOS_DiagTick(void) {
         fps, frameMs,
         unitUp, (unsigned long long)played, (unsigned long long)submitted,
         ringUsed, starved);
+    // LOADFIX (ultimate log): warn the MOMENT avail drops under 200 MB —
+    // before the 100 MB JETSAM_RISK verdict, so the log names the
+    // approach instead of only the crisis. Checked every 2 s tick (a
+    // 10 s check could miss a fast crossing: avail fell 1009 -> 88 MB
+    // in 10 s in the Shangri-La load). Once per crossing (re-arms above
+    // 250 MB) so a sustained low-avail state does not spam the log.
+    {
+        static bool s_memwarn200Armed = true;
+        if (availMB < 200) {
+            if (s_memwarn200Armed) {
+                s_memwarn200Armed = false;
+                IOS_DiagNote("memwarn: avail=%llu MB below 200 MB — jetsam risk approaching (footprint=%llu compressed=%llu)",
+                    (unsigned long long)availMB, (unsigned long long)footprintMB,
+                    (unsigned long long)internalCompressedMB);
+            }
+        } else if (availMB > 250) {
+            s_memwarn200Armed = true;
+        }
+    }
     // Texture memory: the game loads a map but dies from memory during
     // gameplay (jetsam ~2.3 GB), and the .kbz zones are small, so the bulk
     // must be textures. Log the engine's own texture total every tick, and
@@ -714,6 +733,41 @@ void IOS_DiagTick(void) {
                 (unsigned long long)footprintMB, (unsigned long long)availMB,
                 (unsigned long long)internalCompressedMB, (unsigned long long)metalMB,
                 texMB, verdict);
+            // LOADFIX (ultimate log): map-load steps — WHICH zone is
+            // loading, how long it has been loading, how many shaders
+            // compiled (and how many came from the archive), and whether
+            // it is STUCK. The lifesum says "loading" but never names
+            // the map or the shader count, so a stuck load was invisible
+            // until the user reported it. Throttled to the 10 s lifesum
+            // tick. STUCK = loading > 30 s (a normal map load is seconds
+            // with the archive; the Shangri-La load took 95.6 s of
+            // shader compiles and was still loading at 128 s).
+            {
+                static const char *s_loadingMap = nullptr;
+                static double s_loadingSince = 0.0;
+                static double s_loadStuckLast = 0.0;
+                double nowSec = diagNow() - s_t0;
+                if (strcmp(state, "loading") == 0) {
+                    if (!s_loadingMap || strcmp(s_loadingMap, map) != 0) {
+                        s_loadingMap = map; // dvar string (stable while the dvar exists)
+                        s_loadingSince = nowSec;
+                    }
+                    MetalShaderCompileStats st;
+                    Metal_GetShaderCompileStats(&st);
+                    double loadingSec = nowSec - s_loadingSince;
+                    IOS_DiagNote("loadstep: map=%s loading for %.0fs compiled=%u archive=%u totalMs=%.0f footprint=%llu avail=%llu",
+                                 map, loadingSec, st.compiled, st.archiveHits, st.totalMs,
+                                 (unsigned long long)footprintMB, (unsigned long long)availMB);
+                    if (loadingSec > 30.0 && nowSec - s_loadStuckLast >= 30.0) {
+                        s_loadStuckLast = nowSec;
+                        IOS_DiagNote("loadstep: STUCK map=%s loading for %.0fs — map load is taking too long (shader storm or missing zone?)",
+                                     map, loadingSec);
+                    }
+                } else {
+                    s_loadingMap = nullptr;
+                    s_loadingSince = 0.0;
+                }
+            }
         }
     }
     // fix-6: full VM breakdown (the "hole in the bucket" — which category

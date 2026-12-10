@@ -754,8 +754,10 @@ void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline
 // would live in the unnamed namespace (internal linkage) and the
 // linker could not see it from ios_diag.o (CI 48472698202).
 void Metal_DiagSessionTotalsImpl(void) {
-    IOS_DiagNote("shadersum: session compiled=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu (totals so far)",
-                 s_shaderCompiled, s_shaderFailed, s_shaderTotalMs,
+    MetalShaderCompileStats st;
+    Metal_GetShaderCompileStats(&st);
+    IOS_DiagNote("shadersum: session compiled=%u archive=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu (totals so far)",
+                 s_shaderCompiled, st.archiveHits, s_shaderFailed, s_shaderTotalMs,
                  s_shaderSlowestMs, s_shaderSlowestStage,
                  s_pipelineEvicted, s_pipelineCache.size());
 }
@@ -1857,7 +1859,7 @@ const char *Metal_TexSumSubst()
     // 64.6 s, white screen on a marker-valid launch), and the MSL
     // reflection is cached to disk so a source-cache hit no longer
     // re-runs the D3D9->MSL translation.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -2422,9 +2424,11 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             static unsigned s_shaderSumLastEmitted = 0;
             if (s_shaderCompiled != s_shaderSumLastEmitted) {
                 s_shaderSumLastEmitted = s_shaderCompiled;
+                MetalShaderCompileStats st;
+                Metal_GetShaderCompileStats(&st);
                 IOS_DiagSummary("shader",
-                    "shadersum: compiled=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu constOverflow=%u",
-                    s_shaderCompiled, s_shaderFailed, s_shaderTotalMs,
+                    "shadersum: compiled=%u archive=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu constOverflow=%u",
+                    s_shaderCompiled, st.archiveHits, s_shaderFailed, s_shaderTotalMs,
                     s_shaderSlowestMs, s_shaderSlowestStage,
                     s_pipelineEvicted, s_pipelineCache.size(),
                     s_constOverflowCount);

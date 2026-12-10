@@ -150,6 +150,10 @@ void DB_SetPrewarmSweepActive(bool active);
 // (DB_PrewarmSaveWorld, DB_SetPrewarmSweepActive, ...) is plain C++ and
 // links fine, so this one is too.
 unsigned DB_BuildLoadedTechniqueSets(void);
+// LOADFIX: count the technique sets currently registered in the DB
+// hash (db_kbz.cpp). The deferred warm-up uses it to tell "the
+// frontend is not loaded yet" (0) from "the frontend is loaded" (>0).
+unsigned DB_CountLoadedTechniqueSets(void);
 // PATHFIX: save/restore the four singleton world structs (gameWorldMp,
 // cm, comWorld, s_world) around the sweep. Defined in db_registry.cpp.
 void DB_PrewarmSaveWorld(void);
@@ -701,6 +705,40 @@ struct PrewarmWorldGuard
 
 } // namespace
 
+// LOADFIX: deferred marker-valid warm-up (see the marker-valid branch
+// of Metal_PrewarmAllZones below). Set there; cleared by
+// Metal_MaybeWarmupFrontend() once the warm-up runs or gives up.
+static bool s_warmupPending = false;
+static unsigned s_warmupPendingSinceMs = 0;
+
+// LOADFIX: run the deferred marker-valid warm-up, once, the first time
+// the frontend's technique sets are registered. Called once per frame
+// from the WinMain loop (after Com_Frame) — no-op until the warm-up is
+// pending and the frontend is loaded. Runs in archive-only mode
+// (Metal_SetShaderArchiveOnly): shaders already in the binary archive
+// are served instantly, and any shader NOT in the archive is skipped
+// (it compiles on demand later, as today) — so the warm-up can never
+// stall a frame on a source compile. Gives up after 60 s if the
+// frontend never loads (the warm-up must not keep probing forever).
+// The count check is what makes a "0" explainable: 0 sets = frontend
+// not loaded yet (retry next frame); >0 sets = frontend loaded (run).
+extern "C" void Metal_MaybeWarmupFrontend(void) {
+    if (!s_warmupPending) return;
+    unsigned nowMs = Sys_Milliseconds();
+    if (nowMs - s_warmupPendingSinceMs > 60000) {
+        s_warmupPending = false;
+        Metal_Log("whitefix: deferred warm-up gave up — frontend technique sets never appeared within 60 s (shaders compile on demand as today)");
+        return;
+    }
+    unsigned sets = DB_CountLoadedTechniqueSets();
+    if (sets == 0) return; // frontend not loaded yet — retry next frame
+    Metal_SetShaderArchiveOnly(true);
+    unsigned warmed = DB_BuildLoadedTechniqueSets();
+    Metal_SetShaderArchiveOnly(false);
+    s_warmupPending = false;
+    Metal_Log("whitefix: deferred warm-up built %u shader/vertex-decl objects from %u technique sets (frontend + builtin materials)", warmed, sets);
+}
+
 extern "C" void Metal_PrewarmAllZones(void) {
     const char *dir = Metal_CacheDir();
     if (!dir || !*dir) {
@@ -725,13 +763,23 @@ extern "C" void Metal_PrewarmAllZones(void) {
         // is not in kPrewarmZones, and the builtin materials "white" /
         // "cinematic" are not in any zone file). So a marker-valid launch
         // used to compile the frontend's 2121 shaders on demand (64.6 s
-        // in a 68 s session, draws=0, white screen). Warm up the loaded
-        // technique sets now, at startup, so the menu's shaders are ready
-        // before the first frame instead of stalling it. Fail-open: the
-        // warm-up only builds shaders whose prog is not yet set, so it is
-        // a cheap no-op when everything is already compiled.
-        unsigned warmed = DB_BuildLoadedTechniqueSets();
-        Metal_Log("whitefix: marker-valid warm-up built %u shader/vertex-decl objects (frontend + builtin materials)", warmed);
+        // in a 68 s session, draws=0, white screen).
+        // LOADFIX: the warm-up does NOT run here. WHITEFIX called
+        // DB_BuildLoadedTechniqueSets() at this point (end of Com_Init),
+        // but Com_LoadFrontEnd() only QUEUES the `map frontend` command
+        // (Cbuf_AddServerText_f) — the map has not executed yet, so the
+        // technique-set pool holds 0 sets and the warm-up built 0
+        // objects (proven by the 21:35 log: "built 0", shaderlate lines
+        // for 'white'/'cinematic' still appearing). Instead the warm-up
+        // is DEFERRED: Metal_MaybeWarmupFrontend() runs it from the
+        // WinMain frame loop the first time the frontend's technique
+        // sets are registered, in archive-only mode (see below), so it
+        // can never stall a frame on a source compile. Fail-open: if
+        // the frontend never loads, the warm-up gives up after 60 s and
+        // the shaders compile on demand as today.
+        s_warmupPending = true;
+        s_warmupPendingSinceMs = Sys_Milliseconds();
+        Metal_Log("whitefix: marker-valid warm-up deferred until the frontend loads (technique sets not registered yet at Com_Init return)");
         return;
     }
 
@@ -977,12 +1025,13 @@ extern "C" void Metal_PrewarmAllZones(void) {
             }
 
             IOS_DiagSummary("prewarm",
-                            "prewarmsum: zone=%s compiled=%u hit=%u miss=%u failed=%u "
+                            "prewarmsum: zone=%s compiled=%u hit=%u miss=%u archive=%u failed=%u "
                             "distinctTotal=%u zoneMs=%.0f",
                             zone,
                             after.compiled - before.compiled,
                             after.srcCacheHits - before.srcCacheHits,
                             after.srcCacheMisses - before.srcCacheMisses,
+                            after.archiveHits - before.archiveHits,
                             after.failed - before.failed,
                             after.distinct, zoneMs);
         }
@@ -1055,13 +1104,14 @@ extern "C" void Metal_PrewarmAllZones(void) {
     char doneLine[1024];
     snprintf(doneLine, sizeof(doneLine),
              "prewarmsum: DONE zones=%u done=%u failed=%u failedZones=%s "
-             "compiled=%u hit=%u miss=%u failedShaders=%u distinct=%u "
+             "compiled=%u hit=%u miss=%u archiveHits=%u failedShaders=%u distinct=%u "
              "totalMs=%.0f sweepSec=%.1f",
              kPrewarmZoneCount, zonesDone, zonesFailed,
              failedList[0] ? failedList : "(none)",
              endStats.compiled - baseStats.compiled,
              endStats.srcCacheHits - baseStats.srcCacheHits,
              endStats.srcCacheMisses - baseStats.srcCacheMisses,
+             endStats.archiveHits - baseStats.archiveHits,
              endStats.failed - baseStats.failed,
              endStats.distinct,
              endStats.totalMs - baseStats.totalMs, sweepSec);

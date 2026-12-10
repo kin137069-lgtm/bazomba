@@ -176,13 +176,19 @@ static unsigned buildTechniqueSet(XAssetHeader h, KbzBuildCtx &)
             if (pass->vertexShader && !pass->vertexShader->prog.vs) {
                 Load_CreateMaterialVertexShader(&pass->vertexShader->prog.loadDef,
                                                 pass->vertexShader);
-                ++built;
+                // LOADFIX: count only shaders that actually got a prog —
+                // in archive-only mode (deferred warm-up) a miss is
+                // SKIPPED, prog stays unset, and counting the attempt
+                // would report "built 2121" while 0 compiled. The next
+                // call retries it (the !prog guard above), so a skip
+                // costs nothing but honesty here.
+                if (pass->vertexShader->prog.vs) ++built;
             }
             if (pass->pixelShader && !pass->pixelShader->prog.ps) {
                 fixFrostShader(*pass->pixelShader);
                 Load_CreateMaterialPixelShader(&pass->pixelShader->prog.loadDef,
                                                pass->pixelShader);
-                ++built;
+                if (pass->pixelShader->prog.ps) ++built;
             }
             if (pass->vertexDecl && !pass->vertexDecl->isLoaded) {
                 Load_BuildVertexDecl(&pass->vertexDecl);
@@ -216,9 +222,15 @@ static unsigned buildTechniqueSet(XAssetHeader h, KbzBuildCtx &)
 void Metal_Log(const char *fmt, ...);
 namespace {
 KbzBuildCtx s_warmupCtx{};
+struct WarmupCount { unsigned visited = 0; unsigned built = 0; };
 void __cdecl BuildLoadedTechniqueSetTrampoline(XAssetHeader h, void *inData) {
-    unsigned *total = static_cast<unsigned *>(inData);
-    *total += buildTechniqueSet(h, s_warmupCtx);
+    WarmupCount *c = static_cast<WarmupCount *>(inData);
+    ++c->visited;
+    c->built += buildTechniqueSet(h, s_warmupCtx);
+}
+void __cdecl CountTechniqueSetTrampoline(XAssetHeader h, void *inData) {
+    (void)h;
+    ++*static_cast<unsigned *>(inData);
 }
 } // namespace
 
@@ -228,10 +240,24 @@ void __cdecl BuildLoadedTechniqueSetTrampoline(XAssetHeader h, void *inData) {
 // its extern "C" declaration. Plain C++ on both sides matches, like
 // every other DB_ helper in metal_prewarm.mm.)
 unsigned DB_BuildLoadedTechniqueSets(void) {
-    unsigned built = 0;
-    DB_EnumXAssets(ASSET_TYPE_TECHNIQUE_SET, BuildLoadedTechniqueSetTrampoline, &built, false);
-    Metal_Log("whitefix: warm-up built %u shader/vertex-decl objects from loaded technique sets", built);
-    return built;
+    WarmupCount c;
+    DB_EnumXAssets(ASSET_TYPE_TECHNIQUE_SET, BuildLoadedTechniqueSetTrampoline, &c, false);
+    // LOADFIX: log the VISITED count too — a "built 0" with "visited 0"
+    // means the frontend is not loaded yet (no technique sets in the
+    // hash), not that the warm-up is broken; a "built 0" with
+    // "visited >0" means everything was already compiled.
+    Metal_Log("whitefix: warm-up visited %u technique sets, built %u shader/vertex-decl objects from loaded technique sets", c.visited, c.built);
+    return c.built;
+}
+
+// LOADFIX: count the technique sets currently registered in the DB
+// hash. The deferred marker-valid warm-up uses this to tell "the
+// frontend is not loaded yet" (0 sets) from "the frontend is loaded"
+// (>0 sets) — without it a 0-built warm-up is ambiguous.
+unsigned DB_CountLoadedTechniqueSets(void) {
+    unsigned count = 0;
+    DB_EnumXAssets(ASSET_TYPE_TECHNIQUE_SET, CountTechniqueSetTrampoline, &count, false);
+    return count;
 }
 
 static const size_t   kFileBatchBytes  = 32u << 20;

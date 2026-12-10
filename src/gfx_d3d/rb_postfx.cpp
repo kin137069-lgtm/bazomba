@@ -1576,6 +1576,31 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     gfxCmdBufSourceState.input.consts[121][3] = 2.0 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].height;
     R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL0);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].image);
+    // LOADFIX (ultimate log / bloom diag): the MIP2 resample is the bloom
+    // chain's broken stage — MIP1 has content (max ~0.125) but MIP2
+    // reads black (max ~0.002) in every bloomsum, so the glow never
+    // reaches the blur. The cause is NOT proven (the consts[121] hygiene
+    // did not fix it, and SetRenderTarget DOES split the pass, so it is
+    // not a render-target hazard). Log this draw's inputs once per
+    // session so the next log names the cause: the resampleFinal
+    // technique-set name (which shader the draw uses), the MIP1 source
+    // RT size, and whether the 0x22 image is bound. If the technique
+    // set is NULL or the image is NULL, that IS the cause; if both are
+    // fine, the cause is in the shader/pipeline, and the shaderlate /
+    // shadercompile lines for this technique name it.
+    {
+        static bool s_resampleDiagLogged = false;
+        if (!s_resampleDiagLogged) {
+            s_resampleDiagLogged = true;
+            const char *techName = (rgp.resampleFinal && rgp.resampleFinal->techniqueSet && rgp.resampleFinal->techniqueSet->name)
+                ? rgp.resampleFinal->techniqueSet->name : "(null)";
+            Com_Printf(14, "bloomdiag: MIP2 resample material='resample_final' techset='%s' src=MIP1 %ux%u image=%p\n",
+                       techName,
+                       (unsigned)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].width,
+                       (unsigned)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].height,
+                       (const void *)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].image);
+        }
+    }
     RB_Filter(rgp.resampleFinal, viewInfo);
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP3);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3);

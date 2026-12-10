@@ -55,6 +55,10 @@ const dvar_t *sys_SSE;
 // could not match to ios_diag.o (exit code 65). Declared here at file
 // scope, never inside a function body.
 extern "C" void IOS_DiagNote(const char *fmt, ...);
+// LOADFIX: deferred marker-valid warm-up (metal_prewarm.mm) — runs the
+// frontend's shader warm-up once, the first time the frontend's
+// technique sets are registered. C linkage.
+extern "C" void Metal_MaybeWarmupFrontend(void);
 #endif
 
 bool g_allowMature = true;
@@ -1187,6 +1191,11 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
                 unsigned int frameStartMs = Sys_Milliseconds();
                 Com_Frame();
 #ifdef KISAK_IOS
+                // LOADFIX: deferred marker-valid warm-up — the frontend's
+                // shaders are warmed the first time the frontend's
+                // technique sets are registered (they are not, at
+                // Com_Init return). No-op unless the warm-up is pending.
+                Metal_MaybeWarmupFrontend();
                 // fix-12 (advanced log): frame-drop event. A frame over
                 // 66 ms (two 30 fps budgets) is a hitch — log it with
                 // the frame time so the log names the drops instead of
