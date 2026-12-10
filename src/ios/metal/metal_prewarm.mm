@@ -488,17 +488,15 @@ void PrewarmUnloadSweepZone(const char *zoneName) {
     Metal_Log("prewarm: zone=%s unload=start", zoneName ? zoneName : "?");
     if (zoneName)
     {
-        // 0 = not resident, 1 = unloaded, 2 = skipped (world in use).
-        // A world-in-use skip leaves the zone resident (its shaders are
-        // already compiled) and the sweep moves on — unloading it would
-        // Sys_Error via Com_UnloadWorld ("Cannot unload world while it
-        // is in use") and kill the game with no crash report.
-        int unloaded = DB_PrewarmUnloadZoneEntries(zoneName);
-        if (unloaded == 2)
-        {
-            Metal_Log("prewarm: zone=%s unload=SKIPPED reason=world_in_use", zoneName);
-            return;
-        }
+        // 0 = not resident, 1 = unloaded. World zones now unload too
+        // (SWEEPUNLOAD 2026-12-10): DB_PrewarmUnloadZoneEntries clears
+        // the world-in-use flags around the unload and restores them —
+        // the flags refer to the frontend's menu-background world, not
+        // the sweep zone's, and the three removal handlers are pure
+        // guards that free nothing, so bypassing them skips no cleanup.
+        // The old `unloaded == 2` skip (unloadfix2) is gone: it left
+        // all 28 map zones resident and drove the footprint to 2010 MB.
+        DB_PrewarmUnloadZoneEntries(zoneName);
     }
     // Free every tier the load expansion may have allocated (see
     // kPrewarmAllocFlags). Each call only unloads zones whose flags

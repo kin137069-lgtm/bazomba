@@ -42,6 +42,7 @@ extern bool g_minimumFastFileLoaded;                                        // d
 #include <glass/glass.h>
 #include <cgame/cg_effects_load_obj.h>
 #include <gfx_d3d/r_image.h>
+#include <gfx_d3d/r_init.h>
 #include <game/g_bsp.h>
 #include <qcommon/com_bsp.h>
 #include <client/cl_keys.h>
@@ -2580,7 +2581,8 @@ void DB_SetPrewarmSweepActive(bool active)
 // error path), so enter/leave here is balanced. A zone that is not
 // resident (failed load) is a no-op: there is nothing to remove.
 // Callers must call this BEFORE freeing the zone's memory.
-// Return: 0 = zone not resident (no-op), 1 = unloaded, 2 = skipped (world in use).
+// Return: 0 = zone not resident (no-op), 1 = unloaded. (The old
+// return 2 = skipped (world in use) is gone — see SWEEPUNLOAD below.)
 int DB_PrewarmUnloadZoneEntries(const char *name)
 {
     unsigned int zoneIndex = 0;
@@ -2606,49 +2608,40 @@ int DB_PrewarmUnloadZoneEntries(const char *name)
     if (!zone)
         return 0; // not resident: nothing to remove
     Sys_EnterCriticalSection(CRITSECT_DBHASH);
-    // WORLD-IN-USE GUARD (2026-12-10, unloadfix2 — Sys_Error "Cannot
-    // unload world while it is in use", 13:43:24 session, no crash
-    // report): DB_UnloadXZone -> DB_RemoveComWorld -> Com_UnloadWorld()
-    // Sys_Errors when comWorld.isInUse. isInUse is set when a world is
-    // loaded (Com_LoadWorld_LoadObj) — here the frontend menu background
-    // world — and only cleared by Com_ShutdownWorld during a level
-    // transition, which the sweep never does. Clearing it here would let
-    // the unload proceed but would pull the world out from under the
-    // menu, so instead SKIP the unload for a zone holding a comWorld
-    // while a world is in use. The zone stays resident (its shaders are
-    // already compiled) and the sweep moves on. Zones without a
-    // comWorld, and world zones unloaded while no world is in use, take
-    // the normal path. The scan mirrors DB_UnloadXZoneInternal's hash
-    // walk and runs under the same CRITSECT_DBHASH lock.
-    bool hasComWorld = false;
-    for (unsigned int hash = 0; hash < 0x8000 && !hasComWorld; ++hash)
-    {
-        unsigned int entryIndex = db_hashTable[hash];
-        while (entryIndex && !hasComWorld)
-        {
-            XAssetEntry *entry = &g_assetEntryPool[entryIndex].entry;
-            if (entry->zoneIndex == zoneIndex && entry->asset.type == ASSET_TYPE_COMWORLD)
-            {
-                hasComWorld = true;
-                break;
-            }
-            unsigned int overrideIndex = entry->nextOverride;
-            while (overrideIndex && !hasComWorld)
-            {
-                XAssetEntry *overrideEntry = &g_assetEntryPool[overrideIndex].entry;
-                if (overrideEntry->zoneIndex == zoneIndex && overrideEntry->asset.type == ASSET_TYPE_COMWORLD)
-                    hasComWorld = true;
-                overrideIndex = overrideEntry->nextOverride;
-            }
-            entryIndex = entry->nextHash;
-        }
-    }
-    if (hasComWorld && comWorld.isInUse)
-    {
-        Sys_LeaveCriticalSection(CRITSECT_DBHASH);
-        return 2; // skipped: world in use
-    }
+    // SWEEPUNLOAD (2026-12-10 — footprint 2010 MB / avail 337 MB at
+    // 17:16:56, zombie_cod5_prototype): the old WORLD-IN-USE GUARD
+    // (unloadfix2) skipped ANY zone holding a comWorld entry while
+    // comWorld.isInUse was set — but that flag refers to the
+    // frontend's menu-background world, not the sweep zone's. The
+    // guard was over-broad, so all 28 map zones stayed resident
+    // (~15 MB PMem each + textures + pool entries) and the footprint
+    // climbed to 2010 MB. Instead, clear the three world-in-use flags
+    // around the unload and restore them after: the three removal
+    // handlers DB_UnloadXZone trips are pure guards that free
+    // nothing — DB_RemoveComWorld -> Com_UnloadWorld() errors if
+    // comWorld.isInUse, DB_RemoveClipMap -> CM_Unload() errors if
+    // cm.isInUse, DB_RemoveGfxWorld -> R_UnloadWorld() errors if
+    // rgp.world != NULL — so bypassing them skips no cleanup. The
+    // real freeing is the entry unlink (DB_UnloadXZoneInternal) +
+    // PMem free (DB_UnloadXZoneMemory). Safe during the sweep: it
+    // runs on the engine thread inside Com_Init before the frame
+    // loop, the render thread is idle (lifesum fps=0.0 at every tick),
+    // the DB thread is idle (sync loads), and the only per-frame
+    // readers of the world globals (water sim, renderer) run only
+    // when a frame is rendered, which never happens during the sweep.
+    // A Sys_Error mid-unload is fatal anyway, so no restore-on-error
+    // guard is needed. DB_UnloadXZone(zone, 0) cannot hit the
+    // default-asset error since createDefault=false.
+    int savedComWorldInUse = comWorld.isInUse;
+    int savedCmInUse = cm.isInUse;
+    GfxWorld *savedRgpWorld = rgp.world;
+    comWorld.isInUse = 0;
+    cm.isInUse = 0;
+    rgp.world = NULL;
     DB_UnloadXZone(zone, 0);
+    comWorld.isInUse = savedComWorldInUse;
+    cm.isInUse = savedCmInUse;
+    rgp.world = savedRgpWorld;
     Sys_LeaveCriticalSection(CRITSECT_DBHASH);
     return 1;
 }
