@@ -869,6 +869,13 @@ static int BO1IsInMenu(void) {
 // "use of undeclared identifier" at the call). C linkage must match
 // the definition so it links.
 extern "C" int IOS_GetLocalClientConnectionState(int localClientNum);
+// Build Q: audio resume (ios_snd.cpp), driving state (cg_camera.cpp),
+// car-mode flag (ios_touch.cpp). All defined extern "C", so they are
+// declared here at file scope for the same reason.
+extern "C" void IOS_SndResume(void);
+extern "C" int CG_IsDrivingVehicle(int localClientNum);
+extern "C" void IOS_SetCarMode(int on);
+extern "C" int IOS_CarMode(void);
 
 static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
@@ -948,9 +955,8 @@ static void IOS_UpdateButtonVisibility(int force) {
     // The 0.1 s timer (fix-28) already calls this often enough for the
     // ~15-30 s car moment. Set the touch-layer car-mode flag so IOS_AimHeld
     // returns the physical hold state (BRAKE) instead of the scope mode.
-    extern int CG_IsDrivingVehicle(int localClientNum);
-    extern void IOS_SetCarMode(int on);
-    extern int IOS_CarMode(void);
+    // (CG_IsDrivingVehicle / IOS_SetCarMode / IOS_CarMode are declared
+    // extern "C" at file scope above.)
     int driving = (!loading && gameplay) ? CG_IsDrivingVehicle(0) : 0;
     IOS_SetCarMode(driving);
     int shown = loading ? 2 : (driving ? 3 : gameplay);
@@ -1909,7 +1915,6 @@ static void BO1UpdateHideButton(void) {
             IOS_DiagNote("lifecycle: audio interruption ended shouldResume=%d", (opts & AVAudioSessionInterruptionOptionShouldResume) ? 1 : 0);
             printf("bazomba diag: audio interruption ended\n");
             fflush(stdout);
-            extern void IOS_SndResume(void);
             IOS_SndResume();
         }
     }];
@@ -2811,7 +2816,6 @@ static void BO1UpdateHideButton(void) {
         [s_gameView layoutIfNeeded];
     }
     Metal_InvalidateDrawable();
-    extern void IOS_SndResume(void);
     IOS_SndResume();
     CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
     printf("bazomba diag: becomeActive (re-pinned, audio resumed)\n");
@@ -2843,7 +2847,6 @@ static void BO1UpdateHideButton(void) {
     }
     // Build Q: drop any stale drawable and resume audio, as in becomeActive.
     Metal_InvalidateDrawable();
-    extern void IOS_SndResume(void);
     IOS_SndResume();
     {
         CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;

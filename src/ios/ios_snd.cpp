@@ -43,6 +43,11 @@
 #include <cstdint>
 
 #include <mach/mach_time.h>
+
+// Build Q (L4): lifecycle audio log goes to ios-diag.log (ios_diag.h).
+// Declared here (ios_snd.cpp is pure C++ and cannot include the ObjC
+// ios_diag.h header safely in all build configs).
+extern "C" void IOS_DiagNote(const char *fmt, ...);
 #include <AudioToolbox/AudioToolbox.h>
 #include <binklib/bink_audio.h>
 
@@ -202,7 +207,6 @@ extern "C" void IOS_SndResume(void) {
     size_t ringUsed = 0;
     unsigned starved = 0;
     IOS_SndDiag(&unitUp, &played, &submitted, &ringUsed, &starved);
-    extern "C" void IOS_DiagNote(const char *fmt, ...);
     IOS_DiagNote("lifecycle: audio resume unit=%d started=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",
                  unitUp, (err == noErr) ? 1 : 0,
                  (unsigned long long)played, (unsigned long long)submitted,
