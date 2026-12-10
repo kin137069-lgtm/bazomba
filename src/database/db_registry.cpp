@@ -53,7 +53,7 @@ extern bool g_minimumFastFileLoaded;                                        // d
 #define POOLSIZE_PHYSPRESET        64
 #define POOLSIZE_PHYSCONSTRAINTS   64
 #define POOLSIZE_DESTRUCTIBLEDEF   64
-#define POOLSIZE_XANIM             5100
+#define POOLSIZE_XANIM             10240 // was 5100: the pre-warm base resident set alone (frontend + shared zones kept resident by UNLOADFIX3 + background .kbz loads) exceeds 5100 — ERR_DROPped on "Exceeded limit of 5100 'xanim' assets" while registering common_zombie.kbz at sweep start (2026-12-10 15:23:38), before any sweep zone loaded. Measured .kbz XAnimParts counts: common_zombie 1882, common 1320, largest sweep zone creek_1 1498, 20964 across all 94 .kbz. Full-base peak ~6100 + largest zone ~1500 = ~7600, so 10240 gives ~35% headroom. XAnimParts pool is a compile-time template array (DB_InitPool<XAssetPool<XAnimParts, POOLSIZE_XANIM>>), so this only grows the array (+5140 entries x 0x68 = ~535 KB).
 #define POOLSIZE_XMODEL            2048 // was 1000: the pre-warm sweep + background .kbz load peak past 1000 xmodels (frontend + pentagon + .kbz + one sweep zone) and ERR_DROPped on "Exceeded limit of 1000 'xmodel' assets" (2026-12-10 08:34:53); 2048 gives headroom for the sweep peak. XModel pool is a compile-time template array (DB_InitPool<XAssetPool<XModel, POOLSIZE_XMODEL>>), so this only grows the array.
 #define POOLSIZE_MATERIAL          4096
 #define POOLSIZE_TECHSET           2048
