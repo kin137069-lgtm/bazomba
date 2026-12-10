@@ -1667,7 +1667,7 @@ const char *Metal_TexSumSubst()
     // Present gate), HEADLOG -> HEADLOG2 (lt/sm + skipped), new tags
     // LIFECYCLE (quit/resume/audio/line lifecycle log), CARCTL (car
     // diagnostic + car controls), PROMPT (button-prompt substitution).
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,

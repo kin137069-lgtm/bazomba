@@ -160,22 +160,32 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // strong glow on brights; clamping cs would change Campaign's
   // look while leaving the Zombies wash untouched (temple cs is
   // already <= 0.197).
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0) >= 4.0 )
+  // glowfix (S): floor lowered 1.0 -> 0.6. The 1.0 floor + the
+  // 0.10x lo-branch gain killed the wash but also killed the glow:
+  // the bloom buffer reads ~0.003 (nearly black) and the menu /
+  // bar lamps do not bloom at all (user: "why the gloom of light
+  // is not on the game", YouTube menu reference shows strong warm
+  // glow). A 0.6 floor puts the knee at 7.5% (still far above the
+  // stock 2% that caused the wash) so real lights (0.6+) bloom
+  // again, while the hi-branch kill (c128=0) and the streak skip
+  // below stay on — those are what keep the wash away, not the
+  // floor alone. Campaign (bp 1.0) is still untouched by the floor.
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0) >= 2.4 )
     v17 = viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0;
   else
-    v17 = 4.0f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0) >= 4.0 )
+    v17 = 2.4f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0) >= 2.4 )
     v16 = viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0;
   else
-    v16 = 4.0f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0) >= 4.0 )
+    v16 = 2.4f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0) >= 2.4 )
     v15 = viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0;
   else
-    v15 = 4.0f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0) >= 4.0 )
+    v15 = 2.4f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0) >= 2.4 )
     v14 = viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0;
   else
-    v14 = 4.0f;
+    v14 = 2.4f;
   if ( v17 <= 32.0 )
     v13 = v17;
   else
@@ -292,10 +302,18 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // (looking at the sky, a bright wall). Campaign is bit-identical
   // (bp (1,1,1,1) -> no channel qualifies). The hi-branch kill (c128)
   // and the bp floor 1.0 stay.
-  gfxCmdBufSourceState.input.consts[129][0] = (viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f) ? (float)((32.0 - v13) / 32.0) * 0.10f : (float)(32.0 - v13) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][1] = (viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f) ? (float)((32.0 - v12) / 32.0) * 0.10f : (float)(32.0 - v12) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) * 0.10f : (float)(32.0 - v11) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) * 0.10f : (float)(32.0 - v10) / 32.0;
+  // glowfix (S): gain raised 1/10 -> 1/4 for the floored channels.
+  // The 1/10 trim + the 1.0 floor killed the wash but also killed
+  // the glow (bloom buffer ~0.003, no lamp/TV glow at all). With
+  // the floor now 0.6, the streak still skipped, and c128 still 0,
+  // a 1/4 gain lets real lights bloom visibly again without
+  // re-opening the wash (the wash came from the hi branch + the
+  // streak, both still off). Campaign is still bit-identical
+  // (bp 1.0 -> no channel qualifies).
+  gfxCmdBufSourceState.input.consts[129][0] = (viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f) ? (float)((32.0 - v13) / 32.0) * 0.25f : (float)(32.0 - v13) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][1] = (viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f) ? (float)((32.0 - v12) / 32.0) * 0.25f : (float)(32.0 - v12) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) * 0.25f : (float)(32.0 - v11) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) * 0.25f : (float)(32.0 - v10) / 32.0;
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8);
   v26 = viewInfo->bloom.bloomExpansionWeights[1] / 16.0;
   v27 = viewInfo->bloom.bloomExpansionWeights[2] / 16.0;
@@ -333,11 +351,11 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // bp=(0.158,...) in the temple — this line is the proof the
   // clamp took. bpClamped is v17..v14 / 4.0 (the clamped breakpoint
   // per channel); c123/c128/c129 are the derived constants. Expected:
-  // temple bpIn=(0.158,0.161,0.158,1) bpClamped=(1,1,1,1) c123=8
-  // c128=0.000 c129=0.088 (build P: hi branch killed, lo branch
-  // trimmed to 1/10 for floored channels); Campaign bpIn=(1,1,1,1)
+  // temple bpIn=(0.158,0.161,0.158,1) bpClamped=(0.6,0.6,0.6,1) c123=8
+  // c128=0.000 c129=0.231 (build S glowfix: floor 0.6, lo branch
+  // gain 1/4 for floored channels); Campaign bpIn=(1,1,1,1)
   // bpClamped=(1,1,1,1) c123=8 c128=0.125 c129=0.875 (the floor and
-  // the O/P trims are both no-ops there).
+  // the O/P/S trims are all no-ops there).
   {
       static unsigned int s_bloomfixLastMs = 0;
       unsigned int nowMs = Sys_Milliseconds();
