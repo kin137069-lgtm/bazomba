@@ -1,5 +1,6 @@
 #include "rb_backend.h"
 #include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
+#include "ios/ios_diag.h" // Phase 2: IOS_DiagSummary for promptsum:
 #include <string.h> // build Q: strlen (prompt miniature label)
 #ifdef NX_DXVK
 #include <nx/nx_saltynx.h>
@@ -2958,20 +2959,24 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
     // packed colour actually passed in, the material, and the techset /
     // technique names as resolved at this call site (technique slot [4]
     // is TECHNIQUE_UNLIT, rb_logfile.cpp:85). Once per second max.
+    // Phase 2 (promptsum): the old promptcol: Com_Printf is folded
+    // into this one summary line (both logs, 1/s) — it keeps every
+    // promptcol field (in=, disc=, mat=, techset=, tech[4]=) and adds
+    // the miniature's rendered size (disc WxH, OG glyph height),
+    // button colour, and fade (text alpha) — the three facts the
+    // "tiny orange circle" defect is diagnosed from. No drawing
+    // changes; all values are already computed above.
     {
-        static unsigned int s_promptColLastMs = 0;
-        unsigned int nowMs = Sys_Milliseconds();
-        if (nowMs - s_promptColLastMs >= 1000)
-        {
-            s_promptColLastMs = nowMs;
-            const MaterialTechniqueSet *techset = s_circleMat->techniqueSet;
-            const MaterialTechnique *unlit = (techset && techset->techniques[4]) ? techset->techniques[4] : nullptr;
-            Com_Printf(14, "promptcol: in=0x%08X disc=0x%08X mat=%s techset=%s tech[4]=%s\n",
-                colorPacked, discColor.packed,
-                s_circleMat->info.name ? s_circleMat->info.name : "(null)",
-                techset && techset->name ? techset->name : "(null)",
-                unlit && unlit->name ? unlit->name : "(null)");
-        }
+        const MaterialTechniqueSet *techset = s_circleMat->techniqueSet;
+        const MaterialTechnique *unlit = (techset && techset->techniques[4]) ? techset->techniques[4] : nullptr;
+        IOS_DiagSummary("prompt",
+            "promptsum: letter=0x%02X label=%s disc=%.0fx%.0f glyphPx=%.0f color=(%u,%u,%u) fade=%.2f in=0x%08X disc=0x%08X mat=%s techset=%s tech[4]=%s",
+            letter, mini.label, discW, discH, glyphH,
+            (unsigned)mini.r, (unsigned)mini.g, (unsigned)mini.b,
+            textAlpha, colorPacked, discColor.packed,
+            s_circleMat->info.name ? s_circleMat->info.name : "(null)",
+            techset && techset->name ? techset->name : "(null)",
+            unlit && unlit->name ? unlit->name : "(null)");
     }
     RB_DrawStretchPicRotate(s_circleMat, discX, discY, w, discW, discH,
                             0.0f, 0.0f, 1.0f, 1.0f, sinAngle, cosAngle,

@@ -74,6 +74,16 @@ void IOS_DiagSessionEnd(void);
 // Append one timestamped line to the diagnostics log.
 void IOS_DiagNote(const char *fmt, ...);
 
+// Phase 2 (ultimate log system): one throttled summary line per
+// category (max 1/s), emitted to BOTH logs — kisakblack.log via
+// printf and ios-diag.log via diagWrite — with " (+N suppressed)"
+// appended when calls were throttled away since the last emit.
+// Use for every recurring summary tag (bloomsum:, filmsum:,
+// lifesum:, shadersum:, blacksum:, linesum:, promptsum:). Rare
+// event lines (hit, quit, load failure) keep their existing
+// unthrottled tags and do NOT go through this.
+void IOS_DiagSummary(const char *category, const char *fmt, ...);
+
 // fix-26: log a one-line memory snapshot (footprint + available) with
 // a tag, e.g. at edit-mode open. Main thread only, like IOS_DiagTick.
 void IOS_DiagMemoryNote(const char *tag);

@@ -14,6 +14,9 @@
 // floor); Sys_Milliseconds for the log throttles.
 #include <qcommon/common.h>
 #include <win32/win_shared.h>
+// Phase 2 (filmsum): IOS_DiagSummary for the film summary line
+// (both logs, 1/s). Precedent: r_image.cpp includes this header.
+#include <ios/ios_diag.h>
 #endif
 
 static void RB_BlurScreen(const GfxViewInfo *viewInfo, float blurRadius, bool sceneAlreadyResolved);
@@ -97,6 +100,28 @@ bool __cdecl RB_UsingReviveFX(const GfxViewInfo *viewInfo)
 bool __cdecl RB_UsingBlur(const GfxViewInfo *viewInfo)
 {
     return r_blur->current.value > 0.0 || viewInfo->blurRadius > 0.0;
+}
+
+// Phase 2 (bloomsum): the clamped bloom constants the shader
+// actually receives, stored at the end of RB_SetBloomConstants for
+// the Metal backend's bloomsum: line (metal_device.mm). The scopelog
+// bloom line only carries the raw vision bp, so without this the two
+// logs can never be joined. Stale when the bloomkill goto in
+// rb_fog.cpp skips RB_SetBloomConstants (see the note there) — the
+// values then are the last ones set, not the live ones.
+static float s_bloomDiagBpClamped[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+static float s_bloomDiagC123 = 0.0f;
+static float s_bloomDiagC128 = 0.0f;
+static float s_bloomDiagC129 = 0.0f;
+
+void RB_GetBloomDiagConsts(float *bpClamped, float *c123, float *c128, float *c129) {
+    if (bpClamped) {
+        for (int i = 0; i < 4; ++i)
+            bpClamped[i] = s_bloomDiagBpClamped[i];
+    }
+    if (c123) *c123 = s_bloomDiagC123;
+    if (c128) *c128 = s_bloomDiagC128;
+    if (c129) *c129 = s_bloomDiagC129;
 }
 
 bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
@@ -365,12 +390,14 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // gain 1/4 for floored channels); Campaign bpIn=(1,1,1,1)
   // bpClamped=(1,1,1,1) c123=8 c128=0.125 c129=0.875 (the floor and
   // the O/P/S trims are all no-ops there).
+  // Phase 2: once-only now — the same constants ride every second
+  // on the bloomsum: line (metal_device.mm), so a 1/s repeat here
+  // is pure volume. This line stays as the once-per-session proof.
   {
-      static unsigned int s_bloomfixLastMs = 0;
-      unsigned int nowMs = Sys_Milliseconds();
-      if ( nowMs - s_bloomfixLastMs >= 1000 )
+      static bool s_bloomfixLogged = false;
+      if ( !s_bloomfixLogged )
       {
-          s_bloomfixLastMs = nowMs;
+          s_bloomfixLogged = true;
           Com_Printf(14, "bloomfix: bpIn=(%.3f,%.3f,%.3f,%.3f) bpClamped=(%.3f,%.3f,%.3f,%.3f) c123=%.3f c128=%.3f c129=%.3f\n",
                      viewInfo->bloom.bloomCurveBreakpoint[0], viewInfo->bloom.bloomCurveBreakpoint[1],
                      viewInfo->bloom.bloomCurveBreakpoint[2], viewInfo->bloom.bloomCurveBreakpoint[3],
@@ -380,6 +407,15 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
                      gfxCmdBufSourceState.input.consts[129][0]);
       }
   }
+  // Phase 2 (bloomsum): store the clamped constants for the Metal
+  // backend's summary line.
+  s_bloomDiagBpClamped[0] = v17 / 4.0f;
+  s_bloomDiagBpClamped[1] = v16 / 4.0f;
+  s_bloomDiagBpClamped[2] = v15 / 4.0f;
+  s_bloomDiagBpClamped[3] = v14 / 4.0f;
+  s_bloomDiagC123 = gfxCmdBufSourceState.input.consts[123][0];
+  s_bloomDiagC128 = gfxCmdBufSourceState.input.consts[128][0];
+  s_bloomDiagC129 = gfxCmdBufSourceState.input.consts[129][0];
   return (float)((float)((float)(viewInfo->bloom.bloomExpansionWeights[0] + viewInfo->bloom.bloomExpansionWeights[1])
                        + viewInfo->bloom.bloomExpansionWeights[2])
                + viewInfo->bloom.bloomExpansionWeights[3]) != 0.0;
@@ -1242,31 +1278,35 @@ void __cdecl RB_SetFilmCurveConstants(const GfxViewInfo *viewInfo)
 
 void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
 {
-    // filmlog (X): the menu turns orange when the user presses ZOMBIES
-    // (measured from his video: the menu's red/blue ratio goes from
-    // 1.15 at 1s to 3.18 at 5s — the whole menu, TVs included, goes
-    // warm/orange over ~5s after pressing ZOMBIES). The film colour
-    // matrix built here (colour temp + hue + saturation, then
-    // dark/mid/light tints x contrast) is the prime suspect — the
-    // vision lerps to the Zombies-menu vision and the film grade
-    // follows. Log the film values once/sec so the next build can
-    // name the warm term (low colour temp? warm darkTint?) and
-    // neutralise it.
+    // filmsum (Phase 2): the menu turns orange when the user presses
+    // ZOMBIES (measured from his video: the menu's red/blue ratio
+    // goes from 1.15 at 1s to 3.18 at 5s — the whole menu, TVs
+    // included, goes warm/orange over ~5s after pressing ZOMBIES).
+    // One line per second, both logs, via IOS_DiagSummary: colour
+    // temp + the dark/mid/light tint R/B ratios (the warm term, if
+    // any, shows here directly) + contrast/saturation. Replaces the
+    // old filmlog: line (same values, kisakblack only, no ratios).
+    // The vision NAME is NOT on this line: it lives only in
+    // cgameGlob->visionSetCurrent (cgame side) and no vision name
+    // exists in GfxViewInfo/GfxSceneParms — see the comment at
+    // rb_fog.cpp:145. Naming it needs a cgame-side accessor, which
+    // is outside the phase-2 file set; the R/B ratios are the
+    // discriminating numbers until then.
     {
-        static unsigned int s_filmLastMs = 0;
-        unsigned int nowMs = Sys_Milliseconds();
-        if ( nowMs - s_filmLastMs >= 1000 )
-        {
-            s_filmLastMs = nowMs;
-            Com_Printf(14, "filmlog: temp=(%.0f,%.0f) hue=(%.3f,%.3f) sat=(%.3f,%.3f) contrast=(%.3f,%.3f) darkTint=(%.3f,%.3f,%.3f) midTint=(%.3f,%.3f,%.3f) lightTint=(%.3f,%.3f,%.3f)\n",
-                       viewInfo->film.filmColorTemp[0], viewInfo->film.filmColorTemp[1],
-                       viewInfo->film.filmHue[0], viewInfo->film.filmHue[1],
-                       viewInfo->film.filmSaturation[0], viewInfo->film.filmSaturation[1],
-                       viewInfo->film.filmContrast[0], viewInfo->film.filmContrast[1],
-                       viewInfo->film.filmDarkTint[0], viewInfo->film.filmDarkTint[1], viewInfo->film.filmDarkTint[2],
-                       viewInfo->film.filmMidTint[0], viewInfo->film.filmMidTint[1], viewInfo->film.filmMidTint[2],
-                       viewInfo->film.filmLightTint[0], viewInfo->film.filmLightTint[1], viewInfo->film.filmLightTint[2]);
-        }
+        const GfxFilm *filmSum = &viewInfo->film;
+        float darkRB = (filmSum->filmDarkTint[2] != 0.0f)
+            ? filmSum->filmDarkTint[0] / filmSum->filmDarkTint[2] : 0.0f;
+        float midRB = (filmSum->filmMidTint[2] != 0.0f)
+            ? filmSum->filmMidTint[0] / filmSum->filmMidTint[2] : 0.0f;
+        float lightRB = (filmSum->filmLightTint[2] != 0.0f)
+            ? filmSum->filmLightTint[0] / filmSum->filmLightTint[2] : 0.0f;
+        IOS_DiagSummary("film",
+            "filmsum: t=%.1f temp=(%.0f,%.0f,%.0f) darkT_RB=%.2f midT_RB=%.2f lightT_RB=%.2f contrast=%.2f sat=%.2f filmEn=%d",
+            (double)Sys_Milliseconds() / 1000.0,
+            filmSum->filmColorTemp[0], filmSum->filmColorTemp[1], filmSum->filmColorTemp[2],
+            darkRB, midRB, lightRB,
+            filmSum->filmContrast[0], filmSum->filmSaturation[0],
+            filmSum->enabled ? 1 : 0);
     }
     float filmMidEnd; // xmm0_4
     float v3; // xmm0_4
@@ -1598,15 +1638,18 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     // removing the glow.
     bool streakSkipped = true;
     // (RB_BloomStreak not called — the streak is off everywhere.)
-    // streakskip: throttled proof line (1/sec) — skipped=1 always
-    // since build T (the streak is off everywhere).
+    // Phase 2: streakskip retired from 1/s to once-per-session —
+    // skipped=1 always since build T, so the per-second line proved
+    // nothing new (133-144 lines/session). The session header
+    // (diagsummary: started, ios_diag.mm) carries streak=OFF; this
+    // one line stays as the in-engine proof. The streak constants
+    // themselves are still logged on the scopelog: streak line.
     {
-        static unsigned int s_streakskipLastMs = 0;
-        unsigned int nowMs = Sys_Milliseconds();
-        if ( nowMs - s_streakskipLastMs >= 1000 )
+        static bool s_streakskipLogged = false;
+        if ( !s_streakskipLogged )
         {
-            s_streakskipLastMs = nowMs;
-            Com_Printf(14, "streakskip: skipped=%d bp=(%.3f,%.3f,%.3f,%.3f)\n",
+            s_streakskipLogged = true;
+            Com_Printf(14, "streakskip: skipped=%d bp=(%.3f,%.3f,%.3f,%.3f) (streak OFF always; see diagsummary session header)\n",
                        streakSkipped ? 1 : 0,
                        viewInfo->bloom.bloomCurveBreakpoint[0],
                        viewInfo->bloom.bloomCurveBreakpoint[1],

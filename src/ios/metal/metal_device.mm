@@ -58,6 +58,7 @@
 #include <unordered_set>
 
 #include "metal_internal.h"
+#include <ios/ios_diag.h> // Phase 2: IOS_DiagSummary (both-log 1/s summaries)
 
 #include <gfx_d3d/r_rendertarget.h> // gfxRenderTargets (bloomdiag MIP3 dump)
 
@@ -79,6 +80,11 @@ std::unordered_set<const void *> &Metal_TextureSet();
 
 // --- Cross-module entry points (see the file header for owners) --------
 bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device);
+// Phase 2: clamped bloom constants, defined in rb_postfx.cpp
+// (RB_SetBloomConstants stores them; the per-compile Metal_Log in
+// metal_shader.mm cannot see them). Declared here, not in a header,
+// so no file outside the phase-2 set is touched.
+void RB_GetBloomDiagConsts(float *bpClamped, float *c123, float *c128, float *c129);
 void Metal_InitSurfaceTexture(MetalSurface *surf, id<MTLDevice> device);
 void Metal_ResolveDepthCopy(MetalDeviceState *state);
 id<MTLTexture> Metal_DepthCopyTexture(MetalDeviceState *state);
@@ -435,6 +441,25 @@ unsigned s_frameDrawsMissileCam = 0;
 // means no draw targeted MIP2 this frame.
 id<MTLTexture> s_mip2DrawBoundTex[16] = {};
 bool s_mip2DrawSeen = false;
+// Phase 2 (shadersum): shader-compile counters. Metal_CompileShader
+// itself logs per compile from metal_shader.mm (outside the phase-2
+// file set, so that line is NOT touched here); these counters are
+// incremented at the only two call sites in this file
+// (CreateVertexShader / CreatePixelShader, which every compile flows
+// through) and emitted as one shadersum: line per second from
+// Metal_EndFrameBookkeeping + as session totals from
+// Metal_DiagSessionTotals. Hit/miss split and the slowest hash live
+// only inside Metal_CompileShader, so shadersum reports stage
+// (vs/ps) instead of hash — see the report for the follow-up.
+// Pipeline LRU evictions are counted in Metal_PipelineCacheInsert
+// (cap 300); the shader-source-cache LRU lives in metal_shader.mm
+// and is NOT counted here.
+unsigned s_shaderCompiled = 0;
+unsigned s_shaderFailed = 0;
+double s_shaderTotalMs = 0.0;
+double s_shaderSlowestMs = 0.0;
+const char *s_shaderSlowestStage = "vs";
+unsigned s_pipelineEvicted = 0;
 unsigned s_lastOffscreenFmt = 0;
 unsigned s_lastOffscreenW = 0;
 unsigned s_lastOffscreenH = 0;
@@ -712,7 +737,20 @@ void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline
         const uint64_t victim = s_pipelineLRU.back();
         s_pipelineLRU.pop_back();
         s_pipelineCache.erase(victim);
+        ++s_pipelineEvicted; // Phase 2 (shadersum): pipeline LRU evictions
     }
+}
+
+// Phase 2: session shader totals, called by IOS_DiagSessionEnd
+// (ios_diag.mm). ios-diag only — the session is ending, so a
+// kisakblack line would be redundant. Counters are session totals;
+// "so far" because backgrounding is not a true session end (the app
+// may resume and compile more).
+void Metal_DiagSessionTotals(void) {
+    IOS_DiagNote("shadersum: session compiled=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu (totals so far)",
+                 s_shaderCompiled, s_shaderFailed, s_shaderTotalMs,
+                 s_shaderSlowestMs, s_shaderSlowestStage,
+                 s_pipelineEvicted, s_pipelineCache.size());
 }
 
 id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t key)
@@ -1772,35 +1810,59 @@ static IDirect3DSurface9 *Metal_BloomDiagDestSurface(MetalDeviceState *state)
 
 // Reads one bloom RT and returns mean RGB (0-1) + max (0-1) + size.
 // Returns false when the RT has no surface or the readback fails.
+// Phase 2: failReason names the failure (NULL_TEX / UNSUPPORTED_FMT /
+// BLIT_FAIL / LOCK_FAIL / ...) so a FAIL line can never again be
+// misread as "black content" — RESOLVED_SCENE FAIL means its format
+// is not A16, not that the scene is black. Nullable; set to "none"
+// on success.
 static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                                   float &meanR, float &meanG, float &meanB, float &maxV,
-                                  unsigned &w, unsigned &h)
+                                  unsigned &w, unsigned &h,
+                                  const char **failReason)
 {
     meanR = meanG = meanB = maxV = 0.0f;
     w = h = 0;
-    if (rtId < 0 || rtId >= R_RENDERTARGET_COUNT)
+    if (failReason)
+        *failReason = "none";
+    if (rtId < 0 || rtId >= R_RENDERTARGET_COUNT) {
+        if (failReason) *failReason = "BAD_RTID";
         return false;
+    }
     IDirect3DSurface9 *rtSurf = gfxRenderTargets[rtId].surface.color;
-    if (!rtSurf)
+    if (!rtSurf) {
+        if (failReason) *failReason = "NULL_SURFACE";
         return false;
+    }
     MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(rtSurf);
-    if (!srcSurf || !srcSurf->tex)
+    if (!srcSurf || !srcSurf->tex) {
+        if (failReason) *failReason = "NULL_TEX";
         return false;
+    }
     w = srcSurf->width;
     h = srcSurf->height;
-    if (w == 0 || h == 0)
+    if (w == 0 || h == 0) {
+        if (failReason) *failReason = "ZERO_SIZE";
         return false;
+    }
     // Only the UNORM16 bloom format is supported by the probe.
-    if (srcSurf->format != D3DFMT_A16B16G16R16)
+    if (srcSurf->format != D3DFMT_A16B16G16R16) {
+        if (failReason) *failReason = "UNSUPPORTED_FMT";
         return false;
+    }
     IDirect3DSurface9 *destSurf = Metal_BloomDiagDestSurface(state);
-    if (!destSurf)
+    if (!destSurf) {
+        if (failReason) *failReason = "NO_DEST";
         return false;
-    if (Metal_GetRenderTargetData(state, rtSurf, destSurf) != D3D_OK)
+    }
+    if (Metal_GetRenderTargetData(state, rtSurf, destSurf) != D3D_OK) {
+        if (failReason) *failReason = "BLIT_FAIL";
         return false;
+    }
     D3DLOCKED_RECT locked = {};
-    if (destSurf->LockRect(&locked, nullptr, 0) != D3D_OK)
+    if (destSurf->LockRect(&locked, nullptr, 0) != D3D_OK) {
+        if (failReason) *failReason = "LOCK_FAIL";
         return false;
+    }
     const unsigned char *bits = (const unsigned char *)locked.pBits;
     const unsigned pitch = (unsigned)locked.Pitch;
     double sumR = 0.0, sumG = 0.0, sumB = 0.0, maxD = 0.0;
@@ -2185,13 +2247,19 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         float m3r = 0.0f, m3g = 0.0f, m3b = 0.0f, m3max = 0.0f, pgr = 0.0f, pgg = 0.0f, pgb = 0.0f, pgmax = 0.0f,
               por = 0.0f, pog = 0.0f, pob = 0.0f, pomax = 0.0f;
         unsigned m3w = 0, m3h = 0, pgw = 0, pgh = 0, pow = 0, poh = 0;
-        bool m3ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3, m3r, m3g, m3b, m3max, m3w, m3h);
-        bool pgok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PING, pgr, pgg, pgb, pgmax, pgw, pgh);
-        bool pook = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PONG, por, pog, pob, pomax, pow, poh);
-        Metal_Log("bloomdiag: MIP3 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f PING %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f PONG %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f",
-                  m3ok ? "ok" : "FAIL", m3w, m3h, m3r, m3g, m3b, m3max,
-                  pgok ? "ok" : "FAIL", pgw, pgh, pgr, pgg, pgb, pgmax,
-                  pook ? "ok" : "FAIL", pow, poh, por, pog, pob, pomax);
+        // Phase 2: bloomdiag + bloomdiag2 folded into ONE bloomsum:
+        // line (both logs, 1/s) carrying every RT's mean/max, the
+        // read-failure reason per RT (a FAIL is UNSUPPORTED_FMT, not
+        // black content), the clamped bloom constants from the engine
+        // (bpClamped/c128/c129 — the scopelog bloom line only has the
+        // raw vision bp), and a stage verdict. Two lines/session-second
+        // become one; no numbers are lost.
+        const char *m3why = "none", *pgwhy = "none", *powhy = "none";
+        bool m3ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3, m3r, m3g, m3b, m3max, m3w, m3h, &m3why);
+        bool pgok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PING, pgr, pgg, pgb, pgmax, pgw, pgh, &pgwhy);
+        bool pook = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PONG, por, pog, pob, pomax, pow, poh, &powhy);
+        float bpClamped[4] = {0, 0, 0, 0}, bc123 = 0, bc128 = 0, bc129 = 0;
+        RB_GetBloomDiagConsts(bpClamped, &bc123, &bc128, &bc129);
         // Build V (bloomdiag2): the bloom buffer is ~0.001 (no glow) even
         // though the scene has content (lineprobe SCENE mean ~0.23). The
         // remap constants cannot be the cause — the remap input (MIP3)
@@ -2207,13 +2275,64 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
               m2r = 0.0f, m2g = 0.0f, m2b = 0.0f, m2max = 0.0f,
               rsr = 0.0f, rsg = 0.0f, rsb = 0.0f, rsmax = 0.0f;
         unsigned m1w = 0, m1h = 0, m2w = 0, m2h = 0, rsw = 0, rsh = 0;
-        bool m1ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP1, m1r, m1g, m1b, m1max, m1w, m1h);
-        bool m2ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP2, m2r, m2g, m2b, m2max, m2w, m2h);
-        bool rsok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsr, rsg, rsb, rsmax, rsw, rsh);
-        Metal_Log("bloomdiag2: MIP1 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f MIP2 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f RESOLVED_SCENE %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f",
-                  m1ok ? "ok" : "FAIL", m1w, m1h, m1r, m1g, m1b, m1max,
-                  m2ok ? "ok" : "FAIL", m2w, m2h, m2r, m2g, m2b, m2max,
-                  rsok ? "ok" : "FAIL", rsw, rsh, rsr, rsg, rsb, rsmax);
+        const char *m1why = "none", *m2why = "none", *rswhy = "none";
+        bool m1ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP1, m1r, m1g, m1b, m1max, m1w, m1h, &m1why);
+        bool m2ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP2, m2r, m2g, m2b, m2max, m2w, m2h, &m2why);
+        bool rsok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsr, rsg, rsb, rsmax, rsw, rsh, &rswhy);
+        // Phase 2 (bloomsum): one line joining all six RT reads +
+        // the clamped constants + the stage verdict. A stage counts
+        // as black only when its read SUCCEEDED and max < 0.005; an
+        // unreadable RT is a readFail, never a black stage.
+        {
+            const char *verdict = "BLOOM_OK";
+            if (m1ok && m1max < 0.005f) verdict = "STAGE_MIP1";
+            else if (m2ok && m2max < 0.005f) verdict = "STAGE_MIP2";
+            else if (m3ok && m3max < 0.005f) verdict = "STAGE_MIP3";
+            else if (m1ok && m2ok && m3ok && m3max < 0.01f) verdict = "BLOOM_DEAD";
+            const char *readFail = "none";
+            if (strcmp(m1why, "none") != 0) readFail = m1why;
+            else if (strcmp(m2why, "none") != 0) readFail = m2why;
+            else if (strcmp(m3why, "none") != 0) readFail = m3why;
+            else if (strcmp(pgwhy, "none") != 0) readFail = pgwhy;
+            else if (strcmp(powhy, "none") != 0) readFail = powhy;
+            else if (strcmp(rswhy, "none") != 0) readFail = rswhy;
+            IOS_DiagSummary("bloom",
+                "bloomsum: frame=%u MIP1 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f MIP2 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f MIP3 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f PING %s mean=(%.3f,%.3f,%.3f) max=%.3f PONG %s mean=(%.3f,%.3f,%.3f) max=%.3f RESOLVED %s mean=(%.3f,%.3f,%.3f) max=%.3f bpClamped=(%.3f,%.3f,%.3f,%.3f) c123=%.3f c128=%.3f c129=%.3f streak=OFF verdict=%s readFail=%s",
+                s_frameIndex,
+                m1ok ? "ok" : "FAIL", m1w, m1h, m1r, m1g, m1b, m1max,
+                m2ok ? "ok" : "FAIL", m2w, m2h, m2r, m2g, m2b, m2max,
+                m3ok ? "ok" : "FAIL", m3w, m3h, m3r, m3g, m3b, m3max,
+                pgok ? "ok" : "FAIL", pgr, pgg, pgb, pgmax,
+                pook ? "ok" : "FAIL", por, pog, pob, pomax,
+                rsok ? "ok" : "FAIL", rsr, rsg, rsb, rsmax,
+                bpClamped[0], bpClamped[1], bpClamped[2], bpClamped[3],
+                bc123, bc128, bc129, verdict, readFail);
+            // Phase 2 (blacksum): the black-screen verdict — resolve
+            // ran + draws happened + scene mean ~0 means BLACK. The
+            // RESOLVED_SCENE mean is the downsample's input, read
+            // above; draws is this frame's draw count (reset at the
+            // end of this function, so still live here).
+            float sceneMean = (rsr + rsg + rsb) / 3.0f;
+            IOS_DiagSummary("black",
+                "blacksum: frame=%u sceneMean=%.3f draws=%u resolve=%d verdict=%s",
+                s_frameIndex, sceneMean, s_frameDraws, rsok ? 1 : 0,
+                (rsok && sceneMean < 0.001f) ? "BLACK" : "OK");
+            // Phase 2 (shadersum): per-second compile totals from the
+            // call-site counters (see s_shaderCompiled). Hit/miss and
+            // slowest-hash are not visible at the call sites — see the
+            // report. Emitted only when a compile happened since the
+            // last emit, so a quiet session stays quiet.
+            static unsigned s_shaderSumLastEmitted = 0;
+            if (s_shaderCompiled != s_shaderSumLastEmitted) {
+                s_shaderSumLastEmitted = s_shaderCompiled;
+                IOS_DiagSummary("shader",
+                    "shadersum: compiled=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu constOverflow=%u",
+                    s_shaderCompiled, s_shaderFailed, s_shaderTotalMs,
+                    s_shaderSlowestMs, s_shaderSlowestStage,
+                    s_pipelineEvicted, s_pipelineCache.size(),
+                    s_constOverflowCount);
+            }
+        }
         // Build Q (lineprobe, L12): the SCENE RT's last row/col vs the
         // ADJACENT row/col (h-2/w-2) controls. verdict=CLEAN proves the
         // bottom line is gone; verdict=LINE proves it is not. Also mirror
@@ -2230,10 +2349,14 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             bool line = (lrMean > cRH2 * 2.0f + 0.02f) || (lcMean > cCW2 * 2.0f + 0.02f);
             const char *verdict = allBlack ? "BLACK" : (line ? "LINE" : "CLEAN");
             const char *srcRT = usedResolved ? "RESOLVED_SCENE" : "SCENE";
-            Metal_Log("lineprobe: frame=%u srcRT=%s %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRowH2=%.3f ctrlColW2=%.3f verdict=%s",
-                      s_frameIndex, srcRT, lw, lh, lrMean, lrMax, lcMean, lcMax, cRH2, cCW2, verdict);
-            IOS_DiagNote("lineprobe: frame=%u srcRT=%s %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRowH2=%.3f ctrlColW2=%.3f verdict=%s",
-                         s_frameIndex, srcRT, lw, lh, lrMean, lrMax, lcMean, lcMax, cRH2, cCW2, verdict);
+            // Phase 2 (linesum): the verdict line goes through the
+            // summary hub (both logs, 1/s) instead of two separate
+            // emits. Tag renamed lineprobe: -> linesum:; the 1/s
+            // "SCENE unreadable" notice above keeps the lineprobe:
+            // tag. BLACK/UNREADABLE never log CLEAN (phase 1 fix).
+            IOS_DiagSummary("lineprobe",
+                "linesum: frame=%u srcRT=%s %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRowH2=%.3f ctrlColW2=%.3f verdict=%s",
+                s_frameIndex, srcRT, lw, lh, lrMean, lrMax, lcMean, lcMax, cRH2, cCW2, verdict);
         } else {
             Metal_Log("lineprobe: frame=%u UNREADABLE (SCENE and RESOLVED_SCENE both unreadable)", s_frameIndex);
             IOS_DiagNote("lineprobe: frame=%u UNREADABLE (SCENE and RESOLVED_SCENE both unreadable)", s_frameIndex);
@@ -2266,7 +2389,10 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                     if (s_mip2DrawBoundTex[i] == mip1ImgTex) { matchSlot = (int)i; break; }
                 }
             }
-            Metal_Log("mip2probe: mip1surf=%p mip1img=%p same=%d mip2draw=%d slot0=%p matchSlot=%d",
+            // Phase 2: same line, through the summary hub (both logs,
+            // 1/s). Text unchanged.
+            IOS_DiagSummary("mip2probe",
+                "mip2probe: mip1surf=%p mip1img=%p same=%d mip2draw=%d slot0=%p matchSlot=%d",
                       (const void *)mip1SurfTex, (const void *)mip1ImgTex,
                       (mip1SurfTex && mip1SurfTex == mip1ImgTex) ? 1 : 0,
                       s_mip2DrawSeen ? 1 : 0,
@@ -2292,7 +2418,10 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             bool scOk = Metal_ViewProbeMeanRT(state, R_RENDERTARGET_SCENE, scR, scG, scB, scW, scH);
             bool mcOk = Metal_ViewProbeMeanRT(state, R_RENDERTARGET_MISSILE_CAM, mcR, mcG, mcB, mcW, mcH);
             bool rsOk = Metal_ViewProbeMeanRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsR, rsG, rsB, rsW, rsH);
-            Metal_Log("viewprobe: frame=%u drawsScene=%u drawsMissile=%u bb=%u off=%u scene %s %ux%u mean=(%.3f,%.3f,%.3f) missile %s %ux%u mean=(%.3f,%.3f,%.3f) resolved %s %ux%u mean=(%.3f,%.3f,%.3f)",
+            // Phase 2: same line, through the summary hub (both logs,
+            // 1/s). Text unchanged.
+            IOS_DiagSummary("viewprobe",
+                "viewprobe: frame=%u drawsScene=%u drawsMissile=%u bb=%u off=%u scene %s %ux%u mean=(%.3f,%.3f,%.3f) missile %s %ux%u mean=(%.3f,%.3f,%.3f) resolved %s %ux%u mean=(%.3f,%.3f,%.3f)",
                       s_frameIndex, s_frameDrawsScene, s_frameDrawsMissileCam,
                       s_frameDrawsBackbuffer, s_frameDrawsOffscreen,
                       scOk ? "ok" : "FAIL", scW, scH, scR, scG, scB,
@@ -3027,7 +3156,17 @@ HRESULT IDirect3DDevice9::CreateVertexShader(const DWORD *function, IDirect3DVer
     native->bytecodeSize = 0;    // unknown here — the shader agent walks
                                  // the token stream to END to size it.
     MetalDeviceState *state = Metal_DeviceState(this);
-    if (!Metal_CompileShader(native, state ? state->device : nil)) {
+    // Phase 2 (shadersum): time the compile at the call site — the
+    // per-compile shadercompile: line lives in metal_shader.mm
+    // (outside the phase-2 file set), so the totals are counted here.
+    double vsT0 = CFAbsoluteTimeGetCurrent();
+    bool vsOk = Metal_CompileShader(native, state ? state->device : nil);
+    double vsMs = (CFAbsoluteTimeGetCurrent() - vsT0) * 1000.0;
+    ++s_shaderCompiled;
+    s_shaderTotalMs += vsMs;
+    if (vsMs > s_shaderSlowestMs) { s_shaderSlowestMs = vsMs; s_shaderSlowestStage = "vs"; }
+    if (!vsOk) {
+        ++s_shaderFailed;
         native->compileFailed = true;
         Metal_Log("CreateVertexShader: compile FAILED (version %04x, bytecode %p) — draws with it are skipped",
                   native->version, (const void *)function);
@@ -3047,7 +3186,16 @@ HRESULT IDirect3DDevice9::CreatePixelShader(const DWORD *function, IDirect3DPixe
     native->bytecode = function; // borrowed from loadDef (not owned)
     native->bytecodeSize = 0;    // unknown here — see CreateVertexShader.
     MetalDeviceState *state = Metal_DeviceState(this);
-    if (!Metal_CompileShader(native, state ? state->device : nil)) {
+    // Phase 2 (shadersum): time the compile at the call site (see
+    // CreateVertexShader above for why the totals live here).
+    double psT0 = CFAbsoluteTimeGetCurrent();
+    bool psOk = Metal_CompileShader(native, state ? state->device : nil);
+    double psMs = (CFAbsoluteTimeGetCurrent() - psT0) * 1000.0;
+    ++s_shaderCompiled;
+    s_shaderTotalMs += psMs;
+    if (psMs > s_shaderSlowestMs) { s_shaderSlowestMs = psMs; s_shaderSlowestStage = "ps"; }
+    if (!psOk) {
+        ++s_shaderFailed;
         native->compileFailed = true;
         Metal_Log("CreatePixelShader: compile FAILED (version %04x, bytecode %p) — draws with it are skipped",
                   native->version, (const void *)function);

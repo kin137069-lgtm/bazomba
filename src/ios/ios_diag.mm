@@ -42,6 +42,10 @@
 struct dvar_s;
 const dvar_s *Dvar_FindVar(const char *dvarName);
 double Dvar_GetFloat(const char *dvarName);
+// Phase 2 (lifesum state): same local-declaration pattern as
+// ios_main.mm — read by name only, never dereference the dvar_s.
+const char *Dvar_GetString(const char *dvarName);
+int Dvar_GetBool(const char *dvarName);
 void Dvar_SetFloatByName(const char *dvarName, float value);
 
 // Sound state lives in ios_snd.cpp; this getter reports it without
@@ -56,7 +60,16 @@ extern "C" void IOS_DiagEntityCounts(int *totalOut, int *actorsOut);
 
 static char s_diagLog[1100];
 static char s_marker[1100];
+// Phase 2: rotated-log path, set in IOS_DiagInit so the mid-session
+// rotation check in diagWrite can reuse it.
+static char s_diagOld[1100];
 static double s_t0;
+// Phase 2: build label for the session header (defined in
+// metal_device.mm, non-static so rb_fog.cpp's washlog can use it too).
+const char *Metal_TexSumSubst(void);
+// Phase 2: session shader totals, defined in metal_device.mm (the
+// counters live there); emitted by IOS_DiagSessionEnd.
+void Metal_DiagSessionTotals(void);
 // fix-5: the Metal device (from the game layer), kept so the tick can
 // report Metal's own allocated size — the direct measure of the ~1.2 GB
 // gap, which is neither textures (135 MB) nor geometry (27 MB).
@@ -90,11 +103,44 @@ static double diagNow(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+static void diagRotateIfNeeded(void); // defined below diagWrite
+
 static void diagWrite(const char *line) {
+    diagRotateIfNeeded();
     FILE *f = fopen(s_diagLog, "a");
     if (!f) return;
     fprintf(f, "[%6.1fs] %s\n", diagNow() - s_t0, line);
     fclose(f);
+}
+
+// Phase 2: rotate ios-diag.log mid-session. The size check used to
+// run only at IOS_DiagInit, so one file held 13 sessions / 20,055
+// lines. diagWrite calls diagRotateIfNeeded (stat at most once per
+// 60 s); over 2 MB it renames to ios-diag-old.log exactly like the
+// init rotation. The header is written directly, not via diagWrite,
+// so rotation can never recurse.
+static void diagRotateNow(void) {
+    remove(s_diagOld);
+    rename(s_diagLog, s_diagOld);
+    FILE *f = fopen(s_diagLog, "a");
+    if (f) {
+        fprintf(f, "[%6.1fs] --- ios-diag.log rotated at 2 MB; previous content kept in ios-diag-old.log ---\n",
+                diagNow() - s_t0);
+        fclose(f);
+    }
+}
+
+static void diagRotateIfNeeded(void) {
+    static double s_lastCheck = 0;
+    if (!s_diagLog[0] || !s_diagOld[0])
+        return; // IOS_DiagInit has not run yet; nothing to rotate
+    double now = diagNow();
+    if (now - s_lastCheck < 60.0)
+        return;
+    s_lastCheck = now;
+    struct stat st;
+    if (stat(s_diagLog, &st) == 0 && st.st_size > 2L * 1024 * 1024)
+        diagRotateNow();
 }
 
 void IOS_DiagNote(const char *fmt, ...) {
@@ -104,6 +150,65 @@ void IOS_DiagNote(const char *fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     diagWrite(buf);
+}
+
+// Phase 2 (ultimate log system): one throttled summary line per
+// category (max 1/s), emitted to BOTH logs (kisakblack via printf,
+// ios-diag via diagWrite), with " (+N suppressed)" when calls were
+// throttled away since the last emit. First call per category per
+// session emits immediately. The table holds 32 categories; a 33rd
+// is dropped silently (there are ~10 in use). Category names are
+// matched on their first 23 chars. Precedent for the dual emit:
+// lineprobe already mirrors to both logs from metal_device.mm.
+#define kDiagSummarySlots 32
+struct DiagSummarySlot {
+    char category[24];
+    double lastEmit; // CFAbsoluteTime, 0 = never emitted
+    unsigned suppressed;
+};
+static struct DiagSummarySlot s_summarySlots[kDiagSummarySlots];
+
+void IOS_DiagSummary(const char *category, const char *fmt, ...) {
+    if (!category || !fmt || !category[0])
+        return;
+    double now = CFAbsoluteTimeGetCurrent();
+    struct DiagSummarySlot *slot = NULL;
+    for (int i = 0; i < kDiagSummarySlots; ++i) {
+        if (s_summarySlots[i].category[0]) {
+            if (strncmp(s_summarySlots[i].category, category, sizeof(s_summarySlots[i].category) - 1) == 0) {
+                slot = &s_summarySlots[i];
+                break;
+            }
+        } else {
+            slot = &s_summarySlots[i];
+            snprintf(slot->category, sizeof(slot->category), "%s", category);
+            slot->lastEmit = 0;
+            slot->suppressed = 0;
+            break;
+        }
+    }
+    if (!slot)
+        return; // table full: drop (never happens with ~10 categories)
+    if (slot->lastEmit > 0 && now - slot->lastEmit < 1.0) {
+        ++slot->suppressed;
+        return;
+    }
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    unsigned suppressed = slot->suppressed;
+    slot->suppressed = 0;
+    slot->lastEmit = now;
+    char line[1100];
+    if (suppressed > 0)
+        snprintf(line, sizeof(line), "%s (+%u suppressed)", buf, suppressed);
+    else
+        snprintf(line, sizeof(line), "%s", buf);
+    printf("%s\n", line);
+    fflush(stdout);
+    diagWrite(line);
 }
 
 // fix-26: one-line memory snapshot with a tag (e.g. at edit-mode open),
@@ -128,6 +233,7 @@ void IOS_DiagInit(const char *gameDir) {
     s_t0 = diagNow();
     snprintf(s_diagLog, sizeof(s_diagLog), "%s/../ios-diag.log", gameDir);
     snprintf(s_marker, sizeof(s_marker), "%s/../ios-diag-running", gameDir);
+    snprintf(s_diagOld, sizeof(s_diagOld), "%s/../ios-diag-old.log", gameDir);
     // sunfix (K): rotate ios-diag.log at a 2 MB cap. The log is
     // append-only and reached 8 MB, too big for Hamza to send through
     // the chat. Mirror the kisakblack rotation (ios_log.cpp
@@ -138,16 +244,13 @@ void IOS_DiagInit(const char *gameDir) {
     // ios_log.cpp capped writer. One session writes only a few KB
     // (tick every 10 s, one line per sample, plus geometry/settings
     // lines), so the file stays well under ~2 MB and sendable.
+    // Phase 2: the check also runs mid-session now (diagWrite ->
+    // diagRotateIfNeeded, stat at most once per 60 s), so a long
+    // session cannot grow past 2 MB between launches.
     {
-        static char s_diagOld[1100];
         struct stat st;
-        snprintf(s_diagOld, sizeof(s_diagOld), "%s/../ios-diag-old.log", gameDir);
         if ( stat(s_diagLog, &st) == 0 && st.st_size > 2L * 1024 * 1024 )
-        {
-            remove(s_diagOld);
-            rename(s_diagLog, s_diagOld);
-            diagWrite("--- ios-diag.log rotated at 2 MB; previous content kept in ios-diag-old.log ---");
-        }
+            diagRotateNow();
     }
     // A leftover marker means the previous session never backgrounded or
     // terminated cleanly — it was killed while in the foreground. That is
@@ -170,10 +273,26 @@ void IOS_DiagInit(const char *gameDir) {
         fclose(m);
     }
     diagWrite("diag tool started (ios-diag.log, append-only)");
+    // Phase 2 session header: build label + caps + streak state.
+    // (The streakskip 1/s line retired to this once-per-session note:
+    // the streak is off everywhere since build T, skipped=1 always.)
+    {
+        char hdr[512];
+        snprintf(hdr, sizeof(hdr),
+                 "diagsummary: started build=%s streak=OFF caps=kisakblack5MB/ios-diag2MB",
+                 Metal_TexSumSubst());
+        diagWrite(hdr);
+    }
 }
 
 void IOS_DiagSessionEnd(void) {
     diagWrite("session ending cleanly (background/terminate)");
+    // Phase 2: session totals from the Metal backend (shader compiles
+    // / failures / pipeline evictions so far) + the end frame line.
+    // IOS_DiagSessionEnd is the existing shutdown hook (background +
+    // terminate), so no next-launch replay is needed.
+    Metal_DiagSessionTotals();
+    diagWrite("diagsummary: ended");
     remove(s_marker);
 }
 
@@ -471,6 +590,36 @@ void IOS_DiagTick(void) {
             (unsigned long long)footprintMB, grewMB,
             (unsigned long long)internalCompressedMB, cmprGrewMB,
             texMB, (unsigned long long)metalMB, (unsigned long long)availMB);
+        // Phase 2 (lifesum): one verdict line every 10 s — state +
+        // jetsam risk, so neither file alone has to tell the story.
+        // State: movie (Bink playing) > menu (frontend / no map) >
+        // loading (map set but no entities yet) > playing. FROZEN =
+        // fps < 2 for 5 straight ticks (10 s); JETSAM_RISK = avail
+        // < 100 MB; LOW_AVAIL = avail < 300 MB.
+        {
+            const char *state = "playing";
+            int movie = 0;
+            if (Dvar_FindVar("com_movieIsPlaying")) movie = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
+            const char *map = "?";
+            if (Dvar_FindVar("mapname")) { const char *m = Dvar_GetString("mapname"); if (m) map = m; }
+            int totalEnt = 0, actors = 0;
+            IOS_DiagEntityCounts(&totalEnt, &actors);
+            if (movie) state = "movie";
+            else if (!map[0] || strcmp(map, "frontend") == 0 || (map[0] == '?' && !map[1])) state = "menu";
+            else if (totalEnt <= 0) state = "loading";
+            static int s_lowFpsTicks = 0;
+            if (fps < 2.0) ++s_lowFpsTicks; else s_lowFpsTicks = 0;
+            const char *verdict = "OK";
+            if (availMB < 100) verdict = "JETSAM_RISK";
+            else if (s_lowFpsTicks >= 5) verdict = "FROZEN";
+            else if (availMB < 300) verdict = "LOW_AVAIL";
+            IOS_DiagSummary("life",
+                "lifesum: t=%.1f state=%s fps=%.1f frameMs=%.1f footprint=%llu avail=%llu compressed=%llu metal=%llu texmem=%lld verdict=%s",
+                diagNow() - s_t0, state, fps, frameMs,
+                (unsigned long long)footprintMB, (unsigned long long)availMB,
+                (unsigned long long)internalCompressedMB, (unsigned long long)metalMB,
+                texMB, verdict);
+        }
     }
     // fix-6: full VM breakdown (the "hole in the bucket" — which category
     // the leaking memory sits in). Logged every tick next to the tick

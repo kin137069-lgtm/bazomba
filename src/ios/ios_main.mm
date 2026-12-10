@@ -632,7 +632,7 @@ static UITouch *s_runFallbackTouch = nil;
     if (self != s_runButton && s_runButton && s_runButton.superview) {
         CGPoint pSuper = [t locationInView:self.superview];
         if (CGRectContainsPoint(s_runButton.frame, pSuper)) {
-            printf("bazomba diag: RUN MISSED — touch at (%.0f,%.0f) inside RUN frame (%.0f,%.0f %.0fx%.0f) delivered to %s instead\n",
+            printf("bazomba diag: run: RUN MISSED — touch at (%.0f,%.0f) inside RUN frame (%.0f,%.0f %.0fx%.0f) delivered to %s instead\n",
                    pSuper.x, pSuper.y, s_runButton.frame.origin.x, s_runButton.frame.origin.y,
                    s_runButton.frame.size.width, s_runButton.frame.size.height,
                    _editName ? [_editName UTF8String] : "?");
@@ -965,6 +965,19 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (gameplay && Metal_GetLastFrameDraws() >= 500) s_sceneReady = 1;
     if (!gameplay) s_sceneReady = 0;
     int loading = (movie || noMap || (!menu && connstate < 10) || (gameplay && !s_sceneReady)) ? 1 : 0;
+    // Phase 2 (blacksum, iOS side): the black-gap verdict — CA_ACTIVE
+    // fired but no scene frame has presented yet (draws < 500), so
+    // the screen is black with only touch buttons. Shares the
+    // "black" category with the Metal-side blacksum: (scene mean,
+    // metal_device.mm), so the two sources share one 1/s budget and
+    // never double-log. Placed before the shown==s_lastShown early
+    // return below so it fires while the gap persists, not just on
+    // visibility flips. No behaviour change: logging only.
+    if (gameplay && !s_sceneReady) {
+        IOS_DiagSummary("black",
+            "blacksum: state=black-gap draws=%u (CA_ACTIVE but no scene frame yet; play controls held hidden)",
+            Metal_GetLastFrameDraws());
+    }
     // fix-30 (menu RAM eviction): when the client first reaches
     // CA_ACTIVE the map is set and gameplay starts — that is the
     // moment to dump the menu RAM: the loadscreen pictures for maps
@@ -999,13 +1012,15 @@ static void IOS_UpdateButtonVisibility(int force) {
             const char *runBind = Key_GetBinding(0, 16, 0);
             usercmd_s cmd;
             int cmdOk = CL_GetUserCmd(0, CL_GetCurrentCmdNumber(0), &cmd);
-            printf("bazomba runbind: binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d%s\n",
+            // Phase 2: same line, through the summary hub (both logs,
+            // 1/s) instead of kisakblack-only printf. Text unchanged.
+            IOS_DiagSummary("runbind",
+                "bazomba runbind: binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d%s",
                    runBind ? runBind : "(none)",
                    playersKb[0][KB_SPRINT].active ? 1 : 0,
                    cmdOk ? (cmd.button_bits.testBit(1) ? 1 : 0) : -1,
                    cmdOk ? (int)cmd.forwardmove : 0,
                    cmdOk ? "" : " (no cmd)");
-            fflush(stdout);
         }
     }
     // Build Q (car mode): driving = the local player is the DRIVER of a
@@ -2955,6 +2970,12 @@ static void BO1UpdateHideButton(void) {
     fflush(stdout);
     IOS_DiagNote("MEMORY WARNING from iOS (jetsam risk)");
     IOS_DiagNote("lifecycle: memwarn"); // build Q (L5)
+    // Phase 2 (lifesum): the jetsam-risk verdict — an iOS memory
+    // warning means jetsam is near. One throttled line, both logs,
+    // naming the action. Footprint/avail ride on the memwarn:
+    // IOS_DiagMemoryNote line just below.
+    IOS_DiagSummary("life",
+        "lifesum: event=memwarn verdict=JETSAM_RISK action=ios_freeload");
     IOS_DiagMemoryNote("memwarn");
     if (now - s_lastMemWarnFree < 5.0) {
         printf("bazomba diag: memory warning throttled (%.1fs since last free)\n",
