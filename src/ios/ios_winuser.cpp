@@ -342,10 +342,26 @@ HMONITOR MonitorFromPoint(POINT, DWORD) { return (HMONITOR)(uintptr_t)1; }
 BOOL GetMonitorInfoA(HMONITOR, LPMONITORINFO info)
 {
     if (info) {
+        // Sharp fix (points vs pixels): the engine's windowed-mode clamp
+        // (R_SetWndParms, r_init.cpp) treats the monitor size as the
+        // native PIXEL resolution — if the requested r_mode exceeds it,
+        // the engine clamps display back to native. Reporting iOS points
+        // (812x375) made it clamp Sharp (1624x750), Balanced (1218x562)
+        // and Sharp2 back to 812x375, so every resolution setting was
+        // dead on Metal (RESOLVED_SCENE stayed 812x375, upscaled 3x by
+        // the compositor = blurry). Report PHYSICAL pixels instead
+        // (points x Retina scale: 2436x1125 on the 11 Pro) so the clamp
+        // allows Sharp, Balanced and Sharp2. Window/monitor geometry
+        // elsewhere (GetSystemMetrics, EnumDisplayMonitors, R_CreateWindow)
+        // stays in points — UIKit coordinates — only this monitor-size
+        // query is pixels, because that is what the engine's clamp reads.
+        double scale = IOS_ScreenScale();
+        int w = (int)(IOS_ScreenW() * scale + 0.5);
+        int h = (int)(IOS_ScreenH() * scale + 0.5);
         info->rcMonitor.left = 0;
         info->rcMonitor.top = 0;
-        info->rcMonitor.right = IOS_ScreenW();
-        info->rcMonitor.bottom = IOS_ScreenH();
+        info->rcMonitor.right = w;
+        info->rcMonitor.bottom = h;
         info->rcWork = info->rcMonitor;
         info->dwFlags = 1; // MONITORINFOF_PRIMARY
     }
@@ -370,21 +386,24 @@ BOOL EnumDisplaySettingsA(LPCSTR, DWORD modeNum, LPDEVMODEA devMode)
     // engine could not match Sharp and fell back, so the Sharp toggle
     // did nothing. 1624x750 is 2x Native in each dimension (same
     // 2.16:1 aspect as the iPhone 11 Pro screen).
+    // Sharp2: 2436x1125 (3x Native) is in the table too so r_mode
+    // "2436x1125" is a valid enum value — the screen's physical pixel
+    // resolution on the 11 Pro, 1:1 with the display.
     // fix-17 (adaptive screen): the table also carries the REAL screen
-    // size and its 2x (Sharp on that phone), so r_mode always matches
-    // on any phone. On the 11 Pro these duplicate the 812x375 /
-    // 1624x750 entries and are skipped.
-    static const int baseModes[][3] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 812, 375, 60 }, { 1624, 750, 60 } };
-    int modes[6][3];
+    // size and its 2x (Sharp on that phone) and 3x (Sharp2), so r_mode
+    // always matches on any phone. On the 11 Pro these duplicate the
+    // 812x375 / 1624x750 / 2436x1125 entries and are skipped.
+    static const int baseModes[][3] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 812, 375, 60 }, { 1624, 750, 60 }, { 2436, 1125, 60 } };
+    int modes[8][3];
     int count = 0;
-    for (int i = 0; i < 4; ++i) { modes[count][0] = baseModes[i][0]; modes[count][1] = baseModes[i][1]; modes[count][2] = baseModes[i][2]; ++count; }
+    for (int i = 0; i < 5; ++i) { modes[count][0] = baseModes[i][0]; modes[count][1] = baseModes[i][1]; modes[count][2] = baseModes[i][2]; ++count; }
     int scrW = IOS_ScreenW(), scrH = IOS_ScreenH();
-    int extra[2][2] = { { scrW, scrH }, { scrW * 2, scrH * 2 } };
-    for (int i = 0; i < 2; ++i) {
+    int extra[3][2] = { { scrW, scrH }, { scrW * 2, scrH * 2 }, { scrW * 3, scrH * 3 } };
+    for (int i = 0; i < 3; ++i) {
         int dup = 0;
         for (int j = 0; j < count; ++j)
             if (modes[j][0] == extra[i][0] && modes[j][1] == extra[i][1]) dup = 1;
-        if (!dup && count < 6) { modes[count][0] = extra[i][0]; modes[count][1] = extra[i][1]; modes[count][2] = 60; ++count; }
+        if (!dup && count < 8) { modes[count][0] = extra[i][0]; modes[count][1] = extra[i][1]; modes[count][2] = 60; ++count; }
     }
     if (modeNum >= (DWORD)count || !devMode) return FALSE;
     memset(devMode, 0, sizeof(*devMode));

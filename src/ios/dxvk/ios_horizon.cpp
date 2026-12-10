@@ -61,13 +61,17 @@ void getWindowSize(HWND, uint32_t *width, uint32_t *height)
 // The render target's own mode comes last.
 // fix-16 (resolution): 1624x750 (Sharp) is listed so the display
 // enumeration includes it, matching EnumDisplaySettingsA.
+// Sharp2: 2436x1125 (3x Native) is listed too so the enumeration
+// includes it — the screen's physical pixel resolution on the 11 Pro.
 // fix-17 (adaptive screen): the table also carries the REAL screen size
-// and its 2x (Sharp on that phone), so the mode always matches on any
-// phone. On the 11 Pro these duplicate the 812x375 / 1624x750 entries.
+// and its 2x (Sharp on that phone) and 3x (Sharp2), so the mode always
+// matches on any phone. On the 11 Pro these duplicate the 812x375 /
+// 1624x750 / 2436x1125 entries.
 static const WsiMode s_baseModes[] = {
     {1280, 720, {60, 1}, 32, false},
     {812, 375, {60, 1}, 32, false},
     {1624, 750, {60, 1}, 32, false},
+    {2436, 1125, {60, 1}, 32, false},
 };
 
 static uint32_t s_displayModeCount(void)
@@ -75,7 +79,7 @@ static uint32_t s_displayModeCount(void)
     int scrW = 812, scrH = 375;
     IOS_ScreenSize(&scrW, &scrH);
     uint32_t n = std::size(s_baseModes);
-    if (scrW != 812 || scrH != 375) n += 2; // screen + 2x Sharp
+    if (scrW != 812 || scrH != 375) n += 3; // screen + 2x Sharp + 3x Sharp2
     return n;
 }
 
@@ -92,9 +96,12 @@ bool getDisplayMode(HMONITOR monitor, uint32_t index, WsiMode *mode)
     if (index == std::size(s_baseModes)) {
         mode->width = (uint32_t)scrW;
         mode->height = (uint32_t)scrH;
-    } else {
+    } else if (index == std::size(s_baseModes) + 1) {
         mode->width = (uint32_t)(scrW * 2);
         mode->height = (uint32_t)(scrH * 2);
+    } else {
+        mode->width = (uint32_t)(scrW * 3);
+        mode->height = (uint32_t)(scrH * 3);
     }
     mode->refreshRate = {60, 1};
     mode->bitsPerPixel = 32;

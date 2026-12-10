@@ -151,6 +151,22 @@ extern "C" void IOS_ScreenSize(int *width, int *height) {
     if (height) *height = s_sh;
 }
 
+// Sharp fix (points vs pixels): the screen size in POINTS (812x375 on
+// the 11 Pro) is not the native pixel resolution. The engine's
+// windowed-mode clamp (R_SetWndParms) treats the monitor size from
+// GetMonitorInfoA as native PIXELS, so reporting points clamped every
+// resolution back to 812x375 and Sharp/Balanced did nothing. This
+// returns the Retina scale (3.0 on the 11 Pro) so GetMonitorInfoA can
+// report physical pixels (2436x1125). Cached like IOS_ScreenSize.
+extern "C" double IOS_ScreenScale(void) {
+    static double s_scale = 0.0;
+    if (s_scale == 0.0) {
+        s_scale = (double)[UIScreen mainScreen].scale;
+        if (s_scale <= 0.0) s_scale = 1.0;
+    }
+    return s_scale;
+}
+
 // Phase 3 (shader pre-warm): plain progress overlay for the first-launch
 // sweep. The sweep runs synchronously on the engine thread (a background
 // queue — WinMain never runs on the main thread), so this function only
@@ -1205,6 +1221,10 @@ static void IOS_UpdateButtonVisibility(int force) {
 //   - In edit mode the buttons get a yellow border so it is obvious they
 //     are being edited, not played.
 static UIButton *s_editToggleButton = nil;
+// EDITMOVE: the settings gear (top-left, always visible). It opens the
+// normal settings screen; the EDIT button itself only appears in edit
+// mode now (as DONE), so the game screen stays clean.
+static UIButton *s_settingsButton = nil;
 // fix-16: edit-mode tabs — Menu / Gameplay. Only visible in edit mode.
 // s_editTab: 0 = Gameplay tab (edit the playing controls), 1 = Menu tab
 // (edit the menu controls). The user can switch tabs to edit the other
@@ -1241,6 +1261,28 @@ static UIButton *s_hideButton = nil;
 // next to EDIT. Tapping it flips BO1Resolution and saves; the new
 // resolution applies on the next app launch (r_mode is latched).
 static UIButton *s_resButton = nil;
+// FPS cap setting (user order 2026-12-10): a cycle button next to RES,
+// only visible in edit mode (toggled by BO1SetEditModeUI). Tapping it
+// cycles 30 -> 40 -> 60 -> 30, saves BO1FpsCap, and applies it live via
+// com_maxfps (Com_Frame reads it every frame, minMsec = 1000/maxFPS).
+// Unlike resolution, no relaunch is needed. The saved value also feeds
+// the cmdline at launch, so the cap survives relaunch. Default 60.
+static UIButton *s_fpsButton = nil;
+
+// FPS cap value, validated: only 30, 40, 60 are legal; anything else
+// (including nothing saved yet) means 60.
+static int BO1FpsCap(void) {
+    NSInteger v = [[NSUserDefaults standardUserDefaults] integerForKey:@"BO1FpsCap"];
+    if (v != 30 && v != 40 && v != 60) return 60;
+    return (int)v;
+}
+static NSString *BO1FpsCapTitle(int cap) {
+    return [NSString stringWithFormat:@"FPS: %d", cap];
+}
+// NOTE: the shared cycle helper BO1CycleFpsCap lives below, next to
+// BO1CycleResolution (one definition only — a second copy here would
+// not compile). Callers (fpsTapped, the settings Frame Rate row) use
+// it and update the FPS button title themselves.
 
 // fix-11: save one button's position as distances from the edges the
 // autoresizing mask keeps fixed, plus its size. Right-side buttons
@@ -1807,9 +1849,20 @@ static void BO1SetEditModeUI(int on) {
         BO1SelectForEdit(s_fireButton, @"FIRE");
     if (s_editToggleButton)
         [s_editToggleButton setTitle:(on ? @"DONE" : @"EDIT") forState:UIControlStateNormal];
+    // EDITMOVE: the EDIT/DONE button lives only in edit mode now (as
+    // DONE); outside edit mode the screen is clean and settings are
+    // reached from the gear button instead. The gear hides while
+    // editing (settings are not needed then) and returns on DONE.
+    if (s_editToggleButton)
+        s_editToggleButton.hidden = !on;
+    if (s_settingsButton)
+        s_settingsButton.hidden = on;
     // fix-12: the resolution toggle is only visible in edit mode.
     if (s_resButton)
         s_resButton.hidden = !on;
+    // FPS cap button: same rule as the resolution toggle.
+    if (s_fpsButton)
+        s_fpsButton.hidden = !on;
     if (s_opacitySlider)
         s_opacitySlider.hidden = !on;
     // fix-11: the edit panel (all four sliders + the hide-stick toggle)
@@ -1869,6 +1922,159 @@ static void BO1SetEditModeUI(int on) {
     fflush(stdout);
 }
 
+// EDITMOVE: a normal iOS settings screen (grouped table, like the iOS
+// Settings app). The EDIT button used to sit on the game screen
+// (top-left, always visible); the user wants it in settings instead,
+// as a normal row. The screen holds the settings that used to live on
+// the screen or in the edit panel: Edit Controls (opens the touch
+// editor) and Resolution. Further settings rows slot in here as one
+// more section/row in the table methods below — add the row, no new
+// view controller needed. Frame Rate (FPS cap 30/40/60) already lives
+// in section 1 alongside Resolution, sharing the FPS agent's
+// BO1CycleFpsCap helper below.
+//
+// Resolution helpers (fix-12/fix-30): one source of truth for the
+// BO1Resolution cycle, shared by the old RES button (resolutionTapped)
+// and the settings row below.
+static NSInteger BO1CycleResolution(void) {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSInteger cur = [d integerForKey:@"BO1Resolution"];
+    // fix-30: three steps — Native 0 -> Balanced 2 -> Sharp 1 -> Native.
+    // Value 1 stays Sharp so anyone who already picked Sharp keeps it.
+    // Sharp2: four steps — Native 0 -> Balanced 2 -> Sharp 1 ->
+    // Sharp2 3 -> Native. Value 3 is Sharp2 (3.0x). Keep in step with
+    // resolutionTapped's cycle (same order, same values).
+    NSInteger next = (cur == 0) ? 2 : (cur == 2) ? 1 : (cur == 1) ? 3 : 0;
+    [d setInteger:next forKey:@"BO1Resolution"];
+    [d synchronize];
+    printf("bazomba resolution: %s (applies on next launch)\n",
+           next == 1 ? "Sharp 1624x750"
+           : next == 2 ? "Balanced 1218x562"
+           : next == 3 ? "Sharp2 2436x1125"
+           : "Native 812x375");
+    fflush(stdout);
+    return next;
+}
+static NSString *BO1ResolutionLabel(NSInteger v) {
+    return (v == 1) ? @"Sharp"
+           : (v == 2) ? @"Balanced"
+           : (v == 3) ? @"Sharp2"
+           : @"Native";
+}
+// FPS cap helper (user order 2026-12-10): one source of truth for the
+// BO1FpsCap cycle, shared by the edit-mode FPS button (fpsTapped) and
+// the settings row below. Cycles 30 -> 40 -> 60 -> 30, saves BO1FpsCap,
+// and applies it LIVE via com_maxfps (Com_Frame reads it every frame —
+// no relaunch needed). Returns the new cap.
+static int BO1CycleFpsCap(void) {
+    // Dvar_SetIntByName is the engine's dvar setter
+    // (src/universal/dvar.h:360); declared here like Dvar_GetInt is
+    // elsewhere in this file (C++ linkage, no extern "C").
+    void Dvar_SetIntByName(const char *dvarName, int value);
+    int cur = BO1FpsCap();
+    int next = (cur == 30) ? 40 : (cur == 40) ? 60 : 30;
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setInteger:next forKey:@"BO1FpsCap"];
+    [d synchronize];
+    Dvar_SetIntByName("com_maxfps", next);
+    printf("bazomba fps cap: %d (applied live via com_maxfps)\n", next);
+    fflush(stdout);
+    return next;
+}
+
+@interface BO1SettingsViewController : UITableViewController
+@end
+@implementation BO1SettingsViewController
+- (instancetype)init {
+    self = [super initWithStyle:UITableViewStyleGrouped];
+    if (self) self.title = @"Settings";
+    return self;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                      target:self
+                                                      action:@selector(doneTapped)];
+}
+- (void)doneTapped {
+    [self.navigationController dismissViewControllerAnimated:YES completion:nil];
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    (void)tableView;
+    return 2; // 0 Controls, 1 Graphics
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    (void)tableView;
+    // Section 0 Controls: Edit Controls. Section 1 Graphics:
+    // Resolution + Frame Rate.
+    return (section == 0) ? 1 : 2;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    (void)tableView;
+    return (section == 0) ? @"Controls" : @"Graphics";
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *kID = @"BO1SettingsCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:kID];
+    if (!cell)
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:kID];
+    if (indexPath.section == 0) {
+        // Edit Controls: a normal settings row with a chevron. Tapping
+        // it opens the same touch editor the old EDIT button opened.
+        cell.textLabel.text = @"Edit Controls";
+        cell.detailTextLabel.text = @"Move, resize, hide buttons";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (indexPath.row == 0) {
+        // Resolution: shows the current setting; tapping cycles it.
+        // Applies on the next launch (r_mode is latched at launch).
+        NSInteger cur = [[NSUserDefaults standardUserDefaults] integerForKey:@"BO1Resolution"];
+        cell.textLabel.text = @"Resolution";
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ (next launch)", BO1ResolutionLabel(cur)];
+        cell.accessoryType = UITableViewCellAccessoryNone;
+    } else {
+        // Frame Rate: the FPS cap (30/40/60), same setting as the FPS
+        // button. Tapping cycles it and it applies live (com_maxfps).
+        cell.textLabel.text = @"Frame Rate";
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%d FPS", BO1FpsCap()];
+        cell.accessoryType = UITableViewCellAccessoryNone;
+    }
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) {
+        // Edit Controls: close settings first, then open the editor —
+        // the editor is a full-screen overlay on the game view, so it
+        // must not sit under the presented settings sheet.
+        [self.navigationController dismissViewControllerAnimated:YES completion:^{
+            BO1SetEditModeUI(1);
+        }];
+    } else if (indexPath.row == 0) {
+        BO1CycleResolution();
+        // Refresh the row so the new value shows; also keep the old
+        // RES button's title in sync (it only shows in edit mode).
+        [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+        NSInteger cur = [[NSUserDefaults standardUserDefaults] integerForKey:@"BO1Resolution"];
+        if (s_resButton)
+            [s_resButton setTitle:(cur == 1 ? @"RES: Sharp *"
+                                  : cur == 2 ? @"RES: Balanced *"
+                                  : cur == 3 ? @"RES: Sharp2 *"
+                                  : @"RES: Native")
+                         forState:UIControlStateNormal];
+    } else {
+        // Frame Rate: cycle the FPS cap (30 -> 40 -> 60 -> 30). The
+        // helper applies it live via com_maxfps and persists it.
+        // Refresh the row so the new value shows; also keep the FPS
+        // button's title in sync (it only shows in edit mode).
+        int next = BO1CycleFpsCap();
+        [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+        if (s_fpsButton)
+            [s_fpsButton setTitle:BO1FpsCapTitle(next) forState:UIControlStateNormal];
+    }
+}
+@end
+
 @implementation BO1AppDelegate
 // fix-10 (edit mode): the EDIT/DONE toggle and the opacity slider call
 // back here. Toggling flips edit mode (buttons draggable + pinchable,
@@ -1876,6 +2082,14 @@ static void BO1SetEditModeUI(int on) {
 // buttons' alpha live.
 - (void)editToggleTapped {
     BO1SetEditModeUI(!IOS_TouchEditMode());
+}
+// EDITMOVE: open the normal settings screen (grouped table). Presented
+// modally over the game; Done dismisses it.
+- (void)settingsTapped {
+    BO1SettingsViewController *vc = [[BO1SettingsViewController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self.window.rootViewController presentViewController:nav animated:YES completion:nil];
 }
 // fix-16: edit-mode tabs — switch which set of controls is shown for
 // editing (Menu = arrows + Enter, Gameplay = FIRE/A/Knife/Use/Run +
@@ -1981,28 +2195,30 @@ static void BO1UpdateHideButton(void) {
     [pan setTranslation:CGPointZero inView:root];
 }
 // fix-12: resolution toggle. Cycles Native (812x375) -> Balanced
-// (1218x562, 1.5x) -> Sharp (1624x750) and saves BO1Resolution. The
-// new resolution applies on the NEXT app launch (r_mode is latched
+// (1218x562, 1.5x) -> Sharp (1624x750) -> Sharp2 (2436x1125, 3.0x,
+// the screen's physical pixel resolution) and saves BO1Resolution.
+// The new resolution applies on the NEXT app launch (r_mode is latched
 // at launch), so the button title says so. Sharp is sharper but uses
-// more memory; Balanced looks fine and uses less RAM than Sharp.
+// more memory; Balanced looks fine and uses less RAM than Sharp;
+// Sharp2 is max quality and uses the most RAM.
 - (void)resolutionTapped {
-    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSInteger cur = [d integerForKey:@"BO1Resolution"];
-    // fix-30: three steps — Native 0 -> Balanced 2 -> Sharp 1 -> Native.
-    // Value 1 stays Sharp so anyone who already picked Sharp keeps it.
-    NSInteger next = (cur == 0) ? 2 : (cur == 2) ? 1 : 0;
-    [d setInteger:next forKey:@"BO1Resolution"];
-    [d synchronize];
+    // EDITMOVE: the cycle lives in BO1CycleResolution now (shared with
+    // the settings row); this just keeps the RES button's title in sync.
+    NSInteger next = BO1CycleResolution();
     if (s_resButton)
         [s_resButton setTitle:(next == 1 ? @"RES: Sharp *"
                               : next == 2 ? @"RES: Balanced *"
+                              : next == 3 ? @"RES: Sharp2 *"
                               : @"RES: Native")
                      forState:UIControlStateNormal];
-    printf("bazomba resolution: %s (applies on next launch)\n",
-           next == 1 ? "Sharp 1624x750"
-           : next == 2 ? "Balanced 1218x562"
-           : "Native 812x375");
-    fflush(stdout);
+}
+- (void)fpsTapped {
+    // EDITMOVE: the cycle lives in BO1CycleFpsCap now (shared with the
+    // settings' Frame Rate row); this triggers it and refreshes the
+    // button title so it shows the new cap.
+    int next = BO1CycleFpsCap();
+    if (s_fpsButton)
+        [s_fpsButton setTitle:BO1FpsCapTitle(next) forState:UIControlStateNormal];
 }
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)application; (void)launchOptions;
@@ -2414,7 +2630,22 @@ static void BO1UpdateHideButton(void) {
         // moves its zone with it.
         dispatch_async(dispatch_get_main_queue(), ^{ BO1SyncRunZone(); });
     }
-    // fix-10 (edit mode): the EDIT toggle (top-left, always visible).
+    // EDITMOVE: the EDIT button is gone from the game screen. A small
+    // gear (top-left) opens the normal settings screen
+    // (BO1SettingsViewController), where Edit Controls lives as a
+    // regular row. The EDIT/DONE button itself is still created (edit
+    // mode needs a DONE exit) but starts hidden — BO1SetEditModeUI
+    // shows it as DONE only while editing, and hides the gear then.
+    UIButton *gearBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    gearBtn.frame = CGRectMake(12, 12, 36, 36);
+    [gearBtn setTitle:@"⚙" forState:UIControlStateNormal];
+    gearBtn.titleLabel.font = [UIFont boldSystemFontOfSize:18];
+    [gearBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    gearBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+    gearBtn.layer.cornerRadius = 8;
+    [gearBtn addTarget:self action:@selector(settingsTapped) forControlEvents:UIControlEventTouchUpInside];
+    [root addSubview:gearBtn];
+    s_settingsButton = gearBtn;
     UIButton *editBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     editBtn.frame = CGRectMake(12, 12, 64, 36);
     [editBtn setTitle:@"EDIT" forState:UIControlStateNormal];
@@ -2423,6 +2654,7 @@ static void BO1UpdateHideButton(void) {
     editBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
     editBtn.layer.cornerRadius = 8;
     [editBtn addTarget:self action:@selector(editToggleTapped) forControlEvents:UIControlEventTouchUpInside];
+    editBtn.hidden = YES; // EDITMOVE: only shown as DONE in edit mode
     [root addSubview:editBtn];
     s_editToggleButton = editBtn;
     // fix-12: resolution toggle, next to EDIT. Only visible in edit
@@ -2435,6 +2667,7 @@ static void BO1UpdateHideButton(void) {
         resBtn.frame = CGRectMake(84, 12, 130, 36);
         [resBtn setTitle:(cur == 1 ? @"RES: Sharp *"
                           : cur == 2 ? @"RES: Balanced *"
+                          : cur == 3 ? @"RES: Sharp2 *"
                           : @"RES: Native")
                 forState:UIControlStateNormal];
         resBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
@@ -2445,6 +2678,24 @@ static void BO1UpdateHideButton(void) {
         [resBtn addTarget:self action:@selector(resolutionTapped) forControlEvents:UIControlEventTouchUpInside];
         [root addSubview:resBtn];
         s_resButton = resBtn;
+    }
+    // FPS cap setting (user order 2026-12-10): cycle button next to RES
+    // (after the MENU/GAMEPLAY tabs, x=398). Only visible in edit mode
+    // (toggled by BO1SetEditModeUI). Shows the current cap; tapping
+    // cycles 30 -> 40 -> 60 -> 30 and applies it live via com_maxfps
+    // (no relaunch needed).
+    {
+        UIButton *fpsBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        fpsBtn.frame = CGRectMake(398, 12, 110, 36);
+        [fpsBtn setTitle:BO1FpsCapTitle(BO1FpsCap()) forState:UIControlStateNormal];
+        fpsBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+        [fpsBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        fpsBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+        fpsBtn.layer.cornerRadius = 8;
+        fpsBtn.hidden = YES; // shown in edit mode
+        [fpsBtn addTarget:self action:@selector(fpsTapped) forControlEvents:UIControlEventTouchUpInside];
+        [root addSubview:fpsBtn];
+        s_fpsButton = fpsBtn;
     }
     // fix-16: edit-mode tabs — Menu / Gameplay, next to the RES button.
     // Only visible in edit mode (toggled by BO1SetEditModeUI). Tapping
@@ -2676,10 +2927,19 @@ static void BO1UpdateHideButton(void) {
     // panel's point size; Sharp (1624x750, 2x) renders more pixels for
     // a sharper picture but uses more Metal memory (bigger render
     // targets) and runs slower — memory is already ~2.2 GB, so a big
-    // jump can push it into jetsam. Both keep the 2.16:1 aspect ratio
-    // of the iPhone 11 Pro screen (a 16:9 mode like 1280x720 would
-    // stretch). r_mode is latched at launch, so changing it needs an
-    // app restart; the edit-panel button sets it and says so.
+    // jump can push it into jetsam. Sharp2 (2436x1125, 3x) renders at
+    // the screen's physical pixel resolution, 1:1 with the display.
+    // Both keep the 2.16:1 aspect ratio of the iPhone 11 Pro screen
+    // (a 16:9 mode like 1280x720 would stretch). r_mode is latched at
+    // launch, so changing it needs an app restart; the edit-panel
+    // button sets it and says so.
+    // Sharp fix (points vs pixels): Sharp/Balanced/Sharp2 were DEAD on
+    // Metal — the engine's windowed-mode clamp (R_SetWndParms) treats
+    // the monitor size as native PIXELS, but GetMonitorInfoA reported
+    // iOS points (812x375), so every request was clamped back to
+    // 812x375 and the picture was upscaled 3x (blurry). GetMonitorInfoA
+    // now reports physical pixels (2436x1125 on the 11 Pro), so the
+    // clamp allows all four levels.
     static char cmdline[2048];
     // fix-17 (adaptive screen): the render size follows the REAL screen,
     // read from UIScreen — Native = screen size in landscape points,
@@ -2695,9 +2955,18 @@ static void BO1UpdateHideButton(void) {
     // targets) and Native looks bad, so Balanced sits in between: it
     // looks fine and uses less RAM than Sharp. Value 1 stays Sharp so
     // anyone who already picked Sharp keeps Sharp.
+    // Sharp2 (value 3, 3.0x): renders at the screen's PHYSICAL pixel
+    // resolution — 2436x1125 on the 11 Pro (812x375 points x 3), so
+    // the picture is 1:1 with the display, no upscaling at all. It is
+    // the max-quality option for stronger phones and for the 11 Pro
+    // when max quality is wanted: color+depth render targets go from
+    // ~9.7 MB (Sharp) to ~22 MB (Sharp2), about +12 MB — affordable
+    // against ~1 GB free, and graphics is the priority over heat and
+    // storage. Same BO1Resolution key, value 3; applies on next launch.
     int rendW, rendH;
     if (resChoice == 1) { rendW = scrW * 2; rendH = scrH * 2; }
     else if (resChoice == 2) { rendW = (scrW * 3) / 2; rendH = (scrH * 3) / 2; }
+    else if (resChoice == 3) { rendW = scrW * 3; rendH = scrH * 3; }
     else { rendW = scrW; rendH = scrH; }
     static char resModeBuf[32];
     snprintf(resModeBuf, sizeof(resModeBuf), "%dx%d", rendW, rendH);
@@ -2742,8 +3011,8 @@ static void BO1UpdateHideButton(void) {
     snprintf(cmdline, sizeof(cmdline),
         "allowdupe nodump "
         "+set r_mode %s +set r_picmip 2 "
-        "+set r_shadows 1 +set r_shadowMapSize 512 "
-        "+set r_aaSamples 1 +set r_aniso 2 +set r_postfx 0 "
+        "+set r_shadows 1 +set r_shadowMapSize 1024 "
+        "+set r_aaSamples 1 +set r_aniso 8 +set r_postfx 0 "
         // fix-28 (black faces): the PC fix for dark characters is
         // r_allow_intz 0 + r_allow_null_rt 0. The lit-character shader
         // samples the INTZ depth; under DXVK/MoltenVK that depth is
@@ -2786,14 +3055,18 @@ static void BO1UpdateHideButton(void) {
         "+set bo1_vk_async 1 " // DXVK-only async-presentation dvar; the
                                // Metal backend has no such path.
 #endif
-        "+set com_maxfps 30 +set r_vsync 1 "
+        // FPS cap setting (user order 2026-12-10): the saved BO1FpsCap
+        // (30/40/60, default 60) feeds com_maxfps at launch, so the cap
+        // survives relaunch. The FPS button can change it live afterwards
+        // via Dvar_SetIntByName. The old hardcoded 30 is gone.
+        "+set com_maxfps %d +set r_vsync 1 "
         // fix-17: loading screen / menu music — the saved profile had
         // snd_menu_music at 0, so the loading screen and the menu were
         // silent. Force it to full (1.0) so the loading songs and the
         // menu theme music play. (The loading theme art itself already
         // shows — the map poster — verified in the fix-16 recordings.)
         "+set snd_menu_music 1 "
-        "+set name \"player\"", resMode);
+        "+set name \"player\"", resMode, BO1FpsCap());
     printf("bazomba iOS starting (dir: %s)\n", s_gameDir);
     printf("command line: %s\n", cmdline);
 

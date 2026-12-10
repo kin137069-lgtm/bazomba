@@ -84,7 +84,9 @@ struct MetalD3D9 {
 
 // Display modes, mirroring src/ios/ios_winuser.cpp's EnumDisplaySettingsA
 // table (1280x720, 1920x1080, 812x375) plus the Sharp backbuffer size
-// (1624x750) the engine can ask for. All @ 60 Hz.
+// (1624x750) and the Sharp2 backbuffer size (2436x1125, 3x Native —
+// the screen's physical pixel resolution on the 11 Pro) the engine can
+// ask for. All @ 60 Hz.
 namespace {
 struct MetalMode {
     UINT w, h, refresh;
@@ -92,6 +94,7 @@ struct MetalMode {
 constexpr MetalMode kMetalModes[] = {
     { 812, 375, 60 },
     { 1624, 750, 60 },
+    { 2436, 1125, 60 },
     { 1280, 720, 60 },
     { 1920, 1080, 60 },
 };
