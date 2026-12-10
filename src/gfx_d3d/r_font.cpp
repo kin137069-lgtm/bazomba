@@ -254,7 +254,7 @@ int __cdecl R_LetterWidth(unsigned int letter, Font_s *font)
         if (label && strlen(label) >= 4)
         {
             const Glyph *glyph = R_GetCharacterGlyph(font, letter);
-            float labelH = (float)glyph->pixelHeight * 0.8f;
+            float labelH = (float)glyph->pixelHeight * 0.65f;
             float scale = labelH / (float)font->pixelHeight;
             float labelW = 0.0f;
             for (const char *p = label; *p; ++p)
@@ -263,7 +263,7 @@ int __cdecl R_LetterWidth(unsigned int letter, Font_s *font)
                 if (lg)
                     labelW += (float)lg->dx * scale;
             }
-            float pillW = labelW + (float)glyph->pixelHeight * 0.8f;
+            float pillW = labelW + (float)glyph->pixelHeight * 0.65f;
             if (pillW > (float)glyph->dx)
                 return (int)(pillW + 0.5f);
         }

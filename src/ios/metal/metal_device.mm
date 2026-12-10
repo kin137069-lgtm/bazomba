@@ -1667,7 +1667,7 @@ const char *Metal_TexSumSubst()
     // Present gate), HEADLOG -> HEADLOG2 (lt/sm + skipped), new tags
     // LIFECYCLE (quit/resume/audio/line lifecycle log), CARCTL (car
     // diagnostic + car controls), PROMPT (button-prompt substitution).
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -2042,6 +2042,28 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                   m3ok ? "ok" : "FAIL", m3w, m3h, m3r, m3g, m3b, m3max,
                   pgok ? "ok" : "FAIL", pgw, pgh, pgr, pgg, pgb, pgmax,
                   pook ? "ok" : "FAIL", pow, poh, por, pog, pob, pomax);
+        // Build V (bloomdiag2): the bloom buffer is ~0.001 (no glow) even
+        // though the scene has content (lineprobe SCENE mean ~0.23). The
+        // remap constants cannot be the cause — the remap input (MIP3)
+        // is already ~0.007, so the downsample chain is outputting
+        // ~black. Read MIP1 and MIP2 too, to pinpoint which downsample
+        // stage is broken: MIP1 black = the first downsample
+        // (bloomDownsampleLDR) is broken; MIP1 ok but MIP2 black = the
+        // resample is broken; MIP1/MIP2 ok but MIP3 black = the
+        // convolution is broken. Also read the RESOLVED_SCENE (the
+        // downsample's input) — if it is black while SCENE has content,
+        // the resolve is broken instead.
+        float m1r = 0.0f, m1g = 0.0f, m1b = 0.0f, m1max = 0.0f,
+              m2r = 0.0f, m2g = 0.0f, m2b = 0.0f, m2max = 0.0f,
+              rsr = 0.0f, rsg = 0.0f, rsb = 0.0f, rsmax = 0.0f;
+        unsigned m1w = 0, m1h = 0, m2w = 0, m2h = 0, rsw = 0, rsh = 0;
+        bool m1ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP1, m1r, m1g, m1b, m1max, m1w, m1h);
+        bool m2ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP2, m2r, m2g, m2b, m2max, m2w, m2h);
+        bool rsok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsr, rsg, rsb, rsmax, rsw, rsh);
+        Metal_Log("bloomdiag2: MIP1 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f MIP2 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f RESOLVED_SCENE %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f",
+                  m1ok ? "ok" : "FAIL", m1w, m1h, m1r, m1g, m1b, m1max,
+                  m2ok ? "ok" : "FAIL", m2w, m2h, m2r, m2g, m2b, m2max,
+                  rsok ? "ok" : "FAIL", rsw, rsh, rsr, rsg, rsb, rsmax);
         // Build Q (lineprobe, L12): the SCENE RT's last row/col vs the
         // row-3/col-3 controls. verdict=CLEAN proves the bottom line is
         // gone; verdict=LINE proves it is not. Also mirror it into

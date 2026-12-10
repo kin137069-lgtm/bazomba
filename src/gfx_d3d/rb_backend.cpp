@@ -2889,21 +2889,22 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
         s_circleMat = Material_RegisterHandle((char *)"hud_dpad_eqip_count_backing", 7);
     if (!s_circleMat)
         return false;
-    // Pill width for long labels: the disc is 1.6x the OG glyph's height
-    // (build U: the OG-height miniature was a tiny unreadable blob on
-    // device — "Hold [blob] to buy M14", USE unreadable). Short labels
-    // stay circles of that height; long labels become pills. The label
-    // is drawn at height labelH = glyphH * 0.8 (pixels), big enough to
-    // read; the font-unit scale is labelH / (font->pixelHeight * yScale),
-    // and the drawn width multiplies by xScale. Mirrors the deltaX
-    // override in DrawText2D and the R_LetterWidth pill width (r_font.cpp).
-    float discH = glyphH * 1.6f;
+    // Pill width for long labels: the disc is 1.3x the OG glyph's height
+    // (build U used 1.6x — the user said it was too big; build V pulls
+    // it back to 1.3x, still clearly bigger than the OG glyph and
+    // readable, but less dominant). Short labels stay circles of that
+    // height; long labels become pills. The label is drawn at height
+    // labelH = glyphH * 0.65 (pixels), big enough to read; the
+    // font-unit scale is labelH / (font->pixelHeight * yScale), and the
+    // drawn width multiplies by xScale. Mirrors the deltaX override in
+    // DrawText2D and the R_LetterWidth pill width (r_font.cpp).
+    float discH = glyphH * 1.3f;
     size_t labelLen = strlen(mini.label);
     float discW = discH; // short label: a circle of the new height
     bool isPill = (labelLen >= 4);
     if (isPill)
     {
-        float labelH = glyphH * 0.8f;
+        float labelH = glyphH * 0.65f;
         float scale = labelH / ((float)font->pixelHeight * yScale);
         float labelW = 0.0f;
         for (size_t i = 0; i < labelLen; ++i)
@@ -2916,12 +2917,17 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
         if (discW < discH)
             discW = discH;
     }
-    // Disc colour: button colour at 0.8 alpha (build U: was 0.35, and
-    // over the brown backing texture it read as a muddy blob; 0.8 makes
-    // the button colour dominate so the label is readable). White
-    // border is part of the backing material. GfxColor is ABGR packed.
+    // Disc colour: button colour at 0.8 alpha, faded by the prompt
+    // text's own alpha (build V: the miniature used a fixed 0.8 alpha,
+    // so when the prompt text faded out the button stayed fully
+    // visible and looked "stuck" on screen even when the prompt was
+    // gone. The text colour (colorPacked, ABGR) carries the fade, so
+    // multiply by it). White border is part of the backing material.
+    // GfxColor is ABGR packed.
+    float textAlpha = (float)((colorPacked >> 24) & 0xFF) / 255.0f;
+    float discAlpha = 0.8f * textAlpha;
     GfxColor discColor;
-    discColor.packed = (unsigned int)((unsigned char)(0.8f * 255.0f) << 24)
+    discColor.packed = (unsigned int)((unsigned char)(discAlpha * 255.0f) << 24)
         | ((unsigned int)mini.b << 16) | ((unsigned int)mini.g << 8) | (unsigned int)mini.r;
     // Centre the disc on the OG glyph rect (the pill grows to the right;
     // the advance override in R_LetterWidth keeps the line centred).
@@ -2932,8 +2938,11 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
                             0.0f, 0.0f, 1.0f, 1.0f, sinAngle, cosAngle,
                             discColor.packed, GFX_PRIM_STATS_HUD);
     // Label: white bold text, centred in the disc, fitted to its height.
+    // The label fades with the prompt text too (build V): multiply its
+    // white by the text alpha, so it does not stay bright when the
+    // prompt fades.
     {
-        float labelH = glyphH * 0.8f;
+        float labelH = glyphH * 0.65f;
         float scale = labelH / ((float)font->pixelHeight * yScale);
         float labelW = 0.0f;
         for (size_t i = 0; i < labelLen; ++i)
@@ -2948,7 +2957,7 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
         float ly = discY + (discH - (float)cap->pixelHeight * scale * yScale) * 0.5f
             + (float)cap->y0 * scale * yScale;
         GfxColor white;
-        white.packed = 0xFFFFFFFF;
+        white.packed = (unsigned int)((unsigned char)(textAlpha * 255.0f) << 24) | 0x00FFFFFF;
         for (size_t i = 0; i < labelLen; ++i)
         {
             const Glyph *lg = R_GetCharacterGlyph(font, (unsigned char)mini.label[i]);
@@ -3581,7 +3590,7 @@ void __cdecl DrawText2D(
                             }
                             if (pillLabel)
                             {
-                                float labelH = (float)glyph->pixelHeight * yScale * 0.8f;
+                                float labelH = (float)glyph->pixelHeight * yScale * 0.65f;
                                 float scale = labelH / ((float)font->pixelHeight * yScale);
                                 float labelW = 0.0f;
                                 for (const char *p = pillLabel; *p; ++p)
@@ -3590,7 +3599,7 @@ void __cdecl DrawText2D(
                                     if (lg)
                                         labelW += (float)lg->dx * scale * xScale;
                                 }
-                                float pillW = labelW + (float)glyph->pixelHeight * yScale * 0.8f;
+                                float pillW = labelW + (float)glyph->pixelHeight * yScale * 0.65f;
                                 float pillDx = (xScale > 0.0f) ? (pillW / xScale) : deltaX;
                                 if (pillDx > deltaX)
                                     deltaX = pillDx;
