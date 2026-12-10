@@ -412,10 +412,18 @@ HRESULT IDirect3D9::CreateDevice(UINT adapter, D3DDEVTYPE devType, HWND focusWin
     state->backBufferFormat = pp->BackBufferFormat != D3DFMT_UNKNOWN ? pp->BackBufferFormat : D3DFMT_A8R8G8B8;
     state->presentationInterval = pp->PresentationInterval;
     state->windowed = pp->Windowed != FALSE;
-    // Frame latency: mirror d3d9.maxFrameLatency=1 — one in-flight
-    // command buffer at a time (the render thread blocks in Present
-    // today, so the engine tolerates a blocking present).
-    state->frameSemaphore = dispatch_semaphore_create(1);
+    // Frame latency: 3 in-flight command buffers (triple buffering).
+    // The ring buffers are all sized for 3 frames in flight (const ring
+    // 3 x 256 KB, buffer ring 3 x 8 MB, kRingSlots=3), so 3 is safe.
+    // Build R: was 1 (mirroring d3d9.maxFrameLatency=1), which made the
+    // whole game FPS-gated on the previous frame's presentation
+    // completing — after a background/foreground transition the
+    // completion handlers for in-flight frames can be lost or delayed,
+    // and with only 1 slot the next frame blocks in WaitForFrameSlot
+    // until one fires (~1 s per frame = the 1 FPS stall in build Q).
+    // With 3 slots the CPU keeps producing frames on the spare slots
+    // and the pipeline re-primes instead of stalling.
+    state->frameSemaphore = dispatch_semaphore_create(3);
 
     IDirect3DDevice9 *handle = nullptr;
     HRESULT hr = Metal_Wrap(state, &handle);

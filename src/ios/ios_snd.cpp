@@ -216,6 +216,21 @@ extern "C" void IOS_SndResume(void) {
     fflush(stdout);
 }
 
+// Build R (sndpause): stop the AudioUnit so no sound plays while the
+// Notification Center / Control Center is open (resignActive) or the app
+// is backgrounded. The game's audio session is a playback session, so
+// the silent switch does NOT mute it — stopping the unit is the only
+// way to silence it. Paired with IOS_SndResume on becomeActive /
+// foreground. Safe to call when already stopped (no-op).
+extern "C" void IOS_SndPause(void) {
+    if (!s_audioUnit)
+        return;
+    OSStatus err = AudioOutputUnitStop(s_audioUnit);
+    IOS_DiagNote("lifecycle: audio pause unit=1 stopped=%d", (err == noErr) ? 1 : 0);
+    printf("[ios-snd] audio pause stopped=%d\n", (err == noErr) ? 1 : 0);
+    fflush(stdout);
+}
+
 // The engine re-enters the driver (SD_UpdateVoice -> SND_StopVoice ->
 // SD_StopVoice), so the lock must be recursive.
 struct Lock {

@@ -1481,7 +1481,17 @@ void Metal_WaitForFrameSlot(MetalDeviceState *state)
 {
     if (!state || !state->frameSemaphore || s_frameWaitDone)
         return;
+    // Build R (slotlog): time the wait. In build Q the game fell to ~1 FPS
+    // after a background/foreground transition with every frame taking
+    // ~1000 ms — if the wait is the 1 s, this line proves it; if the wait
+    // is instant, the 1 s lives elsewhere (present/draw/game logic).
+    double t0 = CFAbsoluteTimeGetCurrent();
     dispatch_semaphore_wait(state->frameSemaphore, DISPATCH_TIME_FOREVER);
+    double waitMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
+    if (waitMs > 100.0) {
+        Metal_Log("frameslot: wait took %.0f ms frame=%u (slot starved — completion lost/delayed?)",
+                  waitMs, s_frameIndex);
+    }
     s_frameWaitDone = true;
 }
 
@@ -1657,7 +1667,7 @@ const char *Metal_TexSumSubst()
     // Present gate), HEADLOG -> HEADLOG2 (lt/sm + skipped), new tags
     // LIFECYCLE (quit/resume/audio/line lifecycle log), CARCTL (car
     // diagnostic + car controls), PROMPT (button-prompt substitution).
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,

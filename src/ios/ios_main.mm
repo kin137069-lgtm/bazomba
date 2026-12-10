@@ -873,6 +873,9 @@ extern "C" int IOS_GetLocalClientConnectionState(int localClientNum);
 // car-mode flag (ios_touch.cpp). All defined extern "C", so they are
 // declared here at file scope for the same reason.
 extern "C" void IOS_SndResume(void);
+// Build R (sndpause): stop the AudioUnit on resignActive so no sound
+// plays while the Notification Center / Control Center is open.
+extern "C" void IOS_SndPause(void);
 extern "C" int CG_IsDrivingVehicle(int localClientNum);
 extern "C" void IOS_SetCarMode(int on);
 extern "C" int IOS_CarMode(void);
@@ -2804,6 +2807,14 @@ static void BO1UpdateHideButton(void) {
     (void)application;
     printf("bazomba diag: resignActive (notification/control center overlay?)\n");
     fflush(stdout);
+    // Build R (sndpause): stop the audio here. The game keeps running
+    // behind the overlay (isMinimized stays 0, Com_Frame continues), so
+    // without this the sound plays straight through the Notification
+    // Center — and the playback audio session ignores the silent switch.
+    // IOS_SndResume on becomeActive restarts it. The game itself is NOT
+    // paused (Notification Center is transient; pausing would pop the
+    // pause menu on every pull-down).
+    IOS_SndPause();
     IOS_DiagNote("lifecycle: resignActive (notif-center/overlay?) isMinimized=0");
 }
 - (void)applicationDidBecomeActive:(UIApplication *)application {
