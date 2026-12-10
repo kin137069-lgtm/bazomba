@@ -216,6 +216,24 @@ void __cdecl PMem_FreeIndex(PhysicalMemoryPrim *prim, unsigned int allocIndex, i
     }
     else
     {
+        // FREEFIX (2026-12-10, Com_ERROR 19:06:53 "free does not match
+        // allocation" freeing zombietron_patch during the pre-warm):
+        // PMem is a stack allocator — a named allocation may only be
+        // freed when it is the most recent live entry. Name the exact
+        // mismatch before dying so the log alone explains it: the freed
+        // name, its index, the list size, and the name of the last live
+        // entry still blocking it.
+        const char *blockingName = "<none>";
+        for ( unsigned int bi = prim->allocListCount; bi-- > 0; )
+        {
+            if ( prim->allocList[bi].name )
+            {
+                blockingName = prim->allocList[bi].name;
+                break;
+            }
+        }
+        Com_Printf(16, "freefix: PMem free '%s' is not last: index=%u count=%u blocking='%s'\n",
+                   name, allocIndex, prim->allocListCount, blockingName);
         track_PrintInfo();
         Com_Error(ERR_FATAL, "free does not match allocation");
     }

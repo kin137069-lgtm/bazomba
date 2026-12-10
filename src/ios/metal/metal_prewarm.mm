@@ -537,9 +537,24 @@ void PrewarmUnloadSweepZone(const char *zoneName) {
     // Free every tier the load expansion may have allocated (see
     // kPrewarmAllocFlags). Each call only unloads zones whose flags
     // contain that bit, so the menu zones are untouched.
+    //
+    // FREEFIX (2026-12-10, Com_ERROR 19:06:53 "free does not match
+    // allocation" freeing zombietron_patch during the pre-warm): the
+    // tier order is observable allocator policy, NOT cosmetic.
+    // PMem_FreeIndex is strictly LIFO, and the companions load BEFORE
+    // their owning zone (log: zombietron_patch, then en_zombietron,
+    // then zombietron), so the free order must be the exact reverse:
+    // base (0x800), then en_ (0x1000), then _patch (0x2000). This is
+    // the retail SP order in DB_LoadXAssets (db_registry.cpp:3736-3738,
+    // comment at 3730). The old order here freed _patch (0x2000) before
+    // en_ (0x1000): after the base was popped, en_zombietron was still
+    // the last live Low entry, so freeing zombietron_patch raised the
+    // Com_ERROR on the very last sweep zone. This order is the same on
+    // a fresh-install sweep (all 38 zones from zero) as on a resume —
+    // the load order is deterministic — so it fixes both.
     DB_UnloadXAssetsMemoryForZone(0x800, 0x800);
-    DB_UnloadXAssetsMemoryForZone(0x2000, 0x2000);
     DB_UnloadXAssetsMemoryForZone(0x1000, 0x1000);
+    DB_UnloadXAssetsMemoryForZone(0x2000, 0x2000);
 }
 
 void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
