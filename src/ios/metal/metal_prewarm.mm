@@ -140,8 +140,11 @@ void DB_SetPrewarmSweepActive(bool active);
 // Crashfix4: remove a sweep zone's registry entries (hash table) before
 // its memory is freed — without this the entries dangle and the next
 // hash walk reads freed names (SIGSEGV in DB_LinkXAssetEntry).
-// Defined in db_registry.cpp. No-op if the zone is not resident.
-void DB_PrewarmUnloadZoneEntries(const char *name);
+// Defined in db_registry.cpp. Return: 0 = zone not resident (no-op),
+// 1 = unloaded, 2 = skipped (zone holds a comWorld while a world is in
+// use — unload would Sys_Error "Cannot unload world while it is in
+// use"; the zone stays resident, unloadfix2).
+int DB_PrewarmUnloadZoneEntries(const char *name);
 
 // Phase 2 log hub (src/ios/ios_diag.h:85) and the UIKit progress overlay
 // (src/ios/ios_main.mm). Declared locally; both are extern "C".
@@ -342,14 +345,49 @@ void PrewarmUnloadSweepZone(const char *zoneName) {
     // the unlink under CRITSECT_DBHASH (the same lock DB_AddXAsset
     // holds while linking) and is a no-op when the zone is not
     // resident, so the failed-load path below stays safe.
+    // SHARED-ZONE SKIP (2026-12-10, unloadfix2 — SIGABRT 13:51:52
+    // "Could not load default asset '' for asset type 'rawfile'. Tried
+    // to load asset 'rumble/pistol_fire'."): the sweep unloads each zone
+    // with createDefault=false (delete all assets, no stubs), so when a
+    // later zone references an asset that only lived in an unloaded zone,
+    // the load aborts — rawfile has no default (its g_defaultAssetName
+    // is ''), so there is nothing to fall back to. The shared zones
+    // (common, common_zombie, patch) hold assets every level and the
+    // frontend need (rumble files included), so they are NEVER unloaded
+    // by the sweep — they stay resident, and the pre-warm already
+    // compiled their shaders. The sweep loop also reloads a done shared
+    // zone that is not resident (resumed session — the frontend has not
+    // loaded it yet), so the assets are there when later zones need them.
+    if (zoneName
+        && (strcmp(zoneName, "common") == 0
+            || strcmp(zoneName, "common_zombie") == 0
+            || strcmp(zoneName, "patch") == 0))
+    {
+        Metal_Log("prewarm: zone=%s unload=SKIPPED reason=shared_zone", zoneName);
+        return;
+    }
+    Metal_Log("prewarm: zone=%s unload=start", zoneName ? zoneName : "?");
     if (zoneName)
-        DB_PrewarmUnloadZoneEntries(zoneName);
+    {
+        // 0 = not resident, 1 = unloaded, 2 = skipped (world in use).
+        // A world-in-use skip leaves the zone resident (its shaders are
+        // already compiled) and the sweep moves on — unloading it would
+        // Sys_Error via Com_UnloadWorld ("Cannot unload world while it
+        // is in use") and kill the game with no crash report.
+        int unloaded = DB_PrewarmUnloadZoneEntries(zoneName);
+        if (unloaded == 2)
+        {
+            Metal_Log("prewarm: zone=%s unload=SKIPPED reason=world_in_use", zoneName);
+            return;
+        }
+    }
     // Free every tier the load expansion may have allocated (see
     // kPrewarmAllocFlags). Each call only unloads zones whose flags
     // contain that bit, so the menu zones are untouched.
     DB_UnloadXAssetsMemoryForZone(0x800, 0x800);
     DB_UnloadXAssetsMemoryForZone(0x2000, 0x2000);
     DB_UnloadXAssetsMemoryForZone(0x1000, 0x1000);
+    Metal_Log("prewarm: zone=%s unload=done", zoneName ? zoneName : "?");
 }
 
 void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
@@ -504,7 +542,40 @@ extern "C" void Metal_PrewarmAllZones(void) {
         for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
             const char *zone = kPrewarmZones[i];
             if (st.status[i] == 1 || st.status[i] == 2)
+            {
+                // Shared zones must stay resident (their assets are
+                // needed by later zones — see PrewarmUnloadSweepZone).
+                // On a resumed session a done shared zone may not be
+                // resident yet (the frontend has not loaded it — the
+                // sweep runs during init, before the menu). Load it now
+                // and leave it resident so later zones can reference its
+                // assets; without this the first zone that needs a shared
+                // asset (e.g. zombie_theater needing 'rumble/pistol_fire'
+                // from common) aborts with "Could not load default asset
+                // '' for asset type 'rawfile'" (SIGABRT 13:51:52).
+                if (st.status[i] == 1
+                    && (strcmp(zone, "common") == 0
+                        || strcmp(zone, "common_zombie") == 0
+                        || strcmp(zone, "patch") == 0)
+                    && !DB_IsZoneLoaded(zone)
+                    && PrewarmZoneFileExists(zone))
+                {
+                    Metal_Log("prewarm: zone=%s shared — loading for dependencies", zone);
+                    MetalShaderCompileStats sharedBefore, sharedAfter;
+                    Metal_GetShaderCompileStats(&sharedBefore);
+                    XZoneInfo sharedZi;
+                    sharedZi.name = zone;
+                    sharedZi.allocFlags = kPrewarmAllocFlags;
+                    sharedZi.freeFlags = 0;
+                    DB_LoadXAssets(&sharedZi, 1, 1);
+                    DB_SyncXAssets();
+                    Metal_GetShaderCompileStats(&sharedAfter);
+                    Metal_Log("prewarm: zone=%s shared — loaded (compiled=%u)",
+                              zone, sharedAfter.compiled - sharedBefore.compiled);
+                    // Leave resident: do NOT unload.
+                }
                 continue; // done, or failed permanently
+            }
 
             MetalShaderCompileStats curStats;
             Metal_GetShaderCompileStats(&curStats);
@@ -559,6 +630,10 @@ extern "C" void Metal_PrewarmAllZones(void) {
             // finished the load (DB_LoadXAssets -> DB_LoadXZone ->
             // Sys_SyncDatabase). sync=0 would return immediately with
             // nothing compiled yet.
+            // Load-start line (unloadfix2, "log that tells me"): if the
+            // game dies during the load, the last line names the zone
+            // and the operation it was doing.
+            Metal_Log("prewarm: zone=%s load=start", zone);
             DB_LoadXAssets(&zi, 1, 1);
 
             // CRASH FIX (2026-12-10, launch crashes 08:13:02 + 08:13:24):

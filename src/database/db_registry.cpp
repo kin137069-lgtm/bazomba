@@ -2580,7 +2580,8 @@ void DB_SetPrewarmSweepActive(bool active)
 // error path), so enter/leave here is balanced. A zone that is not
 // resident (failed load) is a no-op: there is nothing to remove.
 // Callers must call this BEFORE freeing the zone's memory.
-void DB_PrewarmUnloadZoneEntries(const char *name)
+// Return: 0 = zone not resident (no-op), 1 = unloaded, 2 = skipped (world in use).
+int DB_PrewarmUnloadZoneEntries(const char *name)
 {
     unsigned int zoneIndex = 0;
     for (unsigned int i = 1; i < 0x21; ++i)
@@ -2592,7 +2593,7 @@ void DB_PrewarmUnloadZoneEntries(const char *name)
         }
     }
     if (!zoneIndex)
-        return;
+        return 0;
     XZone *zone = 0;
     for (int i = 0; i < g_zoneCount; ++i)
     {
@@ -2603,10 +2604,53 @@ void DB_PrewarmUnloadZoneEntries(const char *name)
         }
     }
     if (!zone)
-        return; // not resident: nothing to remove
+        return 0; // not resident: nothing to remove
     Sys_EnterCriticalSection(CRITSECT_DBHASH);
+    // WORLD-IN-USE GUARD (2026-12-10, unloadfix2 — Sys_Error "Cannot
+    // unload world while it is in use", 13:43:24 session, no crash
+    // report): DB_UnloadXZone -> DB_RemoveComWorld -> Com_UnloadWorld()
+    // Sys_Errors when comWorld.isInUse. isInUse is set when a world is
+    // loaded (Com_LoadWorld_LoadObj) — here the frontend menu background
+    // world — and only cleared by Com_ShutdownWorld during a level
+    // transition, which the sweep never does. Clearing it here would let
+    // the unload proceed but would pull the world out from under the
+    // menu, so instead SKIP the unload for a zone holding a comWorld
+    // while a world is in use. The zone stays resident (its shaders are
+    // already compiled) and the sweep moves on. Zones without a
+    // comWorld, and world zones unloaded while no world is in use, take
+    // the normal path. The scan mirrors DB_UnloadXZoneInternal's hash
+    // walk and runs under the same CRITSECT_DBHASH lock.
+    bool hasComWorld = false;
+    for (unsigned int hash = 0; hash < 0x8000 && !hasComWorld; ++hash)
+    {
+        unsigned int entryIndex = db_hashTable[hash];
+        while (entryIndex && !hasComWorld)
+        {
+            XAssetEntry *entry = &g_assetEntryPool[entryIndex].entry;
+            if (entry->zoneIndex == zoneIndex && entry->asset.type == ASSET_TYPE_COMWORLD)
+            {
+                hasComWorld = true;
+                break;
+            }
+            unsigned int overrideIndex = entry->nextOverride;
+            while (overrideIndex && !hasComWorld)
+            {
+                XAssetEntry *overrideEntry = &g_assetEntryPool[overrideIndex].entry;
+                if (overrideEntry->zoneIndex == zoneIndex && overrideEntry->asset.type == ASSET_TYPE_COMWORLD)
+                    hasComWorld = true;
+                overrideIndex = overrideEntry->nextOverride;
+            }
+            entryIndex = entry->nextHash;
+        }
+    }
+    if (hasComWorld && comWorld.isInUse)
+    {
+        Sys_LeaveCriticalSection(CRITSECT_DBHASH);
+        return 2; // skipped: world in use
+    }
     DB_UnloadXZone(zone, 0);
     Sys_LeaveCriticalSection(CRITSECT_DBHASH);
+    return 1;
 }
 
 XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allowOverride)
