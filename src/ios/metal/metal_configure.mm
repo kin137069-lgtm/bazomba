@@ -36,8 +36,15 @@ std::unordered_set<const void *> &Metal_TextureSet();
 
 namespace {
 
-// The pipeline-cache directory (Application Support/BO1/metal, mirroring
-// the DXVK shader-cache location in NX_DxvkConfigure). Created by
+// The pipeline-cache directory: Documents/BO1/metal, next to the game
+// data — NOT Library/Application Support. The shader cache, binary
+// archive, and pre-warm manifest used to live in Application
+// Support/BO1/metal, the cache the player deletes every time he tests
+// (he deletes the app to verify a fresh install, and Library/ goes
+// with it). The game data in Documents/BO1/ survives — he never
+// re-transfers the 6.6 GB, and the multi-session logs in Documents/
+// prove it persists — so the compiled shaders belong here, saved to a
+// real file next to the game data, not beside the trash can. Created by
 // NX_MetalConfigure; Metal_CacheDir() lazily ensures it if asked first.
 std::string s_cacheDir;
 
@@ -46,9 +53,15 @@ void Metal_EnsureCacheDir()
     if (!s_cacheDir.empty())
         return;
     const char *home = getenv("HOME");
-    std::string base = home ? std::string(home) + "/Library/Application Support/BO1" : std::string("BO1");
-    if (home)
-        mkdir((std::string(home) + "/Library/Application Support").c_str(), 0777);
+    // ARCHIVEFIX: Documents/BO1/metal (persistent — survives app
+    // deletion under LiveContainer, like the game data and logs).
+    // Was: $HOME/Library/Application Support/BO1/metal (wiped with the
+    // cache on every delete-and-reinstall test, so the archive never
+    // survived to serve a second launch).
+    std::string base = home ? std::string(home) + "/Documents/BO1" : std::string("BO1");
+    if (home) {
+        mkdir((std::string(home) + "/Documents").c_str(), 0777);
+    }
     mkdir(base.c_str(), 0777);
     s_cacheDir = base + "/metal";
     mkdir(s_cacheDir.c_str(), 0777);

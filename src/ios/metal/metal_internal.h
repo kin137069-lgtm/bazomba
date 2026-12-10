@@ -394,8 +394,9 @@ extern "C" void IOS_DiagNote(const char *fmt, ...);
 // (metal_present.mm) after each command-buffer commit.
 void Metal_NotePresentCommit(void);
 
-// Pipeline cache directory (Application Support/BO1/metal, mirroring the
-// DXVK shader-cache location). Created by NX_MetalConfigure.
+// Pipeline cache directory (Documents/BO1/metal, next to the game data
+// — persistent across app deletion, unlike the old Library/Application
+// Support location). Created by NX_MetalConfigure.
 const char *Metal_CacheDir(void);
 
 // Force the session binary archive to disk now (metal_shader.mm).
@@ -423,6 +424,7 @@ struct MetalShaderCompileStats {
     unsigned failed = 0;
     double totalMs = 0.0;
     unsigned archiveHits = 0; // LOADFIX: shaders served from the persisted binary archive (no source compile, no per-shader library retained)
+    unsigned archiveMisses = 0; // ARCHIVEFIX: archive lookups that fell through to source compile (a miss on every shader = the archive file is missing or the names don't match)
 };
 void Metal_GetShaderCompileStats(MetalShaderCompileStats *out);
 

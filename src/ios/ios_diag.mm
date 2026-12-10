@@ -755,8 +755,8 @@ void IOS_DiagTick(void) {
                     MetalShaderCompileStats st;
                     Metal_GetShaderCompileStats(&st);
                     double loadingSec = nowSec - s_loadingSince;
-                    IOS_DiagNote("loadstep: map=%s loading for %.0fs compiled=%u archive=%u totalMs=%.0f footprint=%llu avail=%llu",
-                                 map, loadingSec, st.compiled, st.archiveHits, st.totalMs,
+                    IOS_DiagNote("loadstep: map=%s loading for %.0fs compiled=%u archive=%u miss=%u totalMs=%.0f footprint=%llu avail=%llu",
+                                 map, loadingSec, st.compiled, st.archiveHits, st.archiveMisses, st.totalMs,
                                  (unsigned long long)footprintMB, (unsigned long long)availMB);
                     if (loadingSec > 30.0 && nowSec - s_loadStuckLast >= 30.0) {
                         s_loadStuckLast = nowSec;

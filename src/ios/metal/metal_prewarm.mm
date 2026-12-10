@@ -22,16 +22,18 @@
 //   the zone again, so at most ONE sweep zone is resident at a time.
 //
 //   The sweep is RESUMABLE and fail-open. Progress lives in a manifest
-//   (prewarm-msl3-manifest.txt) in the same cache dir: one line per zone
+//   (prewarm-msl4-manifest.txt) in the same cache dir: one line per zone
 //   (`zone` = done, `!zone` = failed, never retry, `~zone` = was loading
 //   when the app died). A zone interrupted by a jetsam / user kill is
 //   marked failed on the next launch and skipped — its shaders compile on
-//   demand later, exactly like today. A marker file (prewarm-msl3.done)
+//   demand later, exactly like today. A marker file (prewarm-msl4.done)
 //   is written only when every zone is done or permanently skipped; a
 //   later launch with a valid marker skips the sweep entirely (~0 s).
 //   The manifest header (tag + FNV-1a of the zone list) invalidates the
 //   sweep when the translator tag bumps (msl3 -> msl4) or the zone list
-//   changes.
+//   changes. ARCHIVEFIX: the cache dir is Documents/BO1/metal now
+//   (persistent — survives app deletion, like the game data), so the
+//   manifest/marker and the archive survive with it.
 //
 // SAFETY — READ BEFORE TOUCHING THIS FILE
 //   A zone-load Com_Error is NOT catchable here, by construction:
@@ -179,7 +181,7 @@ namespace {
 // Bumping the tag there without bumping it here re-sweeps (correct:
 // every cached source was abandoned); bumping it here without a real
 // tag change only costs one redundant sweep.
-const char *kPrewarmTag = "msl3";
+const char *kPrewarmTag = "msl4"; // ARCHIVEFIX: was "msl3" — must match kMetalShaderCacheTag (metal_shader.mm); bumped with the move to the persistent Documents/BO1/metal cache dir, so the sweep runs once and rebuilds the source cache + archive in the new location.
 
 // Zone list (38). Order: shared zones first (their materials are used
 // by every level), then Campaign, then Zombies. See the file header

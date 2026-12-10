@@ -66,6 +66,11 @@
 //   vFace:           bool frontFacing [[front_facing]] (only when used).
 //
 // --- Persistent cache ------------------------------------------------------
+//   Location: Documents/BO1/metal (Metal_CacheDir) — next to the game
+//   data, persistent across app deletion. Was Library/Application
+//   Support/BO1/metal (ARCHIVEFIX 2026-12-10: the player deletes the
+//   app/cache every test, wiping Library/ — the archive never survived
+//   to serve a second launch).
 //   Source files (REQUIRED durable cache — must work):
 //     <Metal_CacheDir()>/<tag>-<16 hex FNV-1a>-vs.metal
 //     <Metal_CacheDir()>/<tag>-<16 hex FNV-1a>-ps.metal
@@ -77,6 +82,9 @@
 //     <Metal_CacheDir()>/pipelines-<tag>.metallibarchive, loaded lazily
 //     once, added to after each source compile, serialized throttled
 //     (only if >5 s since the last serialize) or on Metal_FlushShaderCache().
+//     ARCHIVEFIX: the throttle was broken (g_lastArchiveSerialize init
+//     to time_point::min() overflowed, so it never opened) — fixed to
+//     epoch init, and the archive is also flushed on background.
 //     Load-vs-create (WWDC 2020 session 10615): desc.url loads an
 //     EXISTING archive file; url = nil creates a new, empty archive.
 //     A URL pointing at a file that does not exist yet fails with
@@ -765,7 +773,7 @@ uint64_t Metal_Fnv1a(const void *data, size_t len, uint64_t h = 1469598103934665
 // (the 00:05 device test failed 65 shaders with "no member named
 // 'v_TEXCOORD9' in 'vertex_out'"). The new varyings shift COLOR/NORMAL/...
 // locations, so every cached msl2 pipeline is abandoned at once.
-const char *kMetalShaderCacheTag = "msl3";
+const char *kMetalShaderCacheTag = "msl4"; // ARCHIVEFIX: was "msl3" — the tag changed with the move to the persistent Documents/BO1/metal cache dir, so the sweep runs once and rebuilds the source cache + archive in the new location (a stale msl3 archive/manifest in the old Library/ dir is abandoned, not reused).
 
 // Walk the token stream to the END token (same advance logic as the census
 // walker / translator: opcode = token & 0xFFFF, length = (token>>24)&0xF
@@ -900,7 +908,16 @@ id<MTLBinaryArchive> g_archive = nil;
 id<MTLDevice> g_archiveDevice = nil;
 id<MTLDevice> g_archiveFailedDevice = nil; // creation failed for this device: don't retry every shader (log once)
 std::chrono::steady_clock::time_point g_lastArchiveSerialize =
-    std::chrono::steady_clock::time_point::min();
+    // ARCHIVEFIX: was time_point::min() — `now - min()` OVERFLOWS int64
+    // nanoseconds (now ≈ uptime ≥ 0; min() = INT64_MIN) and wraps to a
+    // large NEGATIVE duration, so `now - min() < 5s` was ALWAYS true and
+    // the throttle NEVER opened: the archive was never serialized via
+    // the throttled path (zero "shader cache:" lines in 14 LOADFIX
+    // launches). Only Metal_FlushShaderCache (force=true) bypassed it,
+    // and that only runs during the sweep — skipped on marker-valid
+    // launches. Epoch init makes `now - epoch` = uptime (positive,
+    // > 5s), so the first serialize runs.
+    std::chrono::steady_clock::time_point{};
 
 // One mutex for the whole compile path: the archive object, the serialize
 // timestamp and the owned-bytecode set are all session-global. Shader
@@ -1070,6 +1087,21 @@ id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
     }
     g_archive = archive;
     g_archiveDevice = device;
+    // ARCHIVEFIX: log the archive state once per session so the next
+    // log proves whether the archive file exists and is being reused.
+    // (Before this, the archive state was silent — 14 LOADFIX launches
+    // with archive=0 and zero "shader cache:" lines, and nothing said
+    // whether the file existed at all.)
+    {
+        struct stat st;
+        long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : -1;
+        if (fileExists)
+            Metal_Log("shader cache: archive loaded from %s (%lld bytes) — lookups will hit if the names match",
+                      path, bytes);
+        else
+            Metal_Log("shader cache: no archive file at %s — starting empty in memory (first launch after install or after a cache delete; the sweep / map loads will populate it)",
+                      path);
+    }
     return g_archive;
 }
 
@@ -1287,11 +1319,30 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
             ++g_shaderCompileCount;
             ++g_shaderArchiveHits;
             g_shaderCompileHashes.insert(hash);
-            Metal_Log("shader %016llx: archive hit — compile skipped",
-                      (unsigned long long)hash);
+            // ARCHIVEFIX: throttled hit log (first 5 + every 500th) with
+            // the name looked up — a good launch has ~1,500 hits, and an
+            // unthrottled line per hit would flood the log. The count in
+            // the shadersum line carries the total.
+            {
+                static unsigned s_archiveHitLogged = 0;
+                if ((++s_archiveHitLogged <= 5) || (s_archiveHitLogged % 500) == 0)
+                    Metal_Log("shader %016llx: archive hit (%s) — compile skipped (%u hits so far)",
+                              (unsigned long long)hash, uniqueName, s_archiveHitLogged);
+            }
             return true;
         }
         ++g_shaderArchiveMisses;
+        // ARCHIVEFIX: a miss was completely silent before — 14 LOADFIX
+        // launches with archive=0 and nothing naming what was looked
+        // up. Log throttled (first 5 + every 500th) with the unique
+        // name, so the next log proves whether lookups use the right
+        // names and whether the archive file was even there.
+        {
+            static unsigned s_archiveMissLogged = 0;
+            if ((++s_archiveMissLogged <= 5) || (s_archiveMissLogged % 500) == 0)
+                Metal_Log("shader %016llx: archive miss (%s) — compiling from source (%u misses so far)",
+                          (unsigned long long)hash, uniqueName, s_archiveMissLogged);
+        }
         if (g_shaderArchiveOnly) {
             // Warm-up archive-only mode: do NOT compile from source
             // here — the shader will compile on demand later. Not a
@@ -1515,6 +1566,7 @@ void Metal_GetShaderCompileStats(MetalShaderCompileStats *out)
     out->failed = g_shaderCompileFailed;
     out->totalMs = g_shaderCompileTotalMs;
     out->archiveHits = g_shaderArchiveHits;
+    out->archiveMisses = g_shaderArchiveMisses;
 }
 
 // Free the resources Metal_CompileShader owns for a shader: the owned

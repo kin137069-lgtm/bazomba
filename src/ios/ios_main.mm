@@ -3211,6 +3211,12 @@ static void BO1UpdateHideButton(void) {
     (void)application;
     void VID_AppActivate(unsigned int activeState, int minimize);
     VID_AppActivate(0, 1); // inactive + minimized: the frame loop pauses
+    // ARCHIVEFIX: flush the shader binary archive to disk now, so the
+    // compiled shaders survive even if the app is killed while
+    // backgrounded. The throttled serialize runs during play, but this
+    // is the guarantee: the archive file in Documents/BO1/metal/ is
+    // up to date when the session ends.
+    Metal_FlushShaderCache();
     printf("bazomba diag: app backgrounded (frame loop paused)\n");
     fflush(stdout);
     IOS_DiagNote("app backgrounded (frame loop paused)");
