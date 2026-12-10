@@ -1526,8 +1526,19 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP2);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP2);
     R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP2);
+    // bloomres (Y): the stock resampleFinal shader produces a near-empty
+    // MIP2 on Metal — bloomdiag2 proves it: MIP1 max 0.125, MIP2 max
+    // 0.002 (a 98% loss), so MIP3/PING/PONG stay ~0 and the bloom glow
+    // never appears. The bloomDownsampleLDR shader is proven to work
+    // (it produced MIP1 with max 0.125 from RESOLVED_SCENE), so use it
+    // for MIP1 -> MIP2 as well, with the texel constants based on MIP1.
+    gfxCmdBufSourceState.input.consts[121][0] = -2.0 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].width;
+    gfxCmdBufSourceState.input.consts[121][1] = -2.0 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].height;
+    gfxCmdBufSourceState.input.consts[121][2] = 2.0 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].width;
+    gfxCmdBufSourceState.input.consts[121][3] = 2.0 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].height;
+    R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL0);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].image);
-    RB_Filter(rgp.resampleFinal, viewInfo);
+    RB_Filter(rgp.bloomDownsampleLDR, viewInfo);
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP3);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3);
     R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3);
