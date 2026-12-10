@@ -2782,7 +2782,7 @@ static void BO1UpdateHideButton(void) {
         CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
         IOS_DiagNote("lifecycle: background isMinimized=1 loop=paused layer=%.0fx%.0f scale=%.2f drawable=%p",
                      lyr ? lyr.drawableSize.width : 0.0, lyr ? lyr.drawableSize.height : 0.0,
-                     lyr ? (double)lyr.contentsScale : 0.0, (void *)lyr);
+                     lyr ? (double)lyr.contentsScale : 0.0, (__bridge void *)lyr);
         if (s_gameView && self.window)
             IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)self.window.rootViewController.view,
                              (__bridge void *)s_gameView, (__bridge void *)lyr);
@@ -2822,7 +2822,7 @@ static void BO1UpdateHideButton(void) {
     fflush(stdout);
     IOS_DiagNote("lifecycle: becomeActive layer=%.0fx%.0f scale=%.2f drawable=%p audio=resumed",
                  lyr ? lyr.drawableSize.width : 0.0, lyr ? lyr.drawableSize.height : 0.0,
-                 lyr ? (double)lyr.contentsScale : 0.0, (void *)lyr);
+                 lyr ? (double)lyr.contentsScale : 0.0, (__bridge void *)lyr);
     if (s_gameView && self.window)
         IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)self.window.rootViewController.view,
                          (__bridge void *)s_gameView, (__bridge void *)lyr);
@@ -2839,7 +2839,7 @@ static void BO1UpdateHideButton(void) {
         CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
         IOS_DiagNote("lifecycle: foreground enter layerBefore=%.0fx%.0f scale=%.2f drawable=%p",
                      lyr ? lyr.drawableSize.width : 0.0, lyr ? lyr.drawableSize.height : 0.0,
-                     lyr ? (double)lyr.contentsScale : 0.0, (void *)lyr);
+                     lyr ? (double)lyr.contentsScale : 0.0, (__bridge void *)lyr);
     }
     if (s_gameView) {
         [s_gameView setNeedsLayout];
@@ -2852,7 +2852,7 @@ static void BO1UpdateHideButton(void) {
         CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
         IOS_DiagNote("lifecycle: foreground pinned layerAfter=%.0fx%.0f scale=%.2f drawable=%p vp=812x375 bb=812x375",
                      lyr ? lyr.drawableSize.width : 0.0, lyr ? lyr.drawableSize.height : 0.0,
-                     lyr ? (double)lyr.contentsScale : 0.0, (void *)lyr);
+                     lyr ? (double)lyr.contentsScale : 0.0, (__bridge void *)lyr);
         if (s_gameView && self.window)
             IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)self.window.rootViewController.view,
                              (__bridge void *)s_gameView, (__bridge void *)lyr);
