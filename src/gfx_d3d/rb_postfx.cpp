@@ -1541,19 +1541,21 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     // Campaign bp is (1,1,1,1) -> no skip there, bit-identical.
     // Gated on RGB channels only: bp[3] dips below 1.0 in Campaign
     // blend lines, so the alpha channel must not gate.
-    bool streakSkipped = false;
-    if ( viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f
-        || viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f
-        || viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f )
-    {
-        streakSkipped = true;
-    }
-    else
-    {
-        RB_BloomStreak(viewInfo, &srcRt, &dstRt);
-    }
-    // streakskip: throttled proof line (1/sec) — skipped=1 in the
-    // temple (the floor engages), skipped=0 in Campaign (bp 1.0).
+    // streakoff (T): skip the streak ALWAYS. The streak renders as
+    // harsh thin lines on Metal — white strings in front of cars and
+    // lights in Campaign, red streaks across the whole menu after
+    // quitting Campaign (it smears the red interrogation-room light
+    // sideways across the screen). It ran in Campaign/menu (bp 1.0,
+    // skipped=0) and was only skipped in the temple, so the P gate
+    // never protected the places the user actually plays. The user
+    // reported the white strings and they were not fixed — this is
+    // the fix. The soft bloom glow comes from the blur (PING/PONG),
+    // not the streak, so skipping it removes the lines without
+    // removing the glow.
+    bool streakSkipped = true;
+    // (RB_BloomStreak not called — the streak is off everywhere.)
+    // streakskip: throttled proof line (1/sec) — skipped=1 always
+    // since build T (the streak is off everywhere).
     {
         static unsigned int s_streakskipLastMs = 0;
         unsigned int nowMs = Sys_Milliseconds();
