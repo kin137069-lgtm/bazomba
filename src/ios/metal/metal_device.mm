@@ -824,10 +824,30 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
     for (unsigned s = 0; s < 3; ++s) {
         const unsigned live = state->streamStride[s];
         const unsigned summed = (unsigned)decl->vertexDesc.layouts[s].stride;
-        if (live) {
+        if (live && summed) {
             vd.layouts[s].stride = live;
             vd.layouts[s].stepFunction = MTLVertexStepFunctionPerVertex;
             vd.layouts[s].stepRate = 1;
+        } else if (live && !summed) {
+            // VDESCFIX: the live SetStreamSource stride is STALE — the
+            // declaration has no attributes on this stream, so setting a
+            // layout stride would make the descriptor invalid: Metal
+            // aborts in newSerializedDescriptor ("None of the attributes
+            // set bufferIndex to N, but MTLVertexDescriptor set buffer
+            // layout[N].stride(...)"). This killed zombie_cosmodrome in
+            // the sun shadow map draw (19:57:16, SIGABRT): stream 2 had
+            // a stale live stride of 4 but no stream-2 attributes, because
+            // SetStreamSource strides persist across draws (the engine
+            // never clears a stream it stops using) while the shadow VS
+            // reads position only. Leave the stride unset (0) — no vertex
+            // data is read from this stream — and log it once per
+            // (decl, stream) so the next log names the exact decl.
+            static std::unordered_set<uint64_t> loggedVdesc;
+            const uint64_t vkey = ((uint64_t)(uintptr_t)decl << 3) | s;
+            if (loggedVdesc.insert(vkey).second) {
+                Metal_Log("render: VDESCFAIL decl %p stream %u liveStride=%u summed=0 — stale SetStreamSource stride, layout stride NOT set (no attributes on this stream)",
+                          (const void *)decl, s, live);
+            }
         }
         // Diagnostic: prove the mismatch on device, once per decl.
         if (live && summed && live != summed) {
@@ -836,6 +856,27 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
                 Metal_Log("stride: decl %p stream %u summed=%u live=%u — using live SetStreamSource stride",
                           (const void *)decl, s, summed, live);
             }
+        }
+    }
+    // VDESCFIX safety net: Metal aborts (SIGABRT) if a layout stride is
+    // set for a buffer index no attribute references. Verify the final
+    // descriptor and clear any such stride, so no other path can build
+    // an invalid descriptor. (Pipeline builds are cached, so this runs
+    // only when a new pipeline is created, not per draw.)
+    for (unsigned s = 0; s < 3; ++s) {
+        if (vd.layouts[s].stride == 0) continue;
+        bool used = false;
+        for (unsigned a = 0; a < 31; ++a) {
+            if (vd.attributes[a].format != MTLVertexFormatInvalid &&
+                vd.attributes[a].bufferIndex == s) {
+                used = true;
+                break;
+            }
+        }
+        if (!used) {
+            Metal_Log("render: VDESCFAIL decl %p stream %u stride=%u — no attribute uses bufferIndex %u, clearing layout stride",
+                      (const void *)decl, s, (unsigned)vd.layouts[s].stride, s);
+            vd.layouts[s].stride = 0;
         }
     }
     desc.vertexDescriptor = vd;
@@ -1160,6 +1201,32 @@ id<MTLTexture> Metal_FallbackNeutralS13(MetalDeviceState *state)
 id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTexture9 *handle)
 {
     id<MTLTexture> fallback = Metal_FallbackTexture(state);
+    // VDESCFIX/DANGLING: SetTexture stores the raw facade pointer with no
+    // AddRef, so a texture released after being bound leaves a DANGLING
+    // handle in boundTexture[]. Unwrapping it (handle->nxNative) reads
+    // freed memory → garbage → SIGSEGV (19:15:25, spot shadow map draw,
+    // fault 0xa7a63ce260909673). Check the live-texture set FIRST
+    // (pointer-value comparison under the registry mutex, no dereference
+    // — safe for a dangling pointer) and return the fallback + log
+    // instead of crashing. Every D3D9-created texture is in the set
+    // (inserted at CreateTexture/Volume/Cube, erased at Release when the
+    // refcount hits 0), so a non-null handle missing from the set is
+    // provably freed, not merely unregistered.
+    if (handle) {
+        bool live = false;
+        {
+            std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
+            live = Metal_TextureSet().count((const void *)handle) != 0;
+        }
+        if (!live) {
+            static std::unordered_set<const void *> loggedDangling;
+            if (loggedDangling.insert((const void *)handle).second) {
+                Metal_Log("render: DANGLING texture handle %p not in live set — fallback bound (was freed after SetTexture, no AddRef)",
+                          (const void *)handle);
+            }
+            return fallback;
+        }
+    }
     MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
     if (!mt) {
         // White-flash diagnostic (6h round): a NULL handle binds the
@@ -1783,7 +1850,7 @@ const char *Metal_TexSumSubst()
     // (online menu PatchEntry ungating), EDGEPAINT (bottom-line blit,
     // framebufferOnly=NO), DIAGSUM (IOS_DiagSummary hub + *sum lines),
     // PREWARM (first-launch whole-game shader sweep).
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
