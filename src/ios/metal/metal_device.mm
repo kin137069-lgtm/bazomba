@@ -1760,7 +1760,14 @@ const char *Metal_TexSumSubst()
     // Present gate), HEADLOG -> HEADLOG2 (lt/sm + skipped), new tags
     // LIFECYCLE (quit/resume/audio/line lifecycle log), CARCTL (car
     // diagnostic + car controls), PROMPT (button-prompt substitution).
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+BLOOMRES";
+    // 6h round: BLOOMRES removed (build Y proved the replacement
+    // produces a fully black MIP2 — stock resampleFinal restored, the
+    // MIP2 cause is still under investigation via mip2probe:); new
+    // tags RUNBIND (Campaign L3 binding + verification log), UNGATE
+    // (online menu PatchEntry ungating), EDGEPAINT (bottom-line blit,
+    // framebufferOnly=NO), DIAGSUM (IOS_DiagSummary hub + *sum lines),
+    // PREWARM (first-launch whole-game shader sweep).
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,

@@ -151,6 +151,65 @@ extern "C" void IOS_ScreenSize(int *width, int *height) {
     if (height) *height = s_sh;
 }
 
+// Phase 3 (shader pre-warm): plain progress overlay for the first-launch
+// sweep. The sweep runs synchronously on the engine thread (a background
+// queue — WinMain never runs on the main thread), so this function only
+// ever dispatches to the main queue; the main runloop paints the label
+// while the engine thread is busy loading zones. text == NULL hides
+// and removes the label. Called ONLY from Metal_PrewarmAllZones
+// (src/ios/metal/metal_prewarm.mm); it touches no button or controls
+// code. The label is a plain UIKit label on the root view — no new
+// assets. The idle timer is disabled while the overlay is up so iOS
+// does not dim/lock the screen during a 10-20 minute first launch,
+// and re-enabled when the overlay hides.
+static UILabel *s_prewarmLabel = nil;
+extern "C" void IOS_PrewarmOverlay(const char *text) {
+    // Copy the text: the caller may free/reuse its buffer before the
+    // main queue runs.
+    NSString *nsText = text ? [NSString stringWithUTF8String:text] : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!nsText) {
+            [s_prewarmLabel removeFromSuperview];
+            s_prewarmLabel = nil;
+            [UIApplication sharedApplication].idleTimerDisabled = NO;
+            return;
+        }
+        if (!s_prewarmLabel) {
+            UIView *parent = s_gameView ? s_gameView.superview : nil;
+            if (!parent) parent = s_gameView;
+            if (!parent) return; // window not built yet: nothing to show on
+            s_prewarmLabel = [[UILabel alloc] init];
+            s_prewarmLabel.numberOfLines = 0;
+            s_prewarmLabel.textAlignment = NSTextAlignmentCenter;
+            s_prewarmLabel.textColor = [UIColor whiteColor];
+            s_prewarmLabel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.7];
+            s_prewarmLabel.font = [UIFont boldSystemFontOfSize:16];
+            s_prewarmLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                UIViewAutoresizingFlexibleHeight |
+                UIViewAutoresizingFlexibleLeftMargin |
+                UIViewAutoresizingFlexibleRightMargin |
+                UIViewAutoresizingFlexibleTopMargin |
+                UIViewAutoresizingFlexibleBottomMargin;
+            [parent addSubview:s_prewarmLabel];
+            [UIApplication sharedApplication].idleTimerDisabled = YES;
+        }
+        s_prewarmLabel.text = nsText;
+        [s_prewarmLabel sizeToFit];
+        // Centre it, keeping it inside the view with a margin. The
+        // label is re-centred on every update because the interface
+        // rotates (portrait launch -> landscape) during boot.
+        UIView *parent = s_prewarmLabel.superview;
+        if (parent) {
+            CGRect b = parent.bounds;
+            CGRect f = s_prewarmLabel.frame;
+            CGFloat w = MIN(f.size.width + 40, b.size.width - 40);
+            CGFloat h = f.size.height + 24;
+            s_prewarmLabel.frame = CGRectMake((b.size.width - w) / 2,
+                                              (b.size.height - h) / 2, w, h);
+        }
+    });
+}
+
 @implementation BO1View
 // fix-27 (RUN does not work in LiveContainer): the touch currently held
 // on the RUN button's frame via the game-view fallback (see touchesBegan

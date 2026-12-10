@@ -1,0 +1,532 @@
+// metal_prewarm.mm — Phase 3: whole-game shader pre-warm.
+//
+// The user's order (2026-12-09): "the whole bo1 game shaders built in day
+// one in the first loading screen and saved on files for the next launches.
+// Not every map alone not every campaign area alone the whole game."
+//
+// HOW IT WORKS
+//   Metal_PrewarmAllZones() runs once, on the engine thread, from the end
+//   of Com_Init (after CL_InitRenderer + Com_LoadFrontEnd). For every game
+//   zone it loads the zone synchronously (DB_LoadXAssets, sync=1), which
+//   loads the zone's materials — and material load creates the shaders
+//   EAGERLY: Load_CreateMaterialPixelShader/VertexShader
+//   (src/gfx_d3d/r_material.cpp) call dx.device->CreatePixelShader /
+//   CreateVertexShader inline (Sys_CanCreateDeviceResourcesInline() is
+//   true on 64-bit, src/qcommon/threads.cpp:693), and the Metal backend's
+//   CreatePixelShader/CreateVertexShader call Metal_CompileShader
+//   synchronously (src/ios/metal/metal_device.mm). Compiling writes the
+//   MSL source into the persistent source cache
+//   (<Metal_CacheDir()>/<tag>-<hash>-vs|ps.metal), so later launches hit
+//   the cache (~0.055 ms vs ~58.4 ms cold, measured). After each zone the
+//   sweep flushes the binary archive (Metal_FlushShaderCache) and unloads
+//   the zone again, so at most ONE sweep zone is resident at a time.
+//
+//   The sweep is RESUMABLE and fail-open. Progress lives in a manifest
+//   (prewarm-msl3-manifest.txt) in the same cache dir: one line per zone
+//   (`zone` = done, `!zone` = failed, never retry, `~zone` = was loading
+//   when the app died). A zone interrupted by a jetsam / user kill is
+//   marked failed on the next launch and skipped — its shaders compile on
+//   demand later, exactly like today. A marker file (prewarm-msl3.done)
+//   is written only when every zone is done or permanently skipped; a
+//   later launch with a valid marker skips the sweep entirely (~0 s).
+//   The manifest header (tag + FNV-1a of the zone list) invalidates the
+//   sweep when the translator tag bumps (msl3 -> msl4) or the zone list
+//   changes.
+//
+// SAFETY — READ BEFORE TOUCHING THIS FILE
+//   A zone-load Com_Error is NOT catchable here, by construction:
+//   DB_Thread has its own setjmp (src/database/db_registry.cpp:3993)
+//   whose handler is Com_ErrorAbort() = Sys_Error() — a fatal process
+//   exit (src/qcommon/common.cpp:826). No setjmp guard on the engine
+//   thread can intercept it. The fallback therefore rests on PREVENTION,
+//   not recovery:
+//     1. Every zone file is checked on disk BEFORE its load (the same
+//        resolution the engine itself uses: DB_BuildOSPath_Unlocalized
+//        then DB_BuildOSPath — src/database/db_registry.cpp:4139). A
+//        missing zone is recorded failed and skipped, never loaded.
+//        (A missing zone would otherwise be ERR_DROP — "ERROR: Could not
+//        find zone" — and kill the boot.)
+//     2. The load is the EXACT call normal play makes for a level
+//        (DB_LoadXAssets, allocFlags 0x800, sync=1 — the same record
+//        Com_LoadLevelFastFiles builds for a map, src/qcommon/
+//        common.cpp:3387), one zone at a time, with the zone unloaded
+//        before the next. Zones that load fine in play load fine here.
+//   Residual risk, stated plainly: the frontend stays resident during
+//   the sweep (unloading it would break the boot sequence), so peak
+//   memory is frontend + one level zone — more than a normal level
+//   load, where the menu zones are unloaded first. If that overflows an
+//   asset pool the process exits (see above) — but the manifest records
+//   the zone as in-progress first, so the next launch marks it failed,
+//   skips it, and the sweep still completes. The game can never be
+//   boot-looped by the sweep: every launch makes monotonic progress
+//   and a failed zone is never retried.
+//
+// WHAT THE SWEEP DOES NOT COVER (limits, do not pretend otherwise)
+//   - Pipelines (MTLRenderPipelineState) cannot be pre-warmed: the
+//     pipeline key includes runtime state, and there is no counter or
+//     timing for newRenderPipelineStateWithDescriptor.
+//   - Video (Bink/MJPEG) shaders are not covered.
+//   - Technique-variant dependence on runtime dvars is UNVERIFIED: the
+//     sweep compiles every shader of every material the zone loads;
+//     whether a dvar-selected variant adds shaders beyond the loaded
+//     materials is not established in code.
+//   - Shaders from later-added content need a re-sweep (zone-list hash
+//     in the manifest header forces one when the list changes).
+//   - A GPU migration invalidates the binary archive (the MSL source
+//     cache still applies; only the archive is device-specific).
+//
+// ZONE LIST — how it was confirmed (2026-12-10)
+//   Campaign (22): s_campaignLevels_SP, src/client/cl_main.cpp:195-198.
+//   Zombies (11 maps + common_zombie): s_dbPatchZoneNames,
+//     src/database/db_registry.cpp:3493-3496.
+//   maps/mapsTable.csv is NOT in the repo (it is game data inside the
+//   .ff files), so the list was confirmed against the on-disk zone set
+//   instead: ~/workspace/bo1-ios/full-game/zone/Common/ (86 .ff). Every
+//   code-listed zone has its .ff on disk. Two on-disk extras are swept
+//   as well: so_narrative6_frontend.ff (exists, but is NOT in the
+//   22-entry campaign list) and terminal.ff (menu terminal scene).
+//   `common` / `common_zombie` (shared-asset zones, loaded by
+//   Com_LoadCommonFastFile at allocFlags 0x100 in real play) and `patch`
+//   (boot zone, already loaded — skipped by the DB_IsZoneLoaded check)
+//   are included so shared materials are covered. `frontend` and
+//   `code_post_gfx` are NOT listed: they are already loaded at the hook
+//   point, so their shaders are already compiled. MP maps (mp_*) are
+//   NOT swept: this is the SP build and the mission is Zombies-only.
+//
+// TIMING (measured numbers, not guesses)
+//   Cold compile floor: >=8,001 shaders x ~58.4 ms mean = ~7.8 min
+//   serial, plus zone load/unload + translation + cache writes
+//   (unmeasured) — realistic first-launch total 10-20 min. Warm cost
+//   is ~0.055 ms/shader, ~0.4 s for the whole game. The overlay says
+//   so honestly ("first launch only, may take several minutes") so the
+//   user does not kill the app thinking it froze.
+
+#include <windows.h>
+#include <win32/win_shared.h> // Sys_Milliseconds
+
+#include "metal_internal.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+// ---------------------------------------------------------------------------
+// Engine functions used by the sweep. Declared locally (same pattern as
+// metal_device.mm:82) so this file does not drag the engine's database
+// headers into the Metal backend. Signatures must match
+// src/database/db_registry.h exactly (XZoneInfo is db_registry.h:85:
+// { const char *name; int allocFlags; int freeFlags; }).
+// ---------------------------------------------------------------------------
+struct XZoneInfo {
+    const char *name;
+    int allocFlags;
+    int freeFlags;
+};
+bool DB_IsZoneLoaded(const char *name);
+void DB_LoadXAssets(XZoneInfo *zoneInfo, unsigned int zoneCount, int sync);
+void DB_UnloadXAssetsMemoryForZone(int zoneFreeFlags, int zoneFreeBit);
+void DB_BuildOSPath(const char *zoneName, const char *ext, unsigned int size, char *filename);
+void DB_BuildOSPath_Unlocalized(const char *zoneName, const char *ext, unsigned int size, char *filename);
+
+// Phase 2 log hub (src/ios/ios_diag.h:85) and the UIKit progress overlay
+// (src/ios/ios_main.mm). Declared locally; both are extern "C".
+extern "C" void IOS_DiagSummary(const char *category, const char *fmt, ...);
+extern "C" void IOS_DiagNote(const char *fmt, ...);
+extern "C" void IOS_PrewarmOverlay(const char *text);
+
+namespace {
+
+// Cache tag: must match kMetalShaderCacheTag (metal_shader.mm:767).
+// Bumping the tag there without bumping it here re-sweeps (correct:
+// every cached source was abandoned); bumping it here without a real
+// tag change only costs one redundant sweep.
+const char *kPrewarmTag = "msl3";
+
+// Zone list (38). Order: shared zones first (their materials are used
+// by every level), then Campaign, then Zombies. See the file header
+// for how each group was confirmed.
+const char *const kPrewarmZones[] = {
+    // Shared zones.
+    "common", "common_zombie", "patch",
+    // Campaign (22) + on-disk extras.
+    "cuba", "so_narrative1_frontend", "vorkuta", "pentagon", "flashpoint",
+    "so_narrative2_frontend", "khe_sanh", "hue_city", "kowloon",
+    "so_narrative3_frontend", "fullahead", "creek_1",
+    "so_narrative4_frontend", "river", "wmd_sr71", "wmd", "pow",
+    "so_narrative5_frontend", "rebirth", "int_escape", "underwaterbase",
+    "outro", "so_narrative6_frontend", "terminal",
+    // Zombies (11 maps).
+    "zombie_theater", "zombie_pentagon", "zombie_cosmodrome",
+    "zombie_coast", "zombie_temple", "zombie_moon",
+    "zombie_cod5_asylum", "zombie_cod5_factory", "zombie_cod5_prototype",
+    "zombie_cod5_sumpf", "zombietron",
+};
+const unsigned kPrewarmZoneCount =
+    (unsigned)(sizeof(kPrewarmZones) / sizeof(kPrewarmZones[0]));
+
+// The sweep loads each zone exactly as a level load does
+// (Com_LoadLevelFastFiles, common.cpp:3387): allocFlags 0x800.
+// DB_LoadXAssets expands that record (db_registry.cpp:3493-3560):
+//   - a "<zone>_patch" record at 0x2000, for the 12 zombie names only;
+//   - a localized companion ("en<zone>") at 0x1000.
+// The unload below must free all three tiers, or the patch/companion
+// zones stay resident and memory accumulates across the sweep. The
+// tiers are exclusive to sweep zones at this point in boot (frontend
+// is 0x2000000, patch_ui 0x4000000, code_post_gfx 1, patch 8), so
+// unloading them cannot touch the menu.
+const int kPrewarmAllocFlags = 0x800;
+
+// FNV-1a 64-bit (same hash as the shader cache key, metal_shader.mm).
+uint64_t PrewarmFnv1a(const void *data, size_t len, uint64_t h = 14695981039346656037ull) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < len; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+uint64_t PrewarmZoneListHash() {
+    uint64_t h = 14695981039346656037ull;
+    for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
+        h = PrewarmFnv1a(kPrewarmZones[i], strlen(kPrewarmZones[i]), h);
+        h = PrewarmFnv1a("\n", 1, h);
+    }
+    return h;
+}
+
+void PrewarmManifestPath(char *out, size_t outSize) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/prewarm-%s-manifest.txt", dir ? dir : "", kPrewarmTag);
+}
+
+void PrewarmMarkerPath(char *out, size_t outSize) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/prewarm-%s.done", dir ? dir : "", kPrewarmTag);
+}
+
+bool PrewarmFileExists(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
+
+// Manifest state for this run.
+struct PrewarmState {
+    uint64_t zonesHash = 0;
+    bool headerValid = false;
+    // Per-zone status, parallel to kPrewarmZones: 0 = pending,
+    // 1 = done, 2 = failed (never retry), 3 = was in progress when the
+    // app died (becomes failed on this run).
+    std::vector<int> status;
+};
+
+std::string PrewarmManifestText(const PrewarmState &st) {
+    std::string out;
+    char header[128];
+    snprintf(header, sizeof(header), "tag=%s\nzones=%016llx\n", kPrewarmTag,
+             (unsigned long long)st.zonesHash);
+    out += header;
+    for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
+        if (st.status[i] == 1) { out += kPrewarmZones[i]; out += "\n"; }
+        else if (st.status[i] == 2) { out += "!"; out += kPrewarmZones[i]; out += "\n"; }
+        else if (st.status[i] == 3) { out += "~"; out += kPrewarmZones[i]; out += "\n"; }
+    }
+    return out;
+}
+
+// Atomic manifest write (temp file + rename) so a kill mid-write
+// cannot leave a half-written manifest behind.
+void PrewarmWriteManifest(const PrewarmState &st) {
+    char path[1024], tmp[1024];
+    PrewarmManifestPath(path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    std::string text = PrewarmManifestText(st);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) {
+        Metal_Log("prewarm: manifest write failed (%s)", tmp);
+        return;
+    }
+    size_t w = fwrite(text.data(), 1, text.size(), f);
+    if (fclose(f) != 0 || w != text.size()) {
+        Metal_Log("prewarm: manifest write failed (short write)");
+        remove(tmp);
+        return;
+    }
+    if (rename(tmp, path) != 0)
+        Metal_Log("prewarm: manifest rename failed");
+}
+
+PrewarmState PrewarmReadManifest() {
+    PrewarmState st;
+    st.zonesHash = PrewarmZoneListHash();
+    st.status.assign(kPrewarmZoneCount, 0);
+    char path[1024];
+    PrewarmManifestPath(path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) return st; // no manifest yet: fresh sweep
+    char line[128];
+    bool sawTag = false, sawZones = false, zonesMatch = false;
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = '\0';
+        if (strncmp(line, "tag=", 4) == 0) {
+            sawTag = (strcmp(line + 4, kPrewarmTag) == 0);
+            continue;
+        }
+        if (strncmp(line, "zones=", 6) == 0) {
+            unsigned long long v = 0;
+            sawZones = true;
+            zonesMatch = (sscanf(line + 6, "%llx", &v) == 1 &&
+                          v == (unsigned long long)st.zonesHash);
+            continue;
+        }
+        if (line[0] == '\0' || line[0] == '#') continue;
+        const char *name = line;
+        int status = 1;
+        if (name[0] == '!') { status = 2; ++name; }
+        else if (name[0] == '~') { status = 3; ++name; }
+        for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
+            if (strcmp(name, kPrewarmZones[i]) == 0) {
+                st.status[i] = status;
+                break;
+            }
+        }
+    }
+    fclose(f);
+    st.headerValid = (sawTag && sawZones && zonesMatch);
+    if (!st.headerValid) {
+        // Tag bump or zone-list change: the old manifest is meaningless.
+        // Start fresh (the stale marker is deleted by the caller).
+        st.status.assign(kPrewarmZoneCount, 0);
+    }
+    return st;
+}
+
+// The zone file exists iff the engine's own resolution finds it:
+// unlocalized (zone/Common/<zone>.ff) first, localized
+// (zone/<lang>/<zone>.ff) second — db_registry.cpp:4139-4141.
+bool PrewarmZoneFileExists(const char *zone) {
+    char path[1024];
+    DB_BuildOSPath_Unlocalized(zone, ".ff", sizeof(path), path);
+    if (GetFileAttributesA(path) != (DWORD)-1) return true;
+    DB_BuildOSPath(zone, ".ff", sizeof(path), path);
+    return GetFileAttributesA(path) != (DWORD)-1;
+}
+
+void PrewarmUnloadSweepZone() {
+    // Free every tier the load expansion may have allocated (see
+    // kPrewarmAllocFlags). Each call only unloads zones whose flags
+    // contain that bit, so the menu zones are untouched.
+    DB_UnloadXAssetsMemoryForZone(0x800, 0x800);
+    DB_UnloadXAssetsMemoryForZone(0x2000, 0x2000);
+    DB_UnloadXAssetsMemoryForZone(0x1000, 0x1000);
+}
+
+void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
+                         unsigned shadersBuilt) {
+    char text[512];
+    snprintf(text, sizeof(text),
+             "Building all shaders — first launch only, may take several minutes\n"
+             "Zone %u/%u: %s — %u shaders built so far",
+             done + 1, total, zone, shadersBuilt);
+    IOS_PrewarmOverlay(text);
+}
+
+} // namespace
+
+extern "C" void Metal_PrewarmAllZones(void) {
+    const char *dir = Metal_CacheDir();
+    if (!dir || !*dir) {
+        Metal_Log("prewarm: no cache dir — sweep aborted, game starts as today");
+        return;
+    }
+
+    char markerPath[1024];
+    PrewarmMarkerPath(markerPath, sizeof(markerPath));
+
+    PrewarmState st = PrewarmReadManifest();
+    if (!st.headerValid) {
+        // Stale manifest/marker from a tag bump or list change: drop
+        // the marker so a re-sweep is not skipped, then start fresh.
+        remove(markerPath);
+    } else if (PrewarmFileExists(markerPath)) {
+        IOS_DiagSummary("prewarm", "prewarm: skipped (marker valid) tag=%s zones=%u",
+                        kPrewarmTag, kPrewarmZoneCount);
+        return;
+    }
+
+    // A zone left "~" (in progress) by a previous run means that run
+    // died or was killed while loading it: never retry it. Its shaders
+    // compile on demand later, exactly like today.
+    for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
+        if (st.status[i] == 3) {
+            st.status[i] = 2;
+            Metal_Log("prewarm: zone %s was interrupted last run — skipping permanently",
+                      kPrewarmZones[i]);
+        }
+    }
+    PrewarmWriteManifest(st);
+
+    unsigned alreadyDone = 0, alreadyFailed = 0;
+    for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
+        if (st.status[i] == 1) ++alreadyDone;
+        else if (st.status[i] == 2) ++alreadyFailed;
+    }
+    if (alreadyDone > 0 || alreadyFailed > 0)
+        Metal_Log("prewarm: resuming — %u zones done, %u skipped, %u to go",
+                  alreadyDone, alreadyFailed,
+                  kPrewarmZoneCount - alreadyDone - alreadyFailed);
+
+    const unsigned int sweepT0 = Sys_Milliseconds();
+    unsigned zonesDone = alreadyDone, zonesFailed = alreadyFailed;
+    MetalShaderCompileStats baseStats;
+    Metal_GetShaderCompileStats(&baseStats);
+
+    try {
+        for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
+            const char *zone = kPrewarmZones[i];
+            if (st.status[i] == 1 || st.status[i] == 2)
+                continue; // done, or failed permanently
+
+            MetalShaderCompileStats curStats;
+            Metal_GetShaderCompileStats(&curStats);
+            // zonesDone already counts zones skipped as already-loaded,
+            // so processed = done + failed.
+            PrewarmShowProgress(zonesDone + zonesFailed,
+                                kPrewarmZoneCount, zone,
+                                curStats.distinct - baseStats.distinct);
+
+            if (DB_IsZoneLoaded(zone)) {
+                // Already resident (boot zone, e.g. patch): its shaders
+                // are already compiled. Count it done.
+                st.status[i] = 1;
+                ++zonesDone;
+                Metal_Log("prewarm: zone %s already loaded — shaders already built",
+                          zone);
+                PrewarmWriteManifest(st);
+                continue;
+            }
+
+            if (!PrewarmZoneFileExists(zone)) {
+                // Missing .ff: loading it would be a fatal ERR_DROP
+                // ("ERROR: Could not find zone"). Record failed, never
+                // retry — the game itself cannot load this zone either.
+                st.status[i] = 2;
+                ++zonesFailed;
+                Metal_Log("prewarm: zone %s has no .ff on disk — skipping permanently",
+                          zone);
+                PrewarmWriteManifest(st);
+                continue;
+            }
+
+            // Mark in-progress BEFORE the load: if the process dies
+            // (jetsam, user kill) mid-load, the next launch sees "~"
+            // and skips this zone instead of retrying it forever.
+            st.status[i] = 3;
+            PrewarmWriteManifest(st);
+
+            MetalShaderCompileStats before, after;
+            Metal_GetShaderCompileStats(&before);
+            const unsigned int zoneT0 = Sys_Milliseconds();
+            XZoneInfo zi;
+            zi.name = zone;
+            zi.allocFlags = kPrewarmAllocFlags;
+            zi.freeFlags = 0;
+            // sync=1: returns only after the database thread has
+            // finished the load (DB_LoadXAssets -> DB_LoadXZone ->
+            // Sys_SyncDatabase). sync=0 would return immediately with
+            // nothing compiled yet.
+            DB_LoadXAssets(&zi, 1, 1);
+            const double zoneMs = (double)(Sys_Milliseconds() - zoneT0);
+            Metal_GetShaderCompileStats(&after);
+
+            if (!DB_IsZoneLoaded(zone)) {
+                // The load returned but the zone is not resident: the
+                // DB thread dropped it silently (or a sub-load failed).
+                // Do NOT count it done — record failed so the log shows
+                // the gap and the zone is never retried; its shaders
+                // compile on demand later, exactly like today. (The
+                // check must run BEFORE the unload below, which is what
+                // makes the zone non-resident on the success path.)
+                Metal_FlushShaderCache();
+                PrewarmUnloadSweepZone();
+                st.status[i] = 2;
+                ++zonesFailed;
+                Metal_Log("prewarm: zone %s load returned but zone not resident — "
+                          "marking failed (compiled=%u in this zone)",
+                          zone, after.compiled - before.compiled);
+                PrewarmWriteManifest(st);
+                continue;
+            }
+
+            // Persist what this zone built before moving on, then free
+            // the zone so at most one sweep zone is resident.
+            Metal_FlushShaderCache();
+            PrewarmUnloadSweepZone();
+
+            st.status[i] = 1;
+            ++zonesDone;
+            PrewarmWriteManifest(st);
+
+            IOS_DiagSummary("prewarm",
+                            "prewarmsum: zone=%s compiled=%u hit=%u miss=%u failed=%u "
+                            "distinctTotal=%u zoneMs=%.0f",
+                            zone,
+                            after.compiled - before.compiled,
+                            after.srcCacheHits - before.srcCacheHits,
+                            after.srcCacheMisses - before.srcCacheMisses,
+                            after.failed - before.failed,
+                            after.distinct, zoneMs);
+        }
+    } catch (...) {
+        // Defensive only: the engine's own failures are longjmps, not
+        // C++ exceptions (see the file header). A C++ exception here
+        // means one of this file's own allocations failed; abort the
+        // sweep, hide the overlay, and let the game start as today.
+        // No marker is written, so the next launch retries the sweep.
+        Metal_Log("prewarm: C++ exception during sweep — aborting, no marker written");
+        IOS_PrewarmOverlay(nullptr);
+        return;
+    }
+
+    const double sweepSec = (double)(Sys_Milliseconds() - sweepT0) / 1000.0;
+    MetalShaderCompileStats endStats;
+    Metal_GetShaderCompileStats(&endStats);
+
+    // All zones done or permanently skipped: write the marker so later
+    // launches skip the sweep entirely.
+    FILE *mf = fopen(markerPath, "wb");
+    if (mf) {
+        fprintf(mf, "tag=%s\nzones=%016llx\ncompleted=%u\nfailed=%u\n"
+                    "distinctShaders=%u\nseconds=%.1f\n",
+                kPrewarmTag, (unsigned long long)st.zonesHash,
+                zonesDone, zonesFailed, endStats.distinct, sweepSec);
+        fclose(mf);
+    } else {
+        Metal_Log("prewarm: marker write failed (%s) — sweep will repeat next launch",
+                  markerPath);
+    }
+
+    IOS_PrewarmOverlay(nullptr);
+    // The final proof line must NOT go through the throttled
+    // IOS_DiagSummary hub (1/s per category): a fast final zone could
+    // suppress it. Emit it unthrottled to BOTH logs instead — Metal_Log
+    // (kisakblack.log) and IOS_DiagNote (ios-diag.log). Per-zone lines
+    // above use the hub; a cold zone load takes seconds, so the 1/s
+    // throttle does not drop them in the case that matters.
+    char doneLine[512];
+    snprintf(doneLine, sizeof(doneLine),
+             "prewarmsum: DONE zones=%u done=%u failed=%u "
+             "compiled=%u hit=%u miss=%u failedShaders=%u distinct=%u "
+             "totalMs=%.0f sweepSec=%.1f",
+             kPrewarmZoneCount, zonesDone, zonesFailed,
+             endStats.compiled - baseStats.compiled,
+             endStats.srcCacheHits - baseStats.srcCacheHits,
+             endStats.srcCacheMisses - baseStats.srcCacheMisses,
+             endStats.failed - baseStats.failed,
+             endStats.distinct,
+             endStats.totalMs - baseStats.totalMs, sweepSec);
+    Metal_Log("%s", doneLine);
+    IOS_DiagNote("%s", doneLine);
+}

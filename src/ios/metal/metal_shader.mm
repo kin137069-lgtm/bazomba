@@ -860,6 +860,21 @@ std::chrono::steady_clock::time_point g_lastArchiveSerialize =
 // creation is render-thread-only, so this never contends in practice.
 std::mutex g_shaderMutex;
 
+// Phase 3 (shader pre-warm) counters: cumulative Metal_CompileShader
+// outcomes, read via Metal_GetShaderCompileStats (declared in
+// metal_internal.h). Updated under g_shaderMutex, which
+// Metal_CompileShader already holds for its whole body, so no extra
+// locking is needed at the increment sites. `distinct` counts distinct
+// shader hashes (the whole-game census); `compiled` counts every
+// compile call, including re-creates of a hash already seen in another
+// material/zone.
+unsigned g_shaderCompileCount = 0;
+unsigned g_shaderCompileHits = 0;
+unsigned g_shaderCompileMisses = 0;
+unsigned g_shaderCompileFailed = 0;
+double g_shaderCompileTotalMs = 0.0;
+std::unordered_set<uint64_t> g_shaderCompileHashes;
+
 // Load (or create) the session archive for this device. Caller holds
 // g_shaderMutex. Returns nil on any failure — the source path carries on.
 //
@@ -998,6 +1013,7 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
     if (tokenCount == 0) {
         Metal_Log("shader compile: malformed token stream (no END within 1M DWORDs)");
         sh->compileFailed = true;
+        ++g_shaderCompileFailed; // phase 3: pre-warm counter
         return false;
     }
     auto ownedIt = g_ownedBytecode.find(sh->bytecode);
@@ -1009,6 +1025,7 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
     if (!copy) {
         Metal_Log("shader compile: out of memory for %u-DWORD copy", tokenCount);
         sh->compileFailed = true;
+        ++g_shaderCompileFailed; // phase 3: pre-warm counter
         return false;
     }
     memcpy(copy, sh->bytecode, tokenCount * sizeof(DWORD));
@@ -1045,6 +1062,7 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
                       (unsigned long long)hash);
             free(msl);
             sh->compileFailed = true;
+            ++g_shaderCompileFailed; // phase 3: pre-warm counter
             return false;
         }
         free(fresh); // the cached source is authoritative for the compile
@@ -1053,6 +1071,7 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
         if (!msl) {
             Metal_Log("shader %016llx: translation failed", (unsigned long long)hash);
             sh->compileFailed = true;
+            ++g_shaderCompileFailed; // phase 3: pre-warm counter
             return false;
         }
         if (!Metal_WriteFile(path, msl, strlen(msl)))
@@ -1092,6 +1111,7 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
                   (unsigned long long)hash,
                   err ? [[err localizedDescription] UTF8String] : "unknown error", msl);
         sh->compileFailed = true;
+        ++g_shaderCompileFailed; // phase 3: pre-warm counter
         return false;
     }
     id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:fnName]];
@@ -1099,12 +1119,22 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
         Metal_Log("shader %016llx: compiled library has no %s function",
                   (unsigned long long)hash, fnName);
         sh->compileFailed = true;
+        ++g_shaderCompileFailed; // phase 3: pre-warm counter
         return false;
     }
     sh->library = lib;
     sh->function = fn;
     sh->compiled = true;
     sh->compileFailed = false;
+
+    // Phase 3 (pre-warm counters): one compile ran — split by
+    // source-cache hit/miss and record the distinct hash. This is the
+    // only place `compiled` advances: the early `return true` above
+    // (already compiled) and every `return false` run no compile.
+    ++g_shaderCompileCount;
+    if (srcCacheHit) ++g_shaderCompileHits; else ++g_shaderCompileMisses;
+    g_shaderCompileTotalMs += compileMs;
+    g_shaderCompileHashes.insert(hash);
 
     // (f) Add the compiled function to the binary archive (best-effort) and
     // serialize throttled. An archive failure never fails the shader.
@@ -1130,6 +1160,21 @@ void Metal_FlushShaderCache(void)
 {
     std::lock_guard<std::mutex> lock(g_shaderMutex);
     Metal_MaybeSerializeArchive(true);
+}
+
+// Phase 3 (shader pre-warm): snapshot the cumulative compile counters
+// (declared in metal_internal.h). The pre-warm diffs two snapshots
+// around each zone load for its per-zone prewarmsum: line.
+void Metal_GetShaderCompileStats(MetalShaderCompileStats *out)
+{
+    if (!out) return;
+    std::lock_guard<std::mutex> lock(g_shaderMutex);
+    out->compiled = g_shaderCompileCount;
+    out->distinct = (unsigned)g_shaderCompileHashes.size();
+    out->srcCacheHits = g_shaderCompileHits;
+    out->srcCacheMisses = g_shaderCompileMisses;
+    out->failed = g_shaderCompileFailed;
+    out->totalMs = g_shaderCompileTotalMs;
 }
 
 // Free the resources Metal_CompileShader owns for a shader: the owned

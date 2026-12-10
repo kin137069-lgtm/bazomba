@@ -13,6 +13,7 @@ set(IOS_METAL_SOURCES
     "${IOS_PROJECT_ROOT}/src/ios/metal/metal_texture.mm"
     "${IOS_PROJECT_ROOT}/src/ios/metal/metal_buffer.mm"
     "${IOS_PROJECT_ROOT}/src/ios/metal/metal_shader.mm"
+    "${IOS_PROJECT_ROOT}/src/ios/metal/metal_prewarm.mm"
     "${IOS_PROJECT_ROOT}/src/ios/metal/metal_target.mm"
     "${IOS_PROJECT_ROOT}/src/ios/metal/metal_present.mm"
     "${IOS_PROJECT_ROOT}/src/ios/metal/metal_query.mm"

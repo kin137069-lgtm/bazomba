@@ -398,6 +398,43 @@ void Metal_NotePresentCommit(void);
 // DXVK shader-cache location). Created by NX_MetalConfigure.
 const char *Metal_CacheDir(void);
 
+// Force the session binary archive to disk now (metal_shader.mm).
+// Best-effort; a failure is logged and harmless. The shader pre-warm
+// (phase 3) calls this after every zone so the archive survives even
+// if the app is killed mid-sweep.
+void Metal_FlushShaderCache(void);
+
+// Phase 3 (shader pre-warm): cumulative Metal_CompileShader counters
+// (metal_shader.mm). `compiled` counts every compile call (source-cache
+// hit or miss); `distinct` counts distinct shader hashes seen this
+// session (the true whole-game census — one hash per unique DXBC
+// stream, however many materials/zones reference it);
+// `srcCacheHits`/`srcCacheMisses` split `compiled`; `failed` counts
+// compiles that returned false; `totalMs` is the summed
+// newLibraryWithSource time. Updated under the compile mutex; a
+// snapshot is diagnostic-only (a torn read skews a number, never
+// crashes) — the pre-warm snapshots before/after each zone for its
+// per-zone prewarmsum: line.
+struct MetalShaderCompileStats {
+    unsigned compiled = 0;
+    unsigned distinct = 0;
+    unsigned srcCacheHits = 0;
+    unsigned srcCacheMisses = 0;
+    unsigned failed = 0;
+    double totalMs = 0.0;
+};
+void Metal_GetShaderCompileStats(MetalShaderCompileStats *out);
+
+// Phase 3 (shader pre-warm): sweep every game zone once, compiling
+// each material shader it contains, and persist the MSL source cache
+// plus a manifest/marker in the Metal cache dir so later launches skip
+// the sweep. Runs on the engine thread from Com_Init (after the
+// frontend loads); safe-fails to "game starts exactly as today" on
+// any error — a zone that cannot load is recorded failed and never
+// retried, and no marker is written until every zone is done.
+// Implemented in metal_prewarm.mm.
+extern "C" void Metal_PrewarmAllZones(void);
+
 // Session binary archive (metal_shader.mm): the persisted MTLBinaryArchive
 // for this device, created in memory when no archive file exists yet or
 // loaded from it when one does. Returns nil when unavailable — callers must

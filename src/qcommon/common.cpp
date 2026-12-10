@@ -1902,6 +1902,13 @@ unsigned int __cdecl Com_CalculateStreamBuffer()
     return 402653184;
 }
 
+#if defined(KISAK_IOS) && defined(IOS_METAL)
+// Phase 3 (shader pre-warm): whole-game shader sweep, implemented in
+// src/ios/metal/metal_prewarm.mm. Declared here (not via metal_internal.h,
+// which is .mm-only) so this .cpp file can call it.
+extern "C" void Metal_PrewarmAllZones(void);
+#endif
+
 void __cdecl Com_Init(char *commandLine)
 {
     if ( _setjmp(*(jmp_buf *)Sys_GetValue(2)) )
@@ -2051,6 +2058,20 @@ void __cdecl Com_Init(char *commandLine)
         //BLOPS_NULLSUB();
         Com_LoadFrontEnd();
     }
+#endif
+
+#if defined(KISAK_IOS) && defined(IOS_METAL)
+    // Phase 3 (shader pre-warm): build every game shader now, on the
+    // first launch, and save the MSL source cache + manifest/marker for
+    // later launches. Runs after CL_InitRenderer (the Metal device
+    // exists) and Com_LoadFrontEnd (the menu is loaded; the intro Bink
+    // is only QUEUED — R_Cinematic_SetNextPlayback — and starts on the
+    // first Com_Frame, after this returns). The sweep is fail-open: any
+    // failure aborts it with no marker and the game starts exactly as
+    // today (shaders compile on demand). Guards: client only (not
+    // dedicated), renderer started, fastfiles on (zone loads need them).
+    if ( !IsDedicatedServer() && cls.rendererStarted && useFastFile->current.enabled )
+        Metal_PrewarmAllZones();
 #endif
 
     if (IsDedicatedServer())
