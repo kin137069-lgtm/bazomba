@@ -94,6 +94,16 @@ bool __cdecl Image_IsCodeImage(int track)
     return track >= 0 && (track <= 1 || track == 4);
 }
 
+// CRASH FIX (2026-12-10, SIGSEGV 17:16:56 in R_SumOfUsedImages during
+// the pre-warm sweep): images dropped by the R_AddImageToList cap below.
+// The cap should never fire — ImageList now holds 8192 entries and the
+// image pool maximum is 5632 — but if it ever does, the texmem total
+// undercounts silently, so count the drops and report them once from
+// R_GetImageList (after the DB hash lock is released, never from inside
+// the enumeration).
+static int s_imageListDropped = 0;
+static int s_imageListDroppedReported = 0;
+
 void __cdecl R_GetImageList(ImageList *imageList)
 {
     if ( !imageList
@@ -103,12 +113,42 @@ void __cdecl R_GetImageList(ImageList *imageList)
     }
     imageList->count = 0;
     DB_EnumXAssets(ASSET_TYPE_IMAGE, (void (__cdecl *)(XAssetHeader, void *))R_AddImageToList, imageList, 1);
+    if ( s_imageListDropped > 0 && !s_imageListDroppedReported )
+    {
+        s_imageListDroppedReported = 1;
+        Com_Printf(0, "R_GetImageList: dropped %d images — list holds %u, texmem total undercounts (raise ImageList)\n",
+                   s_imageListDropped, imageList->count);
+    }
 }
 
+// CRASH FIX (2026-12-10, SIGSEGV 17:16:56 in R_SumOfUsedImages during
+// the pre-warm sweep): see R_AddImageToList below — the old 4096-entry
+// list overflowed once the live image count passed 4096, because its
+// only guard (iassert) is a no-op in Release.
 void __cdecl R_AddImageToList(XAssetHeader header, XAssetHeader *data)
 {
     ImageList *imageList = (ImageList *)data;
-    iassert(imageList->count < ARRAY_COUNT(imageList->image));
+    // CRASH FIX (2026-12-10, SIGSEGV 17:16:56 in R_SumOfUsedImages during
+    // the pre-warm sweep): the old code's only guard was
+    // iassert(count < 4096), which is a NO-OP in Release (assertive.h
+    // compiles iassert to nothing outside _DEBUG), so once the live
+    // image count passed 4096 the enumeration wrote GfxImage* values
+    // past the end of the stack array, smashing the saved registers,
+    // frame pointer and return address — the crash backtrace's bogus
+    // frame 3 (a return address pointing into g_GfxImagePool) is the
+    // proof — and the loop then dereferenced garbage (fault 0xf987689).
+    // The count was 3724 and climbing ~300 per zone (3042 -> 3429 ->
+    // 3724 in the diag log) with a measured pool peak of 4105, so the
+    // next zone's load crossed the limit. Never write past the array:
+    // drop extras and count them instead. The array is now 8192
+    // (r_image.h), above the 5632 pool maximum, so the cap should never
+    // fire in practice; it exists so a future pool growth can never
+    // overflow the stack again.
+    if ( imageList->count >= ARRAY_COUNT(imageList->image) )
+    {
+        ++s_imageListDropped;
+        return;
+    }
 
     imageList->image[imageList->count++] = header.image;
 }
@@ -146,7 +186,16 @@ void __cdecl R_SumOfUsedImages(Image_MemUsage *usage)
         if ( !v2 && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_image.cpp", 260, 0, "%s", "image") )
             __debugbreak();
         v10 = v2->cardMemory.platform[0];
-        v3[v2->track] += v10;
+        // CRASH FIX (2026-12-10, SIGSEGV 17:16:56 in this function):
+        // v3 has 4 elements (tracks 0-3) but track is a uint8 (0-255),
+        // so an unchecked v3[track] writes past the array onto the stack
+        // for any image with track > 3 — the same stack-corruption class
+        // as the 4096-entry list overflow fixed above. v3 is only a
+        // per-track subtotal (never read after this loop — only v12 feeds
+        // usage->total), so skip the accumulation for out-of-range
+        // tracks instead of corrupting the stack.
+        if ( v2->track < 4 )
+            v3[v2->track] += v10;
         if ( !Image_IsCodeImage(v2->track) )
             v12 += v10;
     }

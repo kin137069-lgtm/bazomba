@@ -15,12 +15,30 @@ enum MapType : __int32
     MAPTYPE_COUNT = 0x6,
 };
 
-struct ImageList // sizeof=0x4004
+struct ImageList // sizeof=0x8008
 {                                       // XREF: ?R_SumOfUsedImages@@YAXPAUImage_MemUsage@@@Z/r
                                         // ?R_ImageList_Output@@YAXXZ/r ...
     unsigned int count;                 // XREF: R_SumOfUsedImages(Image_MemUsage *)+B1/r
                                         // R_ImageList_Output(void)+73/r ...
-    GfxImage *image[4096];              // XREF: R_SumOfUsedImages(Image_MemUsage *)+C3/r
+    // 8192, not 4096. CRASH FIX (2026-12-10, SIGSEGV 17:16:56 in
+    // R_SumOfUsedImages during the pre-warm sweep): the old 4096-entry
+    // list overflowed — the live image count was 3724 and climbing
+    // ~300 per zone (3042 -> 3429 -> 3724 in the diag log), the measured
+    // pool peak is 4105, and the next zone (zombie_cod5_sumpf, 781
+    // images) pushed it past 4096. R_AddImageToList's only guard was
+    // iassert(count < 4096), which is a no-op in Release (assertive.h),
+    // so the enumeration wrote GfxImage* values past the array onto the
+    // stack, smashing the saved registers / frame pointer / return
+    // address (the crash backtrace's bogus frame 3, a return address
+    // pointing into g_GfxImagePool, is the proof) and the loop then
+    // dereferenced garbage. 8192 is 2x the old limit and comfortably
+    // above the image pool maximum (POOLSIZE_IMAGE = 5632), so the list
+    // can hold every live image; R_AddImageToList also caps hard at the
+    // array size now, so even a future pool growth can never overflow
+    // it again. Stack cost is 64 KB per list (was 32 KB); every thread
+    // that allocates one has a 1 MB stack (ios_wincompat CreateThread
+    // default), so this is safe.
+    GfxImage *image[8192];              // XREF: R_SumOfUsedImages(Image_MemUsage *)+C3/r
                                         // R_ImageList_Output(void)+A8/w ...
 };
 
