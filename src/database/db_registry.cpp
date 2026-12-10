@@ -3045,9 +3045,27 @@ XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allo
         //     a single memory read at the documented table base + 40*4; or (b) retail SP's own
         //     DB_LinkXAssetEntry exempts DDL exactly as done here. Settle this and replace the
         //     exemption with whichever is real.
+        //
+        // OVERRIDEFIX (2026-12-10, Com_ERROR 19:31:42 "Attempting to override asset
+        // 'spl_frontend.english' from zone 'en_frontend' with zone 'en_outro'" during the
+        // pre-warm sweep): ASSET_TYPE_SOUND joins DDL in the exemption. The sound
+        // 'spl_frontend.english' genuinely ships in BOTH en_frontend.kbz and en_outro.kbz
+        // (verified with kbzdump --all: t9 SOUND in both files, index 176 and 172) -- the
+        // outro legitimately contains the frontend's splash sound, and retail SP loads
+        // outro without crashing, so the reconstruction diverges from retail on this path
+        // (same as DDL). Exempting SOUND hands the decision to DB_OverrideAsset just below,
+        // which resolves it by zone priority. Without this, a fresh-install pre-warm sweep
+        // dies at outro (one of the last zones) and can never complete.
 #ifdef KISAK_SP
+        if ( type == ASSET_TYPE_SOUND )
+        {
+            Com_Printf(16, "overridefix: SOUND override '%s' from zone '%s' with zone '%s' — resolved by priority\n",
+                       name,
+                       g_zoneNames[existingEntrya->entry.zoneIndex].name,
+                       g_zoneNames[newEntry->zoneIndex].name);
+        }
         if ( !*g_defaultAssetName[type] && type != ASSET_TYPE_RAWFILE && type != ASSET_TYPE_MAP_ENTS
-            && type != ASSET_TYPE_DDL )
+            && type != ASSET_TYPE_DDL && type != ASSET_TYPE_SOUND )
 #else
         if ( !*g_defaultAssetName[type] && type != ASSET_TYPE_RAWFILE && type != ASSET_TYPE_MAP_ENTS )
 #endif
