@@ -54,7 +54,7 @@ extern bool g_minimumFastFileLoaded;                                        // d
 #define POOLSIZE_PHYSCONSTRAINTS   64
 #define POOLSIZE_DESTRUCTIBLEDEF   64
 #define POOLSIZE_XANIM             5100
-#define POOLSIZE_XMODEL            1000
+#define POOLSIZE_XMODEL            2048 // was 1000: the pre-warm sweep + background .kbz load peak past 1000 xmodels (frontend + pentagon + .kbz + one sweep zone) and ERR_DROPped on "Exceeded limit of 1000 'xmodel' assets" (2026-12-10 08:34:53); 2048 gives headroom for the sweep peak. XModel pool is a compile-time template array (DB_InitPool<XAssetPool<XModel, POOLSIZE_XMODEL>>), so this only grows the array.
 #define POOLSIZE_MATERIAL          4096
 #define POOLSIZE_TECHSET           2048
 //#define POOLSIZE_IMAGE             4224
@@ -1149,6 +1149,30 @@ void __cdecl DB_GetAssetTypeUsageInfo(XAssetType assetType, const char **outName
     *outName = g_assetNames[assetType];
 }
 
+// CRASH FIX (2026-12-10, SIGTRAP 08:34:53): validates an asset name
+// before it is printed to the console. A name from a .kbz-loaded asset
+// can be binary garbage instead of a string; the console's '^' parser
+// would treat a garbage '^' byte as a HUD-icon context command and Assert
+// on the invalid material handle (cl_console.cpp:1343). A name is trusted
+// only if it is NUL-terminated within 128 bytes, every byte is printable
+// ASCII, and it contains no '^'. Anything else prints as a placeholder —
+// the dump is only a diagnostic, so losing a bad name costs nothing.
+// (The bounded scan reads no more than the %s print that follows would.)
+static const char *DB_SafeAssetNameForPrint(const char *name)
+{
+    if (!name)
+        return "<null>";
+    for (int i = 0; i < 128; ++i)
+    {
+        unsigned char c = (unsigned char)name[i];
+        if (c == '\0')
+            return name;
+        if (c < 0x20 || c >= 0x7F || c == '^')
+            return "<invalid name>";
+    }
+    return "<invalid name>";
+}
+
 void __cdecl DB_PrintXAssetsForType_FastFile(XAssetType type, void *inData, bool includeOverride)
 {
     const char *XAssetHeaderName; // eax
@@ -1170,7 +1194,17 @@ void __cdecl DB_PrintXAssetsForType_FastFile(XAssetType type, void *inData, bool
             {
                 v5 = &g_zoneNames[assetEntry->entry.zoneIndex];
                 XAssetHeaderName = DB_GetXAssetHeaderName(type, &assetEntry->entry.asset.header);
-                Com_Printf(0, "'%s','%s'\n", XAssetHeaderName, v5->name);
+                // CRASH FIX (2026-12-10, SIGTRAP 08:34:53): this dump runs
+                // when an asset pool is exhausted, and an xmodel name can
+                // be binary garbage (a .kbz-loaded model whose name pointer
+                // is not a valid string). The console's '^' parser then
+                // treats a garbage '^' byte as a HUD-icon context command,
+                // reads 4 bytes as a material handle, and Asserts on the
+                // invalid handle (cl_console.cpp:1343) -> SIGTRAP. The
+                // print is only a diagnostic for the pool-exhaustion error
+                // that follows, so a bad name must never kill the process:
+                // validate it first and print a placeholder instead.
+                Com_Printf(0, "'%s','%s'\n", DB_SafeAssetNameForPrint(XAssetHeaderName), v5->name);
                 if ( includeOverride )
                 {
                     for ( overrideAssetEntryIndex = assetEntry->entry.nextOverride;
@@ -1179,7 +1213,7 @@ void __cdecl DB_PrintXAssetsForType_FastFile(XAssetType type, void *inData, bool
                     {
                         v6 = &g_zoneNames[g_assetEntryPool[overrideAssetEntryIndex].entry.zoneIndex];
                         v4 = DB_GetXAssetHeaderName(type, &g_assetEntryPool[overrideAssetEntryIndex].entry.asset.header);
-                        Com_Printf(0, "'%s','%s'\n", v4, v6->name);
+                        Com_Printf(0, "'%s','%s'\n", DB_SafeAssetNameForPrint(v4), v6->name);
                     }
                 }
             }

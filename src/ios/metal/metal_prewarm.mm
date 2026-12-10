@@ -110,6 +110,9 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 // ---------------------------------------------------------------------------
 // Engine functions used by the sweep. Declared locally (same pattern as
@@ -334,6 +337,64 @@ void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
     IOS_PrewarmOverlay(text);
 }
 
+// OVERLAY TICKER (2026-12-10, crashfix2): the overlay is only refreshed
+// at the start of each zone, so during a long zone load it shows a stale
+// "0 shaders built so far" and looks frozen — vorkuta took 34.5 s and the
+// user reported it stuck at "Zone 6/38: vorkuta — 0 shaders built so far"
+// even though it compiled 3688 shaders in that zone. The sweep runs on
+// the engine thread, which blocks inside DB_LoadXAssets, while the main
+// runloop paints the label — so a 1 s ticker thread re-reads the compile
+// stats and repaints the overlay while the engine thread is busy.
+// IOS_PrewarmOverlay dispatches to the main queue and
+// Metal_GetShaderCompileStats takes its own mutex, so both are safe from
+// this thread. The ticker only runs while a sweep is in progress (see
+// PrewarmTickerGuard); it never outlives the sweep.
+std::atomic<unsigned> g_prewarmTickDone{0};
+std::atomic<unsigned> g_prewarmTickTotal{0};
+std::atomic<const char *> g_prewarmTickZone{nullptr};
+std::atomic<unsigned> g_prewarmTickBase{0};
+std::atomic<bool> g_prewarmTickStop{false};
+
+void PrewarmTickerLoop()
+{
+    while (!g_prewarmTickStop.load(std::memory_order_acquire))
+    {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (g_prewarmTickStop.load(std::memory_order_acquire))
+            break;
+        const char *zone = g_prewarmTickZone.load(std::memory_order_acquire);
+        if (!zone)
+            continue;
+        MetalShaderCompileStats cur;
+        Metal_GetShaderCompileStats(&cur);
+        unsigned base = g_prewarmTickBase.load(std::memory_order_acquire);
+        PrewarmShowProgress(g_prewarmTickDone.load(std::memory_order_acquire),
+                            g_prewarmTickTotal.load(std::memory_order_acquire),
+                            zone,
+                            cur.distinct - base);
+    }
+}
+
+// RAII: starts the ticker on construction, stops + joins on destruction.
+// Declare it in the sweep scope so it can never outlive the sweep.
+struct PrewarmTickerGuard
+{
+    std::thread th;
+    PrewarmTickerGuard()
+    {
+        g_prewarmTickStop.store(false, std::memory_order_release);
+        th = std::thread(PrewarmTickerLoop);
+    }
+    ~PrewarmTickerGuard()
+    {
+        g_prewarmTickStop.store(true, std::memory_order_release);
+        if (th.joinable())
+            th.join();
+    }
+    PrewarmTickerGuard(const PrewarmTickerGuard &) = delete;
+    PrewarmTickerGuard &operator=(const PrewarmTickerGuard &) = delete;
+};
+
 } // namespace
 
 extern "C" void Metal_PrewarmAllZones(void) {
@@ -383,8 +444,18 @@ extern "C" void Metal_PrewarmAllZones(void) {
     unsigned zonesDone = alreadyDone, zonesFailed = alreadyFailed;
     MetalShaderCompileStats baseStats;
     Metal_GetShaderCompileStats(&baseStats);
+    // Ticker baseline: the 1 s overlay ticker (below) diffs live stats
+    // against this so its count matches the zone-start overlay.
+    g_prewarmTickBase.store(baseStats.distinct, std::memory_order_release);
+    g_prewarmTickTotal.store(kPrewarmZoneCount, std::memory_order_release);
+    g_prewarmTickZone.store(nullptr, std::memory_order_release);
 
     try {
+        // Ticker lives only for the sweep: it stops + joins when this
+        // scope exits (normal completion or exception), before the marker
+        // write and overlay hide below, so it can never re-show the
+        // overlay after the sweep ends.
+        PrewarmTickerGuard ticker;
         for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
             const char *zone = kPrewarmZones[i];
             if (st.status[i] == 1 || st.status[i] == 2)
@@ -394,6 +465,11 @@ extern "C" void Metal_PrewarmAllZones(void) {
             Metal_GetShaderCompileStats(&curStats);
             // zonesDone already counts zones skipped as already-loaded,
             // so processed = done + failed.
+            // Tell the ticker which zone is loading so its 1 s refreshes
+            // show the live count for THIS zone while DB_LoadXAssets
+            // below blocks the engine thread.
+            g_prewarmTickDone.store(zonesDone + zonesFailed, std::memory_order_release);
+            g_prewarmTickZone.store(zone, std::memory_order_release);
             PrewarmShowProgress(zonesDone + zonesFailed,
                                 kPrewarmZoneCount, zone,
                                 curStats.distinct - baseStats.distinct);
