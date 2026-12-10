@@ -140,8 +140,10 @@ void DB_SetPrewarmSweepActive(bool active);
 // WHITEFIX: build the technique sets of all currently-loaded assets
 // (db_kbz.cpp). Called on a marker-valid launch (sweep skipped) so the
 // frontend's + builtin materials' shaders compile at startup instead of
-// on demand (white screen, 10x slow load).
-unsigned DB_BuildLoadedTechniqueSets(void);
+// on demand (white screen, 10x slow load). Defined with C linkage in
+// db_kbz.cpp, so the declaration here must also be extern "C" (a plain
+// C++ declaration mangles the name and the link fails).
+extern "C" unsigned DB_BuildLoadedTechniqueSets(void);
 // PATHFIX: save/restore the four singleton world structs (gameWorldMp,
 // cm, comWorld, s_world) around the sweep. Defined in db_registry.cpp.
 void DB_PrewarmSaveWorld(void);
