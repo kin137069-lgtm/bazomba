@@ -3543,7 +3543,27 @@ void __cdecl DB_LoadXAssets(XZoneInfo *zoneInfo, unsigned int zoneCount, int syn
 
     for ( j = 0; j < zoneCount; ++j )
     {
-        if ( (zoneInfo[j].allocFlags & 0x40000000) == 0 )
+        // UNLOADFIX3 (2026-12-10): never evict zones while the pre-warm
+        // sweep is active. DB_LoadXAssets evicts every resident zone whose
+        // flags intersect the new zone's computed freeFlags (for the
+        // sweep's 0x800 loads, freeFlags is 0xFF800) — including the shared
+        // zones (common/common_zombie/patch) the sweep just loaded, and any
+        // world-in-use zone the sweep deliberately left resident (evicting
+        // that one would Sys_Error via DB_RemoveComWorld ->
+        // Com_UnloadWorld, "Cannot unload world while it is in use").
+        // Log proof (14:53 session): common loaded (compiled=433) then
+        // evicted by zombie_cosmodrome's load ("Unloading assets from
+        // fastfile 'common' ... creating default assets stubs"), so the
+        // next reference to a shared asset died with "Could not load
+        // default asset '' for asset type 'rawfile'". The sweep unloads
+        // each zone explicitly after processing it
+        // (PrewarmUnloadSweepZone), so the eviction is redundant during
+        // the sweep; the archive/unarchive pairing inside the eviction
+        // block is self-contained, so skipping the whole block is
+        // balanced (the final `if (sync) DB_ArchiveAssets()` below still
+        // runs). Normal play is unaffected: the flag is only set during
+        // the sweep (PrewarmSweepFlagGuard) and cleared when it returns.
+        if ( (zoneInfo[j].allocFlags & 0x40000000) == 0 && !g_dbPrewarmSweepActive )
         {
             if ( zoneInfo[j].allocFlags && zoneInfo[j].freeFlags >= 0 )
             {

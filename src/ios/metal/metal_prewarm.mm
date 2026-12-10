@@ -194,6 +194,31 @@ const unsigned kPrewarmZoneCount =
 // unloading them cannot touch the menu.
 const int kPrewarmAllocFlags = 0x800;
 
+// UNLOADFIX3 (2026-12-10): the shared zones (common, common_zombie,
+// patch) are loaded at the engine's OWN 0x100 tier — the tier
+// Com_LoadCommonFastFile (common.cpp) uses for common/common_zombie —
+// NOT at the sweep's 0x800 tier. Two proven reasons:
+//   1. A 0x800 load computes freeFlags 0xFF800, which contains 0x800 /
+//      0x1000 / 0x2000 — so a shared zone loaded at 0x800 is evicted by
+//      the very next zone load (DB_LoadXAssets pre-load eviction). Log
+//      proof (14:53 session): common loaded (compiled=433) then evicted
+//      by zombie_cosmodrome's load. A 0x100 zone's flags (0x100 base,
+//      0x200 companion, 0x400 patch) are NOT in 0xFF800, so 0x800 sweep
+//      loads never evict it. (The eviction is also skipped outright
+//      during the sweep — see db_registry.cpp — but the tier is what
+//      keeps the zones alive AFTER the sweep, when the flag is clear.)
+//   2. After the sweep, the first map load (0x800, freeFlags 0xFF800)
+//      would evict a 0x800 shared zone — but Com_LoadCommonFastFile
+//      runs BEFORE the map load and skips loading common_zombie if it
+//      is already resident, so the map would load with NO common_zombie
+//      and die on the first reference to one of its assets. At 0x100
+//      the map load leaves it alone and Com_LoadCommonFastFile reuses
+//      it, exactly as in normal play.
+// The 0x100 expansion is the same shape as 0x800 (patch record for the
+// 12 zombie names — common_zombie included — plus the localized
+// companion), so shader coverage is unchanged.
+const int kPrewarmSharedAllocFlags = 0x100;
+
 // FNV-1a 64-bit (same hash as the shader cache key, metal_shader.mm).
 uint64_t PrewarmFnv1a(const void *data, size_t len, uint64_t h = 14695981039346656037ull) {
     const uint8_t *p = (const uint8_t *)data;
@@ -329,6 +354,100 @@ bool PrewarmZoneFileExists(const char *zone) {
     if (GetFileAttributesA(path) != (DWORD)-1) return true;
     DB_BuildOSPath(zone, ".ff", sizeof(path), path);
     return GetFileAttributesA(path) != (DWORD)-1;
+}
+
+// Shared zones, in dependency order: common first (the base — the other
+// two reference its assets), then common_zombie, then patch.
+const char *const kPrewarmSharedZones[] = { "common", "common_zombie", "patch" };
+const unsigned kPrewarmSharedZoneCount =
+    (unsigned)(sizeof(kPrewarmSharedZones) / sizeof(kPrewarmSharedZones[0]));
+
+// UNLOADFIX3: load the shared zones at sweep start, in ONE call, at the
+// 0x100 tier, regardless of manifest status. Why this exists:
+//   - 'rumble/pistol_fire' (and every other shared asset) lives in
+//     common_zombie, NOT in common — verified by grepping the local .kbz
+//     files (0 matches in common.kbz, 3 in common_zombie.kbz). The
+//     UNLOADFIX2 reload only fired for manifest status 1 (done), but
+//     common_zombie's status is 2 (skipped/failed — almost certainly
+//     marked failed in an early session when its own load evicted common,
+//     its dependency, and its references failed), so it was silently
+//     skipped in every session and NEVER resident. Loading regardless of
+//     status fixes that.
+//   - One call (not one per zone): the zones load in dependency order in
+//     a single DB_LoadXZone, so common_zombie's references to common
+//     resolve inside the call.
+//   - 0x100 tier (kPrewarmSharedAllocFlags): see the constant's comment.
+//     It is what keeps the zones alive after the sweep, when the sweep
+//     flag is clear and map loads resume evicting 0x800 zones.
+//   - Called from inside the sweep-flag scope, so the UNLOADFIX3
+//     eviction skip in DB_LoadXAssets also applies to this load.
+// A zone that is already resident is left alone (and marked done); a
+// zone with no .ff on disk is logged by name so the log tells me exactly
+// which dependency is missing instead of dying later with an anonymous
+// "Could not load default asset".
+void PrewarmLoadSharedZones(PrewarmState &st)
+{
+    XZoneInfo toLoad[3];
+    unsigned loadIndex[3];
+    unsigned loadCount = 0;
+    for (unsigned s = 0; s < kPrewarmSharedZoneCount; ++s)
+    {
+        const char *zone = kPrewarmSharedZones[s];
+        unsigned idx = kPrewarmZoneCount;
+        for (unsigned i = 0; i < kPrewarmZoneCount; ++i)
+        {
+            if (strcmp(kPrewarmZones[i], zone) == 0) { idx = i; break; }
+        }
+        if (idx >= kPrewarmZoneCount)
+            continue; // not in the sweep list (should not happen)
+        if (DB_IsZoneLoaded(zone))
+        {
+            Metal_Log("prewarm: zone=%s shared — already resident", zone);
+            if (st.status[idx] != 1)
+            {
+                st.status[idx] = 1;
+                PrewarmWriteManifest(st);
+            }
+            continue;
+        }
+        if (!PrewarmZoneFileExists(zone))
+        {
+            Metal_Log("prewarm: zone=%s shared — no .ff on disk, cannot load "
+                      "(zones needing its assets will fail)", zone);
+            continue;
+        }
+        toLoad[loadCount].name = zone;
+        toLoad[loadCount].allocFlags = kPrewarmSharedAllocFlags;
+        toLoad[loadCount].freeFlags = 0;
+        loadIndex[loadCount] = idx;
+        ++loadCount;
+    }
+    if (!loadCount)
+        return;
+    MetalShaderCompileStats before, after;
+    Metal_GetShaderCompileStats(&before);
+    Metal_Log("prewarm: shared zones — loading %u missing", loadCount);
+    DB_LoadXAssets(toLoad, loadCount, 1);
+    DB_SyncXAssets();
+    Metal_GetShaderCompileStats(&after);
+    Metal_Log("prewarm: shared zones — loaded (compiled=%u total)",
+              after.compiled - before.compiled);
+    for (unsigned k = 0; k < loadCount; ++k)
+    {
+        const char *zone = toLoad[k].name;
+        if (DB_IsZoneLoaded(zone))
+        {
+            Metal_Log("prewarm: zone=%s shared — loaded", zone);
+            st.status[loadIndex[k]] = 1;
+        }
+        else
+        {
+            Metal_Log("prewarm: zone=%s shared — load returned but zone not "
+                      "resident (its assets are missing; zones needing them "
+                      "will fail)", zone);
+        }
+    }
+    PrewarmWriteManifest(st);
 }
 
 void PrewarmUnloadSweepZone(const char *zoneName) {
@@ -539,6 +658,21 @@ extern "C" void Metal_PrewarmAllZones(void) {
         // when this scope exits (normal completion or exception), so
         // normal play is never affected.
         PrewarmSweepFlagGuard sweepFlag;
+        // UNLOADFIX3: load the shared zones first (see
+        // PrewarmLoadSharedZones). They must be resident before any other
+        // zone loads, or cross-zone references die — and they must be
+        // loaded regardless of manifest status, because a shared zone
+        // marked skipped (e.g. common_zombie, failed in an early session
+        // when its own load evicted its dependency) would otherwise never
+        // be resident. Recount done/failed afterwards: a previously
+        // skipped shared zone that just loaded is now done, not failed.
+        PrewarmLoadSharedZones(st);
+        zonesDone = 0;
+        zonesFailed = 0;
+        for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
+            if (st.status[i] == 1) ++zonesDone;
+            else if (st.status[i] == 2) ++zonesFailed;
+        }
         for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
             const char *zone = kPrewarmZones[i];
             if (st.status[i] == 1 || st.status[i] == 2)
@@ -565,7 +699,11 @@ extern "C" void Metal_PrewarmAllZones(void) {
                     Metal_GetShaderCompileStats(&sharedBefore);
                     XZoneInfo sharedZi;
                     sharedZi.name = zone;
-                    sharedZi.allocFlags = kPrewarmAllocFlags;
+                    // UNLOADFIX3: 0x100 tier, not the sweep's 0x800 — see
+                    // kPrewarmSharedAllocFlags. A 0x800 shared zone would
+                    // be evicted by the first post-sweep map load while
+                    // Com_LoadCommonFastFile skips loading it (resident).
+                    sharedZi.allocFlags = kPrewarmSharedAllocFlags;
                     sharedZi.freeFlags = 0;
                     DB_LoadXAssets(&sharedZi, 1, 1);
                     DB_SyncXAssets();
