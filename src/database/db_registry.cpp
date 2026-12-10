@@ -66,7 +66,7 @@ extern bool g_minimumFastFileLoaded;                                        // d
 #define POOLSIZE_COM_MAP           1
 #define POOLSIZE_GAME_MAP_SP       1
 #define POOLSIZE_GAME_MAP_MP       1
-#define POOLSIZE_MAP_ENTS          2
+#define POOLSIZE_MAP_ENTS          32 // was 2: map_ents is pool-allocated (DB_AllocXAsset<MapEnts>), NOT a singleton — each map zone registers its own distinct 'maps/<zone>.d3dbsp' entry, and the sweep never unloads map zones (every map zone has a comWorld and the frontend world's isInUse stays set, so DB_PrewarmUnloadZoneEntries skips them all). Pool dump in the 2026-12-10 16:01:46 crash proves 2 resident ('maps/frontend.d3dbsp','frontend' + 'maps/zombie_temple.d3dbsp','zombie_temple') when zombie_moon needed a 3rd. Peak = 1 frontend + 28 map zones in the sweep list = 29 on a fresh install (8 in the current resumed session: 1 + 7 pending map zones), so 32 gives headroom. RAM only: compile-time template array, +30 entries x 12 B = ~360 B. Disk storage untouched. The other world types (clipmap, comworld, gameworld_sp/mp, gfxworld) are XASSET_SINGLETON handlers that never allocate, and xglobals/glasses/snddriver_globals are same-named or single-instance so the XGLOBFIX early-return (pool size 1) protects them — verified from the handler table + .kbz counts (2026-12-10).
 #define POOLSIZE_GFX_MAP           1
 #define POOLSIZE_LIGHTDEF          32
 #define POOLSIZE_UI_MAP            0
