@@ -1963,21 +1963,43 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 // FPS cap helper (user order 2026-12-10): one source of truth for the
 // BO1FpsCap cycle, shared by the edit-mode FPS button (fpsTapped) and
-// the settings row below. Cycles 30 -> 40 -> 60 -> 30, saves BO1FpsCap,
-// and applies it LIVE via com_maxfps (Com_Frame reads it every frame —
-// no relaunch needed). Returns the new cap.
+// the settings row below. Cycles 30 -> 40 -> 60 -> 30 and saves
+// BO1FpsCap (the cmdline feeds it to com_maxfps at launch, so the cap
+// survives relaunch). Returns the new cap.
 static int BO1CycleFpsCap(void) {
     // Dvar_SetIntByName is the engine's dvar setter
     // (src/universal/dvar.h:360); declared here like Dvar_GetInt is
     // elsewhere in this file (C++ linkage, no extern "C").
     void Dvar_SetIntByName(const char *dvarName, int value);
+    const struct dvar_s *Dvar_FindVar(const char *name);
     int cur = BO1FpsCap();
     int next = (cur == 30) ? 40 : (cur == 40) ? 60 : 30;
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     [d setInteger:next forKey:@"BO1FpsCap"];
     [d synchronize];
-    Dvar_SetIntByName("com_maxfps", next);
-    printf("bazomba fps cap: %d (applied live via com_maxfps)\n", next);
+    // FPS cap crash fix (2026-12-10): the live set used to run here
+    // unconditionally and crashed (SIGSEGV fault 0x8, twice) when the
+    // user tapped the Frame Rate row. Root cause, proven from the log +
+    // code: Dvar_SetIntByName -> Dvar_SetVariant -> Dvar_ValueToString
+    // -> va() -> Sys_GetValue(1), and va() needs the calling thread's
+    // engine thread-local (g_dwTlsIndex, threads.cpp:37), which only
+    // engine threads have. The engine (WinMain) runs on a GCD worker
+    // thread, never the UIKit main thread — and both callers of this
+    // helper (the Settings row and the edit-mode FPS button) run on the
+    // UIKit main thread, where g_dwTlsIndex is NULL. So the live set is
+    // only safe off the main thread. On the main thread we skip it; the
+    // saved BO1FpsCap is picked up by the cmdline at next launch, so
+    // the cap still applies — just not live. Also NULL-check the dvar
+    // (defense in depth): if com_maxfps is not registered, skip the
+    // live set the same way and never crash on a missing dvar.
+    if ([[NSThread currentThread] isMainThread]) {
+        printf("bazomba fps cap: %d (saved, applies on next launch — live set skipped on the UI thread)\n", next);
+    } else if (Dvar_FindVar("com_maxfps")) {
+        Dvar_SetIntByName("com_maxfps", next);
+        printf("bazomba fps cap: %d (applied live via com_maxfps)\n", next);
+    } else {
+        printf("bazomba fps cap: %d (saved, com_maxfps not registered — applies on next launch)\n", next);
+    }
     fflush(stdout);
     return next;
 }
@@ -2034,7 +2056,10 @@ static int BO1CycleFpsCap(void) {
         cell.accessoryType = UITableViewCellAccessoryNone;
     } else {
         // Frame Rate: the FPS cap (30/40/60), same setting as the FPS
-        // button. Tapping cycles it and it applies live (com_maxfps).
+        // button. Tapping cycles it; the saved value applies on next
+        // launch (the live dvar set is skipped on the UI thread — see
+        // BO1CycleFpsCap — because va() needs engine thread-local data
+        // the UIKit thread does not have).
         cell.textLabel.text = @"Frame Rate";
         cell.detailTextLabel.text = [NSString stringWithFormat:@"%d FPS", BO1FpsCap()];
         cell.accessoryType = UITableViewCellAccessoryNone;
@@ -2064,7 +2089,8 @@ static int BO1CycleFpsCap(void) {
                          forState:UIControlStateNormal];
     } else {
         // Frame Rate: cycle the FPS cap (30 -> 40 -> 60 -> 30). The
-        // helper applies it live via com_maxfps and persists it.
+        // helper saves it; it applies on next launch (live set is
+        // skipped on the UI thread — see BO1CycleFpsCap).
         // Refresh the row so the new value shows; also keep the FPS
         // button's title in sync (it only shows in edit mode).
         int next = BO1CycleFpsCap();
@@ -2682,8 +2708,8 @@ static void BO1UpdateHideButton(void) {
     // FPS cap setting (user order 2026-12-10): cycle button next to RES
     // (after the MENU/GAMEPLAY tabs, x=398). Only visible in edit mode
     // (toggled by BO1SetEditModeUI). Shows the current cap; tapping
-    // cycles 30 -> 40 -> 60 -> 30 and applies it live via com_maxfps
-    // (no relaunch needed).
+    // cycles 30 -> 40 -> 60 -> 30 and saves it (applies on next launch;
+    // the live dvar set is skipped on the UI thread — BO1CycleFpsCap).
     {
         UIButton *fpsBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         fpsBtn.frame = CGRectMake(398, 12, 110, 36);
@@ -3057,8 +3083,10 @@ static void BO1UpdateHideButton(void) {
 #endif
         // FPS cap setting (user order 2026-12-10): the saved BO1FpsCap
         // (30/40/60, default 60) feeds com_maxfps at launch, so the cap
-        // survives relaunch. The FPS button can change it live afterwards
-        // via Dvar_SetIntByName. The old hardcoded 30 is gone.
+        // survives relaunch. The FPS button / settings row only save it
+        // (the live dvar set is skipped on the UI thread — BO1CycleFpsCap
+        // — because va() needs engine thread-local data the UIKit thread
+        // does not have). The old hardcoded 30 is gone.
         "+set com_maxfps %d +set r_vsync 1 "
         // fix-17: loading screen / menu music — the saved profile had
         // snd_menu_music at 0, so the loading screen and the menu were
