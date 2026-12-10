@@ -132,6 +132,11 @@ void DB_SyncXAssets(void);
 void DB_UnloadXAssetsMemoryForZone(int zoneFreeFlags, int zoneFreeBit);
 void DB_BuildOSPath(const char *zoneName, const char *ext, unsigned int size, char *filename);
 void DB_BuildOSPath_Unlocalized(const char *zoneName, const char *ext, unsigned int size, char *filename);
+// Crashfix3: tells DB_LinkXAssetEntry the sweep is active, so a
+// same-named singleton asset (xGlobals, ...) resolves to the
+// already-resident copy instead of allocating a second header from a
+// pool of 1 (which Com_ERRORs). Defined in db_registry.cpp.
+void DB_SetPrewarmSweepActive(bool active);
 
 // Phase 2 log hub (src/ios/ios_diag.h:85) and the UIKit progress overlay
 // (src/ios/ios_main.mm). Declared locally; both are extern "C".
@@ -395,6 +400,22 @@ struct PrewarmTickerGuard
     PrewarmTickerGuard &operator=(const PrewarmTickerGuard &) = delete;
 };
 
+// SWEEP FLAG GUARD (2026-12-10, crashfix3): tells DB_LinkXAssetEntry
+// that the pre-warm sweep is active, so a same-named singleton asset
+// (xGlobals, sndDriverGlobals, glasses, ...) resolves to the
+// already-resident copy instead of allocating a second header from a
+// pool of 1 (which Com_ERRORs — flashpoint's xGlobals vs the
+// frontend's). Scoped to the sweep: set on construction, cleared on
+// destruction (normal completion or exception), so normal play is never
+// affected.
+struct PrewarmSweepFlagGuard
+{
+    PrewarmSweepFlagGuard() { DB_SetPrewarmSweepActive(true); }
+    ~PrewarmSweepFlagGuard() { DB_SetPrewarmSweepActive(false); }
+    PrewarmSweepFlagGuard(const PrewarmSweepFlagGuard &) = delete;
+    PrewarmSweepFlagGuard &operator=(const PrewarmSweepFlagGuard &) = delete;
+};
+
 } // namespace
 
 extern "C" void Metal_PrewarmAllZones(void) {
@@ -456,6 +477,10 @@ extern "C" void Metal_PrewarmAllZones(void) {
         // write and overlay hide below, so it can never re-show the
         // overlay after the sweep ends.
         PrewarmTickerGuard ticker;
+        // Sweep flag lives only for the sweep, same scope: it clears
+        // when this scope exits (normal completion or exception), so
+        // normal play is never affected.
+        PrewarmSweepFlagGuard sweepFlag;
         for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
             const char *zone = kPrewarmZones[i];
             if (st.status[i] == 1 || st.status[i] == 2)

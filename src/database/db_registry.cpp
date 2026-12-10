@@ -2521,6 +2521,28 @@ void DB_SyncLostDevice()
     }
 }
 
+// PREWARM SWEEP FLAG (2026-12-10, crashfix3): the shader pre-warm runs
+// with the frontend resident, so the frontend's singleton assets already
+// occupy their pool slots (POOLSIZE_XGLOBALS = 1, etc.). A sweep zone
+// that ships its own copy of a singleton (flashpoint ships an xGlobals
+// named 'xGlobalsSingleton', same as the frontend's) would allocate a
+// second header in DB_LinkXAssetEntry below and Com_ERROR ("Exceeded
+// limit of 1 'xGlobals' assets."). The sweep only needs the zone's
+// materials/shaders, never its globals, so while the sweep is active a
+// same-named singleton resolves to the already-resident one instead of
+// allocating. Set/cleared only by the iOS Metal pre-warm
+// (Metal_PrewarmAllZones) around its synchronous zone loads; the DB
+// thread only reads it while processing those loads (the engine thread
+// sets it before DB_LoadXAssets and clears it after the sweep returns),
+// so no extra synchronization is needed. Defaults false: no behavior
+// change outside the sweep (or on any other platform).
+bool g_dbPrewarmSweepActive = false;
+
+void DB_SetPrewarmSweepActive(bool active)
+{
+    g_dbPrewarmSweepActive = active;
+}
+
 XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allowOverride)
 {
     const char *String; // eax
@@ -2678,6 +2700,24 @@ XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allo
             }
             return existingEntrya;
         }
+        // PREWARM (2026-12-10, crashfix3): during the sweep, a
+        // same-named singleton asset resolves to the already-resident
+        // one instead of allocating a second header. The frontend's
+        // xGlobals ('xGlobalsSingleton') occupies the single xGlobals
+        // pool slot for the whole sweep; a sweep zone that ships its
+        // own xGlobals (flashpoint) would otherwise die in
+        // DB_AllocXAssetHeader below with "Exceeded limit of 1
+        // 'xGlobals' assets." — the allocate-before-dedup order here
+        // means the pool check fires before the existing-entry
+        // (override) logic ever runs. The sweep only needs the zone's
+        // materials/shaders, never its globals, and the frontend's
+        // copy stays intact and active. Scoped to singleton pools
+        // (g_poolSize == 1) so non-singleton loads (and the override
+        // chain) are untouched. existingEntryIndexa != 0 means the
+        // second loop above found a same-type, same-name entry;
+        // existingEntrya points at it.
+        if ( g_dbPrewarmSweepActive && g_poolSize[type] == 1 && existingEntryIndexa )
+            return existingEntrya;
         //v13.xmodelPieces = (XModelPieces *)newEntry->asset.header;
         v13.xmodelPieces = (XModelPieces *)newEntry->asset.header.xmodelPieces;
         asset.type = newEntry->asset.type;
