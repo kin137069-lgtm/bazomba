@@ -127,6 +127,12 @@ int IOS_SprintHeld(void);
 int IOS_AimHeld(void);
 int IOS_AimScopeWithFire(void);
 void IOS_SetAimScopeWithFire(int on);
+// Build Q (car mode): in a vehicle the AIM button is BRAKE (hold to
+// brake/reverse). IOS_CarMode / IOS_SetCarMode track the car state;
+// IOS_SetAimButtonHeld tracks the physical hold of the AIM/BRAKE button.
+int IOS_CarMode(void);
+void IOS_SetCarMode(int on);
+void IOS_SetAimButtonHeld(int held);
 
 // fix-17 (new buttons): Change gun (weapon switch, gamepad Y) and
 // Grenade (frag grenade, gamepad right shoulder). Tap buttons — held

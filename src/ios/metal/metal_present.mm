@@ -55,18 +55,40 @@ unsigned s_lastDrawableW = 0, s_lastDrawableH = 0;
 // Pin the CAMetalLayer drawableSize to the render (backbuffer) size.
 // Called from Present and Reset (CreateDevice lives in metal_factory.mm
 // and does not set it — the first Present pins it).
+//
+// Build Q (single writer): this is now the ONLY writer of the layer's
+// drawableSize AND contentsScale. BO1View layoutSubviews used to write
+// drawableSize = render size (1624x750 on Sharp) while this wrote the
+// backbuffer size (812x375) — two writers disagreeing, and the guard below
+// only compared against its own last write, so once layout flipped the layer
+// to 1624 the next Present saw 812 == s_lastDrawableW and returned without
+// re-pinning (the layer stayed 1624 until the next layout pass, while the
+// engine viewport stayed 812x375 — the black view / orange seam after
+// backgrounding, and the bottom line). The guard now compares against the
+// layer's CURRENT drawableSize, so a layout flip is corrected on the next
+// Present. contentsScale = backBufferWidth / screenPointsWidth: a 812px
+// drawable at scale 1.0 fills the 812pt-wide view exactly (the old code
+// left contentsScale at 2.0, so an 812px drawable occupied only 406pt).
 void Metal_SetDrawableSize(MetalDeviceState *state)
 {
     if (!state || !state->layer)
         return;
     const unsigned w = state->backBufferWidth;
     const unsigned h = state->backBufferHeight;
-    if (w == s_lastDrawableW && h == s_lastDrawableH)
+    int sw = 0, sh = 0;
+    extern "C" void IOS_ScreenSize(int *width, int *height);
+    IOS_ScreenSize(&sw, &sh);
+    const CGFloat scale = (sw > 0) ? (CGFloat)w / (CGFloat)sw : 1.0;
+    // Guard against the layer's CURRENT size (not a cached last-write):
+    // if a layout pass flipped the layer, correct it on the next Present.
+    if (state->layer.drawableSize.width == w && state->layer.drawableSize.height == h
+        && state->layer.contentsScale == scale)
         return;
     state->layer.drawableSize = CGSizeMake(w, h);
+    state->layer.contentsScale = scale;
     s_lastDrawableW = w;
     s_lastDrawableH = h;
-    Metal_Log("present: drawableSize pinned to %ux%u", w, h);
+    Metal_Log("present: drawableSize pinned to %ux%u scale=%.2f", w, h, (double)scale);
 }
 
 // The backbuffer placeholder surface for a device: created once, then

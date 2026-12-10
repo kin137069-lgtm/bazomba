@@ -23,6 +23,7 @@
 #include "ios_diag.h"
 #include "ios_texmem.h"
 #include "ios_geomem.h"
+#include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 
 // fix-12 (perk songs): the music dvars. Jingles are SND_CATEGORY_MUSIC,
 // so their volume is (snd_menu_music)^2 * (snd_menu_master)^2. Both
@@ -367,9 +368,31 @@ void IOS_DiagTick(void) {
     size_t ringUsed = 0;
     unsigned starved = 0;
     IOS_SndDiag(&unitUp, &played, &submitted, &ringUsed, &starved);
-    IOS_DiagNote("tick: mem footprint=%llu MB (internal=%llu external=%llu) avail=%llu MB | snd unit=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",
+    // Build Q (FPS tick): no FPS and no frame time exist anywhere in
+    // ios-diag or the Metal backend, so a 12.5 FPS dip in Campaign cannot
+    // be attributed to a shader hitch vs memory pressure vs draw cost.
+    // Compute fps + frame time from the Metal frame index deltas.
+    static unsigned s_lastFrameIndex = 0;
+    static CFAbsoluteTime s_lastTickTime = 0;
+    double fps = 0.0, frameMs = 0.0;
+    {
+        unsigned curFrame = Metal_GetFrameIndex();
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (s_lastTickTime > 0 && now > s_lastTickTime) {
+            double dt = now - s_lastTickTime;
+            unsigned df = curFrame - s_lastFrameIndex;
+            if (dt > 0) {
+                fps = (double)df / dt;
+                frameMs = (df > 0) ? (dt * 1000.0 / (double)df) : 0.0;
+            }
+        }
+        s_lastFrameIndex = curFrame;
+        s_lastTickTime = now;
+    }
+    IOS_DiagNote("tick: mem footprint=%llu MB (internal=%llu external=%llu) avail=%llu MB | fps=%.1f frameMs=%.1f | snd unit=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",
         (unsigned long long)footprintMB, (unsigned long long)internalMB,
         (unsigned long long)externalMB, (unsigned long long)availMB,
+        fps, frameMs,
         unitUp, (unsigned long long)played, (unsigned long long)submitted,
         ringUsed, starved);
     // Texture memory: the game loads a map but dies from memory during

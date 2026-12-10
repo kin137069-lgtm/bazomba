@@ -4346,6 +4346,10 @@ int __cdecl DB_TryLoadXFileInternal(const char *zoneName, int zoneFlags)
         // A map's loading-screen zone only holds its loading image.
         if ( nxKbz <= 0 && !strstr(g_zoneNames[g_zoneIndex].name, "_load") )
         {
+            // Build Q lifecycle log (L8): must never appear for ui_mp after the
+            // SP-guard in Com_LoadUiFastFile. If it does, the quit fix failed.
+            Com_Printf(0, "lifecycle: zone kbz missing zone=%s kbz=%s\n",
+                g_zoneNames[g_zoneIndex].name, g_zoneNames[g_zoneIndex].name);
             Sys_DatabaseCompleted();
             Com_Error(
                 ERR_DROP,

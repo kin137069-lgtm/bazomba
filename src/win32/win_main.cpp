@@ -299,6 +299,9 @@ void __cdecl    Sys_Quit()
 #ifdef KISAK_NX
     NX_LoadBoostExit();
 #endif
+    // Build Q lifecycle log (L6b): the *absence* of this line + the presence of
+    // "lifecycle: quit-to-frontend uiZone=ui" proves the quit fix worked.
+    Com_Printf(0, "lifecycle: Sys_Quit entered (process exit follows)\n");
     Sys_EnterCriticalSection(CRITSECT_COM_ERROR);
     timeEndPeriod(1u);
     Sys_SpawnQuitProcess();

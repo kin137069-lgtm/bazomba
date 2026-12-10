@@ -467,6 +467,7 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
     s_lastOffscreenH = rt->height;
 }
 bool s_frameHadPass = false;
+bool s_frameHadBackbufferPass = false; // build Q (linefix3): a backbuffer pass ran this frame
 bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
 // scopelog (M): last halfPixel uniform written by
 // Metal_BindShaderUniforms (expect 0,0 after the half-pixel fix).
@@ -1506,10 +1507,13 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     Metal_WaitForFrameSlot(state);
     id<CAMetalDrawable> drawable = [state->layer nextDrawable];
     if (!drawable) {
-        static bool logged = false;
-        if (!logged) {
-            logged = true;
-            Metal_Log("present: [CAMetalLayer nextDrawable] returned nil");
+        // Build Q: throttled (1/sec) instead of once-only, so repeat resume
+        // failures show up in the log instead of going silent.
+        static double s_lastNilLog = 0;
+        double now = CFAbsoluteTimeGetCurrent();
+        if (now - s_lastNilLog >= 1.0) {
+            s_lastNilLog = now;
+            Metal_Log("lifecycle: nextDrawable=nil frame=%u (throttled 1/s)", s_frameIndex);
         }
         return nil;
     }
@@ -1552,7 +1556,33 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
         s_frameHadPass = true;
         return;
     }
-    if (!s_frameHadPass) {
+    // Build Q (linefix3): a pending clear for a DIFFERENT (offscreen) RT
+    // must still be applied — to its stored RT/DS — instead of being
+    // dropped. The black transition frame is drawn into offscreen scene
+    // RTs, not the drawable, so a scene-RT clear that never matches the
+    // backbuffer would otherwise leave the scene RT's last row/col
+    // stale (the bottom line). Temporarily switch to the stored RT/DS,
+    // begin+end a pass, restore.
+    if (s_pendingClearValid && s_pendingClearRT != nullptr) {
+        MetalClearParams params = s_pendingClearParams;
+        s_pendingClearValid = false;
+        IDirect3DSurface9 *savedRT = state->renderTarget;
+        IDirect3DSurface9 *savedDS = state->depthStencil;
+        state->renderTarget = s_pendingClearRT;
+        state->depthStencil = s_pendingClearDS;
+        Metal_BeginRenderPass(state, &params);
+        Metal_EndRenderPass(state);
+        state->renderTarget = savedRT;
+        state->depthStencil = savedDS;
+        s_frameHadPass = true;
+        // Fall through: the black-drawable synthesis below still runs if
+        // no backbuffer pass happened this frame.
+    }
+    // Build Q (linefix3): gate on the BACKBUFFER pass, not any pass.
+    // s_frameHadPass is set by any pass including offscreen ones, so on
+    // exactly the transition frames that need it (offscreen pass ran, no
+    // backbuffer pass ran) the old gate suppressed the black synthesis.
+    if (!s_frameHadBackbufferPass) {
         if (!Metal_EnsureDrawableTexture(state))
             return;
         IDirect3DSurface9 *savedRT = state->renderTarget;
@@ -1568,6 +1598,9 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
         state->renderTarget = savedRT;
         s_frameHadPass = true;
     }
+    // NOTE (build Q, L10): the Present-time pass state (hadPass/hadBBPass/
+    // pendClear) is logged in the per-second scopelog summary below, not
+    // here — logging it per Present would spam the log at ~30/sec.
 }
 
 // End-of-frame bookkeeping (called from Metal_Present after commit):
@@ -1615,7 +1648,11 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 // the washlog in rb_fog.cpp can print it (extern declaration there).
 const char *Metal_TexSumSubst()
 {
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX2+HEADLOG+HITLOG+BLOOMDIAG+FLASHPROBE";
+    // Build Q: LINEFIX2 -> LINEFIX3 (pending-clear survival + backbuffer
+    // Present gate), HEADLOG -> HEADLOG2 (lt/sm + skipped), new tags
+    // LIFECYCLE (quit/resume/audio/line lifecycle log), CARCTL (car
+    // diagnostic + car controls), PROMPT (button-prompt substitution).
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -1719,6 +1756,107 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     return true;
 }
 
+// Build Q (lineprobe, L12): read the SCENE (frame-buffer) RT's last row +
+// last column and the row-3 / col-3 controls, as luma, and log the verdict.
+// The edge that is stale lives in the composited source RT (the drawable is
+// framebufferOnly=YES, so it cannot be read back directly). Runs 1/sec
+// (every 30 frames, alongside bloomdiag) in Metal_EndFrameBookkeeping.
+// verdict=CLEAN with lastRow/lastCol ~= ctrlRow3/ctrlCol3 proves the line
+// is gone; verdict=LINE proves it is not. (Build N reference: last-row
+// luma 79.7 vs row-3 18.5; last-col 54.8 vs col-3 8.9.)
+static bool Metal_LineProbe(MetalDeviceState *state, unsigned frame,
+                            float &lastRowMean, float &lastRowMax,
+                            float &lastColMean, float &lastColMax,
+                            float &ctrlRow3, float &ctrlCol3,
+                            unsigned &w, unsigned &h)
+{
+    lastRowMean = lastRowMax = lastColMean = lastColMax = 0.0f;
+    ctrlRow3 = ctrlCol3 = 0.0f;
+    w = h = 0;
+    IDirect3DSurface9 *rtSurf = gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color;
+    if (!rtSurf)
+        return false;
+    MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(rtSurf);
+    if (!srcSurf || !srcSurf->tex)
+        return false;
+    w = srcSurf->width;
+    h = srcSurf->height;
+    if (w < 8 || h < 8)
+        return false;
+    // Dest surface matching the source format (created once, cached).
+    static IDirect3DSurface9 *s_dest8 = nullptr;   // A8R8G8B8
+    static IDirect3DSurface9 *s_dest16 = nullptr;  // A16B16G16R16
+    IDirect3DSurface9 *destSurf = nullptr;
+    bool is16 = (srcSurf->format == D3DFMT_A16B16G16R16);
+    bool is8 = (srcSurf->format == D3DFMT_A8R8G8B8);
+    if (!is16 && !is8)
+        return false;
+    IDirect3DSurface9 **slot = is16 ? &s_dest16 : &s_dest8;
+    if (!*slot) {
+        MetalSurface *native = new(std::nothrow) MetalSurface;
+        if (!native)
+            return false;
+        native->format = srcSurf->format;
+        native->width = 1;
+        native->height = 1;
+        native->isDepth = false;
+        native->device = state ? state->device : nil;
+        native->usage = 0;
+        if (Metal_Wrap(native, slot) != S_OK) {
+            delete native;
+            *slot = nullptr;
+            return false;
+        }
+    }
+    destSurf = *slot;
+    if (Metal_GetRenderTargetData(state, rtSurf, destSurf) != D3D_OK)
+        return false;
+    D3DLOCKED_RECT locked = {};
+    if (destSurf->LockRect(&locked, nullptr, 0) != D3D_OK)
+        return false;
+    const unsigned char *bits = (const unsigned char *)locked.pBits;
+    const unsigned pitch = (unsigned)locked.Pitch;
+    // Luma of a pixel at (x,y). 8-bit: BGRA order; 16-bit: RGBA order.
+    auto lumaAt = [&](unsigned x, unsigned y) -> double {
+        if (is16) {
+            const unsigned short *row = (const unsigned short *)(bits + (size_t)y * pitch);
+            const unsigned short *px = row + (size_t)x * 4;
+            double r = px[0] / 65535.0, g = px[1] / 65535.0, b = px[2] / 65535.0;
+            return 0.299 * r + 0.587 * g + 0.114 * b;
+        } else {
+            const unsigned char *px = bits + (size_t)y * pitch + (size_t)x * 4;
+            double b = px[0] / 255.0, g = px[1] / 255.0, r = px[2] / 255.0;
+            return 0.299 * r + 0.587 * g + 0.114 * b;
+        }
+    };
+    double sumRow = 0.0, maxRow = 0.0, sumCol = 0.0, maxCol = 0.0;
+    double sumR3 = 0.0, sumC3 = 0.0;
+    const unsigned lastY = h - 1, lastX = w - 1;
+    for (unsigned x = 0; x < w; ++x) {
+        double v = lumaAt(x, lastY);
+        sumRow += v;
+        if (v > maxRow) maxRow = v;
+        double v3 = lumaAt(x, 3);
+        sumR3 += v3;
+    }
+    for (unsigned y = 0; y < h; ++y) {
+        double v = lumaAt(lastX, y);
+        sumCol += v;
+        if (v > maxCol) maxCol = v;
+        double v3 = lumaAt(3, y);
+        sumC3 += v3;
+    }
+    destSurf->UnlockRect();
+    lastRowMean = (float)(sumRow / w);
+    lastRowMax = (float)maxRow;
+    lastColMean = (float)(sumCol / h);
+    lastColMax = (float)maxCol;
+    ctrlRow3 = (float)(sumR3 / w);
+    ctrlCol3 = (float)(sumC3 / h);
+    (void)frame;
+    return true;
+}
+
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
 {
     s_constRingSlot = (s_constRingSlot + 1) % kConstRingSlots;
@@ -1752,21 +1890,26 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         // — 812x375 vs 1624x750 — so both are logged); halfPixel =
         // the uniform actually written (expect 0,0 after the fix);
         // hadPass = a render pass ran this frame (drawable touched);
-        // pendClear = a clear is still pending (not applied).
+        // hadBBPass = a BACKBUFFER pass ran (build Q linefix3 gate);
+        // pendClear = a clear is still pending (not applied);
+        // scissor = the D3D9 scissor rect + enable (build Q, L11).
         {
             MetalSurface *bb = state ? Metal_BackbufferSurface(state) : nullptr;
             unsigned bbW = bb ? bb->width : 0, bbH = bb ? bb->height : 0;
             float layerW = (state && state->layer) ? (float)state->layer.drawableSize.width : 0.0f;
             float layerH = (state && state->layer) ? (float)state->layer.drawableSize.height : 0.0f;
             float layerScale = (state && state->layer) ? (float)state->layer.contentsScale : 0.0f;
-            Metal_Log("scopelog: metal viewport=%ux%u set=%d bb=%ux%u cfg=%ux%u layer=%.0fx%.0f scale=%.2f halfPixel=(%.4f,%.4f) draws=%u hadPass=%d pendClear=%d",
+            Metal_Log("scopelog: metal viewport=%ux%u set=%d bb=%ux%u cfg=%ux%u layer=%.0fx%.0f scale=%.2f halfPixel=(%.4f,%.4f) draws=%u hadPass=%d hadBBPass=%d pendClear=%d scissor=%d,%d,%dx%d",
                       state ? state->viewport.Width : 0, state ? state->viewport.Height : 0,
                       state ? (int)state->viewportSet : 0,
                       bbW, bbH,
                       state ? state->backBufferWidth : 0, state ? state->backBufferHeight : 0,
                       layerW, layerH, layerScale,
                       s_lastHalfPixelX, s_lastHalfPixelY,
-                      s_frameDraws, (int)s_frameHadPass, (int)s_pendingClearValid);
+                      s_frameDraws, (int)s_frameHadPass, (int)s_frameHadBackbufferPass, (int)s_pendingClearValid,
+                      state ? (int)state->scissor.left : 0, state ? (int)state->scissor.top : 0,
+                      state ? (int)(state->scissor.right - state->scissor.left) : 0,
+                      state ? (int)(state->scissor.bottom - state->scissor.top) : 0);
         }
         // Binding diagnostic (Zombies texture round, 2026-12-09):
         // log what is actually bound to each PS sampler slot — but
@@ -1858,6 +2001,23 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                   m3ok ? "ok" : "FAIL", m3w, m3h, m3r, m3g, m3b, m3max,
                   pgok ? "ok" : "FAIL", pgw, pgh, pgr, pgg, pgb, pgmax,
                   pook ? "ok" : "FAIL", pow, poh, por, pog, pob, pomax);
+        // Build Q (lineprobe, L12): the SCENE RT's last row/col vs the
+        // row-3/col-3 controls. verdict=CLEAN proves the bottom line is
+        // gone; verdict=LINE proves it is not. Also mirror it into
+        // ios-diag.log via IOS_DiagNote so the parent can verify from
+        // ios-diag.log alone.
+        float lrMean = 0, lrMax = 0, lcMean = 0, lcMax = 0, cR3 = 0, cC3 = 0;
+        unsigned lw = 0, lh = 0;
+        if (Metal_LineProbe(state, s_frameIndex, lrMean, lrMax, lcMean, lcMax, cR3, cC3, lw, lh)) {
+            bool line = (lrMean > cR3 * 2.0f + 0.02f) || (lcMean > cC3 * 2.0f + 0.02f);
+            Metal_Log("lineprobe: frame=%u srcRT=SCENE %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRow3=%.3f ctrlCol3=%.3f verdict=%s",
+                      s_frameIndex, lw, lh, lrMean, lrMax, lcMean, lcMax, cR3, cC3,
+                      line ? "LINE" : "CLEAN");
+            extern "C" void IOS_DiagNote(const char *fmt, ...);
+            IOS_DiagNote("lineprobe: frame=%u srcRT=SCENE %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRow3=%.3f ctrlCol3=%.3f verdict=%s",
+                         s_frameIndex, lw, lh, lrMean, lrMax, lcMean, lcMax, cR3, cC3,
+                         line ? "LINE" : "CLEAN");
+        }
     }
     s_totalDraws += s_frameDraws; // cumulative draws for texsum
     s_frameDraws = 0;
@@ -1870,8 +2030,14 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     s_frameDrawsBackbuffer = 0;
     s_frameDrawsOffscreen = 0;
     s_frameHadPass = false;
+    s_frameHadBackbufferPass = false; // build Q (linefix3): re-arm for next frame
     s_frameWaitDone = false;
-    s_pendingClearValid = false;
+    // Build Q (linefix3): do NOT drop a pending clear here. A Clear() issued
+    // for an offscreen scene RT with no following draw to that RT in the
+    // same frame must survive to the next frame's first pass to the same RT
+    // (Metal_EnsureRenderPass applies it) or to Present (which now applies
+    // it to its stored RT). Dropping it left the scene RT's last row/col
+    // stale — the bottom line.
     // linefix (N): re-arm the first-backbuffer-pass black clear for
     // the next frame (see Metal_BeginRenderPass).
     if (state)
@@ -1887,6 +2053,35 @@ void Metal_StoreCreationParams(MetalDeviceState *state, const D3DDEVICE_CREATION
 MetalDeviceState *Metal_DeviceState(IDirect3DDevice9 *device)
 {
     return Metal_Unwrap<MetalDeviceState>(device);
+}
+
+// Build Q: current device state for the UIKit side. Set once at CreateDevice
+// (metal_factory.mm); the app creates one device, so one slot is enough.
+namespace {
+MetalDeviceState *s_currentDeviceState = nullptr;
+} // namespace
+
+MetalDeviceState *Metal_GetCurrentDeviceState(void)
+{
+    return s_currentDeviceState;
+}
+
+void Metal_SetCurrentDeviceState(MetalDeviceState *state)
+{
+    s_currentDeviceState = state;
+}
+
+// Build Q: drop the current frame's drawable so the first post-resume frame
+// acquires a fresh one instead of presenting into a stale drawable.
+void Metal_InvalidateDrawable(void)
+{
+    if (s_currentDeviceState)
+        s_currentDeviceState->drawable = nil;
+}
+
+unsigned Metal_GetFrameIndex(void)
+{
+    return s_frameIndex;
 }
 
 namespace {

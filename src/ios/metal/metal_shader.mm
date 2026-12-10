@@ -109,6 +109,7 @@
 //   header encoding.
 
 #include <windows.h>
+#include <win32/win_shared.h> // build Q: Sys_Milliseconds (shadercompile t=)
 
 #include "metal_internal.h"
 
@@ -1035,6 +1036,7 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
     char path[1024];
     Metal_CachePath(path, sizeof(path), hash, sh->isPixel);
     char *msl = Metal_ReadFile(path, nullptr);
+    bool srcCacheHit = (msl != nullptr);
     MslShaderInfo info;
     if (msl) {
         char *fresh = Metal_TranslateD3D9ShaderToMSL(copy, tokenCount, &info);
@@ -1070,7 +1072,21 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
     opts.fastMathEnabled = NO;
     NSError *err = nil;
     NSString *src = [NSString stringWithUTF8String:msl];
+    // Build Q (shadercompile): time the synchronous [device
+    // newLibraryWithSource:] call — the half-second hitches in Campaign
+    // ("Compiled 13 shaders. Total compilation time is 513.45ms") only
+    // ever appear on screen, never in any log, so a 12.5 FPS dip cannot
+    // be attributed to a shader hitch vs memory vs draw cost. One line
+    // per compile (rare after warm-up; the LRU cap-300 evictions are the
+    // recurrence source).
+    auto compileStart = std::chrono::steady_clock::now();
     id<MTLLibrary> lib = [device newLibraryWithSource:src options:opts error:&err];
+    auto compileEnd = std::chrono::steady_clock::now();
+    double compileMs = std::chrono::duration<double, std::milli>(compileEnd - compileStart).count();
+    Metal_Log("shadercompile: t=%.1f hash=%016llx stage=%s ms=%.1f srcCache=%s",
+              (double)Sys_Milliseconds() / 1000.0,
+              (unsigned long long)hash, sh->isPixel ? "ps" : "vs", compileMs,
+              srcCacheHit ? "hit" : "miss");
     if (!lib) {
         Metal_Log("shader %016llx: Metal compile failed: %s\n  msl[0:200]: %.200s",
                   (unsigned long long)hash,

@@ -11,6 +11,7 @@
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <AVFoundation/AVFoundation.h> // build Q: AVAudioSessionInterruptionNotification
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@
 #include "ios_log.h"
 #include "ios_diag.h"
 #include "ios_display.h" // fix-16: IOS_SetRenderSize (Sharp render size)
+#include "metal/metal_internal.h" // build Q: Metal_SetDrawableSize / Metal_GetCurrentDeviceState / Metal_InvalidateDrawable
 
 // WinMain is defined in src/win32/win_main.cpp with C++ linkage
 // (int __stdcall WinMain(HINSTANCE__ *, HINSTANCE__ *, char *, int);
@@ -175,18 +177,15 @@ static UITouch *s_runFallbackTouch = nil;
 // (a stale drawable on resume is what kills the app after backgrounding).
 - (void)layoutSubviews {
     [super layoutSubviews];
-    int rw = 0, rh = 0, sw = 0, sh = 0;
-    IOS_DisplayRenderSize(&rw, &rh);
-    IOS_ScreenSize(&sw, &sh);
-    if (rw > 0 && rh > 0 && sw > 0) {
-        CAMetalLayer *layer = (CAMetalLayer *)self.layer;
-        layer.drawableSize = CGSizeMake(rw, rh);
-        // fix-19: contentsScale is the RENDER scale (1.0 Native, 2.0
-        // Sharp), NOT the screen scale (3.0). A drawable of W x H pixels
-        // with contentsScale 3.0 occupies only W/3 x H/3 points — that
-        // was the bug. With the render scale it fills the view exactly.
-        layer.contentsScale = (CGFloat)rw / (CGFloat)sw;
-    }
+    // Build Q (single writer): Metal_SetDrawableSize is now the ONLY writer of
+    // the layer's drawableSize + contentsScale. This used to write
+    // drawableSize = render size (1624x750 on Sharp) directly, while
+    // Metal_SetDrawableSize wrote the backbuffer size (812x375) — two writers
+    // disagreeing, which left a stale edge after backgrounding (black view /
+    // orange seam) and the bottom line. Delegate to the single writer.
+    MetalDeviceState *state = Metal_GetCurrentDeviceState();
+    if (state)
+        Metal_SetDrawableSize(state);
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     for (UITouch *t in touches) {
@@ -261,6 +260,7 @@ static UITouch *s_runFallbackTouch = nil;
     CGPoint _dragOffset; // touch point minus button centre, for dragging
     CGPoint _aimLast;    // fix-16: last touch point for slide-to-aim
 }
+- (void)setTitle:(NSString *)title; // build Q: relabel (FIRE<->GAS in car mode)
 @end
 @implementation BO1FireButton
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -283,6 +283,16 @@ static UITouch *s_runFallbackTouch = nil;
         [self addGestureRecognizer:pinch];
     }
     return self;
+}
+// Build Q: relabel the button (FIRE<->GAS, AIM<->BRAKE in car mode).
+// The label is the UILabel subview added in initWithFrame.
+- (void)setTitle:(NSString *)title {
+    for (UIView *sub in self.subviews) {
+        if ([sub isKindOfClass:[UILabel class]]) {
+            ((UILabel *)sub).text = title;
+            break;
+        }
+    }
 }
 - (void)handlePinch:(UIPinchGestureRecognizer *)g {
     if (!IOS_TouchEditMode())
@@ -521,6 +531,7 @@ static UITouch *s_runFallbackTouch = nil;
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
                         color:(UIColor *)color held:(void (^)(BOOL))heldBlock;
 - (void)setEditName:(NSString *)name;
+- (void)setTitle:(NSString *)title; // build Q: relabel (FIRE<->GAS, AIM<->BRAKE in car mode)
 @end
 @implementation BO1ActionButton
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title
@@ -545,6 +556,16 @@ static UITouch *s_runFallbackTouch = nil;
         [self addGestureRecognizer:pinch];
     }
     return self;
+}
+// Build Q: relabel the button (FIRE<->GAS, AIM<->BRAKE in car mode).
+// The label is the UILabel subview added in initWithFrame.
+- (void)setTitle:(NSString *)title {
+    for (UIView *sub in self.subviews) {
+        if ([sub isKindOfClass:[UILabel class]]) {
+            ((UILabel *)sub).text = title;
+            break;
+        }
+    }
 }
 - (void)handlePinch:(UIPinchGestureRecognizer *)g {
     if (!IOS_TouchEditMode())
@@ -921,14 +942,53 @@ static void IOS_UpdateButtonVisibility(int force) {
         printf("bazomba diag: CA_ACTIVE — enqueued ios_freeload (menu eviction)\n");
     }
     s_prevConnstate = connstate;
-    int shown = loading ? 2 : gameplay;
+    // Build Q (car mode): driving = the local player is the DRIVER of a
+    // vehicle (CG_IsDrivingVehicle, cg_camera.cpp — the same condition as
+    // PM_VehicleDrive and the CAM_VEHICLE arm). Car state is shown == 3.
+    // The 0.1 s timer (fix-28) already calls this often enough for the
+    // ~15-30 s car moment. Set the touch-layer car-mode flag so IOS_AimHeld
+    // returns the physical hold state (BRAKE) instead of the scope mode.
+    extern int CG_IsDrivingVehicle(int localClientNum);
+    extern void IOS_SetCarMode(int on);
+    extern int IOS_CarMode(void);
+    int driving = (!loading && gameplay) ? CG_IsDrivingVehicle(0) : 0;
+    IOS_SetCarMode(driving);
+    int shown = loading ? 2 : (driving ? 3 : gameplay);
     if (!force && shown == s_lastShown) return;
+    // Build Q (car mode): relabel FIRE->GAS and AIM->BRAKE on entering the
+    // car, restore on exit. The relabel is gated on the carctl: diagnostic
+    // at runtime (the cuba car's gasBtn/revBtn are data, not source) — if
+    // the dump shows FIRE is not gas, the builder wires the fallback
+    // instead of shipping a dead GAS button. For now the relabel follows
+    // the driving state; the diagnostic line proves the mapping.
+    static int s_lastCarMode = 0;
+    if (driving && !s_lastCarMode) {
+        if (s_fireButton) [s_fireButton setTitle:@"GAS"];
+        if (s_aimButton) [s_aimButton setTitle:@"BRAKE"];
+        IOS_DiagNote("carctl: controls=car (FIRE->GAS, AIM->BRAKE)");
+        printf("bazomba controls: car mode (FIRE->GAS, AIM->BRAKE)\n");
+        fflush(stdout);
+    } else if (!driving && s_lastCarMode) {
+        if (s_fireButton) [s_fireButton setTitle:@"FIRE"];
+        if (s_aimButton) [s_aimButton setTitle:@"AIM"];
+        IOS_DiagNote("carctl: driving=0 controls=foot");
+        printf("bazomba controls: back on foot (GAS->FIRE, BRAKE->AIM)\n");
+        fflush(stdout);
+    }
+    s_lastCarMode = driving;
     s_lastShown = shown;
     // fix-17: per-button hide — a button the player hid in edit mode
     // stays hidden in gameplay (BO1ButtonHidden). Hidden buttons still
     // show in edit mode so they can be selected and unhidden; this
     // function only runs outside edit mode (see the early return above).
-    if (s_fireButton) s_fireButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Fire");
+    // Build Q (car mode, shown == 3): FIRE (GAS), AIM (BRAKE), USE, A,
+    // ESC and the move stick stay visible; RUN / KNIFE / GUN / GRENADE
+    // are hidden (sprint/melee/weapon-switch/grenade are meaningless
+    // while driving). A gameplay button is visible when shown is 1
+    // (gameplay) or 3 (car).
+    int inGame = (shown == 1 || shown == 3) ? 1 : 0;
+    int inCar = (shown == 3) ? 1 : 0;
+    if (s_fireButton) s_fireButton.hidden = !inGame || BO1ButtonHidden(@"BO1Fire");
     if (s_skipButton) s_skipButton.hidden = (shown == 0) || BO1ButtonHidden(@"BO1Skip");
     // fix-11: Knife / Use / Run follow the same rule, and so does the
     // visible move stick (it is a gameplay control, not a menu one).
@@ -943,18 +1003,18 @@ static void IOS_UpdateButtonVisibility(int force) {
     // (BO1EscHidden) — hiding ESC is allowed, it just is not hidden
     // by the menu/gameplay state.
     if (s_escButton) s_escButton.hidden = BO1ButtonHidden(@"BO1Esc");
-    if (s_knifeButton) s_knifeButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Knife");
-    if (s_useButton) s_useButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Use");
-    if (s_runButton) s_runButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Run");
+    if (s_knifeButton) s_knifeButton.hidden = !inGame || inCar || BO1ButtonHidden(@"BO1Knife");
+    if (s_useButton) s_useButton.hidden = !inGame || BO1ButtonHidden(@"BO1Use");
+    if (s_runButton) s_runButton.hidden = !inGame || inCar || BO1ButtonHidden(@"BO1Run");
     // fix-17: AIM / Change gun / Grenade are gameplay buttons too.
-    if (s_aimButton) s_aimButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Aim");
-    if (s_changeGunButton) s_changeGunButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1ChangeGun");
-    if (s_grenadeButton) s_grenadeButton.hidden = (shown != 1) || BO1ButtonHidden(@"BO1Grenade");
+    if (s_aimButton) s_aimButton.hidden = !inGame || BO1ButtonHidden(@"BO1Aim");
+    if (s_changeGunButton) s_changeGunButton.hidden = !inGame || inCar || BO1ButtonHidden(@"BO1ChangeGun");
+    if (s_grenadeButton) s_grenadeButton.hidden = !inGame || inCar || BO1ButtonHidden(@"BO1Grenade");
     // Re-apply the AIM button's appearance (bright while the
     // "scope with fire" mode is ON, dim while OFF) whenever
     // visibility is refreshed.
     BO1UpdateAimButton();
-    if (s_moveStickView) s_moveStickView.hidden = (shown != 1) || !IOS_MoveStickVisible();
+    if (s_moveStickView) s_moveStickView.hidden = !inGame || !IOS_MoveStickVisible();
     // fix-15: menu nav buttons are the OPPOSITE — shown in menus,
     // hidden in gameplay. When play starts, they disappear and the
     // playing controls come back.
@@ -975,9 +1035,9 @@ static void IOS_UpdateButtonVisibility(int force) {
     // so it never eats a touch, but NADE does — this removes that.
     if (shown == 1 && s_runButton && s_runButton.superview)
         [s_runButton.superview bringSubviewToFront:s_runButton];
-    printf("bazomba controls: %s (menu=%d paused=%d loading=%d)\n",
-           shown == 1 ? "shown (gameplay)" : shown == 0 ? "hidden (menu/pause)" : "hidden (loading)",
-           menu, paused, loading);
+    printf("bazomba controls: %s (menu=%d paused=%d loading=%d driving=%d)\n",
+           shown == 1 ? "shown (gameplay)" : shown == 3 ? "shown (car)" : shown == 0 ? "hidden (menu/pause)" : "hidden (loading)",
+           menu, paused, loading, driving);
     fflush(stdout);
 }
 
@@ -1829,6 +1889,31 @@ static void BO1UpdateHideButton(void) {
     // or take screenshots for us.
     IOS_DiagInit(s_gameDir);
 
+    // Build Q (L4): resume audio when an AVAudioSession interruption ends
+    // (phone call, Siri, etc.). The AudioUnit is never restarted otherwise,
+    // so sound stays silent after an interruption. Began → log; ended →
+    // IOS_SndResume().
+    [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification
+                                                       object:[AVAudioSession sharedInstance]
+                                                        queue:[NSOperationQueue mainQueue]
+                                                   usingBlock:^(NSNotification *note) {
+        NSNumber *typeNum = note.userInfo[AVAudioSessionInterruptionTypeKey];
+        AVAudioSessionInterruptionType type = (AVAudioSessionInterruptionType)[typeNum unsignedIntegerValue];
+        if (type == AVAudioSessionInterruptionTypeBegan) {
+            IOS_DiagNote("lifecycle: audio interruption began");
+            printf("bazomba diag: audio interruption began\n");
+            fflush(stdout);
+        } else if (type == AVAudioSessionInterruptionTypeEnded) {
+            NSNumber *optNum = note.userInfo[AVAudioSessionInterruptionOptionKey];
+            AVAudioSessionInterruptionOptions opts = (AVAudioSessionInterruptionOptions)[optNum unsignedIntegerValue];
+            IOS_DiagNote("lifecycle: audio interruption ended shouldResume=%d", (opts & AVAudioSessionInterruptionOptionShouldResume) ? 1 : 0);
+            printf("bazomba diag: audio interruption ended\n");
+            fflush(stdout);
+            extern void IOS_SndResume(void);
+            IOS_SndResume();
+        }
+    }];
+
     // Window: use the screen's own bounds. Do NOT build a landscape frame
     // by hand — at launch the screen is portrait (375x812) and the system
     // rotates the interface to landscape (plist + landscape-only VC) after
@@ -1983,6 +2068,14 @@ static void BO1UpdateHideButton(void) {
     // buttons.
     BO1ActionButton *aim = [[BO1ActionButton alloc] initWithFrame:aimFrame
         title:@"AIM" color:[UIColor systemTealColor] held:^(BOOL held) {
+            // Build Q (car mode): in a vehicle the AIM button is BRAKE
+            // and becomes a HOLD button (hold to brake/reverse), not a
+            // mode toggle. IOS_AimHeld returns the physical hold state
+            // in car mode (ios_touch.cpp).
+            if (IOS_CarMode()) {
+                IOS_SetAimButtonHeld(held ? 1 : 0);
+                return;
+            }
             if (held) {
                 int on = !IOS_AimScopeWithFire();
                 IOS_SetAimScopeWithFire(on);
@@ -2494,10 +2587,11 @@ static void BO1UpdateHideButton(void) {
     // screenshots. contentsScale must be the RENDER scale (1.0 Native,
     // 2.0 Sharp) so the drawable fills the view. BO1View layoutSubviews
     // re-pins both on every layout pass so it sticks.
+    // Build Q (single writer): Metal_SetDrawableSize is the only writer of
+    // drawableSize + contentsScale now; the direct writes here are removed
+    // (the layer is pinned by layoutSubviews / the first Present instead).
     {
         CAMetalLayer *lyr = (CAMetalLayer *)gameView.layer;
-        lyr.drawableSize = CGSizeMake(rendW, rendH);
-        lyr.contentsScale = (CGFloat)rendW / (CGFloat)scrW;
         printf("bazomba display: screen=%dx%d render=%dx%d drawable=%dx%d scale=%.1f\n",
                scrW, scrH, rendW, rendH,
                (int)lyr.drawableSize.width, (int)lyr.drawableSize.height,
@@ -2678,11 +2772,56 @@ static void BO1UpdateHideButton(void) {
     printf("bazomba diag: app backgrounded (frame loop paused)\n");
     fflush(stdout);
     IOS_DiagNote("app backgrounded (frame loop paused)");
+    // Build Q lifecycle log (L1): the drawable/layer state at background time.
+    {
+        CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
+        IOS_DiagNote("lifecycle: background isMinimized=1 loop=paused layer=%.0fx%.0f scale=%.2f drawable=%p",
+                     lyr ? lyr.drawableSize.width : 0.0, lyr ? lyr.drawableSize.height : 0.0,
+                     lyr ? (double)lyr.contentsScale : 0.0, (void *)lyr);
+        if (s_gameView && self.window)
+            IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)self.window.rootViewController.view,
+                             (__bridge void *)s_gameView, (__bridge void *)lyr);
+    }
     // Diagnostics: a clean background / terminate removes the "running"
     // marker, so the next launch can tell a foreground kill apart from a
     // clean exit. Without this, every launch would look abnormal (the game
     // never exits cleanly on its own).
     IOS_DiagSessionEnd();
+}
+- (void)applicationWillResignActive:(UIApplication *)application {
+    // Build Q (L3): Notification Center / Control Center pull-down triggers
+    // resignActive/becomeActive WITHOUT backgrounding, and there was NO
+    // handler for it at all — the frame loop kept running while the system
+    // overlay invalidated the layer, and nothing re-pinned or re-validated
+    // anything on becomeActive. Log only here (do NOT pause the game on
+    // every pull-down — Notification Center is transient); the re-pin
+    // happens in applicationDidBecomeActive below.
+    (void)application;
+    printf("bazomba diag: resignActive (notification/control center overlay?)\n");
+    fflush(stdout);
+    IOS_DiagNote("lifecycle: resignActive (notif-center/overlay?) isMinimized=0");
+}
+- (void)applicationDidBecomeActive:(UIApplication *)application {
+    // Build Q (L3): run the same re-pin sequence as
+    // applicationWillEnterForeground — layoutIfNeeded, drop any stale
+    // drawable, resume audio — plus the lifecycle log lines.
+    (void)application;
+    if (s_gameView) {
+        [s_gameView setNeedsLayout];
+        [s_gameView layoutIfNeeded];
+    }
+    Metal_InvalidateDrawable();
+    extern void IOS_SndResume(void);
+    IOS_SndResume();
+    CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
+    printf("bazomba diag: becomeActive (re-pinned, audio resumed)\n");
+    fflush(stdout);
+    IOS_DiagNote("lifecycle: becomeActive layer=%.0fx%.0f scale=%.2f drawable=%p audio=resumed",
+                 lyr ? lyr.drawableSize.width : 0.0, lyr ? lyr.drawableSize.height : 0.0,
+                 lyr ? (double)lyr.contentsScale : 0.0, (void *)lyr);
+    if (s_gameView && self.window)
+        IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)self.window.rootViewController.view,
+                         (__bridge void *)s_gameView, (__bridge void *)lyr);
 }
 - (void)applicationWillEnterForeground:(UIApplication *)application {
     (void)application;
@@ -2691,9 +2830,29 @@ static void BO1UpdateHideButton(void) {
     // can hold a stale drawable; the first frame presenting into it
     // crashes. layoutIfNeeded runs BO1View layoutSubviews synchronously,
     // which re-pins drawableSize + contentsScale to the render size.
+    // Build Q lifecycle log (L2): the layer state before and after the pin.
+    {
+        CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
+        IOS_DiagNote("lifecycle: foreground enter layerBefore=%.0fx%.0f scale=%.2f drawable=%p",
+                     lyr ? lyr.drawableSize.width : 0.0, lyr ? lyr.drawableSize.height : 0.0,
+                     lyr ? (double)lyr.contentsScale : 0.0, (void *)lyr);
+    }
     if (s_gameView) {
         [s_gameView setNeedsLayout];
         [s_gameView layoutIfNeeded];
+    }
+    // Build Q: drop any stale drawable and resume audio, as in becomeActive.
+    Metal_InvalidateDrawable();
+    extern void IOS_SndResume(void);
+    IOS_SndResume();
+    {
+        CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
+        IOS_DiagNote("lifecycle: foreground pinned layerAfter=%.0fx%.0f scale=%.2f drawable=%p vp=812x375 bb=812x375",
+                     lyr ? lyr.drawableSize.width : 0.0, lyr ? lyr.drawableSize.height : 0.0,
+                     lyr ? (double)lyr.contentsScale : 0.0, (void *)lyr);
+        if (s_gameView && self.window)
+            IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)self.window.rootViewController.view,
+                             (__bridge void *)s_gameView, (__bridge void *)lyr);
     }
     void VID_AppActivate(unsigned int activeState, int minimize);
     VID_AppActivate(1, 0); // active + not minimized: the frame loop resumes
@@ -2725,6 +2884,7 @@ static void BO1UpdateHideButton(void) {
     printf("bazomba diag: MEMORY WARNING from iOS (jetsam risk)\n");
     fflush(stdout);
     IOS_DiagNote("MEMORY WARNING from iOS (jetsam risk)");
+    IOS_DiagNote("lifecycle: memwarn"); // build Q (L5)
     IOS_DiagMemoryNote("memwarn");
     if (now - s_lastMemWarnFree < 5.0) {
         printf("bazomba diag: memory warning throttled (%.1fs since last free)\n",

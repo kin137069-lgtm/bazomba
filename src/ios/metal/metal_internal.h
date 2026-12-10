@@ -366,6 +366,22 @@ inline Native *Metal_Unwrap(const Handle *handle)
 // Logging (mirror the bridge's [nx-dxvk] prefix style, but [nx-metal]).
 void Metal_Log(const char *fmt, ...);
 
+// Build Q: current device state, for the UIKit side (layoutSubviews /
+// foreground handlers) to call Metal_SetDrawableSize without a D3D9 handle.
+// Stored at CreateDevice time (metal_factory.mm); nullptr before the device
+// exists. Also the frame index (for the FPS tick) and the drawable
+// invalidator (drop a stale drawable after background/foreground).
+MetalDeviceState *Metal_GetCurrentDeviceState(void);
+void Metal_SetCurrentDeviceState(MetalDeviceState *state);
+void Metal_SetDrawableSize(MetalDeviceState *state);
+void Metal_InvalidateDrawable(void);
+unsigned Metal_GetFrameIndex(void);
+// Build Q (linefix3): set by Metal_BeginRenderPass (metal_target.mm) when a
+// backbuffer pass runs; cleared in Metal_EndFrameBookkeeping. The Present
+// gate uses this (not s_frameHadPass, which any offscreen pass sets), so
+// offscreen-only frames still get the black drawable clear.
+extern bool s_frameHadBackbufferPass;
+
 // Draw-submission diagnostic counter: called from Metal_Present
 // (metal_present.mm) after each command-buffer commit.
 void Metal_NotePresentCommit(void);

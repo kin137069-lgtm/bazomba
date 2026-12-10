@@ -441,6 +441,15 @@ void __cdecl CG_UpdateVehicleBindings(int localClientNum)
                     firePickupButton = info->firePickupButton;
                     swapPickupButton = info->swapPickupButton;
                     dropDeployableButton = info->dropDeployableButton;
+                    // Build Q (carctl): log the cuba car's vehicle_info_t
+                    // fields — the gas/reverse/handbrake/attack button
+                    // numbers are in zone/GSC data, not in this source
+                    // tree, so the relabel (FIRE=GAS, AIM=BRAKE) must be
+                    // gated on this dump, not on an assumption. One line
+                    // per vehicle entry (this function runs on entry).
+                    Com_Printf(0, "carctl: driving=1 veh=%s type=%d camMode=%d gasBtn=%d revBtn=%d handBtn=%d atkBtn=%d controls=car\n",
+                               info->name ? info->name : "?", (int)info->type, (int)info->cameraMode,
+                               gasButton, reverseBrakeButton, handBrakeButton, attackButton);
                     Cbuf_ExecuteBuffer(0, 0, (char*)"unbindall2");
                     if ( Dvar_GetBool("gpad_enabled") )
                     {
@@ -530,6 +539,22 @@ void __cdecl CG_UpdateVehicleBindings(int localClientNum)
             }
         }
     }
+}
+
+// Build Q: driving-state accessor for the iOS touch layer
+// (IOS_UpdateButtonVisibility). Returns 1 when the local player is the
+// DRIVER of a vehicle — the same condition as PM_VehicleDrive and the
+// CAM_VEHICLE arm of CG_UpdateCameraMode. Gated on the engine vehicle
+// state, which can never be set in Zombies (no vehicles spawn there), so
+// the car controls can never appear in Zombies. Declared in cg_local.h
+// (or via an extern in ios_main.mm).
+extern "C" int CG_IsDrivingVehicle(int localClientNum)
+{
+    cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    if (!cgameGlob || !cgameGlob->snap)
+        return 0;
+    playerState_s *ps = &cgameGlob->predictedPlayerState;
+    return ((ps->eFlags & 0x4000) != 0 && ps->viewlocked_entNum != 1023 && !ps->vehiclePos) ? 1 : 0;
 }
 
 int __cdecl CG_RemapVehicleButton(int localClientNum, int *twokeys, int button)

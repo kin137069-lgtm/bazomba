@@ -308,6 +308,11 @@ void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clea
     const MetalClearParams *colorClear = clear;
     MetalClearParams blackClear;
     bool isBackbuffer = (colorTex && state->drawable && colorTex == state->drawable.texture);
+    // Build Q (linefix3): record that a backbuffer pass ran this frame, so
+    // Metal_PresentPassSetup can gate the black synthesis on it (not on any
+    // pass, which offscreen passes also set).
+    if (isBackbuffer)
+        s_frameHadBackbufferPass = true;
     if ( isBackbuffer && state->firstBackbufferPass )
     {
         state->firstBackbufferPass = false;

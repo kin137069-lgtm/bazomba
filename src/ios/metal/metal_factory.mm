@@ -430,6 +430,11 @@ HRESULT IDirect3D9::CreateDevice(UINT adapter, D3DDEVTYPE devType, HWND focusWin
     params.BehaviorFlags = behaviorFlags;
     Metal_StoreCreationParams(state, params);
 
+    // Build Q: remember the current device state so the UIKit side
+    // (layoutSubviews / foreground handlers) can call Metal_SetDrawableSize
+    // without a D3D9 handle.
+    Metal_SetCurrentDeviceState(state);
+
     *device = handle;
     Metal_Log("native D3D9 device ready: %ux%u, format %u, interval %08x",
               state->backBufferWidth, state->backBufferHeight,

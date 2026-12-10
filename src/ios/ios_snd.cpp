@@ -180,6 +180,38 @@ extern "C" void IOS_SndDiag(int *audioUnitUp, uint64_t *played,
     if (starved) *starved = s_nStarved;
 }
 
+// Build Q (L4): resume audio after background/foreground or an interruption.
+// The AudioUnit is started exactly once in startOutput() and stopped only in
+// SD_Shutdown(), which nothing calls on background/foreground — so if iOS
+// suspends/deactivates the session while backgrounded (or on interruption),
+// the unit never restarts and there is no sound after resume. Restart it
+// here and drop the stale ring audio (the mixer thread just goes stale
+// otherwise). Called from applicationWillEnterForeground: /
+// applicationDidBecomeActive: (ios_main.mm) and from the AVAudioSession
+// interruption-ended observer (also ios_main.mm — this file is pure C++
+// and cannot use AVAudioSession directly).
+extern "C" void IOS_SndResume(void) {
+    if (!s_audioUnit)
+        return;
+    OSStatus err = AudioOutputUnitStart(s_audioUnit);
+    // Drop stale ring audio so the resumed unit does not play old frames.
+    s_ringRead.store(0, std::memory_order_relaxed);
+    s_ringWrite.store(0, std::memory_order_relaxed);
+    int unitUp = 0;
+    uint64_t played = 0, submitted = 0;
+    size_t ringUsed = 0;
+    unsigned starved = 0;
+    IOS_SndDiag(&unitUp, &played, &submitted, &ringUsed, &starved);
+    extern "C" void IOS_DiagNote(const char *fmt, ...);
+    IOS_DiagNote("lifecycle: audio resume unit=%d started=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",
+                 unitUp, (err == noErr) ? 1 : 0,
+                 (unsigned long long)played, (unsigned long long)submitted,
+                 ringUsed, starved);
+    printf("[ios-snd] audio resume unit=%d started=%d played=%llu\n",
+           unitUp, (err == noErr) ? 1 : 0, (unsigned long long)played);
+    fflush(stdout);
+}
+
 // The engine re-enters the driver (SD_UpdateVoice -> SND_StopVoice ->
 // SD_StopVoice), so the lock must be recursive.
 struct Lock {

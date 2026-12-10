@@ -1,5 +1,7 @@
 #include "r_font.h"
 #include <atomic>
+#include <string.h> // build Q: strlen (pill label)
+#include <ui/ui_main_pc.h> // build Q: ValidGamePadButtonIcon (pill advance)
 #include <universal/assertive.h>
 #include <universal/com_math.h>
 #include <universal/q_shared.h>
@@ -224,6 +226,48 @@ double __cdecl R_NormalizedTextScale(Font_s *font, float scale)
 
 int __cdecl R_LetterWidth(unsigned int letter, Font_s *font)
 {
+    // Build Q: button-prompt substitution — long labels (FIRE/NADE/KNIFE/
+    // ENTER) are drawn as pills, wider than the OG glyph. The advance must
+    // be the pill width (in font units, at scale 1.0) so UI_TextWidth
+    // centres the line correctly. Short labels stay circles and keep the
+    // OG glyph's dx. The pill width mirrors RB_DrawTouchButtonMiniature
+    // (rb_backend.cpp): label at half the OG glyph's height + half-height
+    // padding on both sides. LB and the D-pad have no touch button, so
+    // they keep the OG glyph's dx.
+    if (font && ValidGamePadButtonIcon(letter))
+    {
+        const char *label = nullptr;
+        switch (letter)
+        {
+        case 0x03: label = "USE"; break;
+        case 0x01: case 0x02: label = "A"; break;
+        case 0x04: label = "GUN"; break;
+        case 0x13: label = "FIRE"; break;
+        case 0x12: label = "AIM"; break;
+        case 0x06: label = "NADE"; break;
+        case 0x10: case 0xBC: label = "RUN"; break;
+        case 0x11: case 0xBD: label = "KNIFE"; break;
+        case 0x0E: case 0x0F: label = "ESC"; break;
+        case 0x0D: label = "ENTER"; break;
+        default: label = nullptr; break;
+        }
+        if (label && strlen(label) >= 4)
+        {
+            const Glyph *glyph = R_GetCharacterGlyph(font, letter);
+            float labelH = (float)glyph->pixelHeight * 0.5f;
+            float scale = labelH / (float)font->pixelHeight;
+            float labelW = 0.0f;
+            for (const char *p = label; *p; ++p)
+            {
+                const Glyph *lg = R_GetCharacterGlyph(font, (unsigned char)*p);
+                if (lg)
+                    labelW += (float)lg->dx * scale;
+            }
+            float pillW = labelW + (float)glyph->pixelHeight * 0.5f;
+            if (pillW > (float)glyph->dx)
+                return (int)(pillW + 0.5f);
+        }
+    }
     return R_GetCharacterGlyph(font, letter)->dx;
 }
 

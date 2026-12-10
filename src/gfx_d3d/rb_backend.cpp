@@ -1,5 +1,6 @@
 #include "rb_backend.h"
 #include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
+#include <string.h> // build Q: strlen (prompt miniature label)
 #ifdef NX_DXVK
 #include <nx/nx_saltynx.h>
 #endif
@@ -2812,6 +2813,155 @@ static float RB_TextGlyphTop(Font_s *font, const Glyph *glyph, unsigned int lett
 }
 #endif
 
+// Build Q: button-prompt substitution — draw our on-screen touch button
+// instead of the Xbox/PS glyph, seamlessly (same prompt position/size/
+// layout, only the icon pixels change). The prompt icons are font glyphs
+// baked into game data, so the engine can only replace them by NOT
+// drawing the glyph quad and drawing something else in the same rect.
+// The disc is the game's own circular backing material
+// ("hud_dpad_eqip_count_backing", cgMedia.hudDpadCircle) tinted to the
+// touch button's colour; the label is drawn with the same font, fitted
+// to the disc. Short labels stay circles; long labels (FIRE/NADE/KNIFE)
+// become pills — same height as the OG glyph, width grown just enough
+// for a readable bold label, with the advance overridden in R_LetterWidth
+// (r_font.cpp) so the line re-centres. B-prompts render as green A
+// (the layout has no B; skip is A). LB has no touch button — the OG
+// glyph is drawn (fallback). If the circle material or the label draw
+// fails, the caller falls back to the OG glyph quad.
+struct TouchButtonMini
+{
+    const char *label;
+    unsigned char r, g, b;
+};
+static bool RB_TouchButtonForLetter(unsigned int letter, TouchButtonMini *out)
+{
+    if (!out)
+        return false;
+    switch (letter)
+    {
+    case 0x03: // K_BUTTON_X -> USE (blue)
+        out->label = "USE"; out->r = 0; out->g = 122; out->b = 255; return true;
+    case 0x01: // K_BUTTON_A -> A (green)
+        out->label = "A"; out->r = 52; out->g = 199; out->b = 89; return true;
+    case 0x02: // K_BUTTON_B -> A (green; layout has no B, skip is A)
+        out->label = "A"; out->r = 52; out->g = 199; out->b = 89; return true;
+    case 0x04: // K_BUTTON_Y -> GUN (brown)
+        out->label = "GUN"; out->r = 162; out->g = 132; out->b = 94; return true;
+    case 0x13: // K_BUTTON_RTRIG -> FIRE (red)
+        out->label = "FIRE"; out->r = 255; out->g = 59; out->b = 48; return true;
+    case 0x12: // K_BUTTON_LTRIG -> AIM (system teal)
+        out->label = "AIM"; out->r = 48; out->g = 176; out->b = 199; return true;
+    case 0x06: // K_BUTTON_RSHLDR -> NADE (system green)
+        out->label = "NADE"; out->r = 52; out->g = 199; out->b = 89; return true;
+    case 0x10: // K_BUTTON_LSTICK -> RUN (purple)
+    case 0xBC: // K_BUTTON_LSTICK_ALTIMAGE -> RUN
+        out->label = "RUN"; out->r = 175; out->g = 82; out->b = 222; return true;
+    case 0x11: // K_BUTTON_RSTICK -> KNIFE (orange)
+    case 0xBD: // K_BUTTON_RSTICK_ALTIMAGE -> KNIFE
+        out->label = "KNIFE"; out->r = 255; out->g = 149; out->b = 0; return true;
+    case 0x0E: // K_BUTTON_START -> ESC (dark gray)
+    case 0x0F: // K_BUTTON_BACK -> ESC (dark gray)
+        out->label = "ESC"; out->r = 142; out->g = 142; out->b = 147; return true;
+    case 0x0D: // K_ENTER -> ENTER (dark gray, pill)
+        out->label = "ENTER"; out->r = 142; out->g = 142; out->b = 147; return true;
+    default:
+        // D-pad (0x14-0x17) and LB (0x05) have no touch-button label;
+        // the caller draws the OG glyph for them.
+        return false;
+    }
+}
+
+// Draw the touch-button miniature in the OG glyph's rect (x,y = the
+// glyph's top-left, w/h = the glyph's pixel size * scale). Returns false
+// when the miniature could not be drawn (caller draws the OG glyph).
+static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
+    float x, float y, float w, float glyphW, float glyphH,
+    float xScale, float yScale, float sinAngle, float cosAngle,
+    unsigned int colorPacked)
+{
+    TouchButtonMini mini;
+    if (!RB_TouchButtonForLetter(letter, &mini))
+        return false;
+    // The disc: the game's own circular backing, tinted to the button
+    // colour at 0.35 alpha (the touch buttons' fill alpha). Cached.
+    static Material *s_circleMat = nullptr;
+    if (!s_circleMat)
+        s_circleMat = Material_RegisterHandle((char *)"hud_dpad_eqip_count_backing", 7);
+    if (!s_circleMat)
+        return false;
+    // Pill width for long labels: same height as the OG glyph, width
+    // grown just enough for a readable label. Short labels stay circles.
+    // The label is drawn at height labelH = glyphH * 0.5 (pixels); the
+    // font-unit scale is labelH / (font->pixelHeight * yScale), and the
+    // drawn width multiplies by xScale. Mirrors the deltaX override in
+    // DrawText2D and the R_LetterWidth pill width (r_font.cpp).
+    size_t labelLen = strlen(mini.label);
+    float discW = glyphW;
+    bool isPill = (labelLen >= 4);
+    if (isPill)
+    {
+        float labelH = glyphH * 0.5f;
+        float scale = labelH / ((float)font->pixelHeight * yScale);
+        float labelW = 0.0f;
+        for (size_t i = 0; i < labelLen; ++i)
+        {
+            const Glyph *lg = R_GetCharacterGlyph(font, (unsigned char)mini.label[i]);
+            if (lg)
+                labelW += (float)lg->dx * scale * xScale;
+        }
+        discW = labelW + glyphH * 0.5f; // padding on both sides
+        if (discW < glyphW)
+            discW = glyphW;
+    }
+    // Disc colour: button colour at 0.35 alpha, white border is part of
+    // the backing material. GfxColor is ABGR packed.
+    GfxColor discColor;
+    discColor.packed = (unsigned int)((unsigned char)(0.35f * 255.0f) << 24)
+        | ((unsigned int)mini.b << 16) | ((unsigned int)mini.g << 8) | (unsigned int)mini.r;
+    // Centre the disc in the OG glyph rect (the pill grows to the right;
+    // the advance override in R_LetterWidth keeps the line centred).
+    float discX = x + (glyphW - discW) * 0.5f;
+    float discY = y;
+    RB_DrawStretchPicRotate(s_circleMat, discX, discY, w, discW, glyphH,
+                            0.0f, 0.0f, 1.0f, 1.0f, sinAngle, cosAngle,
+                            discColor.packed, GFX_PRIM_STATS_HUD);
+    // Label: white bold text, centred in the disc, fitted to its height.
+    {
+        float labelH = glyphH * 0.5f;
+        float scale = labelH / ((float)font->pixelHeight * yScale);
+        float labelW = 0.0f;
+        for (size_t i = 0; i < labelLen; ++i)
+        {
+            const Glyph *lg = R_GetCharacterGlyph(font, (unsigned char)mini.label[i]);
+            if (lg)
+                labelW += (float)lg->dx * scale * xScale;
+        }
+        float lx = discX + (discW - labelW) * 0.5f;
+        // Vertically centre the label cap-height in the disc.
+        const Glyph *cap = R_GetCharacterGlyph(font, 'H');
+        float ly = discY + (glyphH - (float)cap->pixelHeight * scale * yScale) * 0.5f
+            + (float)cap->y0 * scale * yScale;
+        GfxColor white;
+        white.packed = 0xFFFFFFFF;
+        for (size_t i = 0; i < labelLen; ++i)
+        {
+            const Glyph *lg = R_GetCharacterGlyph(font, (unsigned char)mini.label[i]);
+            if (!lg)
+                continue;
+            float gx = lx + (float)lg->x0 * scale * xScale;
+            float gy = ly;
+            RB_DrawStretchPicRotate(font->material, gx, gy, w,
+                                    (float)lg->pixelWidth * scale * xScale,
+                                    (float)lg->pixelHeight * scale * yScale,
+                                    lg->s0, lg->t0, lg->s1, lg->t1,
+                                    sinAngle, cosAngle, white.packed, GFX_PRIM_STATS_HUD);
+            lx += (float)lg->dx * scale * xScale;
+        }
+    }
+    (void)colorPacked;
+    return true;
+}
+
 void __cdecl RB_DrawText(const char *text, Font_s *font, float x, float y, GfxColor color)
 {
     DrawText2D(text, x, y, 1.0, font, 1.0, 1.0, 0.0, 1.0, color, 0x7FFFFFFF, 0, 0, 0, 0.0, color, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -3404,6 +3554,42 @@ void __cdecl DrawText2D(
                             decayOffset = (float)((float)glyphOriginal->pixelWidth * 0.5) - (float)((float)glyph->pixelWidth * 0.5);
                             deltaX = (float)glyphOriginal->dx;
                         }
+                        // Build Q: button-prompt substitution — long labels
+                        // are pills, wider than the OG glyph. Override the
+                        // advance to the pill width so the drawing cursor
+                        // matches the measuring width in R_LetterWidth and
+                        // the disc drawn by RB_DrawTouchButtonMiniature.
+                        // deltaX is in font units (multiplied by xScale
+                        // below); the pill width in pixels is
+                        // labelW + glyphH*0.5, so deltaX = pillW / xScale.
+                        if (ValidGamePadButtonIcon(letter) && letter == origLetter)
+                        {
+                            const char *pillLabel = nullptr;
+                            switch (letter)
+                            {
+                            case 0x13: pillLabel = "FIRE"; break;
+                            case 0x06: pillLabel = "NADE"; break;
+                            case 0x11: case 0xBD: pillLabel = "KNIFE"; break;
+                            case 0x0D: pillLabel = "ENTER"; break;
+                            default: pillLabel = nullptr; break;
+                            }
+                            if (pillLabel)
+                            {
+                                float labelH = (float)glyph->pixelHeight * yScale * 0.5f;
+                                float scale = labelH / ((float)font->pixelHeight * yScale);
+                                float labelW = 0.0f;
+                                for (const char *p = pillLabel; *p; ++p)
+                                {
+                                    const Glyph *lg = R_GetCharacterGlyph(font, (unsigned char)*p);
+                                    if (lg)
+                                        labelW += (float)lg->dx * scale * xScale;
+                                }
+                                float pillW = labelW + (float)glyph->pixelHeight * yScale * 0.5f;
+                                float pillDx = (xScale > 0.0f) ? (pillW / xScale) : deltaX;
+                                if (pillDx > deltaX)
+                                    deltaX = pillDx;
+                            }
+                        }
                         xAdj = (float)((float)glyph->x0 + decayOffset) * xScale;
 #ifdef KISAK_NX
                         yAdj = RB_TextGlyphTop(font, glyph, letter) * yScale;
@@ -3442,7 +3628,11 @@ void __cdecl DrawText2D(
                         {
                             if ( passIdx )
                             {
-                                if ( passIdx == 1 && ((renderFlags & 0x100) == 0 || subtitleAllowGlow) )
+                                // Build Q: skip the glow quad for gamepad
+                                // letters — the miniature replaces the glyph
+                                // in the main pass, and a glowing Xbox glyph
+                                // behind it would leak the OG icon.
+                                if ( passIdx == 1 && !ValidGamePadButtonIcon(letter) && ((renderFlags & 0x100) == 0 || subtitleAllowGlow) )
                                 {
                                     GlowColor(&finalColor, finalColor, glowForcedColor, renderFlags);
                                     //resizeOffsX = (float)((float)((float)glyph->pixelWidth * COERCE_FLOAT(LODWORD(0.75f) ^ _mask__NegFloat_)) * 0.5) * xScale;
@@ -3499,6 +3689,41 @@ void __cdecl DrawText2D(
                             }
                             else
                             {
+                                // Build Q: button-prompt substitution — in
+                                // the main pass, draw our touch-button
+                                // miniature instead of the Xbox/PS glyph
+                                // quad, and skip the glyph's drop shadow
+                                // too (a shadowed Xbox glyph behind the
+                                // miniature would leak the OG icon).
+                                // The miniature is drawn once (main pass);
+                                // the glow pass (passIdx == 1) is skipped
+                                // for gamepad letters below. If the
+                                // miniature cannot be drawn (no circle
+                                // material, or the letter has no touch
+                                // button such as LB), fall through to the
+                                // OG glyph quad.
+                                bool isGamepadIcon = ValidGamePadButtonIcon(letter) ? true : false;
+                                bool drewMiniature = false;
+                                if (isGamepadIcon && (!bFlash || bFlashToggle))
+                                {
+                                    float mx = xa + xAdj;
+                                    float my = ya + yAdj;
+                                    float rx = mx, ry = my;
+                                    RotateXY(cosAngle, sinAngle, startX, startY, mx, my, &rx, &ry);
+                                    drewMiniature = RB_DrawTouchButtonMiniature(
+                                        font, letter, rx, ry, w,
+                                        (float)glyph->pixelWidth * xScale,
+                                        (float)glyph->pixelHeight * yScale,
+                                        xScale, yScale, sinAngle, cosAngle,
+                                        finalColor.packed);
+                                }
+                                // Skip the shadow + the OG glyph quad when
+                                // the miniature was drawn. The advance
+                                // (xa += deltaX) still runs below, so the
+                                // line spacing is unchanged (the pill
+                                // advance is overridden in R_LetterWidth).
+                                if (!drewMiniature)
+                                {
                                 if ( (renderFlags & 4) != 0 )
                                 {
                                     ofs = 1.0f;
@@ -3571,6 +3796,7 @@ void __cdecl DrawText2D(
                                             finalColor.packed,
                                             GFX_PRIM_STATS_HUD);
                                 }
+                                } // if (!drewMiniature) — build Q prompt substitution
                                 if ( redactLeftOn || redactOn )
                                 {
                                     redactAlpha = finalColor.array[3];

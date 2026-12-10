@@ -235,15 +235,31 @@ LABEL_38:
             // distinct head material per second. If no headlog:
             // lines appear in a Campaign session, drop the strstr
             // and log all skinned-XModel lit submeshes.
+            // Build Q (HEADLOG2): append the primary light's type
+            // (lt) and shadow bit (sm) — pli alone is an index, not
+            // an identity; lt/sm name WHICH light is black. Plus a
+            // per-second skipped count (non-head surf8/9 draws) so a
+            // Campaign session with zero head lines is diagnosable.
             {
                 static unsigned int s_headlogLastMs = 0;
                 static unsigned int s_headlogSeen[64];
                 static unsigned int s_headlogSeenCount = 0;
+                static unsigned int s_headlogSkipped = 0;
+                static char s_headlogSkip1[64] = "";
+                static char s_headlogSkip2[64] = "";
                 unsigned int nowMs = Sys_Milliseconds();
                 if ( nowMs - s_headlogLastMs >= 1000 )
                 {
+                    if ( s_headlogSkipped > 0 )
+                    {
+                        Com_Printf(14, "headlog: t=%.1f skipped=%u non-head surf8/9 draws (first: %s, %s)\n",
+                                   nowMs / 1000.0f, s_headlogSkipped, s_headlogSkip1, s_headlogSkip2);
+                    }
                     s_headlogLastMs = nowMs;
                     s_headlogSeenCount = 0;
+                    s_headlogSkipped = 0;
+                    s_headlogSkip1[0] = 0;
+                    s_headlogSkip2[0] = 0;
                 }
                 if ( surfType == 0x8 || surfType == 0x9 )
                 {
@@ -262,13 +278,30 @@ LABEL_38:
                         if ( !seen && s_headlogSeenCount < 64 )
                         {
                             s_headlogSeen[s_headlogSeenCount++] = (unsigned int)drawSurf.fields.materialSortedIndex;
-                            Com_Printf(14, "headlog: t=%.1f mat=%s surf=%u tech=%u (%s) pli=%u charred=%d intz=%d rt=%d\n",
+                            unsigned int pli = (unsigned int)drawSurf.fields.primaryLightIndex;
+                            unsigned int lt = (pli < data->shadowableLightCount)
+                                ? (unsigned int)data->shadowableLights[pli].type : 255;
+                            int sm = Com_BitCheckAssert(data->shadowableLightHasShadowMap, (int)pli, 32) ? 1 : 0;
+                            Com_Printf(14, "headlog: t=%.1f mat=%s surf=%u tech=%u (%s) pli=%u lt=%u sm=%d charred=%d intz=%d rt=%d\n",
                                        nowMs / 1000.0f, matName, surfType,
                                        (unsigned int)actualTechType, RB_LogTechniqueType(actualTechType),
-                                       (unsigned int)drawSurf.fields.primaryLightIndex,
+                                       pli, lt, sm,
                                        needsCharredTech ? 1 : 0,
                                        dx.supportsIntZ ? 1 : 0,
                                        (unsigned int)context.state->renderTargetId);
+                        }
+                    }
+                    else
+                    {
+                        // Non-head surf8/9 draw: count it (and keep the
+                        // first two names) for the per-second skipped line.
+                        if ( matName )
+                        {
+                            ++s_headlogSkipped;
+                            if ( s_headlogSkip1[0] == 0 )
+                                strncpy(s_headlogSkip1, matName, sizeof(s_headlogSkip1) - 1);
+                            else if ( s_headlogSkip2[0] == 0 )
+                                strncpy(s_headlogSkip2, matName, sizeof(s_headlogSkip2) - 1);
                         }
                     }
                 }

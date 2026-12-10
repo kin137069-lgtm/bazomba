@@ -89,8 +89,23 @@ static int s_fireHeld = 0;
 static int s_aimScopeWithFire = 0; // mode: 1 = scope appears while firing
 extern "C" int IOS_AimScopeWithFire(void) { return s_aimScopeWithFire; }
 extern "C" void IOS_SetAimScopeWithFire(int on) { s_aimScopeWithFire = on ? 1 : 0; }
-// Aim is active only while the mode is ON and FIRE is held.
-extern "C" int IOS_AimHeld(void) { return (s_aimScopeWithFire && s_fireHeld) ? 1 : 0; }
+// Build Q (car mode): in a vehicle the AIM button is relabelled BRAKE and
+// becomes a HOLD button (hold to brake/reverse), not a mode toggle.
+// s_carMode is set by IOS_UpdateButtonVisibility (ios_main.mm) from
+// CG_IsDrivingVehicle. s_aimButtonHeld is the physical hold state of the
+// AIM/BRAKE button, set by the button's held block in car mode.
+static int s_carMode = 0;
+static int s_aimButtonHeld = 0;
+extern "C" int IOS_CarMode(void) { return s_carMode; }
+extern "C" void IOS_SetCarMode(int on) { s_carMode = on ? 1 : 0; }
+extern "C" void IOS_SetAimButtonHeld(int held) { s_aimButtonHeld = held ? 1 : 0; }
+// Aim is active only while the mode is ON and FIRE is held — except in car
+// mode, where the AIM button is BRAKE and hold means brake/reverse.
+extern "C" int IOS_AimHeld(void) {
+    if (s_carMode)
+        return s_aimButtonHeld;
+    return (s_aimScopeWithFire && s_fireHeld) ? 1 : 0;
+}
 
 extern "C" void IOS_SetFire(int held) {
     s_fireHeld = held ? 1 : 0;

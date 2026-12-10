@@ -951,6 +951,24 @@ void __cdecl    Com_Quit_f()
 #ifdef KISAK_NX
     NX_LoadBoostExit();
 #endif
+#ifdef KISAK_IOS
+    // Build Q: on iOS there is no desktop to exit to, so the pause-menu QUIT must
+    // return to the frontend instead of exiting the process. Raise the engine's
+    // own disconnect error: Com_Frame's error-recovery tail runs Com_ErrorCleanup()
+    // -> CL_InitRenderer() -> Com_StartHunkUsers() -> Com_AssetLoadUI() -> (with the
+    // SP-guard in Com_LoadUiFastFile below, loads "ui") -> UI_SetActiveMenu(main).
+    // Typing "quit" in the console then also goes to the menu, which is correct on
+    // iOS (the only true exit is Home/swipe, which needs no engine exit).
+    // Do NOT call this while com_errorEntered is already set (that path goes to
+    // Sys_Error -> exit); the menu QUIT path is only reachable with it clear.
+    Com_Printf(0, "lifecycle: quit pressed menu=pause cmd=quit com_errorEntered=%d\n", com_errorEntered);
+    if ( !com_errorEntered )
+    {
+        Com_Error(ERR_DISCONNECT, "EXE_DISCONNECTEDFROMOWNLISTENSERVER");
+        return;
+    }
+    // com_errorEntered already set: fall through to the normal teardown + Sys_Quit().
+#endif
     int localClientNum; // [esp+0h] [ebp-4h]
 
     Com_Printf(0, "quitting...\n");
@@ -3154,6 +3172,23 @@ void Com_LoadUiFastFile()
         ScrPlace_SetupUI3DForFullscreen(scrPlace, &scrPlaceFull);
 
         zone = 0;
+#ifdef KISAK_SP
+        // Build Q: SP retail never ships ui_mp/ui_viewer_mp zones (no such zone
+        // strings exist in the SP binary). Loading them here fatals with
+        // "Missing game file: .../kbz/ui_mp.kbz" when returning to the frontend
+        // (quit-to-menu), because ui_mp.kbz was never converted (the 94 .kbz are
+        // SP+Zombies zones). Load the SP UI zone instead. MP build unchanged.
+        // NOTE: the fs_usermapDir reset + second DB_LoadXAssets below belong to the
+        // ui_viewer_mp load and are MP-only; SP skips them (the #endif is after
+        // that call).
+        Com_Printf(0, "lifecycle: quit-to-frontend uiZone=ui loaded=1 menu=main\n");
+        zoneInfo[zone].name = "ui";
+        zoneInfo[zone].allocFlags = 0x4000000;
+        zoneInfo[zone].freeFlags = 0;
+        zone++;
+
+        DB_LoadXAssets(zoneInfo, zone, 0);
+#else
 #ifdef KISAK_DEDICATED
         zoneInfo[zone].name = "ui_mp";
         zoneInfo[zone].allocFlags = 0x4000000;
@@ -3191,6 +3226,7 @@ void Com_LoadUiFastFile()
         }
 
         DB_LoadXAssets(zoneInfo, zone, 0);
+#endif
     }
 }
 
