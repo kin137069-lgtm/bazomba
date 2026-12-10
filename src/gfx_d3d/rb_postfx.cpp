@@ -1242,6 +1242,32 @@ void __cdecl RB_SetFilmCurveConstants(const GfxViewInfo *viewInfo)
 
 void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
 {
+    // filmlog (X): the menu turns orange when the user presses ZOMBIES
+    // (measured from his video: the menu's red/blue ratio goes from
+    // 1.15 at 1s to 3.18 at 5s — the whole menu, TVs included, goes
+    // warm/orange over ~5s after pressing ZOMBIES). The film colour
+    // matrix built here (colour temp + hue + saturation, then
+    // dark/mid/light tints x contrast) is the prime suspect — the
+    // vision lerps to the Zombies-menu vision and the film grade
+    // follows. Log the film values once/sec so the next build can
+    // name the warm term (low colour temp? warm darkTint?) and
+    // neutralise it.
+    {
+        static unsigned int s_filmLastMs = 0;
+        unsigned int nowMs = Sys_Milliseconds();
+        if ( nowMs - s_filmLastMs >= 1000 )
+        {
+            s_filmLastMs = nowMs;
+            Com_Printf(14, "filmlog: temp=(%.0f,%.0f) hue=(%.3f,%.3f) sat=(%.3f,%.3f) contrast=(%.3f,%.3f) darkTint=(%.3f,%.3f,%.3f) midTint=(%.3f,%.3f,%.3f) lightTint=(%.3f,%.3f,%.3f)\n",
+                       viewInfo->film.filmColorTemp[0], viewInfo->film.filmColorTemp[1],
+                       viewInfo->film.filmHue[0], viewInfo->film.filmHue[1],
+                       viewInfo->film.filmSaturation[0], viewInfo->film.filmSaturation[1],
+                       viewInfo->film.filmContrast[0], viewInfo->film.filmContrast[1],
+                       viewInfo->film.filmDarkTint[0], viewInfo->film.filmDarkTint[1], viewInfo->film.filmDarkTint[2],
+                       viewInfo->film.filmMidTint[0], viewInfo->film.filmMidTint[1], viewInfo->film.filmMidTint[2],
+                       viewInfo->film.filmLightTint[0], viewInfo->film.filmLightTint[1], viewInfo->film.filmLightTint[2]);
+        }
+    }
     float filmMidEnd; // xmm0_4
     float v3; // xmm0_4
     float v4; // xmm0_4
