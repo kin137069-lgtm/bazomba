@@ -984,7 +984,10 @@ static void IOS_UpdateButtonVisibility(int force) {
     // linkage and Dvar_FindVar cannot link; CI run 48107685395.)
     const struct dvar_s *Dvar_FindVar(const char *name);
     const char *Dvar_GetString(const char *name);
-    int Dvar_GetBool(const char *name);
+    // 6h round: bool, not int — dvar.h:156 declares bool, and the
+    // phase-1 <qcommon/msg_mp.h> include pulls dvar.h into this TU,
+    // so an int declaration here is a redefinition error (CI 48472420219).
+    bool Dvar_GetBool(const char *name);
     // fix-29 (classic loading screen): the client connection state is
     // the system's own answer to "is the map set yet" — CA_ACTIVE is
     // 10 (src/client/cl_main.h); anything below it is still loading,

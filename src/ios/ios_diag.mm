@@ -45,7 +45,10 @@ double Dvar_GetFloat(const char *dvarName);
 // Phase 2 (lifesum state): same local-declaration pattern as
 // ios_main.mm — read by name only, never dereference the dvar_s.
 const char *Dvar_GetString(const char *dvarName);
-int Dvar_GetBool(const char *dvarName);
+// 6h round: bool, not int — dvar.h:156 declares bool; the int form
+// only compiled while this TU never included dvar.h (CI 48472420219
+// proved the conflict in ios_main.mm once msg_mp.h arrived).
+bool Dvar_GetBool(const char *dvarName);
 void Dvar_SetFloatByName(const char *dvarName, float value);
 
 // Sound state lives in ios_snd.cpp; this getter reports it without
