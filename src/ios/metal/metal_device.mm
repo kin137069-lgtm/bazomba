@@ -746,11 +746,14 @@ void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline
 }
 
 // Phase 2: session shader totals, called by IOS_DiagSessionEnd
-// (ios_diag.mm). ios-diag only — the session is ending, so a
-// kisakblack line would be redundant. Counters are session totals;
-// "so far" because backgrounding is not a true session end (the app
-// may resume and compile more).
-void Metal_DiagSessionTotals(void) {
+// (ios_diag.mm) via the global-scope Metal_DiagSessionTotals below.
+// ios-diag only — the session is ending, so a kisakblack line would be
+// redundant. Counters are session totals; "so far" because
+// backgrounding is not a true session end (the app may resume and
+// compile more). NOTE: this MUST be named *Impl — a definition here
+// would live in the unnamed namespace (internal linkage) and the
+// linker could not see it from ios_diag.o (CI 48472698202).
+void Metal_DiagSessionTotalsImpl(void) {
     IOS_DiagNote("shadersum: session compiled=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu (totals so far)",
                  s_shaderCompiled, s_shaderFailed, s_shaderTotalMs,
                  s_shaderSlowestMs, s_shaderSlowestStage,
@@ -1555,6 +1558,15 @@ bool Metal_BindVertexBuffers(MetalDeviceState *state, UINT startVertex)
 }
 
 } // namespace
+
+// Phase 2: global-scope entry point for IOS_DiagSessionEnd
+// (ios_diag.mm). The implementation above lives in the unnamed
+// namespace (internal linkage); this wrapper is the externally
+// visible symbol. Named *Impl above so the two do not collide.
+void Metal_DiagSessionTotals(void)
+{
+    Metal_DiagSessionTotalsImpl();
+}
 
 // ---------------------------------------------------------------------------
 // Cross-file helpers (defined here, used by metal_present.mm)
