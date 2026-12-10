@@ -381,6 +381,9 @@ unsigned Metal_GetFrameIndex(void);
 // gate uses this (not s_frameHadPass, which any offscreen pass sets), so
 // offscreen-only frames still get the black drawable clear.
 extern bool s_frameHadBackbufferPass;
+// Build Q (lineprobe): mirror the verdict into ios-diag.log so the parent
+// can verify from ios-diag.log alone (ios_diag.h).
+extern "C" void IOS_DiagNote(const char *fmt, ...);
 
 // Draw-submission diagnostic counter: called from Metal_Present
 // (metal_present.mm) after each command-buffer commit.

@@ -467,7 +467,6 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
     s_lastOffscreenH = rt->height;
 }
 bool s_frameHadPass = false;
-bool s_frameHadBackbufferPass = false; // build Q (linefix3): a backbuffer pass ran this frame
 bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
 // scopelog (M): last halfPixel uniform written by
 // Metal_BindShaderUniforms (expect 0,0 after the half-pixel fix).
@@ -530,6 +529,12 @@ void Metal_EnsureStateDefaults(MetalDeviceState *state)
 }
 
 } // namespace
+
+// Build Q (linefix3): whether a backbuffer pass ran this frame. Defined
+// here at GLOBAL scope (not inside the anonymous namespace above) so
+// metal_target.mm can set it via the extern in metal_internal.h; the
+// Present gate reads it and EndFrameBookkeeping clears it.
+bool s_frameHadBackbufferPass = false;
 
 // Called from Metal_Present (metal_present.mm) after each commit.
 // Defined here at global scope (not inside the anonymous namespace
@@ -2013,7 +2018,6 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             Metal_Log("lineprobe: frame=%u srcRT=SCENE %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRow3=%.3f ctrlCol3=%.3f verdict=%s",
                       s_frameIndex, lw, lh, lrMean, lrMax, lcMean, lcMax, cR3, cC3,
                       line ? "LINE" : "CLEAN");
-            extern "C" void IOS_DiagNote(const char *fmt, ...);
             IOS_DiagNote("lineprobe: frame=%u srcRT=SCENE %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRow3=%.3f ctrlCol3=%.3f verdict=%s",
                          s_frameIndex, lw, lh, lrMean, lrMax, lcMean, lcMax, cR3, cC3,
                          line ? "LINE" : "CLEAN");
