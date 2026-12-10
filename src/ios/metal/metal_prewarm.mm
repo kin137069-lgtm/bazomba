@@ -137,6 +137,10 @@ void DB_BuildOSPath_Unlocalized(const char *zoneName, const char *ext, unsigned 
 // already-resident copy instead of allocating a second header from a
 // pool of 1 (which Com_ERRORs). Defined in db_registry.cpp.
 void DB_SetPrewarmSweepActive(bool active);
+// PATHFIX: save/restore the four singleton world structs (gameWorldMp,
+// cm, comWorld, s_world) around the sweep. Defined in db_registry.cpp.
+void DB_PrewarmSaveWorld(void);
+void DB_PrewarmRestoreWorld(void);
 // Crashfix4: remove a sweep zone's registry entries (hash table) before
 // its memory is freed — without this the entries dangle and the next
 // hash walk reads freed names (SIGSEGV in DB_LinkXAssetEntry).
@@ -555,6 +559,16 @@ void PrewarmUnloadSweepZone(const char *zoneName) {
     DB_UnloadXAssetsMemoryForZone(0x800, 0x800);
     DB_UnloadXAssetsMemoryForZone(0x1000, 0x1000);
     DB_UnloadXAssetsMemoryForZone(0x2000, 0x2000);
+    // PATHFIX: the zone's load overwrote the singleton world structs
+    // (gameWorldMp, cm, comWorld, s_world) with pointers into this
+    // zone's .kbz blocks, and the tier frees above just freed those
+    // blocks — put the frontend's world data back now, so the singletons
+    // are never dangling outside a load. The next zone's load overwrites
+    // them again (which is what it needs), and the sweep-end guard
+    // restores them a final time. Shared zones return early above (never
+    // unloaded, blocks still resident), so no restore is needed for them.
+    DB_PrewarmRestoreWorld();
+    Metal_Log("pathfix: world restored after unload zone=%s", zoneName ? zoneName : "?");
 }
 
 void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
@@ -641,6 +655,37 @@ struct PrewarmSweepFlagGuard
     PrewarmSweepFlagGuard &operator=(const PrewarmSweepFlagGuard &) = delete;
 };
 
+// PATHFIX (2026-12-10, SIGSEGV 20:05:06 in Path_NearestNodeNotCrossPlanes
+// -> Path_MovingNodesInCylinder, SERVER thread, after the pre-warm
+// completed): the sweep overwrites the four singleton world structs
+// (gameWorldMp, cm, comWorld, s_world) with pointers into each swept
+// zone's .kbz blocks and then frees those blocks, leaving the singletons
+// dangling into freed memory (fault 0x70147c37e8 was inside the freed
+// zombietron.kbz block 4). The frontend's world data is never reloaded,
+// so the first G_RunFrame dies reading the freed path node. This guard
+// saves the frontend's world structs (loaded by Com_LoadFrontEnd before
+// the sweep) on construction and restores them on destruction — same
+// RAII shape as PrewarmSweepFlagGuard, so a normal completion or an
+// exception both restore. PrewarmUnloadSweepZone also restores after
+// each zone's tier frees, so the singletons are never dangling outside
+// a load. The shader compilation is unaffected: the sweep still loads
+// every zone's materials; only the singleton contents are put back.
+struct PrewarmWorldGuard
+{
+    PrewarmWorldGuard()
+    {
+        DB_PrewarmSaveWorld();
+        Metal_Log("pathfix: world saved (frontend singletons)");
+    }
+    ~PrewarmWorldGuard()
+    {
+        DB_PrewarmRestoreWorld();
+        Metal_Log("pathfix: world restored (frontend singletons)");
+    }
+    PrewarmWorldGuard(const PrewarmWorldGuard &) = delete;
+    PrewarmWorldGuard &operator=(const PrewarmWorldGuard &) = delete;
+};
+
 } // namespace
 
 extern "C" void Metal_PrewarmAllZones(void) {
@@ -706,6 +751,10 @@ extern "C" void Metal_PrewarmAllZones(void) {
         // when this scope exits (normal completion or exception), so
         // normal play is never affected.
         PrewarmSweepFlagGuard sweepFlag;
+        // PATHFIX: save the frontend's world singletons before the first
+        // zone load overwrites them; the guard restores them when this
+        // scope exits (normal completion or exception).
+        PrewarmWorldGuard worldGuard;
         // UNLOADFIX3: load the shared zones first (see
         // PrewarmLoadSharedZones). They must be resident before any other
         // zone loads, or cross-zone references die — and they must be

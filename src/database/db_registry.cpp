@@ -2545,6 +2545,90 @@ void DB_SetPrewarmSweepActive(bool active)
     g_dbPrewarmSweepActive = active;
 }
 
+// PATHFIX (2026-12-10, SIGSEGV 20:05:06 in Path_NearestNodeNotCrossPlanes
+// -> Path_MovingNodesInCylinder, SERVER thread, after the pre-warm
+// completed on a fresh install — 38 zones, 35 done, 3 failed, 0 failed
+// shaders, 236 s): the four singleton world structs are aliased pools —
+// DB_XAssetPool[11..15,17] all point at these globals (pool table
+// above). Loading a zone registers its game_map_sp / col_map / com_map
+// / gfx_map by memcpy'ing the 44/332/64/1084-byte headers into the
+// singletons, so the PathData / clip / com / gfx pointers inside point
+// directly into THAT zone's malloc'd .kbz blocks (loadKbzImage registers
+// XAssetHeader.data = block + offset, zero-copy; db_kbz.cpp). Unloading
+// the zone frees those blocks (DB_FreeKbz -> DB_FreeKbzStorage ->
+// free(block)), leaving the singletons dangling into freed memory. The
+// sweep loads and unloads all 38 zones, so after it the singletons point
+// into the LAST zone swept (zombietron.kbz block 4); the frontend's own
+// world data is never reloaded (Path_Init with fastfiles only memsets
+// g_path and asserts nodes != NULL — a dangling non-NULL pointer
+// passes), so the first G_RunFrame -> G_SPUpdatePlayerNodeClaim ->
+// Sentient_NearestNode -> Path_NearestNodeNotCrossPlanes ->
+// Path_MovingNodesInCylinder reads the freed path node and dies.
+// Fault 0x70147c37e8 is inside zombietron.kbz block 4
+// [0x700f434000, 0x7017677e6f) (136,593,007 bytes, logged by
+// loadKbzImage), ~87.7 MB into the block. The fix: save the four structs
+// before the sweep and restore them when it ends (and after each zone
+// unload, so they are never dangling outside a load). The structs total
+// 1524 bytes; the copy is four memcpys. The shader compilation is
+// unaffected — the sweep still loads every zone's materials; only the
+// singleton contents are put back afterwards. The save captures the
+// frontend's data: Com_LoadFrontEnd (map frontend) runs before
+// Metal_PrewarmAllZones in Com_Init (common.cpp:2053 vs 2074).
+// Save/restore is by memcpy (not struct assignment) so it works even
+// for the structs with constructors (PathData memsets itself).
+static GameWorldMp s_prewarmSavedGameWorld;
+static clipMap_t s_prewarmSavedClipMap;
+static ComWorld s_prewarmSavedComWorld;
+static GfxWorld s_prewarmSavedGfxWorld;
+static bool s_prewarmWorldSaved = false;
+
+void DB_PrewarmSaveWorld(void)
+{
+    memcpy(&s_prewarmSavedGameWorld, &gameWorldMp, sizeof(s_prewarmSavedGameWorld));
+    memcpy(&s_prewarmSavedClipMap, &cm, sizeof(s_prewarmSavedClipMap));
+    memcpy(&s_prewarmSavedComWorld, &comWorld, sizeof(s_prewarmSavedComWorld));
+    memcpy(&s_prewarmSavedGfxWorld, &s_world, sizeof(s_prewarmSavedGfxWorld));
+    s_prewarmWorldSaved = true;
+    Com_Printf(0, "pathfix: world saved game='%s' nodes=%u nodeTree=%p cm.planes=%d\n",
+               gameWorldMp.name ? gameWorldMp.name : "?",
+               gameWorldMp.path.nodeCount, (const void *)gameWorldMp.path.nodeTree,
+               cm.planeCount);
+}
+
+void DB_PrewarmRestoreWorld(void)
+{
+    if (!s_prewarmWorldSaved)
+        return;
+    memcpy(&gameWorldMp, &s_prewarmSavedGameWorld, sizeof(gameWorldMp));
+    memcpy(&cm, &s_prewarmSavedClipMap, sizeof(cm));
+    memcpy(&comWorld, &s_prewarmSavedComWorld, sizeof(comWorld));
+    memcpy(&s_world, &s_prewarmSavedGfxWorld, sizeof(s_world));
+    Com_Printf(0, "pathfix: world restored game='%s' nodes=%u nodeTree=%p\n",
+               gameWorldMp.name ? gameWorldMp.name : "?",
+               gameWorldMp.path.nodeCount, (const void *)gameWorldMp.path.nodeTree);
+}
+
+// PATHFIX guard: true when the pointer is inside a live .kbz block
+// (DB_KbzOwnsAddress checks the currently-attached storages — a freed
+// zone's storage is removed from that list on DB_FreeKbz) or inside
+// PMem (the .ff stream blocks). Used by pathnode.cpp to refuse a
+// dangling path pointer instead of crashing on it. A pointer into a
+// freed zone's blocks returns false even while the memory is still
+// mapped (malloc has not unmapped it yet), so this catches the dangle
+// before the fault, not after.
+bool DB_IsLiveWorldPointer(const void *address)
+{
+    if (!address)
+        return false;
+    if (DB_KbzOwnsAddress(address))
+        return true;
+    const uintptr_t p = reinterpret_cast<uintptr_t>(address);
+    const uintptr_t base = reinterpret_cast<uintptr_t>(g_mem.buf);
+    if (base && p >= base && p - base < g_mem.size)
+        return true;
+    return false;
+}
+
 // LINKFIX (2026-12-10): count hash-table entries (main entries +
 // override-chain entries) belonging to a zone. Used by
 // DB_PrewarmUnloadZoneEntries to prove the unload removed everything it

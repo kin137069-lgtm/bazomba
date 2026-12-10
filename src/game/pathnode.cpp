@@ -1,5 +1,6 @@
 #include "pathnode.h"
 #include <clientscript/cscr_vm.h>
+#include <database/db_kbz.h> // PATHFIX: DB_IsLiveWorldPointer
 #include <game_mp/g_spawn_mp.h>
 #include <bgame/bg_slidemove.h>
 #include <universal/com_math_anglevectors.h>
@@ -699,6 +700,40 @@ static void Path_UpdateParentedNodes_r(generic_avl_map_node_t *gamn)
 
 // retail SP FUN_005896c0 (+ FUN_00814bf0), called by G_InitGame after G_DropPathnodesToFloor:
 // builds g_parented_pathnode_list_map (entnum -> list of parented nodes), which the source never populated.
+// PATHFIX (2026-12-10, SIGSEGV 20:05:06 in Path_NearestNodeNotCrossPlanes
+// -> Path_MovingNodesInCylinder, SERVER thread): the pre-warm sweep used
+// to leave gameWorldMp.path pointing into a freed zone's .kbz blocks
+// (the last zone swept, zombietron), and the first G_RunFrame died
+// reading the freed path node (fault 0x70147c37e8 inside the freed
+// zombietron.kbz block 4). The sweep now saves/restores the world
+// singletons (DB_PrewarmSaveWorld/RestoreWorld), but this is the safety
+// net: refuse to walk a path pointer that is not inside a live .kbz
+// block or PMem (DB_IsLiveWorldPointer), and log the exact pointers and
+// map instead of crashing silently. A NULL pointer is "nothing to
+// validate" (passes) — only a non-NULL pointer into freed memory is
+// dangling. Cached per pointer pair: the world only changes on a map
+// load, so a pointer comparison skips the (mutex + linear scan)
+// validation on every pathfinding call. Callers must pass the same
+// (nodeTree, nodes) pair so the cache stays consistent.
+static bool Path_WorldPathIsLive(const pathnode_tree_t *tree, const pathnode_t *nodes)
+{
+    static const void *s_lastTree = nullptr;
+    static const void *s_lastNodes = nullptr;
+    static bool s_lastLive = false;
+    if (tree != s_lastTree || (const void *)nodes != s_lastNodes)
+    {
+        s_lastTree = tree;
+        s_lastNodes = nodes;
+        bool live = true;
+        if (tree && !DB_IsLiveWorldPointer(tree))
+            live = false;
+        if (nodes && !DB_IsLiveWorldPointer(nodes))
+            live = false;
+        s_lastLive = live;
+    }
+    return s_lastLive;
+}
+
 void __cdecl Path_BuildParentedNodeLists()
 {
     generic_avl_map_node_t *gamn;
@@ -707,6 +742,23 @@ void __cdecl Path_BuildParentedNodeLists()
 
     if ( enable_moving_paths->current.integer != 1 )
         return;
+    // PATHFIX: refuse to build the parented-node AVL tree from a dangling
+    // nodes pointer — get_pathnode_parent reads nodes[i] and the AVL tree
+    // would be poisoned with freed parent pointers, which
+    // Path_MovingNodesInCylinder then dereferences on the first
+    // G_RunFrame (the 20:05:06 SIGSEGV). Same cached validation as
+    // Path_NodesInCylinder. A NULL nodes pointer with nodeCount 0 is
+    // fine (the loop below simply does not run).
+    if ( gameWorldCurrent->path.nodes
+         && !Path_WorldPathIsLive(gameWorldCurrent->path.nodeTree, gameWorldCurrent->path.nodes) )
+    {
+        Com_Printf(0, "path: DANGLING nodes=%p nodeTree=%p nodeCount=%u map='%s' (Path_BuildParentedNodeLists refused)\n",
+                   (const void *)gameWorldCurrent->path.nodes,
+                   (const void *)gameWorldCurrent->path.nodeTree,
+                   gameWorldCurrent->path.nodeCount,
+                   gameWorldCurrent->name ? gameWorldCurrent->name : "?");
+        return;
+    }
     for ( i = 0; i < gameWorldCurrent->path.nodeCount; ++i )
     {
         parent = (pathnode_parent_t *)get_pathnode_parent(&gameWorldCurrent->path.nodes[i]);
@@ -1436,6 +1488,21 @@ int __cdecl Path_NodesInCylinder(
 {
     if ( !gameWorldCurrent->path.nodeTree )
         return 0;
+    // PATHFIX: the nodeTree/nodes pointers must be live (inside a
+    // resident zone's .kbz blocks or PMem). If the pre-warm (or any
+    // future unload) left them dangling into freed memory, return 0
+    // instead of walking the freed nodeTree / AVL tree and faulting.
+    // The existing NULL check above does not catch this — a dangling
+    // pointer is non-NULL, so it passes the check and dies.
+    if ( !Path_WorldPathIsLive(gameWorldCurrent->path.nodeTree, gameWorldCurrent->path.nodes) )
+    {
+        Com_Printf(0, "path: DANGLING nodeTree=%p nodes=%p nodeCount=%u map='%s' (Path_NodesInCylinder refused)\n",
+                   (const void *)gameWorldCurrent->path.nodeTree,
+                   (const void *)gameWorldCurrent->path.nodes,
+                   gameWorldCurrent->path.nodeCount,
+                   gameWorldCurrent->name ? gameWorldCurrent->name : "?");
+        return 0;
+    }
     g_path.circle.origin[0] = *origin;
     g_path.circle.origin[1] = origin[1];
     g_path.circle.origin[2] = origin[2];
