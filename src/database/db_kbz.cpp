@@ -647,7 +647,7 @@ static void resolveFxRefs(const char *path, const uint8_t *p, const uint8_t *end
     Com_Printf(16, "KBZ: '%s' %u effect refs resolved (%u slots, %u bad)\n", path, resolved, count, bad);
 }
 
-static int loadKbzImage(const char *path, KbzStorage &storage)
+static int loadKbzImage(const char *path, const char *zoneName, KbzStorage &storage)
 {
     uint8_t **block = storage.blocks;
     const uint32_t *blockSize = storage.sizes;
@@ -673,6 +673,16 @@ static int loadKbzImage(const char *path, KbzStorage &storage)
         memcpy(block[sb] + so, &tgt, sizeof(void *));
     }
     Com_Printf(16, "KBZ: relocs applied, registering %u assets\n", assetCount);
+    // LINKFIX (2026-12-10): one line per .kbz naming the file, the zone
+    // and the asset count being registered — the 18:11:42 crash died
+    // while registering 347 assets from en_hue_city.kbz, and the log only
+    // said that in the post-mortem. This line says it up front, so the
+    // next crash is explained by the log alone.
+    {
+        const char *base = strrchr(path, '/');
+        Com_Printf(16, "linkfix: kbz=%s zone=%s assets=%u\n",
+                   base ? base + 1 : path, zoneName, assetCount);
+    }
     const uint8_t *assetTable = p;
     for (uint32_t i = 0; i < assetCount; ++i) {
         const uint8_t *entry = assetTable + size_t(i) * 9;
@@ -779,7 +789,7 @@ int DB_TryLoadKbz(const char *zoneName, const char *ffFilename, XZone *zone)
             std::lock_guard<std::mutex> lock(s_storageLock);
             s_storages.push_back(storage);
         }
-        const int loaded = loadKbzImage(cand[i], *storage);
+        const int loaded = loadKbzImage(cand[i], zoneName, *storage);
         free(storage->metadata);
         storage->metadata = nullptr;
         storage->metadataSize = 0;

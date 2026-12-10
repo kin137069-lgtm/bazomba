@@ -144,7 +144,7 @@ void DB_SetPrewarmSweepActive(bool active);
 // 1 = unloaded, 2 = skipped (zone holds a comWorld while a world is in
 // use — unload would Sys_Error "Cannot unload world while it is in
 // use"; the zone stays resident, unloadfix2).
-int DB_PrewarmUnloadZoneEntries(const char *name);
+int DB_PrewarmUnloadZoneEntries(const char *name, int *entriesRemovedOut, int *staleRemainingOut);
 
 // Phase 2 log hub (src/ios/ios_diag.h:85) and the UIKit progress overlay
 // (src/ios/ios_main.mm). Declared locally; both are extern "C".
@@ -496,7 +496,43 @@ void PrewarmUnloadSweepZone(const char *zoneName) {
         // guards that free nothing, so bypassing them skips no cleanup.
         // The old `unloaded == 2` skip (unloadfix2) is gone: it left
         // all 28 map zones resident and drove the footprint to 2010 MB.
-        DB_PrewarmUnloadZoneEntries(zoneName);
+        //
+        // LINKFIX (2026-12-10, SIGSEGV 18:11:42 in DB_LinkXAssetEntry):
+        // unload the zone's COMPANIONS too, before the tier frees below.
+        // The zone expansion appends a localized companion `en_<zone>`
+        // (tier 0x1000) and, for the 12 zombie-map names, a `<zone>_patch`
+        // companion (tier 0x2000) as separate zone records — and the tier
+        // frees free THEIR memory as well. Only the base zone's entries
+        // were unlinked, so the companions' hash entries stayed behind
+        // pointing into freed memory, and the next zone's .kbz
+        // registration died reading a freed name (fault 0x1614bf360 was
+        // inside en_khe_sanh.kbz block 4). DB_PrewarmUnloadZoneEntries
+        // is a no-op for a non-resident name, so zones without a
+        // companion are unaffected.
+        //
+        // Each unload logs its counts (LINKFIX log ask): entries_removed
+        // is how many of the zone's hash entries were removed,
+        // stale_remaining is how many still remain afterwards — it must
+        // be 0, and a nonzero value is logged as a warning, because that
+        // is the exact condition that caused Crash 4 / 18:11:42.
+        auto unloadOne = [](const char *name, bool alwaysLog) {
+            int removed = 0, stale = 0;
+            DB_PrewarmUnloadZoneEntries(name, &removed, &stale);
+            if (alwaysLog || removed > 0 || stale > 0)
+            {
+                Metal_Log("prewarm: zone=%s unload=done entries_removed=%d stale_remaining=%d",
+                          name, removed, stale);
+                if (stale > 0)
+                    Metal_Log("prewarm: WARNING zone=%s stale_remaining=%d entries still point into freed memory",
+                              name, stale);
+            }
+        };
+        unloadOne(zoneName, true);
+        char companion[96];
+        snprintf(companion, sizeof(companion), "en_%s", zoneName);
+        unloadOne(companion, false);
+        snprintf(companion, sizeof(companion), "%s_patch", zoneName);
+        unloadOne(companion, false);
     }
     // Free every tier the load expansion may have allocated (see
     // kPrewarmAllocFlags). Each call only unloads zones whose flags
@@ -504,7 +540,6 @@ void PrewarmUnloadSweepZone(const char *zoneName) {
     DB_UnloadXAssetsMemoryForZone(0x800, 0x800);
     DB_UnloadXAssetsMemoryForZone(0x2000, 0x2000);
     DB_UnloadXAssetsMemoryForZone(0x1000, 0x1000);
-    Metal_Log("prewarm: zone=%s unload=done", zoneName ? zoneName : "?");
 }
 
 void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,

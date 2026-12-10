@@ -1,4 +1,5 @@
 #include "db_registry.h"
+#include <cstdint>
 #include <setjmp.h>
 #ifdef KISAK_SP
 #include <universal/com_stringtable_obj.h>
@@ -2544,6 +2545,36 @@ void DB_SetPrewarmSweepActive(bool active)
     g_dbPrewarmSweepActive = active;
 }
 
+// LINKFIX (2026-12-10): count hash-table entries (main entries +
+// override-chain entries) belonging to a zone. Used by
+// DB_PrewarmUnloadZoneEntries to prove the unload removed everything it
+// should have — a nonzero remainder after the unload means stale entries
+// still point into the zone's (about to be freed) memory, which is
+// exactly the Crash 4 / 18:11:42 SIGSEGV. Must be called with
+// CRITSECT_DBHASH held.
+static int DB_CountZoneHashEntries(unsigned int zoneIndex)
+{
+    int count = 0;
+    for (unsigned int hash = 0; hash < 0x8000; ++hash)
+    {
+        unsigned int idx = db_hashTable[hash];
+        while (idx)
+        {
+            XAssetEntry *e = &g_assetEntryPool[idx].entry;
+            unsigned int next = e->nextHash;
+            if (e->zoneIndex == zoneIndex)
+                ++count;
+            for (unsigned int o = e->nextOverride; o; o = g_assetEntryPool[o].entry.nextOverride)
+            {
+                if (g_assetEntryPool[o].entry.zoneIndex == zoneIndex)
+                    ++count;
+            }
+            idx = next;
+        }
+    }
+    return count;
+}
+
 // PREWARM SWEEP UNLOAD (2026-12-10, crashfix4): properly unload a sweep
 // zone's registry entries BEFORE its memory is freed.
 //
@@ -2583,8 +2614,19 @@ void DB_SetPrewarmSweepActive(bool active)
 // Callers must call this BEFORE freeing the zone's memory.
 // Return: 0 = zone not resident (no-op), 1 = unloaded. (The old
 // return 2 = skipped (world in use) is gone — see SWEEPUNLOAD below.)
-int DB_PrewarmUnloadZoneEntries(const char *name)
+// LINKFIX (2026-12-10): entriesRemovedOut / staleRemainingOut (both
+// optional, may be NULL) report how many of the zone's hash entries were
+// removed and how many still remain afterwards. The remainder must be 0:
+// any entry left behind still points into the zone's memory, which the
+// caller frees next — the 18:11:42 SIGSEGV. The counts are measured by
+// scanning the hash table before and after the unload, under the same
+// CRITSECT_DBHASH the unlink holds.
+int DB_PrewarmUnloadZoneEntries(const char *name, int *entriesRemovedOut, int *staleRemainingOut)
 {
+    if (entriesRemovedOut)
+        *entriesRemovedOut = 0;
+    if (staleRemainingOut)
+        *staleRemainingOut = 0;
     unsigned int zoneIndex = 0;
     for (unsigned int i = 1; i < 0x21; ++i)
     {
@@ -2638,12 +2680,49 @@ int DB_PrewarmUnloadZoneEntries(const char *name)
     comWorld.isInUse = 0;
     cm.isInUse = 0;
     rgp.world = NULL;
+    // LINKFIX: count first so the caller can prove the unload removed
+    // everything. Entries reverted to an earlier zone's asset (override
+    // revert) leave this zone's index, so they count as removed.
+    int before = DB_CountZoneHashEntries(zoneIndex);
     DB_UnloadXZone(zone, 0);
+    int stale = DB_CountZoneHashEntries(zoneIndex);
     comWorld.isInUse = savedComWorldInUse;
     cm.isInUse = savedCmInUse;
     rgp.world = savedRgpWorld;
     Sys_LeaveCriticalSection(CRITSECT_DBHASH);
+    if (entriesRemovedOut)
+        *entriesRemovedOut = before - stale;
+    if (staleRemainingOut)
+        *staleRemainingOut = stale;
     return 1;
+}
+
+// LINKFIX (2026-12-10, SIGSEGV 18:11:42 in DB_LinkXAssetEntry+352):
+// an existing hash-table entry is safe to dereference only if its zone
+// is still resident. After a zone's memory is freed, a leftover entry's
+// asset header / name string point into freed memory, and the hash walk's
+// DB_GetXAssetName on it dies reading the freed name (`ldrb w8, [x0]`
+// after DB_GetXAssetName — the 18:11:42 fault, same instruction as the
+// Crash 4 fault at +368). This check reads ONLY permanent memory — the
+// pool entry's zoneIndex plus g_zoneNames — so it cannot fault itself. A
+// zone is resident iff its name is set: DB_UnloadXZoneMemory clears
+// name[0] when the memory is freed. (.loaded is NOT a residency test:
+// it is set on load and only cleared when the slot is reused for a new
+// load, never on unload — see the XGLOBFIX note below.) zoneIndex 0 is
+// a default/pool entry, not tied to a zone's memory, so it counts as
+// resident. Returns true when the entry must be skipped; logs one line
+// naming the exact entry so the next crash is diagnosable from the log
+// alone instead of a post-mortem.
+static bool DB_LinkEntryIsStale(XAssetEntryPoolEntry *entry)
+{
+    unsigned int zoneIndex = entry->entry.zoneIndex;
+    if (zoneIndex == 0 || (zoneIndex < 0x21 && g_zoneNames[zoneIndex].name[0]))
+        return false;
+    Com_Printf(16, "linkfix: DANGLING name ptr=0x%llx type=%u zone=%u thread=%s\n",
+               (unsigned long long)(uintptr_t)entry->entry.asset.header.data,
+               (unsigned int)entry->entry.asset.type, zoneIndex,
+               Sys_IsDatabaseThread() ? "db" : (Sys_IsMainThread() ? "main" : "other"));
+    return true;
 }
 
 XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allowOverride)
@@ -2717,7 +2796,26 @@ XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allo
         existingEntry = &g_assetEntryPool[existingEntryIndex];
         if ( existingEntry->entry.asset.type == type )
         {
+            // LINKFIX (2026-12-10, SIGSEGV 18:11:42): skip entries whose
+            // zone is gone — their header/name point into freed memory
+            // and the DB_GetXAssetName below dies reading it. The check
+            // reads only permanent memory, so it cannot fault. (The
+            // loop's result is never read after the loop, so skipping a
+            // stale entry changes nothing.)
+            if ( DB_LinkEntryIsStale(existingEntry) )
+                continue;
             XAssetName = DB_GetXAssetName(&existingEntry->entry.asset);
+            // Second layer: the header is readable but the name string
+            // itself may be garbage (cf. crashfix2 xmodel names). The
+            // bounded scan reads no more than the %s print below would.
+            if ( DB_SafeAssetNameForPrint(XAssetName) != XAssetName )
+            {
+                Com_Printf(16, "linkfix: DANGLING name ptr=0x%llx type=%u zone=%u thread=%s\n",
+                           (unsigned long long)(uintptr_t)XAssetName, (unsigned int)type,
+                           (unsigned int)existingEntry->entry.zoneIndex,
+                           Sys_IsDatabaseThread() ? "db" : (Sys_IsMainThread() ? "main" : "other"));
+                continue;
+            }
             if ( hash == DB_HashForName(XAssetName, type) )
             {
                 v6 = DB_GetXAssetName(&existingEntry->entry.asset);
@@ -2734,7 +2832,22 @@ XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allo
         existingEntrya = &g_assetEntryPool[existingEntryIndexa];
         if ( existingEntrya->entry.asset.type == type )
         {
+            // LINKFIX (2026-12-10, SIGSEGV 18:11:42): same stale-entry
+            // guard as the first loop above — a leftover entry whose
+            // zone is gone must never be dereferenced or returned as a
+            // match. Skipping it is correct: it cannot be a valid match
+            // for an asset being registered now.
+            if ( DB_LinkEntryIsStale(existingEntrya) )
+                continue;
             v7 = DB_GetXAssetName(&existingEntrya->entry.asset);
+            if ( DB_SafeAssetNameForPrint(v7) != v7 )
+            {
+                Com_Printf(16, "linkfix: DANGLING name ptr=0x%llx type=%u zone=%u thread=%s\n",
+                           (unsigned long long)(uintptr_t)v7, (unsigned int)type,
+                           (unsigned int)existingEntrya->entry.zoneIndex,
+                           Sys_IsDatabaseThread() ? "db" : (Sys_IsMainThread() ? "main" : "other"));
+                continue;
+            }
             if ( !I_stricmp(v7, name) )
             {
                 if ( db_xassetdebug->current.enabled )
@@ -2831,10 +2944,20 @@ XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allo
         // zone's memory, so it counts as resident. If the check
         // fails, fall through to the normal path instead of returning
         // the dangling entry.
+        // LINKFIX (2026-12-10): the residency test MUST be name[0],
+        // not .loaded. .loaded is set to 1 on successful load and only
+        // cleared when the zone slot is reused for a NEW load — NO
+        // unload path clears it — so after a zone's memory is freed,
+        // .loaded is still 1 and the old check passed for a dangling
+        // entry. name[0] IS cleared when the memory is freed
+        // (DB_UnloadXZoneMemory), so it is the correct test. This was
+        // not the 18:11:42 crash (that died in the first hash loop,
+        // before this check), but with the old test this check could
+        // never reject a stale entry.
         if ( g_dbPrewarmSweepActive && g_poolSize[type] == 1 && existingEntryIndexa )
         {
             unsigned int existingZone = existingEntrya->entry.zoneIndex;
-            if ( existingZone == 0 || (existingZone < 0x21 && g_zoneNames[existingZone].loaded) )
+            if ( existingZone == 0 || (existingZone < 0x21 && g_zoneNames[existingZone].name[0]) )
                 return existingEntrya;
         }
         //v13.xmodelPieces = (XModelPieces *)newEntry->asset.header;
