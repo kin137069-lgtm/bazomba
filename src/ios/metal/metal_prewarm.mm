@@ -137,6 +137,11 @@ void DB_BuildOSPath_Unlocalized(const char *zoneName, const char *ext, unsigned 
 // already-resident copy instead of allocating a second header from a
 // pool of 1 (which Com_ERRORs). Defined in db_registry.cpp.
 void DB_SetPrewarmSweepActive(bool active);
+// WHITEFIX: build the technique sets of all currently-loaded assets
+// (db_kbz.cpp). Called on a marker-valid launch (sweep skipped) so the
+// frontend's + builtin materials' shaders compile at startup instead of
+// on demand (white screen, 10x slow load).
+unsigned DB_BuildLoadedTechniqueSets(void);
 // PATHFIX: save/restore the four singleton world structs (gameWorldMp,
 // cm, comWorld, s_world) around the sweep. Defined in db_registry.cpp.
 void DB_PrewarmSaveWorld(void);
@@ -706,6 +711,19 @@ extern "C" void Metal_PrewarmAllZones(void) {
     } else if (PrewarmFileExists(markerPath)) {
         IOS_DiagSummary("prewarm", "prewarm: skipped (marker valid) tag=%s zones=%u",
                         kPrewarmTag, kPrewarmZoneCount);
+        // WHITEFIX: the sweep is skipped, but the shaders are per-process
+        // — the sweep's compiles do not survive a relaunch, and the
+        // frontend's shaders were never swept at all (the `frontend` zone
+        // is not in kPrewarmZones, and the builtin materials "white" /
+        // "cinematic" are not in any zone file). So a marker-valid launch
+        // used to compile the frontend's 2121 shaders on demand (64.6 s
+        // in a 68 s session, draws=0, white screen). Warm up the loaded
+        // technique sets now, at startup, so the menu's shaders are ready
+        // before the first frame instead of stalling it. Fail-open: the
+        // warm-up only builds shaders whose prog is not yet set, so it is
+        // a cheap no-op when everything is already compiled.
+        unsigned warmed = DB_BuildLoadedTechniqueSets();
+        Metal_Log("whitefix: marker-valid warm-up built %u shader/vertex-decl objects (frontend + builtin materials)", warmed);
         return;
     }
 

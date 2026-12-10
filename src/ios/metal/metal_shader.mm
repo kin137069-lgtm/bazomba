@@ -794,6 +794,52 @@ void Metal_CachePath(char *out, size_t outSize, uint64_t hash, bool isPixel) {
              kMetalShaderCacheTag, (unsigned long long)hash, isPixel ? "ps" : "vs");
 }
 
+// WHITEFIX: companion path for the cached reflection (MslShaderInfo) of a
+// shader, next to its MSL source. The translator runs on EVERY
+// Metal_CompileShader call — even on a source-cache hit, where it is only
+// needed for the reflection (the cached source is authoritative for the
+// compile). The translator walks the whole token stream and builds MSL
+// source via ostringstream, so re-running it on a hit is pure waste: on a
+// marker-valid launch the frontend's 2121 shaders each paid it, totalling
+// 64.6 s of compile time in a 68 s session (white screen, draws=0). The
+// reflection is cached here on a miss and loaded on a hit, so translation
+// is skipped entirely on a hit. The file is keyed by the same hash (which
+// includes the translator version tag), so a translator change abandons
+// stale .info files along with the stale .metal files. Fail-open: a
+// missing or corrupt .info file falls back to translating (current
+// behaviour) and rewrites the .info file for next time.
+void Metal_CacheInfoPath(char *out, size_t outSize, uint64_t hash, bool isPixel) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/%s-%016llx-%s.info", dir ? dir : "",
+             kMetalShaderCacheTag, (unsigned long long)hash, isPixel ? "ps" : "vs");
+}
+
+// Write the reflection for a shader's cache entry. Returns true on success.
+// The struct is written as raw bytes; the reader checks the byte count
+// against sizeof(MslShaderInfo), so a layout change (or a corrupt file)
+// falls back to translating instead of using a wrong reflection.
+static bool Metal_WriteInfoFile(const char *path, const MslShaderInfo *info) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    size_t w = fwrite(info, 1, sizeof(*info), f);
+    int rc = fclose(f);
+    return w == sizeof(*info) && rc == 0;
+}
+
+// Read the cached reflection for a shader. Returns true and fills *info
+// on success; false when the file is missing, short, or the wrong size
+// (caller falls back to translating).
+static bool Metal_ReadInfoFile(const char *path, MslShaderInfo *info) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    size_t r = fread(info, 1, sizeof(*info), f);
+    // Reject a short read or trailing garbage: the file must be exactly
+    // one struct, or it is not a reflection we wrote.
+    int extra = fgetc(f);
+    fclose(f);
+    return r == sizeof(*info) && extra == EOF;
+}
+
 void Metal_ArchivePath(char *out, size_t outSize) {
     const char *dir = Metal_CacheDir();
     snprintf(out, outSize, "%s/pipelines-%s.metallibarchive", dir ? dir : "",
@@ -1048,24 +1094,47 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
     // are still added to the archive in step (f) so a later phase can
     // use it.
 
-    // (d) MSL source cache: hit -> load the source; miss -> translate and
-    // write it. Either way the translation also yields the reflection.
+    // (d) MSL source cache: hit -> load the source (and the cached
+    // reflection — WHITEFIX, see Metal_CacheInfoPath); miss -> translate
+    // and write both. Either way the reflection is needed for
+    // Metal_FillReflection, but on a hit it comes from the .info file,
+    // not from a fresh translation: re-translating on a hit paid the
+    // full translator walk for every shader on every launch, which is
+    // what made a marker-valid launch compile the frontend's 2121
+    // shaders on demand (64.6 s in a 68 s session, white screen).
     char path[1024];
     Metal_CachePath(path, sizeof(path), hash, sh->isPixel);
     char *msl = Metal_ReadFile(path, nullptr);
     bool srcCacheHit = (msl != nullptr);
     MslShaderInfo info;
     if (msl) {
-        char *fresh = Metal_TranslateD3D9ShaderToMSL(copy, tokenCount, &info);
-        if (!fresh) {
-            Metal_Log("shader %016llx: cached source present but translation failed",
+        // WHITEFIX: try the cached reflection first. A valid .info file
+        // means the translation is skipped entirely on this hit.
+        char infoPath[1024];
+        Metal_CacheInfoPath(infoPath, sizeof(infoPath), hash, sh->isPixel);
+        if (Metal_ReadInfoFile(infoPath, &info)) {
+            // Cached reflection valid — translation skipped. The cached
+            // source is authoritative for the compile, as before.
+            Metal_Log("shader %016llx: srcCache hit, reflection cached — translation skipped",
                       (unsigned long long)hash);
-            free(msl);
-            sh->compileFailed = true;
-            ++g_shaderCompileFailed; // phase 3: pre-warm counter
-            return false;
+        } else {
+            // No (or corrupt) .info file: translate once for the
+            // reflection, as before, and write the .info file so the
+            // next launch skips it.
+            char *fresh = Metal_TranslateD3D9ShaderToMSL(copy, tokenCount, &info);
+            if (!fresh) {
+                Metal_Log("shader %016llx: cached source present but translation failed",
+                          (unsigned long long)hash);
+                free(msl);
+                sh->compileFailed = true;
+                ++g_shaderCompileFailed; // phase 3: pre-warm counter
+                return false;
+            }
+            free(fresh); // the cached source is authoritative for the compile
+            if (!Metal_WriteInfoFile(infoPath, &info))
+                Metal_Log("shader %016llx: reflection-cache write failed (continuing)",
+                          (unsigned long long)hash);
         }
-        free(fresh); // the cached source is authoritative for the compile
     } else {
         msl = Metal_TranslateD3D9ShaderToMSL(copy, tokenCount, &info);
         if (!msl) {
@@ -1076,6 +1145,13 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
         }
         if (!Metal_WriteFile(path, msl, strlen(msl)))
             Metal_Log("shader %016llx: source-cache write failed (continuing)",
+                      (unsigned long long)hash);
+        // WHITEFIX: write the reflection alongside the source so the
+        // next launch skips the translation on a hit.
+        char infoPath[1024];
+        Metal_CacheInfoPath(infoPath, sizeof(infoPath), hash, sh->isPixel);
+        if (!Metal_WriteInfoFile(infoPath, &info))
+            Metal_Log("shader %016llx: reflection-cache write failed (continuing)",
                       (unsigned long long)hash);
     }
 

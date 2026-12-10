@@ -192,6 +192,43 @@ static unsigned buildTechniqueSet(XAssetHeader h, KbzBuildCtx &)
     }
     return built;
 }
+
+// WHITEFIX: build the technique sets of all currently-loaded assets.
+// Called on a marker-valid launch (sweep skipped) so the frontend's +
+// builtin materials' shaders compile at startup instead of on demand.
+// The sweep never covers them: the `frontend` zone is not in
+// kPrewarmZones (assumed "already loaded, so already compiled"), and the
+// builtin materials ("white" -> rgp.whiteMaterial, "cinematic" ->
+// rgp.cinematicMaterial) are not in any zone file at all — they are
+// created by Material_LoadBuiltIn. But loading a zone does not compile
+// its shaders; they compile lazily on first use (R_NxCreateShaderLate),
+// and the frontend is RELOADED when the menu appears (SP map command:
+// map frontend), which creates new shader objects that must compile
+// again. On a marker-valid launch that meant the frontend's 2121 shaders
+// compiled on demand (64.6 s in a 68 s session, draws=0, white screen).
+// This enumerates every loaded technique set and (re)builds it —
+// buildTechniqueSet only creates shaders whose prog is not yet set, so
+// already-compiled ones are a cheap no-op. Returns the number of
+// shader/vertex-decl objects built. Fail-open: a build failure is
+// logged by the shader path, never fatal here.
+// Forward declaration (defined in metal_factory.mm; declared in
+// ios/metal/metal_internal.h, which this .cpp does not include).
+void Metal_Log(const char *fmt, ...);
+namespace {
+KbzBuildCtx s_warmupCtx{};
+void __cdecl BuildLoadedTechniqueSetTrampoline(XAssetHeader h, void *inData) {
+    unsigned *total = static_cast<unsigned *>(inData);
+    *total += buildTechniqueSet(h, s_warmupCtx);
+}
+} // namespace
+
+extern "C" unsigned DB_BuildLoadedTechniqueSets(void) {
+    unsigned built = 0;
+    DB_EnumXAssets(ASSET_TYPE_TECHNIQUE_SET, BuildLoadedTechniqueSetTrampoline, &built, false);
+    Metal_Log("whitefix: warm-up built %u shader/vertex-decl objects from loaded technique sets", built);
+    return built;
+}
+
 static const size_t   kFileBatchBytes  = 32u << 20;
 static const unsigned kFileBatchImages = 32;
 
