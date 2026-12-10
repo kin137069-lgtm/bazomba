@@ -222,7 +222,12 @@ void __cdecl BuildLoadedTechniqueSetTrampoline(XAssetHeader h, void *inData) {
 }
 } // namespace
 
-extern "C" unsigned DB_BuildLoadedTechniqueSets(void) {
+// (Linkage note: plain C++ here AND in the metal_prewarm.mm declaration.
+// The first WHITEFIX attempt used extern "C" on both sides and the link
+// failed -- the metal_prewarm.mm reference came out C++-mangled despite
+// its extern "C" declaration. Plain C++ on both sides matches, like
+// every other DB_ helper in metal_prewarm.mm.)
+unsigned DB_BuildLoadedTechniqueSets(void) {
     unsigned built = 0;
     DB_EnumXAssets(ASSET_TYPE_TECHNIQUE_SET, BuildLoadedTechniqueSetTrampoline, &built, false);
     Metal_Log("whitefix: warm-up built %u shader/vertex-decl objects from loaded technique sets", built);
