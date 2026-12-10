@@ -50,15 +50,15 @@ extern bool g_minimumFastFileLoaded;                                        // d
 
 
 #define POOLSIZE_XMODELPIECES      64
-#define POOLSIZE_PHYSPRESET        64
+#define POOLSIZE_PHYSPRESET        96 // was 64: measured .kbz PhysPreset peak is base 9 + largest zone cuba 40 = 49 (0.77 of 64) — borderline, raised as cheap insurance against another one-at-a-time pool crash (2026-12-10). RAM only: compile-time template array, +32 entries x 84 B = ~3 KB. Disk storage untouched.
 #define POOLSIZE_PHYSCONSTRAINTS   64
 #define POOLSIZE_DESTRUCTIBLEDEF   64
 #define POOLSIZE_XANIM             10240 // was 5100: the pre-warm base resident set alone (frontend + shared zones kept resident by UNLOADFIX3 + background .kbz loads) exceeds 5100 — ERR_DROPped on "Exceeded limit of 5100 'xanim' assets" while registering common_zombie.kbz at sweep start (2026-12-10 15:23:38), before any sweep zone loaded. Measured .kbz XAnimParts counts: common_zombie 1882, common 1320, largest sweep zone creek_1 1498, 20964 across all 94 .kbz. Full-base peak ~6100 + largest zone ~1500 = ~7600, so 10240 gives ~35% headroom. XAnimParts pool is a compile-time template array (DB_InitPool<XAssetPool<XAnimParts, POOLSIZE_XANIM>>), so this only grows the array (+5140 entries x 0x68 = ~535 KB).
 #define POOLSIZE_XMODEL            2048 // was 1000: the pre-warm sweep + background .kbz load peak past 1000 xmodels (frontend + pentagon + .kbz + one sweep zone) and ERR_DROPped on "Exceeded limit of 1000 'xmodel' assets" (2026-12-10 08:34:53); 2048 gives headroom for the sweep peak. XModel pool is a compile-time template array (DB_InitPool<XAssetPool<XModel, POOLSIZE_XMODEL>>), so this only grows the array.
-#define POOLSIZE_MATERIAL          4096
+#define POOLSIZE_MATERIAL          5120 // was 4096: measured .kbz Material peak is base 1575 + largest zone cuba 2160 = 3735 (0.91 of 4096) — within 20% of the limit, would crash next (2026-12-10). 5120 gives ~37% headroom. RAM only: compile-time template array, +1024 entries x 192 B = ~192 KB. Disk storage untouched.
 #define POOLSIZE_TECHSET           2048
 //#define POOLSIZE_IMAGE             4224
-#define POOLSIZE_IMAGE             4608
+#define POOLSIZE_IMAGE             5632 // was 4608: measured .kbz GfxImage peak is base 1842 + largest zone zombietron 2263 = 4105 (0.89 of 4608) — within 20% of the limit, would crash next (2026-12-10). 5632 gives ~37% headroom. RAM only: compile-time template array, +1024 entries x 72 B = ~72 KB. Disk storage untouched.
 #define POOLSIZE_SOUND             32
 #define POOLSIZE_SOUND_PATCH       16
 #define POOLSIZE_COL_MAP_SP        1
@@ -81,15 +81,15 @@ extern bool g_minimumFastFileLoaded;                                        // d
 #define POOLSIZE_WEAPONVARIANT     0
 #define POOLSIZE_SNDDRIVERGLOBALS  1
 //#define POOLSIZE_FX                450
-#define POOLSIZE_FX                500
-#define POOLSIZE_IMPACTFX          4
+#define POOLSIZE_FX                1024 // was 500: measured .kbz FxEffectDef peak is base 326 + largest zone zombietron 365 = 691 — ERR_DROPped on "Exceeded limit of 500 'fx' assets" while loading zombie_coast (base 326 + 292 = 618 > 500) on 2026-12-10 15:34:20; pool dump in the crash log confirms base 323 (common 105, common_zombie 187, frontend 26, code_post_gfx 4). 1024 gives ~48% headroom. RAM only: compile-time template array, +524 entries x 60 B = ~31 KB. Disk storage untouched.
+#define POOLSIZE_IMPACTFX          8 // was 4: measured .kbz FxImpactTable peak is base 3 + largest zone 1 = 4 — exactly at the limit (2026-12-10). RAM only: compile-time template array, +4 entries x 8 B = 32 B. Disk storage untouched.
 #define POOLSIZE_AITYPE            0
 #define POOLSIZE_MPTYPE            0
 #define POOLSIZE_MPBODY            0
 #define POOLSIZE_MPHEAD            0
 #define POOLSIZE_CHARACTER         0
 #define POOLSIZE_XMODELALIAS       0
-#define POOLSIZE_RAWFILE           1024
+#define POOLSIZE_RAWFILE           1536 // was 1024: measured .kbz RawFile peak is base 833 + largest zone terminal 219 = 1052 (1.03 of 1024) — already exceeds the limit, would crash next (2026-12-10). 1536 gives ~46% headroom. RAM only: compile-time template array, +512 entries x 12 B = ~6 KB. Disk storage untouched.
 //#define POOLSIZE_STRINGTABLE       256
 #define POOLSIZE_STRINGTABLE       576
 #define POOLSIZE_PACKINDEX         16
