@@ -3187,7 +3187,14 @@ void DB_PostLoadXZone()
                 {
                     XAssetName = DB_GetXAssetName(&g_copyInfo[i]->asset);
                     XAssetTypeName = DB_GetXAssetTypeName(g_copyInfo[i]->asset.type);
-                    Com_Printf(16, "Redundant asset: '%s','%s'\n", XAssetTypeName, XAssetName);
+                    // A nameless asset returns NULL from
+                    // DB_GetXAssetName; passing NULL to %s segfaults
+                    // inside vsnprintf on iOS (proven by the 2026-12-10
+                    // pre-warm launch crashes). Never print a NULL
+                    // string here.
+                    Com_Printf(16, "Redundant asset: '%s','%s'\n",
+                               XAssetTypeName ? XAssetTypeName : "(null)",
+                               XAssetName ? XAssetName : "(null)");
                     DB_LinkXAssetEntry(g_copyInfo[i], 1);
                 }
                 g_copyInfoCount = 0;

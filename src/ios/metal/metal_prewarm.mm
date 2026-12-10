@@ -125,6 +125,7 @@ struct XZoneInfo {
 };
 bool DB_IsZoneLoaded(const char *name);
 void DB_LoadXAssets(XZoneInfo *zoneInfo, unsigned int zoneCount, int sync);
+void DB_SyncXAssets(void);
 void DB_UnloadXAssetsMemoryForZone(int zoneFreeFlags, int zoneFreeBit);
 void DB_BuildOSPath(const char *zoneName, const char *ext, unsigned int size, char *filename);
 void DB_BuildOSPath_Unlocalized(const char *zoneName, const char *ext, unsigned int size, char *filename);
@@ -438,6 +439,26 @@ extern "C" void Metal_PrewarmAllZones(void) {
             // Sys_SyncDatabase). sync=0 would return immediately with
             // nothing compiled yet.
             DB_LoadXAssets(&zi, 1, 1);
+
+            // CRASH FIX (2026-12-10, launch crashes 08:13:02 + 08:13:24):
+            // drain this load's pending overrides BEFORE the unload
+            // below. A sync load leaves override entries in g_copyInfo
+            // whose asset headers point into this zone's memory; they
+            // are only processed by DB_PostLoadXZone, which runs at the
+            // start of the NEXT DB_LoadXAssets (via DB_SyncXAssets) or
+            // DB_Update. Unloading first leaves those headers dangling,
+            // and the next sync's "Redundant asset" Com_Printf then
+            // reads a freed name pointer and dies in vsnprintf (SIGSEGV,
+            // backtrace Com_Printf <- DB_PostLoadXZone <- DB_LoadXAssets
+            // <- Metal_PrewarmAllZones). Normal play never unloads a
+            // zone between a load and the next sync, so only the sweep
+            // hit this. Draining here processes the copies while the
+            // zone is still resident — exactly what normal play does —
+            // and also covers the last zone, whose copies would
+            // otherwise stay pending until the first real level load
+            // and crash game start the same way.
+            DB_SyncXAssets();
+
             const double zoneMs = (double)(Sys_Milliseconds() - zoneT0);
             Metal_GetShaderCompileStats(&after);
 
