@@ -111,11 +111,15 @@ struct MetalClearParams {
 
 void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clear);
 
-// Defined below in this file; forward-declared so Metal_NoteDrawTarget
-// (mip2probe draw-time capture) can resolve bindings before its definition.
-id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTexture9 *handle);
-
 namespace {
+
+// Defined below in this file (in this same unnamed namespace, second
+// block); forward-declared here so Metal_NoteDrawTarget (mip2probe
+// draw-time capture, below) can resolve bindings before its definition.
+// NOTE: this must live in the unnamed namespace, NOT at global scope —
+// a global-scope declaration creates a second overload and makes the
+// calls in Metal_BindTexturesAndSamplers ambiguous (CI 48471968667).
+id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTexture9 *handle);
 
 // ---------------------------------------------------------------------------
 // Constants (see the file header for the binding contract)
@@ -2400,10 +2404,10 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             // 1/s). Text unchanged.
             IOS_DiagSummary("mip2probe",
                 "mip2probe: mip1surf=%p mip1img=%p same=%d mip2draw=%d slot0=%p matchSlot=%d",
-                      (const void *)mip1SurfTex, (const void *)mip1ImgTex,
+                      (__bridge const void *)mip1SurfTex, (__bridge const void *)mip1ImgTex,
                       (mip1SurfTex && mip1SurfTex == mip1ImgTex) ? 1 : 0,
                       s_mip2DrawSeen ? 1 : 0,
-                      (const void *)(s_mip2DrawSeen ? s_mip2DrawBoundTex[0] : nil),
+                      (__bridge const void *)(s_mip2DrawSeen ? s_mip2DrawBoundTex[0] : nil),
                       matchSlot);
         }
         // viewprobe (6h round, DIAGNOSTIC ONLY): per-view draw counts
