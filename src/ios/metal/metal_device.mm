@@ -1667,7 +1667,7 @@ const char *Metal_TexSumSubst()
     // Present gate), HEADLOG -> HEADLOG2 (lt/sm + skipped), new tags
     // LIFECYCLE (quit/resume/audio/line lifecycle log), CARCTL (car
     // diagnostic + car controls), PROMPT (button-prompt substitution).
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -1788,16 +1788,42 @@ static bool Metal_LineProbe(MetalDeviceState *state, unsigned frame,
     lastRowMean = lastRowMax = lastColMean = lastColMax = 0.0f;
     ctrlRow3 = ctrlCol3 = 0.0f;
     w = h = 0;
+    // Build U: the SCENE RT could not be read in any build Q/R/S test
+    // (lineprobe logged 0 times) while bloomdiag read the bloom RTs
+    // fine. The SCENE RT's format is not A8/A16, or its texture is
+    // null at probe time. Fall back to the RESOLVED_SCENE RT (the same
+    // composited frame, resolved) when SCENE cannot be read, and log
+    // the SCENE RT's format/width/height once per second on failure so
+    // the next log names the exact reason instead of failing silently.
     IDirect3DSurface9 *rtSurf = gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color;
-    if (!rtSurf)
-        return false;
-    MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(rtSurf);
-    if (!srcSurf || !srcSurf->tex)
-        return false;
+    MetalSurface *srcSurf = rtSurf ? Metal_Unwrap<MetalSurface>(rtSurf) : nullptr;
+    bool sceneUsable = rtSurf && srcSurf && srcSurf->tex
+        && srcSurf->width >= 8 && srcSurf->height >= 8
+        && (srcSurf->format == D3DFMT_A16B16G16R16 || srcSurf->format == D3DFMT_A8R8G8B8);
+    if (!sceneUsable)
+    {
+        static unsigned int s_lineprobeFailLastMs = 0;
+        unsigned int nowMs = Sys_Milliseconds();
+        if (nowMs - s_lineprobeFailLastMs >= 1000)
+        {
+            s_lineprobeFailLastMs = nowMs;
+            Metal_Log("lineprobe: SCENE unreadable fmt=%u %ux%u tex=%d -> trying RESOLVED_SCENE",
+                      srcSurf ? (unsigned)srcSurf->format : 0u,
+                      srcSurf ? srcSurf->width : 0u,
+                      srcSurf ? srcSurf->height : 0u,
+                      (srcSurf && srcSurf->tex) ? 1 : 0);
+        }
+        rtSurf = gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].surface.color;
+        srcSurf = rtSurf ? Metal_Unwrap<MetalSurface>(rtSurf) : nullptr;
+        if (!rtSurf || !srcSurf || !srcSurf->tex)
+            return false;
+        if (srcSurf->width < 8 || srcSurf->height < 8)
+            return false;
+        if (srcSurf->format != D3DFMT_A16B16G16R16 && srcSurf->format != D3DFMT_A8R8G8B8)
+            return false;
+    }
     w = srcSurf->width;
     h = srcSurf->height;
-    if (w < 8 || h < 8)
-        return false;
     // Dest surface matching the source format (created once, cached).
     static IDirect3DSurface9 *s_dest8 = nullptr;   // A8R8G8B8
     static IDirect3DSurface9 *s_dest16 = nullptr;  // A16B16G16R16

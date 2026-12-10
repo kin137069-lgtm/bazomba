@@ -2889,18 +2889,21 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
         s_circleMat = Material_RegisterHandle((char *)"hud_dpad_eqip_count_backing", 7);
     if (!s_circleMat)
         return false;
-    // Pill width for long labels: same height as the OG glyph, width
-    // grown just enough for a readable label. Short labels stay circles.
-    // The label is drawn at height labelH = glyphH * 0.5 (pixels); the
-    // font-unit scale is labelH / (font->pixelHeight * yScale), and the
-    // drawn width multiplies by xScale. Mirrors the deltaX override in
-    // DrawText2D and the R_LetterWidth pill width (r_font.cpp).
+    // Pill width for long labels: the disc is 1.6x the OG glyph's height
+    // (build U: the OG-height miniature was a tiny unreadable blob on
+    // device — "Hold [blob] to buy M14", USE unreadable). Short labels
+    // stay circles of that height; long labels become pills. The label
+    // is drawn at height labelH = glyphH * 0.8 (pixels), big enough to
+    // read; the font-unit scale is labelH / (font->pixelHeight * yScale),
+    // and the drawn width multiplies by xScale. Mirrors the deltaX
+    // override in DrawText2D and the R_LetterWidth pill width (r_font.cpp).
+    float discH = glyphH * 1.6f;
     size_t labelLen = strlen(mini.label);
-    float discW = glyphW;
+    float discW = discH; // short label: a circle of the new height
     bool isPill = (labelLen >= 4);
     if (isPill)
     {
-        float labelH = glyphH * 0.5f;
+        float labelH = glyphH * 0.8f;
         float scale = labelH / ((float)font->pixelHeight * yScale);
         float labelW = 0.0f;
         for (size_t i = 0; i < labelLen; ++i)
@@ -2909,25 +2912,28 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
             if (lg)
                 labelW += (float)lg->dx * scale * xScale;
         }
-        discW = labelW + glyphH * 0.5f; // padding on both sides
-        if (discW < glyphW)
-            discW = glyphW;
+        discW = labelW + discH * 0.5f; // padding on both sides
+        if (discW < discH)
+            discW = discH;
     }
-    // Disc colour: button colour at 0.35 alpha, white border is part of
-    // the backing material. GfxColor is ABGR packed.
+    // Disc colour: button colour at 0.8 alpha (build U: was 0.35, and
+    // over the brown backing texture it read as a muddy blob; 0.8 makes
+    // the button colour dominate so the label is readable). White
+    // border is part of the backing material. GfxColor is ABGR packed.
     GfxColor discColor;
-    discColor.packed = (unsigned int)((unsigned char)(0.35f * 255.0f) << 24)
+    discColor.packed = (unsigned int)((unsigned char)(0.8f * 255.0f) << 24)
         | ((unsigned int)mini.b << 16) | ((unsigned int)mini.g << 8) | (unsigned int)mini.r;
-    // Centre the disc in the OG glyph rect (the pill grows to the right;
+    // Centre the disc on the OG glyph rect (the pill grows to the right;
     // the advance override in R_LetterWidth keeps the line centred).
+    // The disc is taller than the glyph, so centre it vertically too.
     float discX = x + (glyphW - discW) * 0.5f;
-    float discY = y;
-    RB_DrawStretchPicRotate(s_circleMat, discX, discY, w, discW, glyphH,
+    float discY = y - (discH - glyphH) * 0.5f;
+    RB_DrawStretchPicRotate(s_circleMat, discX, discY, w, discW, discH,
                             0.0f, 0.0f, 1.0f, 1.0f, sinAngle, cosAngle,
                             discColor.packed, GFX_PRIM_STATS_HUD);
     // Label: white bold text, centred in the disc, fitted to its height.
     {
-        float labelH = glyphH * 0.5f;
+        float labelH = glyphH * 0.8f;
         float scale = labelH / ((float)font->pixelHeight * yScale);
         float labelW = 0.0f;
         for (size_t i = 0; i < labelLen; ++i)
@@ -2939,7 +2945,7 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
         float lx = discX + (discW - labelW) * 0.5f;
         // Vertically centre the label cap-height in the disc.
         const Glyph *cap = R_GetCharacterGlyph(font, 'H');
-        float ly = discY + (glyphH - (float)cap->pixelHeight * scale * yScale) * 0.5f
+        float ly = discY + (discH - (float)cap->pixelHeight * scale * yScale) * 0.5f
             + (float)cap->y0 * scale * yScale;
         GfxColor white;
         white.packed = 0xFFFFFFFF;
@@ -3575,7 +3581,7 @@ void __cdecl DrawText2D(
                             }
                             if (pillLabel)
                             {
-                                float labelH = (float)glyph->pixelHeight * yScale * 0.5f;
+                                float labelH = (float)glyph->pixelHeight * yScale * 0.8f;
                                 float scale = labelH / ((float)font->pixelHeight * yScale);
                                 float labelW = 0.0f;
                                 for (const char *p = pillLabel; *p; ++p)
@@ -3584,7 +3590,7 @@ void __cdecl DrawText2D(
                                     if (lg)
                                         labelW += (float)lg->dx * scale * xScale;
                                 }
-                                float pillW = labelW + (float)glyph->pixelHeight * yScale * 0.5f;
+                                float pillW = labelW + (float)glyph->pixelHeight * yScale * 0.8f;
                                 float pillDx = (xScale > 0.0f) ? (pillW / xScale) : deltaX;
                                 if (pillDx > deltaX)
                                     deltaX = pillDx;

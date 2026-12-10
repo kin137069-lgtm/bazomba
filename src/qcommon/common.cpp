@@ -961,13 +961,26 @@ void __cdecl    Com_Quit_f()
     // iOS (the only true exit is Home/swipe, which needs no engine exit).
     // Do NOT call this while com_errorEntered is already set (that path goes to
     // Sys_Error -> exit); the menu QUIT path is only reachable with it clear.
-    Com_Printf(0, "lifecycle: quit pressed menu=pause cmd=quit com_errorEntered=%d\n", com_errorEntered);
-    if ( !com_errorEntered )
+    // Build U: the redirect must only fire when a game is actually running.
+    // Quitting from the MAIN MENU re-ran the frontend and replayed the intro
+    // cutscene instead of closing the app, because the redirect fired even
+    // when already at the frontend. If the local client is disconnected
+    // (CA_DISCONNECTED) or in a UI cinematic (CA_UICINEMATIC), we are already
+    // at the frontend, so fall through to the normal teardown + Sys_Quit()
+    // (a real exit). Otherwise (in a game) redirect to the frontend.
     {
-        Com_Error(ERR_DISCONNECT, "EXE_DISCONNECTEDFROMOWNLISTENSERVER");
-        return;
+        connstate_t quitState = CL_GetLocalClientConnectionState(0);
+        Com_Printf(0, "lifecycle: quit pressed menu=pause cmd=quit com_errorEntered=%d state=%d\\n", com_errorEntered, (int)quitState);
+        if ( !com_errorEntered && quitState != CA_DISCONNECTED && quitState != CA_UICINEMATIC )
+        {
+            Com_Error(ERR_DISCONNECT, "EXE_DISCONNECTEDFROMOWNLISTENSERVER");
+            return;
+        }
+        if ( !com_errorEntered )
+            Com_Printf(0, "lifecycle: quit at frontend state=%d -> real exit\\n", (int)quitState);
     }
-    // com_errorEntered already set: fall through to the normal teardown + Sys_Quit().
+    // com_errorEntered already set, or already at the frontend: fall through
+    // to the normal teardown + Sys_Quit().
 #endif
     int localClientNum; // [esp+0h] [ebp-4h]
 
