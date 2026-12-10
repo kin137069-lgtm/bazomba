@@ -1802,11 +1802,11 @@ static bool Metal_LineProbe(MetalDeviceState *state, unsigned frame,
         && (srcSurf->format == D3DFMT_A16B16G16R16 || srcSurf->format == D3DFMT_A8R8G8B8);
     if (!sceneUsable)
     {
-        static unsigned int s_lineprobeFailLastMs = 0;
-        unsigned int nowMs = Sys_Milliseconds();
-        if (nowMs - s_lineprobeFailLastMs >= 1000)
+        static double s_lineprobeFailLastSec = 0.0;
+        double nowSec = CFAbsoluteTimeGetCurrent();
+        if (nowSec - s_lineprobeFailLastSec >= 1.0)
         {
-            s_lineprobeFailLastMs = nowMs;
+            s_lineprobeFailLastSec = nowSec;
             Metal_Log("lineprobe: SCENE unreadable fmt=%u %ux%u tex=%d -> trying RESOLVED_SCENE",
                       srcSurf ? (unsigned)srcSurf->format : 0u,
                       srcSurf ? srcSurf->width : 0u,
