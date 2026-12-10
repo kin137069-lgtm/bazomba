@@ -7,6 +7,7 @@
 #include <qcommon/com_bsp.h>
 #include <universal/com_files.h>
 #include <tomcrypt.h>
+#include <win32/win_shared.h> // Sys_Milliseconds (lightpick throttle)
 
 unsigned int lightPointCount;
 tlAtomicMutex lightGridMutex;
@@ -1054,6 +1055,7 @@ unsigned int __cdecl R_GetLightingAtPoint(
     }
     lightGrid = remoteLightGrid;
     primaryLightIndex = R_LightGridLookup(remoteLightGrid, samplePos, cornerWeight, cornerEntry, &defaultGridEntry);
+    unsigned int gridLightIndex = primaryLightIndex;
     if (primaryLightIndex == 255)
     {
         primaryLightIndex = LOBYTE(lightGrid->sunPrimaryLightIndex);
@@ -1061,6 +1063,25 @@ unsigned int __cdecl R_GetLightingAtPoint(
     else if (lightGrid->hasLightRegions && primaryLightIndex != lightGrid->sunPrimaryLightIndex)
     {
         primaryLightIndex = nonSunPrimaryLightIndex;
+    }
+    // 6h round (black faces) — DIAGNOSTIC ONLY, cause NOT proven: when
+    // hasLightRegions is true and the grid returns a real non-sun light
+    // but the box test returned 0, the override above discards it for
+    // NONE and no primary-light constants are set. Do NOT change the
+    // override, do NOT force pli=1 (would sun-light interiors through
+    // the roof). First 20 occurrences, then at most once per second.
+    {
+        static int s_lightPickCount = 0;
+        static unsigned int s_lightPickLastMs = 0;
+        unsigned int nowMs = Sys_Milliseconds();
+        if (s_lightPickCount < 20 || nowMs - s_lightPickLastMs >= 1000)
+        {
+            ++s_lightPickCount;
+            s_lightPickLastMs = nowMs;
+            Com_Printf(14, "lightpick: grid=%u nonsun=%u hasRegions=%d final=%u pos=(%.0f,%.0f,%.0f)\n",
+                gridLightIndex, nonSunPrimaryLightIndex, lightGrid->hasLightRegions ? 1 : 0,
+                primaryLightIndex, samplePos[0], samplePos[1], samplePos[2]);
+        }
     }
     v9 = floor(*samplePos);
     pos[0] = ((int)v9 + 0x20000) >> 5;

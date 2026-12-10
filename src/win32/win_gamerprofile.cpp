@@ -163,10 +163,12 @@ void __cdecl GamerProfile_ExecControllerBindings(int controllerIndex)
         __debugbreak();
     }
     localClientNum = Com_ControllerIndex_GetLocalClientNum(controllerIndex);
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
     // Always a controller here (see Dvar_SetVariant). A profile that was never
     // written -- SP starting straight into a map -- has no configs named, so
     // fall back to the defaults instead of binding nothing.
+    // 6h round: widened to iOS — same dead-profile case (gamerSettings all
+    // zeroes, no profile sign-in on iOS), so Campaign never got L3 bound.
     gamerSettings[controllerIndex].gpadEnabled = 1;
     if ( !gamerSettings[controllerIndex].gpadButtonsConfig[0] )
         I_strncpyz(gamerSettings[controllerIndex].gpadButtonsConfig, "buttons_default", 256);

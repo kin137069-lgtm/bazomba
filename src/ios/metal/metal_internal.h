@@ -376,6 +376,11 @@ void Metal_SetCurrentDeviceState(MetalDeviceState *state);
 void Metal_SetDrawableSize(MetalDeviceState *state);
 void Metal_InvalidateDrawable(void);
 unsigned Metal_GetFrameIndex(void);
+// Black-gap snapshot (6h round): per-frame draw count for the frame just
+// ended, snapshotted in Metal_EndFrameBookkeeping before the counters
+// reset. Read by IOS_UpdateButtonVisibility (ios_main.mm) with a 500-draw
+// threshold — the latch that keeps menu controls hidden on black frames.
+unsigned Metal_GetLastFrameDraws(void);
 // Build Q (linefix3): set by Metal_BeginRenderPass (metal_target.mm) when a
 // backbuffer pass runs; cleared in Metal_EndFrameBookkeeping. The Present
 // gate uses this (not s_frameHadPass, which any offscreen pass sets), so

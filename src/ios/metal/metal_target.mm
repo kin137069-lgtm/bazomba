@@ -365,6 +365,94 @@ void Metal_EndRenderPass(MetalDeviceState *state)
     Metal_EndEncoder(state);
 }
 
+// Bottom-line fix (6h round, linefix3 follow-up): repaint the drawable's
+// last row/column from the adjacent row/column. Proven mechanism: the
+// first-backbuffer-pass black clear runs TOO EARLY (before the 3D draws
+// repaint the edge), and the final postfx quad misses the last row/col
+// via the R_CmdBufSet2D -0.5px shift + the VS half-pixel epilogue, so the
+// edge keeps pre-postfx 3D pixels (the warm line). A same-texture blit
+// replicating row H-2 -> H-1 and col W-2 -> W-1 after all draws is the
+// direct repair: it paints exactly the pixels the quad missed, from
+// pixels the quad did paint. Called from Metal_PresentPassSetup's
+// hadBBPass branch (after every draw, before present).
+//   - Fail safe: returns false (no paint, present continues unchanged)
+//     when there is no drawable, the texture is under 2px, or the blit
+//     cannot be encoded.
+//   - framebufferOnly: the drawable is framebufferOnly=NO since the
+//     6h round (ios_main.mm), so the blit CAN write it. If the layer is
+//     ever flipped back to YES, the guard below detects it via the
+//     property and SKIPS the paint (logs, present continues) instead of
+//     failing the command buffer.
+//   - The blit is encoded into the frame's command buffer (own=false),
+//     which Metal_Present commits with presentDrawable, so the paint
+//     lands in the presented frame. Corner (W-1,H-1) is written twice
+//     (col copy, then row copy) and ends up holding row H-2's pixel.
+bool Metal_PaintBackbufferEdge(MetalDeviceState *state)
+{
+    static double s_edgepaintFailLastSec = 0.0;
+    auto logFailThrottled = []() {
+        double nowSec = CFAbsoluteTimeGetCurrent();
+        if (nowSec - s_edgepaintFailLastSec >= 1.0) {
+            s_edgepaintFailLastSec = nowSec;
+            Metal_Log("edgepaint: blit failed, framebufferOnly fallback needed");
+        }
+    };
+    if (!state)
+        return false;
+    id<MTLTexture> tex = Metal_EnsureDrawableTexture(state);
+    if (!tex) {
+        logFailThrottled();
+        return false;
+    }
+    const unsigned w = (unsigned)tex.width;
+    const unsigned h = (unsigned)tex.height;
+    if (w < 2 || h < 2) {
+        logFailThrottled();
+        return false;
+    }
+    if (tex.framebufferOnly) {
+        // A blit into this texture would be rejected by Metal and fail
+        // the frame's command buffer — skip the paint, log, present on.
+        logFailThrottled();
+        return false;
+    }
+    bool own = false;
+    id<MTLCommandBuffer> cmdBuf = Metal_BlitCmdBuf(state, &own);
+    if (!cmdBuf) {
+        logFailThrottled();
+        return false;
+    }
+    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    if (!blit) {
+        logFailThrottled();
+        return false;
+    }
+    // Column first: (W-2, y) -> (W-1, y) for all y.
+    [blit copyFromTexture:tex
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(w - 2, 0, 0)
+               sourceSize:MTLSizeMake(1, h, 1)
+                toTexture:tex
+         destinationSlice:0
+         destinationLevel:0
+        destinationOrigin:MTLOriginMake(w - 1, 0, 0)];
+    // Row second: (x, H-2) -> (x, H-1) for all x (corner ends as H-2).
+    [blit copyFromTexture:tex
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, h - 2, 0)
+               sourceSize:MTLSizeMake(w, 1, 1)
+                toTexture:tex
+         destinationSlice:0
+         destinationLevel:0
+        destinationOrigin:MTLOriginMake(0, h - 1, 0)];
+    [blit endEncoding];
+    if (own)
+        [cmdBuf commit];
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // StretchRect / GetRenderTargetData (called from the device-method stubs
 // in metal_device.mm by the draws agent)

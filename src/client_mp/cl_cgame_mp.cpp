@@ -12,6 +12,7 @@
 #include <cgame_mp/cg_main_mp.h>
 #include <stringed/stringed_hooks.h>
 #include <client/cl_console.h>
+#include <client/cl_keys.h> // 6h round: Key_GetBinding for the runbind map-load log
 #include <universal/mem_largelocal.h>
 #include "cl_parse_mp.h"
 #include <universal/com_files.h>
@@ -1158,12 +1159,23 @@ void __cdecl CL_InitCGame(int localClientNum)
     Con_ClearNotify(localClientNum);
     Con_InitMessageBuffer();
     Con_InitGameMsgChannels();
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
     // Bind the pad for every map. The bindings otherwise come only from a
     // profile sign-in or the options menu, which SP launched straight into a
     // map never passes through: the pad then moved nothing and Start did not
     // pause.
+    // 6h round: widened to iOS — same straight-into-a-map case in Campaign
+    // (Zombies gets L3 via the zombietron exec of buttons_default.cfg;
+    // Campaign has no such exec, so L3/+breath_sprint was never bound).
     GamerProfile_ExecControllerBindings(Com_LocalClient_GetControllerIndex(localClientNum));
+    {
+        // 6h round verification: the binding is the only thing map load can
+        // prove (key 16 is BUTTON_LSTICK/L3, cl_keys.cpp keynames). The
+        // live chain (kb state, cmd bit, forwardmove while RUN is held)
+        // is logged throttled from IOS_UpdateButtonVisibility (ios_main.mm).
+        const char *runBind = Key_GetBinding(0, 16, 0);
+        Com_Printf(14, "runbind: map load key16 (BUTTON_LSTICK/L3) binding=\"%s\"\n", runBind ? runBind : "(none)");
+    }
 #endif
     if ( !useFastFile->current.enabled )
     {

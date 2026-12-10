@@ -249,6 +249,26 @@ void PatchEntry(menuDef_t *menu)
         if (copy.menu == menu && menu->items == copy.items.data()) return;
     patched.push_back({menu, {}, {}}); auto &copy = patched.back();
     const itemDef_s *enabledStyle[2][2]{};
+    // 6h round (online page): window names already copied in this patch, to
+    // keep only the first variant of a row (see the !root branch below).
+    const char *copiedNames[16]{};
+    int copiedCount = 0;
+    // 6h round (online page): one line per copied item, BEFORE Ungate, so
+    // it shows the stock gating that was hiding the row. PatchEntry runs
+    // from Directory_MenuOpening (once per menu open) and early-returns
+    // on re-patch, so this logs once per open. Stock gating is unproven
+    // (menu defs are binary in fastfiles) — the log stays in the build.
+    auto logGate = [](const itemDef_s &item)
+    {
+        Com_Printf(14, "patchgate: %s dvarFlags=%d dvarTest=%s enableDvar=%s showBits=%llu hideBits=%llu visibleExpRpn=%d\n",
+            item.window.name ? item.window.name : "(null)",
+            item.dvarFlags,
+            item.dvarTest ? item.dvarTest : "(null)",
+            item.enableDvar ? item.enableDvar : "(null)",
+            (unsigned long long)item.showBits,
+            (unsigned long long)item.hideBits,
+            item.visibleExp.numRpn);
+    };
     for (int i = 0; i < menu->itemCount; ++i)
     {
         auto *source = menu->items[i];
@@ -258,22 +278,44 @@ void PatchEntry(menuDef_t *menu)
         if (!online && !browser && !host) { copy.items.push_back(source); continue; }
         if (!root)
         {
-            // Keep both stock visibility variants and the separate focus text.
-            // Directory actions work in either variant, so use the enabled
-            // colors for both. The stock focus scripts show the row backing.
+            // Stock has two visibility variants of each row plus the
+            // separate focus text. Directory actions work in either
+            // variant, so use the enabled colors for both. The stock
+            // focus scripts show the row backing.
+            // 6h round: Copy() preserves the stock gating (dvarTest /
+            // enableDvar / showBits / hideBits / visibleExp) and on iOS
+            // the gate evaluates false (no Demonware sign-in, Steam auth
+            // compiled out), so the rows were skipped silently.
+            // Ungate() (as Control() does) clears it. Ungating BOTH
+            // variants would show each row twice — both button variants
+            // are renamed to the same directory_* name — so keep only
+            // the first (enabledStyle) variant per window name.
             const bool button = source->type == 3;
+            const char *targetName = button
+                ? (browser ? "directory_zombie_browser" : "directory_zombie_host")
+                : source->window.name;
+            bool duplicate = false;
+            for (int n = 0; n < copiedCount; ++n)
+                if (Named(copiedNames[n], targetName)) { duplicate = true; break; }
+            if (duplicate) continue;
             auto *&style = enabledStyle[host][button];
             if (!style) style = source;
             auto &part = Copy(copy.owned, source, menu);
+            logGate(part.item);
+            Ungate(part.item);
             std::memcpy(part.item.window.foreColor, style->window.foreColor, sizeof(part.item.window.foreColor));
             if (button)
                 part.item.window.name = browser ? "directory_zombie_browser" : "directory_zombie_host";
             part.text.text = browser ? "@OPENBLOPS_SERVER_BROWSER" : "@OPENBLOPS_HOST_MATCH";
             part.text.textExpData = nullptr;
+            if (copiedCount < (int)(sizeof(copiedNames) / sizeof(copiedNames[0])))
+                copiedNames[copiedCount++] = part.item.window.name;
             copy.items.push_back(&part.item);
             continue;
         }
         auto &part = Copy(copy.owned, source, menu);
+        logGate(part.item);
+        Ungate(part.item);
         part.text.text = "@MENU_ONLINE";
         part.text.textExpData = nullptr;
         copy.items.push_back(&part.item);

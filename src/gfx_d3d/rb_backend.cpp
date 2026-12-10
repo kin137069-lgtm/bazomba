@@ -2871,6 +2871,15 @@ static bool RB_TouchButtonForLetter(unsigned int letter, TouchButtonMini *out)
     }
 }
 
+// 6h round (prompt circle orange) — decisive red/blue test draw. The
+// packing lever is proven DEAD: build W disassembly shows the new
+// packing 0xCC007AFF, build V the old ABGR packing, and BOTH render the
+// same orange disc; the backing texture decodes pure white, so the hue
+// comes solely from the vertex-colour tint. Set to 1 for ONE diagnostic
+// round to see whether pure red renders red and pure blue renders blue.
+// Leave at 0 for shipping — the test draws change the visible UI.
+#define PROMPT_COLOR_TEST 0
+
 // Draw the touch-button miniature in the OG glyph's rect (x,y = the
 // glyph's top-left, w/h = the glyph's pixel size * scale). Returns false
 // when the miniature could not be drawn (caller draws the OG glyph).
@@ -2940,9 +2949,45 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
     // The disc is taller than the glyph, so centre it vertically too.
     float discX = x + (glyphW - discW) * 0.5f;
     float discY = y - (discH - glyphH) * 0.5f;
+    // 6h round (prompt circle orange) — DIAGNOSTIC ONLY: the disc renders
+    // orange although the backing texture is pure white and the packed
+    // colour is the button colour, so the tint is R/B-swapped somewhere
+    // between here and the PS (the .bgra on COLOR inputs in
+    // metal_shader.mm:334-343 is not taking effect for this draw, or
+    // the colour does not reach the PS through that varying). Log the
+    // packed colour actually passed in, the material, and the techset /
+    // technique names as resolved at this call site (technique slot [4]
+    // is TECHNIQUE_UNLIT, rb_logfile.cpp:85). Once per second max.
+    {
+        static unsigned int s_promptColLastMs = 0;
+        unsigned int nowMs = Sys_Milliseconds();
+        if (nowMs - s_promptColLastMs >= 1000)
+        {
+            s_promptColLastMs = nowMs;
+            const MaterialTechniqueSet *techset = s_circleMat->techniqueSet;
+            const MaterialTechnique *unlit = (techset && techset->techniques[4]) ? techset->techniques[4] : nullptr;
+            Com_Printf(14, "promptcol: in=0x%08X disc=0x%08X mat=%s techset=%s tech[4]=%s\n",
+                colorPacked, discColor.packed,
+                s_circleMat->info.name ? s_circleMat->info.name : "(null)",
+                techset && techset->name ? techset->name : "(null)",
+                unlit && unlit->name ? unlit->name : "(null)");
+        }
+    }
     RB_DrawStretchPicRotate(s_circleMat, discX, discY, w, discW, discH,
                             0.0f, 0.0f, 1.0f, 1.0f, sinAngle, cosAngle,
                             discColor.packed, GFX_PRIM_STATS_HUD);
+#if PROMPT_COLOR_TEST
+    // 6h round: decisive red/blue test — canonical D3DCOLOR packing
+    // (0xAARRGGBB, matches Byte4PackVertexColor, fx_convert.cpp:1554):
+    // pure red 0xFFFF0000 over the disc, pure blue 0xFF0000FF beside
+    // it so both are visible at once. OFF by default (see above).
+    RB_DrawStretchPicRotate(s_circleMat, discX, discY, w, discW, discH,
+                            0.0f, 0.0f, 1.0f, 1.0f, sinAngle, cosAngle,
+                            0xFFFF0000u, GFX_PRIM_STATS_HUD);
+    RB_DrawStretchPicRotate(s_circleMat, discX + discW + 8.0f, discY, w, discW, discH,
+                            0.0f, 0.0f, 1.0f, 1.0f, sinAngle, cosAngle,
+                            0xFF0000FFu, GFX_PRIM_STATS_HUD);
+#endif
     // Label: white bold text, centred in the disc, fitted to its height.
     // The label fades with the prompt text too (build V): multiply its
     // white by the text alpha, so it does not stay bright when the

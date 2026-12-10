@@ -26,6 +26,8 @@
 #include "ios_diag.h"
 #include "ios_display.h" // fix-16: IOS_SetRenderSize (Sharp render size)
 #include "metal/metal_internal.h" // build Q: Metal_SetDrawableSize / Metal_GetCurrentDeviceState / Metal_InvalidateDrawable
+#include <client_mp/cl_input_mp.h> // 6h round: kbutton_t (playersKb) for the runbind log
+#include <qcommon/msg_mp.h> // 6h round: usercmd_s for the runbind log
 
 // WinMain is defined in src/win32/win_main.cpp with C++ linkage
 // (int __stdcall WinMain(HINSTANCE__ *, HINSTANCE__ *, char *, int);
@@ -163,7 +165,12 @@ static UITouch *s_runFallbackTouch = nil;
         CAMetalLayer *layer = (CAMetalLayer *)self.layer;
         layer.device = MTLCreateSystemDefaultDevice();
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        layer.framebufferOnly = YES;
+        // 6h round (bottom line): framebufferOnly=NO so the edge-paint
+        // blit in Metal_PaintBackbufferEdge can write the drawable as a
+        // blit destination (a framebufferOnly texture rejects blit
+        // writes and would fail the frame's command buffer). Small
+        // perf cost; the drawable is still presented the same way.
+        layer.framebufferOnly = NO;
     }
     return self;
 }
@@ -879,6 +886,11 @@ extern "C" void IOS_SndPause(void);
 extern "C" int CG_IsDrivingVehicle(int localClientNum);
 extern "C" void IOS_SetCarMode(int on);
 extern "C" int IOS_CarMode(void);
+// 6h round: sprint key state for the runbind verification log below.
+// playersKb is defined in src/client_mp/cl_input_mp.cpp as
+// kbutton_t playersKb[MAX_LOCAL_CLIENTS][47] (MAX_LOCAL_CLIENTS is 1);
+// KB_SPRINT is 30 (0x1E) there. C++ linkage (not extern "C").
+extern kbutton_t playersKb[1][47];
 
 static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
@@ -887,6 +899,11 @@ static void IOS_UpdateButtonVisibility(int force) {
     bool Key_IsCatcherActive(int localClientNum, int mask);
     int UI_IsFullscreen(int localClientNum);
     int Dvar_GetInt(const char *dvarName);
+    // 6h round: runbind verification (Key_GetBinding: cl_keys.h:78;
+    // CL_GetUserCmd / CL_GetCurrentCmdNumber: cl_cgame_mp.h:15,17).
+    const char *Key_GetBinding(int localClientNum, unsigned int keynum, int bindNum);
+    int CL_GetUserCmd(int localClientNum, int cmdNumber, usercmd_s *ucmd);
+    int CL_GetCurrentCmdNumber(int localClientNum);
     // fix-16: in edit mode the TAB decides which controls are shown,
     // not the game state — the 2s diag timer must not fight the tab.
     if (IOS_TouchEditMode()) return;
@@ -935,7 +952,19 @@ static void IOS_UpdateButtonVisibility(int force) {
     // before the map was set. Below CA_ACTIVE (and not in a menu) is
     // LOADING. The !menu guard matters: the frontend menu is also
     // below CA_ACTIVE (disconnected) and must keep its buttons.
-    int loading = (movie || noMap || (!menu && connstate < 10)) ? 1 : 0;
+    // 6h round (black gap menu -> Zombies): CA_ACTIVE fires before the
+    // first scene frame is presented, so for ~2 s the screen is black
+    // with only touch buttons — frames present (FPS 50-56) but carry
+    // no scene content. Draw count is bimodal in the logs: idle/black
+    // frames 3-6 draws, scene frames ~1700-1823. Latch on the first
+    // frame that actually renders a scene (>= 500 draws) and keep play
+    // controls hidden until then; SKIP stays visible (shown 2).
+    // Metal_GetLastFrameDraws is declared in metal/metal_internal.h
+    // and snapshotted in Metal_EndFrameBookkeeping (metal_device.mm).
+    static int s_sceneReady = 0;
+    if (gameplay && Metal_GetLastFrameDraws() >= 500) s_sceneReady = 1;
+    if (!gameplay) s_sceneReady = 0;
+    int loading = (movie || noMap || (!menu && connstate < 10) || (gameplay && !s_sceneReady)) ? 1 : 0;
     // fix-30 (menu RAM eviction): when the client first reaches
     // CA_ACTIVE the map is set and gameplay starts — that is the
     // moment to dump the menu RAM: the loadscreen pictures for maps
@@ -952,6 +981,33 @@ static void IOS_UpdateButtonVisibility(int force) {
         printf("bazomba diag: CA_ACTIVE — enqueued ios_freeload (menu eviction)\n");
     }
     s_prevConnstate = connstate;
+    // 6h round (RUN sprint in Campaign): verify the L3 -> +breath_sprint
+    // chain live while RUN is held — binding, kb state, cmd bit and
+    // forwardmove. This function runs on the 0.1 s timer, so every
+    // 10th call is ~1 s; log on the first held sample, then at most
+    // once per second. Placed before the shown==s_lastShown early
+    // return below so it runs even when visibility is unchanged.
+    // Key 16 is BUTTON_LSTICK/L3; playersKb[0][KB_SPRINT] (30) is the
+    // sprint key state; cmd bit 1 is the sprint bit in usercmd_s.
+    {
+        static int s_runbindTick = 0;
+        static int s_runbindLastTick = -100;
+        ++s_runbindTick;
+        if (gameplay && playersKb[0][KB_SPRINT].active && s_runbindTick - s_runbindLastTick >= 10)
+        {
+            s_runbindLastTick = s_runbindTick;
+            const char *runBind = Key_GetBinding(0, 16, 0);
+            usercmd_s cmd;
+            int cmdOk = CL_GetUserCmd(0, CL_GetCurrentCmdNumber(0), &cmd);
+            printf("bazomba runbind: binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d%s\n",
+                   runBind ? runBind : "(none)",
+                   playersKb[0][KB_SPRINT].active ? 1 : 0,
+                   cmdOk ? (cmd.button_bits.testBit(1) ? 1 : 0) : -1,
+                   cmdOk ? (int)cmd.forwardmove : 0,
+                   cmdOk ? "" : " (no cmd)");
+            fflush(stdout);
+        }
+    }
     // Build Q (car mode): driving = the local player is the DRIVER of a
     // vehicle (CG_IsDrivingVehicle, cg_camera.cpp — the same condition as
     // PM_VehicleDrive and the CAM_VEHICLE arm). Car state is shown == 3.

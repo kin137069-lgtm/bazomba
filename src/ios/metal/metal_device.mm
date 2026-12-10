@@ -84,6 +84,7 @@ void Metal_ResolveDepthCopy(MetalDeviceState *state);
 id<MTLTexture> Metal_DepthCopyTexture(MetalDeviceState *state);
 bool Metal_TextureEnsureGPU(MetalTexture *tex);
 void Metal_EndRenderPass(MetalDeviceState *state);
+bool Metal_PaintBackbufferEdge(MetalDeviceState *state); // metal_target.mm: bottom-line edge repaint (6h round)
 HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9 *src, const RECT *srcRect,
                           kisak_d3d9::IDirect3DSurface9 *dst, const RECT *dstRect,
                           kisak_d3d9::D3DTEXTUREFILTERTYPE filter);
@@ -103,6 +104,10 @@ struct MetalClearParams {
 };
 
 void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clear);
+
+// Defined below in this file; forward-declared so Metal_NoteDrawTarget
+// (mip2probe draw-time capture) can resolve bindings before its definition.
+id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTexture9 *handle);
 
 namespace {
 
@@ -415,6 +420,21 @@ unsigned s_frameDrawPrimUpCalls = 0;
 unsigned s_frameCmdBufsCommitted = 0;
 unsigned s_frameDrawsBackbuffer = 0;
 unsigned s_frameDrawsOffscreen = 0;
+// Black-gap snapshot (6h round): per-frame draw count for the frame just
+// ended; snapshotted in Metal_EndFrameBookkeeping before the reset.
+unsigned s_lastFrameDraws = 0;
+// viewprobe (6h round): per-RT draw counts for the frame — draws into
+// the main-view SCENE RT (rt=3) vs the missile-cam RT (rt=22). The
+// backend cannot observe per-view camera/PVS data, only which RT a draw
+// targeted, so these counts + the RT means below are the probe.
+unsigned s_frameDrawsScene = 0;
+unsigned s_frameDrawsMissileCam = 0;
+// mip2probe (6h round): textures actually bound (PS samplers 0..15,
+// resolved to MTLTexture) during the MIP2 draw of the frame just ended,
+// captured at draw time in Metal_NoteDrawTarget. s_mip2DrawSeen=false
+// means no draw targeted MIP2 this frame.
+id<MTLTexture> s_mip2DrawBoundTex[16] = {};
+bool s_mip2DrawSeen = false;
 unsigned s_lastOffscreenFmt = 0;
 unsigned s_lastOffscreenW = 0;
 unsigned s_lastOffscreenH = 0;
@@ -465,6 +485,22 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
     s_lastOffscreenFmt = rt->format;
     s_lastOffscreenW = rt->width;
     s_lastOffscreenH = rt->height;
+    // viewprobe (6h round): per-RT draw counts — main view (SCENE, rt=3)
+    // vs missile-cam view (MISSILE_CAM, rt=22). Pointer identity against
+    // the engine's RT table; the backend sees RTs, not views/cameras.
+    if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color)
+        ++s_frameDrawsScene;
+    else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_MISSILE_CAM].surface.color)
+        ++s_frameDrawsMissileCam;
+    // mip2probe (6h round): capture the textures actually bound during a
+    // draw into MIP2, resolved to MTLTexture (the shader reads the
+    // resolved texture, including fallback substitution). One MIP2 draw
+    // per frame; the snapshot is logged in EndFrameBookkeeping.
+    else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP2].surface.color) {
+        for (unsigned i = 0; i < 16; ++i)
+            s_mip2DrawBoundTex[i] = Metal_TextureForBinding(state, state->boundTexture[i]);
+        s_mip2DrawSeen = true;
+    }
 }
 bool s_frameHadPass = false;
 bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
@@ -1080,8 +1116,18 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
 {
     id<MTLTexture> fallback = Metal_FallbackTexture(state);
     MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
-    if (!mt)
+    if (!mt) {
+        // White-flash diagnostic (6h round): a NULL handle binds the
+        // white fallback SILENTLY. Log the first 8 occurrences, then
+        // return the fallback exactly as today. Do NOT change the
+        // fallback to black — that would mask real missing-texture bugs.
+        static int n = 0;
+        if (n < 8) {
+            ++n;
+            Metal_Log("texture: bound NULL handle (white fallback) slot");
+        }
         return fallback;
+    }
     if (!mt->tex) {
         // C-probe (black-screen diagnostic): a texture bound before its
         // first upload gets an EMPTY texture from EnsureGPU and samples
@@ -1612,6 +1658,15 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
         Metal_EndRenderPass(state);
         state->renderTarget = savedRT;
         s_frameHadPass = true;
+    } else {
+        // Bottom-line fix (6h round): a backbuffer pass DID run, so the
+        // black synthesis above cannot help — the first-backbuffer-pass
+        // clear ran too early (before the 3D draws repainted the edge)
+        // and the postfx quad misses the last row/col. Repaint the edge
+        // from its neighbour now, after all draws, before present. Fail
+        // safe inside: if the blit cannot run (framebufferOnly), it logs
+        // and present continues without the paint.
+        Metal_PaintBackbufferEdge(state);
     }
     // NOTE (build Q, L10): the Present-time pass state (hadPass/hadBBPass/
     // pendClear) is logged in the per-second scopelog summary below, not
@@ -1772,22 +1827,29 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
 }
 
 // Build Q (lineprobe, L12): read the SCENE (frame-buffer) RT's last row +
-// last column and the row-3 / col-3 controls, as luma, and log the verdict.
-// The edge that is stale lives in the composited source RT (the drawable is
-// framebufferOnly=YES, so it cannot be read back directly). Runs 1/sec
-// (every 30 frames, alongside bloomdiag) in Metal_EndFrameBookkeeping.
-// verdict=CLEAN with lastRow/lastCol ~= ctrlRow3/ctrlCol3 proves the line
-// is gone; verdict=LINE proves it is not. (Build N reference: last-row
-// luma 79.7 vs row-3 18.5; last-col 54.8 vs col-3 8.9.)
+// last column and the ADJACENT row/col (h-2 / w-2) controls, as luma, and
+// log the verdict. The edge that is stale lives in the composited source
+// RT (lineprobe reads RESOLVED_SCENE on fallback; the drawable itself is
+// framebufferOnly=NO since the 6h round, but the probe keeps reading the
+// composited source RT). Runs 1/sec (every 30 frames, alongside bloomdiag) in
+// Metal_EndFrameBookkeeping. verdict=CLEAN with lastRow/lastCol ~=
+// ctrlRowH2/ctrlColW2 proves the line is gone; verdict=LINE proves it is
+// not. (Build N reference: last-row luma 79.7 vs row-3 18.5; last-col
+// 54.8 vs col-3 8.9.) 6h round: controls moved from row/col 3 to the
+// adjacent row/col — a 1px edge defect cannot be distinguished from a
+// scene brightness gradient 3px away. usedResolved reports the RT
+// actually read (SCENE, or RESOLVED_SCENE on fallback) — never hardcoded.
 static bool Metal_LineProbe(MetalDeviceState *state, unsigned frame,
                             float &lastRowMean, float &lastRowMax,
                             float &lastColMean, float &lastColMax,
-                            float &ctrlRow3, float &ctrlCol3,
-                            unsigned &w, unsigned &h)
+                            float &ctrlRowH2, float &ctrlColW2,
+                            unsigned &w, unsigned &h,
+                            bool &usedResolved)
 {
     lastRowMean = lastRowMax = lastColMean = lastColMax = 0.0f;
-    ctrlRow3 = ctrlCol3 = 0.0f;
+    ctrlRowH2 = ctrlColW2 = 0.0f;
     w = h = 0;
+    usedResolved = false;
     // Build U: the SCENE RT could not be read in any build Q/R/S test
     // (lineprobe logged 0 times) while bloomdiag read the bloom RTs
     // fine. The SCENE RT's format is not A8/A16, or its texture is
@@ -1821,6 +1883,7 @@ static bool Metal_LineProbe(MetalDeviceState *state, unsigned frame,
             return false;
         if (srcSurf->format != D3DFMT_A16B16G16R16 && srcSurf->format != D3DFMT_A8R8G8B8)
             return false;
+        usedResolved = true;
     }
     w = srcSurf->width;
     h = srcSurf->height;
@@ -1870,31 +1933,118 @@ static bool Metal_LineProbe(MetalDeviceState *state, unsigned frame,
             return 0.299 * r + 0.587 * g + 0.114 * b;
         }
     };
+    // Controls are the ADJACENT row/col (h-2 / w-2), not row/col 3: a 1px
+    // edge defect is invisible against a row 3px away when the scene has
+    // a brightness gradient. Adjacent controls distinguish "the edge
+    // differs from its immediate neighbour" from "the scene is bright".
     double sumRow = 0.0, maxRow = 0.0, sumCol = 0.0, maxCol = 0.0;
-    double sumR3 = 0.0, sumC3 = 0.0;
+    double sumRH2 = 0.0, sumCW2 = 0.0;
     const unsigned lastY = h - 1, lastX = w - 1;
     for (unsigned x = 0; x < w; ++x) {
         double v = lumaAt(x, lastY);
         sumRow += v;
         if (v > maxRow) maxRow = v;
-        double v3 = lumaAt(x, 3);
-        sumR3 += v3;
+        sumRH2 += lumaAt(x, h - 2);
     }
     for (unsigned y = 0; y < h; ++y) {
         double v = lumaAt(lastX, y);
         sumCol += v;
         if (v > maxCol) maxCol = v;
-        double v3 = lumaAt(3, y);
-        sumC3 += v3;
+        sumCW2 += lumaAt(w - 2, y);
     }
     destSurf->UnlockRect();
     lastRowMean = (float)(sumRow / w);
     lastRowMax = (float)maxRow;
     lastColMean = (float)(sumCol / h);
     lastColMax = (float)maxCol;
-    ctrlRow3 = (float)(sumR3 / w);
-    ctrlCol3 = (float)(sumC3 / h);
+    ctrlRowH2 = (float)(sumRH2 / w);
+    ctrlColW2 = (float)(sumCW2 / h);
     (void)frame;
+    return true;
+}
+
+// viewprobe (6h round): mean RGB over the full interior of one RT, same
+// readback idiom as the lineprobe (GetRenderTargetData into a cached 1x1
+// dest surface of matching format, then LockRect). Returns false when the
+// RT has no surface, no texture, an unsupported format, or the readback
+// fails. Only A8R8G8B8 and A16B16G16R16 are supported (the bloom RTs are
+// A16; SCENE / RESOLVED_SCENE / MISSILE_CAM are A8 or A16).
+static bool Metal_ViewProbeMeanRT(MetalDeviceState *state, int rtId,
+                                  float &meanR, float &meanG, float &meanB,
+                                  unsigned &w, unsigned &h)
+{
+    meanR = meanG = meanB = 0.0f;
+    w = h = 0;
+    if (rtId < 0 || rtId >= R_RENDERTARGET_COUNT)
+        return false;
+    IDirect3DSurface9 *rtSurf = gfxRenderTargets[rtId].surface.color;
+    if (!rtSurf)
+        return false;
+    MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(rtSurf);
+    if (!srcSurf || !srcSurf->tex)
+        return false;
+    w = srcSurf->width;
+    h = srcSurf->height;
+    if (w == 0 || h == 0)
+        return false;
+    bool is16 = (srcSurf->format == D3DFMT_A16B16G16R16);
+    bool is8 = (srcSurf->format == D3DFMT_A8R8G8B8);
+    if (!is16 && !is8)
+        return false;
+    // Dest surface matching the source format (created once, cached).
+    // Separate statics from the lineprobe's — same pattern, own slots.
+    static IDirect3DSurface9 *s_vpDest8 = nullptr;   // A8R8G8B8
+    static IDirect3DSurface9 *s_vpDest16 = nullptr;  // A16B16G16R16
+    IDirect3DSurface9 **slot = is16 ? &s_vpDest16 : &s_vpDest8;
+    if (!*slot) {
+        MetalSurface *native = new(std::nothrow) MetalSurface;
+        if (!native)
+            return false;
+        native->format = srcSurf->format;
+        native->width = 1;
+        native->height = 1;
+        native->isDepth = false;
+        native->device = state ? state->device : nil;
+        native->usage = 0;
+        if (Metal_Wrap(native, slot) != S_OK) {
+            delete native;
+            *slot = nullptr;
+            return false;
+        }
+    }
+    IDirect3DSurface9 *destSurf = *slot;
+    if (Metal_GetRenderTargetData(state, rtSurf, destSurf) != D3D_OK)
+        return false;
+    D3DLOCKED_RECT locked = {};
+    if (destSurf->LockRect(&locked, nullptr, 0) != D3D_OK)
+        return false;
+    const unsigned char *bits = (const unsigned char *)locked.pBits;
+    const unsigned pitch = (unsigned)locked.Pitch;
+    double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+    const double count = (double)w * (double)h;
+    for (unsigned y = 0; y < h; ++y) {
+        if (is16) {
+            const unsigned short *row = (const unsigned short *)(bits + (size_t)y * pitch);
+            for (unsigned x = 0; x < w; ++x) {
+                const unsigned short *px = row + (size_t)x * 4; // R,G,B,A
+                sumR += px[0] / 65535.0;
+                sumG += px[1] / 65535.0;
+                sumB += px[2] / 65535.0;
+            }
+        } else {
+            const unsigned char *row = bits + (size_t)y * pitch;
+            for (unsigned x = 0; x < w; ++x) {
+                const unsigned char *px = row + (size_t)x * 4; // B,G,R,A
+                sumB += px[0] / 255.0;
+                sumG += px[1] / 255.0;
+                sumR += px[2] / 255.0;
+            }
+        }
+    }
+    destSurf->UnlockRect();
+    meanR = (float)(sumR / count);
+    meanG = (float)(sumG / count);
+    meanB = (float)(sumB / count);
     return true;
 }
 
@@ -2065,23 +2215,95 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                   m2ok ? "ok" : "FAIL", m2w, m2h, m2r, m2g, m2b, m2max,
                   rsok ? "ok" : "FAIL", rsw, rsh, rsr, rsg, rsb, rsmax);
         // Build Q (lineprobe, L12): the SCENE RT's last row/col vs the
-        // row-3/col-3 controls. verdict=CLEAN proves the bottom line is
-        // gone; verdict=LINE proves it is not. Also mirror it into
-        // ios-diag.log via IOS_DiagNote so the parent can verify from
-        // ios-diag.log alone.
-        float lrMean = 0, lrMax = 0, lcMean = 0, lcMax = 0, cR3 = 0, cC3 = 0;
+        // ADJACENT row/col (h-2/w-2) controls. verdict=CLEAN proves the
+        // bottom line is gone; verdict=LINE proves it is not. Also mirror
+        // it into ios-diag.log via IOS_DiagNote so the parent can verify
+        // from ios-diag.log alone. 6h round: srcRT is the RT actually
+        // read (SCENE vs RESOLVED_SCENE, never hardcoded); BLACK
+        // (all 0.000 — black/loading frames) is vacuous and must never
+        // log CLEAN; unreadable frames log UNREADABLE, never CLEAN.
+        float lrMean = 0, lrMax = 0, lcMean = 0, lcMax = 0, cRH2 = 0, cCW2 = 0;
         unsigned lw = 0, lh = 0;
-        if (Metal_LineProbe(state, s_frameIndex, lrMean, lrMax, lcMean, lcMax, cR3, cC3, lw, lh)) {
-            bool line = (lrMean > cR3 * 2.0f + 0.02f) || (lcMean > cC3 * 2.0f + 0.02f);
-            Metal_Log("lineprobe: frame=%u srcRT=SCENE %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRow3=%.3f ctrlCol3=%.3f verdict=%s",
-                      s_frameIndex, lw, lh, lrMean, lrMax, lcMean, lcMax, cR3, cC3,
-                      line ? "LINE" : "CLEAN");
-            IOS_DiagNote("lineprobe: frame=%u srcRT=SCENE %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRow3=%.3f ctrlCol3=%.3f verdict=%s",
-                         s_frameIndex, lw, lh, lrMean, lrMax, lcMean, lcMax, cR3, cC3,
-                         line ? "LINE" : "CLEAN");
+        bool usedResolved = false;
+        if (Metal_LineProbe(state, s_frameIndex, lrMean, lrMax, lcMean, lcMax, cRH2, cCW2, lw, lh, usedResolved)) {
+            bool allBlack = (lrMean < 0.001f && lcMean < 0.001f && cRH2 < 0.001f && cCW2 < 0.001f);
+            bool line = (lrMean > cRH2 * 2.0f + 0.02f) || (lcMean > cCW2 * 2.0f + 0.02f);
+            const char *verdict = allBlack ? "BLACK" : (line ? "LINE" : "CLEAN");
+            const char *srcRT = usedResolved ? "RESOLVED_SCENE" : "SCENE";
+            Metal_Log("lineprobe: frame=%u srcRT=%s %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRowH2=%.3f ctrlColW2=%.3f verdict=%s",
+                      s_frameIndex, srcRT, lw, lh, lrMean, lrMax, lcMean, lcMax, cRH2, cCW2, verdict);
+            IOS_DiagNote("lineprobe: frame=%u srcRT=%s %ux%u lastRow mean=%.3f max=%.3f lastCol mean=%.3f max=%.3f ctrlRowH2=%.3f ctrlColW2=%.3f verdict=%s",
+                         s_frameIndex, srcRT, lw, lh, lrMean, lrMax, lcMean, lcMax, cRH2, cCW2, verdict);
+        } else {
+            Metal_Log("lineprobe: frame=%u UNREADABLE (SCENE and RESOLVED_SCENE both unreadable)", s_frameIndex);
+            IOS_DiagNote("lineprobe: frame=%u UNREADABLE (SCENE and RESOLVED_SCENE both unreadable)", s_frameIndex);
+        }
+        // mip2probe (6h round, DIAGNOSTIC ONLY): pointer identity of the
+        // MIP1 surface texture vs the MIP1 image texture, plus the texture
+        // actually bound at sampler 0 during this frame's MIP2 draw (and
+        // which sampler slot, if any, held the MIP1 image texture).
+        // Build Y proof: MIP2 works in runs 1-2, then flips to exactly
+        // 0.000 at the scene change into the frontend cinematic and stays
+        // there — scene-dependent, not structural. H1 (MIP2 samples an
+        // empty MIP1 image while the surface is live) is proven iff the
+        // pointers differ in failing frames and match in working frames.
+        // No shader or RT setup is changed here.
+        {
+            id<MTLTexture> mip1SurfTex = nil;
+            id<MTLTexture> mip1ImgTex = nil;
+            IDirect3DSurface9 *m1Surf = gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].surface.color;
+            MetalSurface *m1SurfNative = m1Surf ? Metal_Unwrap<MetalSurface>(m1Surf) : nullptr;
+            if (m1SurfNative)
+                mip1SurfTex = m1SurfNative->tex;
+            GfxImage *m1Img = gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].image;
+            MetalTexture *m1ImgNative = (m1Img && m1Img->texture.basemap)
+                ? Metal_Unwrap<MetalTexture>(m1Img->texture.basemap) : nullptr;
+            if (m1ImgNative)
+                mip1ImgTex = m1ImgNative->tex;
+            int matchSlot = -1;
+            if (mip1ImgTex) {
+                for (unsigned i = 0; i < 16; ++i) {
+                    if (s_mip2DrawBoundTex[i] == mip1ImgTex) { matchSlot = (int)i; break; }
+                }
+            }
+            Metal_Log("mip2probe: mip1surf=%p mip1img=%p same=%d mip2draw=%d slot0=%p matchSlot=%d",
+                      (const void *)mip1SurfTex, (const void *)mip1ImgTex,
+                      (mip1SurfTex && mip1SurfTex == mip1ImgTex) ? 1 : 0,
+                      s_mip2DrawSeen ? 1 : 0,
+                      (const void *)(s_mip2DrawSeen ? s_mip2DrawBoundTex[0] : nil),
+                      matchSlot);
+        }
+        // viewprobe (6h round, DIAGNOSTIC ONLY): per-view draw counts
+        // (main view rt=3 vs missile-cam rt=22, counted in
+        // Metal_NoteDrawTarget) + mean RGB over the full MISSILE_CAM RT
+        // interior and over SCENE / RESOLVED_SCENE. Interrogation chain:
+        // the chair scene renders ONLY into rt=22, extraCam=MISSILE_CAM
+        // is set but never consumed, no $missilecam material shows rt=22,
+        // main-view draw volume collapses ~40-50% at interrogation start.
+        // If drawsMissile stays high while drawsScene collapses and the
+        // missile RT is bright while SCENE is black, the main view is
+        // culling/degenerate (candidate A/B) rather than the scene being
+        // unrendered. Per-view camera/PVS data is NOT observable from the
+        // backend — only per-RT draw counts + RT means, which is what
+        // this logs. No fix is applied here.
+        {
+            float scR = 0, scG = 0, scB = 0, mcR = 0, mcG = 0, mcB = 0, rsR = 0, rsG = 0, rsB = 0;
+            unsigned scW = 0, scH = 0, mcW = 0, mcH = 0, rsW = 0, rsH = 0;
+            bool scOk = Metal_ViewProbeMeanRT(state, R_RENDERTARGET_SCENE, scR, scG, scB, scW, scH);
+            bool mcOk = Metal_ViewProbeMeanRT(state, R_RENDERTARGET_MISSILE_CAM, mcR, mcG, mcB, mcW, mcH);
+            bool rsOk = Metal_ViewProbeMeanRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsR, rsG, rsB, rsW, rsH);
+            Metal_Log("viewprobe: frame=%u drawsScene=%u drawsMissile=%u bb=%u off=%u scene %s %ux%u mean=(%.3f,%.3f,%.3f) missile %s %ux%u mean=(%.3f,%.3f,%.3f) resolved %s %ux%u mean=(%.3f,%.3f,%.3f)",
+                      s_frameIndex, s_frameDrawsScene, s_frameDrawsMissileCam,
+                      s_frameDrawsBackbuffer, s_frameDrawsOffscreen,
+                      scOk ? "ok" : "FAIL", scW, scH, scR, scG, scB,
+                      mcOk ? "ok" : "FAIL", mcW, mcH, mcR, mcG, mcB,
+                      rsOk ? "ok" : "FAIL", rsW, rsH, rsR, rsG, rsB);
         }
     }
     s_totalDraws += s_frameDraws; // cumulative draws for texsum
+    s_lastFrameDraws = s_frameDraws; // black-gap snapshot (6h round): keep
+                                     // the ended frame's draw count for
+                                     // Metal_GetLastFrameDraws (ios_main.mm).
     s_frameDraws = 0;
     s_frameSkipped = 0;
     s_constOverflowCount = 0;
@@ -2091,6 +2313,9 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     s_frameCmdBufsCommitted = 0;
     s_frameDrawsBackbuffer = 0;
     s_frameDrawsOffscreen = 0;
+    s_frameDrawsScene = 0;
+    s_frameDrawsMissileCam = 0;
+    s_mip2DrawSeen = false; // mip2probe: re-arm for next frame
     s_frameHadPass = false;
     s_frameHadBackbufferPass = false; // build Q (linefix3): re-arm for next frame
     s_frameWaitDone = false;
@@ -2144,6 +2369,14 @@ void Metal_InvalidateDrawable(void)
 unsigned Metal_GetFrameIndex(void)
 {
     return s_frameIndex;
+}
+
+// Black-gap snapshot (6h round): per-frame draw count for the frame just
+// ended, snapshotted in Metal_EndFrameBookkeeping before the counters
+// reset. Declared in metal_internal.h; called from IOS_UpdateButtonVisibility.
+unsigned Metal_GetLastFrameDraws(void)
+{
+    return s_lastFrameDraws;
 }
 
 namespace {
