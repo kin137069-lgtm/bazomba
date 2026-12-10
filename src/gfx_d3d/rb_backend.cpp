@@ -2923,12 +2923,18 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
     // visible and looked "stuck" on screen even when the prompt was
     // gone. The text colour (colorPacked, ABGR) carries the fade, so
     // multiply by it). White border is part of the backing material.
-    // GfxColor is ABGR packed.
+    // GfxColor is ABGR packed — but the Metal 2D path reads the packed
+    // value as ARGB (build V on device: the USE disc came out ORANGE
+    // instead of blue — the R and B channels are swapped by the
+    // backend's read). So pack with r and b swapped here (r in the
+    // (>>16) slot, b in the low slot) so the backend's ARGB read
+    // yields the intended button colour. This matches the on-screen
+    // touch buttons (USE blue, A green, FIRE red, ...).
     float textAlpha = (float)((colorPacked >> 24) & 0xFF) / 255.0f;
     float discAlpha = 0.8f * textAlpha;
     GfxColor discColor;
     discColor.packed = (unsigned int)((unsigned char)(discAlpha * 255.0f) << 24)
-        | ((unsigned int)mini.b << 16) | ((unsigned int)mini.g << 8) | (unsigned int)mini.r;
+        | ((unsigned int)mini.r << 16) | ((unsigned int)mini.g << 8) | (unsigned int)mini.b;
     // Centre the disc on the OG glyph rect (the pill grows to the right;
     // the advance override in R_LetterWidth keeps the line centred).
     // The disc is taller than the glyph, so centre it vertically too.
@@ -2952,10 +2958,16 @@ static bool RB_DrawTouchButtonMiniature(Font_s *font, unsigned int letter,
                 labelW += (float)lg->dx * scale * xScale;
         }
         float lx = discX + (discW - labelW) * 0.5f;
-        // Vertically centre the label cap-height in the disc.
+        // Vertically centre the label cap-height in the disc. The
+        // glyph is drawn by bitmap top (gy = bitmap top), so centre
+        // the cap-height box directly: ly = disc top + half the
+        // leftover space. Do NOT add cap->y0 here (build V bug): y0
+        // is the offset from the font-cell origin to the bitmap top,
+        // but gy IS the bitmap top, so adding y0 pushed the label
+        // down out of the disc centre (user: "why are not they in
+        // the middle of the cercal").
         const Glyph *cap = R_GetCharacterGlyph(font, 'H');
-        float ly = discY + (discH - (float)cap->pixelHeight * scale * yScale) * 0.5f
-            + (float)cap->y0 * scale * yScale;
+        float ly = discY + (discH - (float)cap->pixelHeight * scale * yScale) * 0.5f;
         GfxColor white;
         white.packed = (unsigned int)((unsigned char)(textAlpha * 255.0f) << 24) | 0x00FFFFFF;
         for (size_t i = 0; i < labelLen; ++i)

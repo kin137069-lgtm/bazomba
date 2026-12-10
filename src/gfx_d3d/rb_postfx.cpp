@@ -170,22 +170,31 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // again, while the hi-branch kill (c128=0) and the streak skip
   // below stay on — those are what keep the wash away, not the
   // floor alone. Campaign (bp 1.0) is still untouched by the floor.
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0) >= 2.4 )
+  // glowfix2 (W): floor 0.6 -> 0.2. The 0.6 floor did NOT bring the
+  // glow back (build V log: MIP3 max 0.010, PING 0.000 — the remap
+  // knee at 0.075 sits above every pixel in the downsampled scene,
+  // so the remap outputs 0). The downsample is dark (MIP1 max
+  // 0.084 in Kino, MIP3 ~0.003 in the menu) — a 0.6 knee is above
+  // it all. A 0.2 floor puts the knee at 2.5%, close to the stock
+  // 2% that made the original glow, but the wash mechanisms are
+  // still off (c128=0 hi-branch kill, streak skipped), so the wash
+  // should not return. If the wash returns, the floor goes back up.
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0) >= 0.8 )
     v17 = viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0;
   else
-    v17 = 2.4f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0) >= 2.4 )
+    v17 = 0.8f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0) >= 0.8 )
     v16 = viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0;
   else
-    v16 = 2.4f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0) >= 2.4 )
+    v16 = 0.8f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0) >= 0.8 )
     v15 = viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0;
   else
-    v15 = 2.4f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0) >= 2.4 )
+    v15 = 0.8f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0) >= 0.8 )
     v14 = viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0;
   else
-    v14 = 2.4f;
+    v14 = 0.8f;
   if ( v17 <= 32.0 )
     v13 = v17;
   else
