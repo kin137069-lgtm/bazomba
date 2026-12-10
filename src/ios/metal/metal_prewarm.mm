@@ -137,6 +137,11 @@ void DB_BuildOSPath_Unlocalized(const char *zoneName, const char *ext, unsigned 
 // already-resident copy instead of allocating a second header from a
 // pool of 1 (which Com_ERRORs). Defined in db_registry.cpp.
 void DB_SetPrewarmSweepActive(bool active);
+// Crashfix4: remove a sweep zone's registry entries (hash table) before
+// its memory is freed — without this the entries dangle and the next
+// hash walk reads freed names (SIGSEGV in DB_LinkXAssetEntry).
+// Defined in db_registry.cpp. No-op if the zone is not resident.
+void DB_PrewarmUnloadZoneEntries(const char *name);
 
 // Phase 2 log hub (src/ios/ios_diag.h:85) and the UIKit progress overlay
 // (src/ios/ios_main.mm). Declared locally; both are extern "C".
@@ -323,7 +328,22 @@ bool PrewarmZoneFileExists(const char *zone) {
     return GetFileAttributesA(path) != (DWORD)-1;
 }
 
-void PrewarmUnloadSweepZone() {
+void PrewarmUnloadSweepZone(const char *zoneName) {
+    // CRASH FIX (2026-12-10, crashfix4 — SIGSEGV 13:15:08 + 13:17:19 in
+    // DB_LinkXAssetEntry <- DB_AddXAsset <- DB_TryLoadKbz <- DB_Thread):
+    // remove the zone's registry entries BEFORE freeing its memory.
+    // The old code only freed memory (DB_UnloadXAssetsMemoryForZone),
+    // which left the zone's entries in the hash table with headers and
+    // names pointing into FREED PMem; the next hash walk that hit one
+    // called DB_GetXAssetName on the dangling header and died reading
+    // the freed name. The normal zone-load path does both steps in
+    // this order (DB_UnloadXZone to unlink entries, then free memory)
+    // — the sweep skipped the first. DB_PrewarmUnloadZoneEntries does
+    // the unlink under CRITSECT_DBHASH (the same lock DB_AddXAsset
+    // holds while linking) and is a no-op when the zone is not
+    // resident, so the failed-load path below stays safe.
+    if (zoneName)
+        DB_PrewarmUnloadZoneEntries(zoneName);
     // Free every tier the load expansion may have allocated (see
     // kPrewarmAllocFlags). Each call only unloads zones whose flags
     // contain that bit, so the menu zones are untouched.
@@ -572,7 +592,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 // check must run BEFORE the unload below, which is what
                 // makes the zone non-resident on the success path.)
                 Metal_FlushShaderCache();
-                PrewarmUnloadSweepZone();
+                PrewarmUnloadSweepZone(zone);
                 st.status[i] = 2;
                 ++zonesFailed;
                 Metal_Log("prewarm: zone %s load returned but zone not resident — "
@@ -585,7 +605,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
             // Persist what this zone built before moving on, then free
             // the zone so at most one sweep zone is resident.
             Metal_FlushShaderCache();
-            PrewarmUnloadSweepZone();
+            PrewarmUnloadSweepZone(zone);
 
             st.status[i] = 1;
             ++zonesDone;

@@ -2543,6 +2543,72 @@ void DB_SetPrewarmSweepActive(bool active)
     g_dbPrewarmSweepActive = active;
 }
 
+// PREWARM SWEEP UNLOAD (2026-12-10, crashfix4): properly unload a sweep
+// zone's registry entries BEFORE its memory is freed.
+//
+// Root cause of the 13:15:08 + 13:17:19 launch crashes (SIGSEGV in
+// DB_LinkXAssetEntry, backtrace DB_LinkXAssetEntry <- DB_AddXAsset <-
+// DB_TryLoadKbz <- DB_Thread): PrewarmUnloadSweepZone() only freed the
+// zone's memory (DB_UnloadXAssetsMemoryForZone -> DB_FreeXBlocks /
+// PMem_Free) and NEVER removed the zone's entries from the hash table.
+// The normal zone-load path does both, in order: DB_UnloadXZone (walk
+// all 0x8000 hash buckets, unlink the zone's entries, revert overrides)
+// FIRST, then DB_UnloadXAssetsMemoryForZone to free the memory. The
+// sweep skipped the first step, so after every sweep unload the hash
+// table kept entries whose asset headers / name strings pointed into
+// FREED PMem. The next hash walk that hit one — here the DB thread
+// registering creek_1.kbz's 5505 assets — called DB_GetXAssetName on
+// the dangling header and died reading the freed name
+// (disassembly-proven: faulting instruction is the inlined hash loop's
+// `ldrb w8, [x0]` at DB_LinkXAssetEntry+368, x0 = the dangling name
+// pointer returned by DB_GetXAssetName). The more zones the sweep
+// unloaded, the more stale entries accumulated, which is why the crash
+// only appeared once the sweep got deep into the list (past kowloon).
+// The XGLOBFIX early-return is NOT the cause: the fault is in the first
+// hash loop, before the early-return is ever reached — but with stale
+// entries gone the early-return can only ever hand back a genuinely
+// resident entry, which is what makes it safe.
+//
+// This helper does the missing first step: find the zone by name and
+// remove its entries (createDefault=false: delete all assets, no
+// stubs; overrides revert to the earlier zone's copy, exactly as a
+// normal level transition does). It holds CRITSECT_DBHASH across the
+// removal, the same lock DB_AddXAsset holds while linking, so the DB
+// thread's concurrent walks cannot race the unlinking. With
+// createDefault=false DB_UnloadXZoneInternal never leaves the lock
+// itself (its only Sys_LeaveCriticalSection is on the createDefault
+// error path), so enter/leave here is balanced. A zone that is not
+// resident (failed load) is a no-op: there is nothing to remove.
+// Callers must call this BEFORE freeing the zone's memory.
+void DB_PrewarmUnloadZoneEntries(const char *name)
+{
+    unsigned int zoneIndex = 0;
+    for (unsigned int i = 1; i < 0x21; ++i)
+    {
+        if (g_zoneNames[i].name[0] && !I_stricmp(g_zoneNames[i].name, name))
+        {
+            zoneIndex = i;
+            break;
+        }
+    }
+    if (!zoneIndex)
+        return;
+    XZone *zone = 0;
+    for (int i = 0; i < g_zoneCount; ++i)
+    {
+        if (g_zones[i].index == zoneIndex)
+        {
+            zone = &g_zones[i];
+            break;
+        }
+    }
+    if (!zone)
+        return; // not resident: nothing to remove
+    Sys_EnterCriticalSection(CRITSECT_DBHASH);
+    DB_UnloadXZone(zone, 0);
+    Sys_LeaveCriticalSection(CRITSECT_DBHASH);
+}
+
 XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allowOverride)
 {
     const char *String; // eax
@@ -2716,8 +2782,24 @@ XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allo
         // chain) are untouched. existingEntryIndexa != 0 means the
         // second loop above found a same-type, same-name entry;
         // existingEntrya points at it.
+        //
+        // CRASHFIX4 (2026-12-10): only return the existing entry if
+        // its zone is still resident. A stale entry (zone unloaded,
+        // header/name in freed memory) must never be handed back —
+        // the caller would dereference the dangling header. With the
+        // sweep unload now removing entries properly (see
+        // DB_PrewarmUnloadZoneEntries) this should never fire; it is
+        // defense in depth so a stale entry can never again kill a
+        // load. zoneIndex 0 is a default/pool entry, not tied to a
+        // zone's memory, so it counts as resident. If the check
+        // fails, fall through to the normal path instead of returning
+        // the dangling entry.
         if ( g_dbPrewarmSweepActive && g_poolSize[type] == 1 && existingEntryIndexa )
-            return existingEntrya;
+        {
+            unsigned int existingZone = existingEntrya->entry.zoneIndex;
+            if ( existingZone == 0 || (existingZone < 0x21 && g_zoneNames[existingZone].loaded) )
+                return existingEntrya;
+        }
         //v13.xmodelPieces = (XModelPieces *)newEntry->asset.header;
         v13.xmodelPieces = (XModelPieces *)newEntry->asset.header.xmodelPieces;
         asset.type = newEntry->asset.type;
