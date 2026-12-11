@@ -1393,29 +1393,13 @@ static UIButton *s_hideButton = nil;
 // next to EDIT. Tapping it flips BO1Resolution and saves; the new
 // resolution applies on the next app launch (r_mode is latched).
 static UIButton *s_resButton = nil;
-// FPS cap setting (user order 2026-12-10): a cycle button next to RES,
-// only visible in edit mode (toggled by BO1SetEditModeUI). Tapping it
-// cycles 30 -> 40 -> 60 -> 30, saves BO1FpsCap, and applies it live via
-// com_maxfps (Com_Frame reads it every frame, minMsec = 1000/maxFPS).
-// Unlike resolution, no relaunch is needed. The saved value also feeds
-// the cmdline at launch, so the cap survives relaunch. Default 60.
-static UIButton *s_fpsButton = nil;
-
-// FPS cap value, validated: only 30, 40, 60 are legal; anything else
-// (including nothing saved yet) means 60.
-static int BO1FpsCap(void) {
-    NSInteger v = [[NSUserDefaults standardUserDefaults] integerForKey:@"BO1FpsCap"];
-    if (v != 30 && v != 40 && v != 60) return 60;
-    return (int)v;
-}
-static NSString *BO1FpsCapTitle(int cap) {
-    return [NSString stringWithFormat:@"FPS: %d", cap];
-}
-// NOTE: the shared cycle helper BO1CycleFpsCap lives below, next to
-// BO1CycleResolution (one definition only — a second copy here would
-// not compile). Callers (fpsTapped, the settings Frame Rate row) use
-// it and update the FPS button title themselves.
-
+// FPSFREE (2026-12-11, Hamza's order): the FPS cap setting is REMOVED.
+// The 40 cap felt laggy, 60 fixed it; frame rate is free now. The
+// launch cmdline feeds com_maxfps 0 (unlimited gate in Com_Frame);
+// presentation stays panel-vsync-bound via the drawable pool. The
+// old BO1FpsCap defaults key is deleted at launch so no stale cap
+// resurrects, and com_maxfps is archive-flagged so config.cfg would
+// resurrect a saved cap without the explicit +set 0.
 // fix-11: save one button's position as distances from the edges the
 // autoresizing mask keeps fixed, plus its size. Right-side buttons
 // (FIRE/A/Knife/Use) use FlexibleLeftMargin|FlexibleTopMargin, so their
@@ -1992,9 +1976,6 @@ static void BO1SetEditModeUI(int on) {
     // fix-12: the resolution toggle is only visible in edit mode.
     if (s_resButton)
         s_resButton.hidden = !on;
-    // FPS cap button: same rule as the resolution toggle.
-    if (s_fpsButton)
-        s_fpsButton.hidden = !on;
     if (s_opacitySlider)
         s_opacitySlider.hidden = !on;
     // fix-11: the edit panel (all four sliders + the hide-stick toggle)
@@ -2093,49 +2074,6 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
            : (v == 3) ? @"Sharp2"
            : @"Native";
 }
-// FPS cap helper (user order 2026-12-10): one source of truth for the
-// BO1FpsCap cycle, shared by the edit-mode FPS button (fpsTapped) and
-// the settings row below. Cycles 30 -> 40 -> 60 -> 30 and saves
-// BO1FpsCap (the cmdline feeds it to com_maxfps at launch, so the cap
-// survives relaunch). Returns the new cap.
-static int BO1CycleFpsCap(void) {
-    // Dvar_SetIntByName is the engine's dvar setter
-    // (src/universal/dvar.h:360); declared here like Dvar_GetInt is
-    // elsewhere in this file (C++ linkage, no extern "C").
-    void Dvar_SetIntByName(const char *dvarName, int value);
-    const struct dvar_s *Dvar_FindVar(const char *name);
-    int cur = BO1FpsCap();
-    int next = (cur == 30) ? 40 : (cur == 40) ? 60 : 30;
-    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    [d setInteger:next forKey:@"BO1FpsCap"];
-    [d synchronize];
-    // FPS cap crash fix (2026-12-10): the live set used to run here
-    // unconditionally and crashed (SIGSEGV fault 0x8, twice) when the
-    // user tapped the Frame Rate row. Root cause, proven from the log +
-    // code: Dvar_SetIntByName -> Dvar_SetVariant -> Dvar_ValueToString
-    // -> va() -> Sys_GetValue(1), and va() needs the calling thread's
-    // engine thread-local (g_dwTlsIndex, threads.cpp:37), which only
-    // engine threads have. The engine (WinMain) runs on a GCD worker
-    // thread, never the UIKit main thread — and both callers of this
-    // helper (the Settings row and the edit-mode FPS button) run on the
-    // UIKit main thread, where g_dwTlsIndex is NULL. So the live set is
-    // only safe off the main thread. On the main thread we skip it; the
-    // saved BO1FpsCap is picked up by the cmdline at next launch, so
-    // the cap still applies — just not live. Also NULL-check the dvar
-    // (defense in depth): if com_maxfps is not registered, skip the
-    // live set the same way and never crash on a missing dvar.
-    if ([[NSThread currentThread] isMainThread]) {
-        printf("bazomba fps cap: %d (saved, applies on next launch — live set skipped on the UI thread)\n", next);
-    } else if (Dvar_FindVar("com_maxfps")) {
-        Dvar_SetIntByName("com_maxfps", next);
-        printf("bazomba fps cap: %d (applied live via com_maxfps)\n", next);
-    } else {
-        printf("bazomba fps cap: %d (saved, com_maxfps not registered — applies on next launch)\n", next);
-    }
-    fflush(stdout);
-    return next;
-}
-
 @interface BO1SettingsViewController : UITableViewController
 @end
 @implementation BO1SettingsViewController
@@ -2161,8 +2099,8 @@ static int BO1CycleFpsCap(void) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
     // Section 0 Controls: Edit Controls. Section 1 Graphics:
-    // Resolution + Frame Rate.
-    return (section == 0) ? 1 : 2;
+    // Resolution only (FPSFREE: Frame Rate row removed).
+    return 1;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
@@ -2179,21 +2117,12 @@ static int BO1CycleFpsCap(void) {
         cell.textLabel.text = @"Edit Controls";
         cell.detailTextLabel.text = @"Move, resize, hide buttons";
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (indexPath.row == 0) {
+    } else {
         // Resolution: shows the current setting; tapping cycles it.
         // Applies on the next launch (r_mode is latched at launch).
         NSInteger cur = [[NSUserDefaults standardUserDefaults] integerForKey:@"BO1Resolution"];
         cell.textLabel.text = @"Resolution";
         cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ (next launch)", BO1ResolutionLabel(cur)];
-        cell.accessoryType = UITableViewCellAccessoryNone;
-    } else {
-        // Frame Rate: the FPS cap (30/40/60), same setting as the FPS
-        // button. Tapping cycles it; the saved value applies on next
-        // launch (the live dvar set is skipped on the UI thread — see
-        // BO1CycleFpsCap — because va() needs engine thread-local data
-        // the UIKit thread does not have).
-        cell.textLabel.text = @"Frame Rate";
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"%d FPS", BO1FpsCap()];
         cell.accessoryType = UITableViewCellAccessoryNone;
     }
     return cell;
@@ -2207,7 +2136,7 @@ static int BO1CycleFpsCap(void) {
         [self.navigationController dismissViewControllerAnimated:YES completion:^{
             BO1SetEditModeUI(1);
         }];
-    } else if (indexPath.row == 0) {
+    } else {
         BO1CycleResolution();
         // Refresh the row so the new value shows; also keep the old
         // RES button's title in sync (it only shows in edit mode).
@@ -2219,16 +2148,6 @@ static int BO1CycleFpsCap(void) {
                                   : cur == 3 ? @"RES: Sharp2 *"
                                   : @"RES: Native")
                          forState:UIControlStateNormal];
-    } else {
-        // Frame Rate: cycle the FPS cap (30 -> 40 -> 60 -> 30). The
-        // helper saves it; it applies on next launch (live set is
-        // skipped on the UI thread — see BO1CycleFpsCap).
-        // Refresh the row so the new value shows; also keep the FPS
-        // button's title in sync (it only shows in edit mode).
-        int next = BO1CycleFpsCap();
-        [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
-        if (s_fpsButton)
-            [s_fpsButton setTitle:BO1FpsCapTitle(next) forState:UIControlStateNormal];
     }
 }
 @end
@@ -2370,20 +2289,14 @@ static void BO1UpdateHideButton(void) {
                               : @"RES: Native")
                      forState:UIControlStateNormal];
 }
-- (void)fpsTapped {
-    // EDITMOVE: the cycle lives in BO1CycleFpsCap now (shared with the
-    // settings' Frame Rate row); this triggers it and refreshes the
-    // button title so it shows the new cap.
-    int next = BO1CycleFpsCap();
-    if (s_fpsButton)
-        [s_fpsButton setTitle:BO1FpsCapTitle(next) forState:UIControlStateNormal];
-}
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)application; (void)launchOptions;
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *gameDir = [[docs firstObject] stringByAppendingPathComponent:@"BO1"];
     [[NSFileManager defaultManager] createDirectoryAtPath:gameDir withIntermediateDirectories:YES attributes:nil error:nil];
     strncpy(s_gameDir, [gameDir UTF8String], sizeof(s_gameDir) - 1);
+    // FPSFREE: drop the removed cap's saved value so nothing reads it.
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"BO1FpsCap"];
 
     // Log to Documents/kisakblack.log via the capped writer (ios_log):
     // repeats collapse to a count and the file rotates at 5 MB, so the
@@ -2842,24 +2755,6 @@ static void BO1UpdateHideButton(void) {
         [root addSubview:resBtn];
         s_resButton = resBtn;
     }
-    // FPS cap setting (user order 2026-12-10): cycle button next to RES
-    // (after the MENU/GAMEPLAY tabs, x=398). Only visible in edit mode
-    // (toggled by BO1SetEditModeUI). Shows the current cap; tapping
-    // cycles 30 -> 40 -> 60 -> 30 and saves it (applies on next launch;
-    // the live dvar set is skipped on the UI thread — BO1CycleFpsCap).
-    {
-        UIButton *fpsBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        fpsBtn.frame = CGRectMake(398, 12, 110, 36);
-        [fpsBtn setTitle:BO1FpsCapTitle(BO1FpsCap()) forState:UIControlStateNormal];
-        fpsBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-        [fpsBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        fpsBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
-        fpsBtn.layer.cornerRadius = 8;
-        fpsBtn.hidden = YES; // shown in edit mode
-        [fpsBtn addTarget:self action:@selector(fpsTapped) forControlEvents:UIControlEventTouchUpInside];
-        [root addSubview:fpsBtn];
-        s_fpsButton = fpsBtn;
-    }
     // fix-16: edit-mode tabs — Menu / Gameplay, next to the RES button.
     // Only visible in edit mode (toggled by BO1SetEditModeUI). Tapping
     // one shows that set of controls for editing, even if the game is
@@ -3234,20 +3129,20 @@ static void BO1UpdateHideButton(void) {
         "+set bo1_vk_async 1 " // DXVK-only async-presentation dvar; the
                                // Metal backend has no such path.
 #endif
-        // FPS cap setting (user order 2026-12-10): the saved BO1FpsCap
-        // (30/40/60, default 60) feeds com_maxfps at launch, so the cap
-        // survives relaunch. The FPS button / settings row only save it
-        // (the live dvar set is skipped on the UI thread — BO1CycleFpsCap
-        // — because va() needs engine thread-local data the UIKit thread
-        // does not have). The old hardcoded 30 is gone.
-        "+set com_maxfps %d +set r_vsync 1 "
+        // FPSFREE (2026-12-11, Hamza's order): frame rate free.
+        // com_maxfps 0 = unlimited gate in Com_Frame (minMsec stays
+        // 1); presentation remains panel-vsync-bound. Explicit 0 is
+        // required: com_maxfps is archive-flagged, config.cfg holds
+        // the old cap and would resurrect it; cmdline runs after
+        // config, so 0 wins and is then persisted.
+        "+set com_maxfps 0 +set r_vsync 1 "
         // fix-17: loading screen / menu music — the saved profile had
         // snd_menu_music at 0, so the loading screen and the menu were
         // silent. Force it to full (1.0) so the loading songs and the
         // menu theme music play. (The loading theme art itself already
         // shows — the map poster — verified in the fix-16 recordings.)
         "+set snd_menu_music 1 "
-        "+set name \"player\"", resMode, BO1FpsCap());
+        "+set name \"player\"", resMode);
     printf("bazomba iOS starting (dir: %s)\n", s_gameDir);
     printf("command line: %s\n", cmdline);
 
@@ -3382,6 +3277,8 @@ extern "C" int IOS_AppInBackground(void) {
     printf("bazomba diag: app backgrounded (frame loop paused)\n");
     fflush(stdout);
     IOS_DiagNote("app backgrounded (frame loop paused)");
+    IOS_DiagMarkBackground(); // LOGSYS bgtimeline
+    Metal_SessionSummaryLog("background"); // LOGSYS sessionsum
     // Build Q lifecycle log (L1): the drawable/layer state at background time.
     {
         CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
@@ -3429,7 +3326,13 @@ extern "C" int IOS_AppInBackground(void) {
         [s_gameView setNeedsLayout];
         [s_gameView layoutIfNeeded];
     }
-    Metal_InvalidateDrawable();
+    // BGRETURN (2026-12-11): do NOT invalidate the drawable here.
+    // becomeActive fires ~0.3 s AFTER WillEnterForeground resumed
+    // the frame loop, so nil-ing state->drawable from the UIKit
+    // thread raced a live render thread every return (draws encoded
+    // into drawable A, Present acquired B, A dropped unpresented).
+    // The WillEnterForeground invalidate (before resume) stays, and
+    // it is now render-thread-consumed via an atomic flag.
     IOS_SndResume();
     CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
     printf("bazomba diag: becomeActive (re-pinned, audio resumed)\n");
@@ -3461,6 +3364,7 @@ extern "C" int IOS_AppInBackground(void) {
     }
     // Build Q: drop any stale drawable and resume audio, as in becomeActive.
     Metal_InvalidateDrawable();
+    IOS_DiagMarkForeground(); // LOGSYS bgtimeline
     IOS_SndResume();
     {
         CAMetalLayer *lyr = s_gameView ? (CAMetalLayer *)s_gameView.layer : nil;
@@ -3514,6 +3418,16 @@ extern "C" int IOS_AppInBackground(void) {
     // retained only as a compile shortcut; live shaders keep their own
     // refs). Non-blocking — defers if a compile is in flight.
     Metal_EvictFunctionCache();
+    // PIPECACHE: trim the pipeline cache back to 300 on memory
+    // warning (flag consumed on the render thread; never blocks).
+    Metal_TrimPipelineCache();
+    {   // LOGSYS: cache state at the warning (trim result logs on
+        // the render thread as pipecache: memwarn trim).
+        unsigned hit = 0, miss = 0, evict = 0, distinct = 0, size = 0, cap = 0;
+        Metal_GetPipelineCacheCounts(&hit, &miss, &evict, &distinct, &size, &cap);
+        IOS_DiagNote("memwarn: pipecache size=%u cap=%u distinct=%u evict=%u trim=pending",
+                     size, cap, distinct, evict);
+    }
     if (now - s_lastMemWarnFree < 5.0) {
         printf("bazomba diag: memory warning throttled (%.1fs since last free)\n",
                now - s_lastMemWarnFree);
@@ -3529,6 +3443,7 @@ extern "C" int IOS_AppInBackground(void) {
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
     (void)application;
+    Metal_SessionSummaryLog("terminate"); // LOGSYS sessionsum
     IOS_DiagSessionEnd();
 }
 @end

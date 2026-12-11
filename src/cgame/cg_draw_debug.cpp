@@ -1066,12 +1066,18 @@ double __cdecl CG_DrawFPS(int localClientNum, const ScreenPlacement *scrPlace, f
     farRight = (float)(scrPlace->virtualViewableMax[0] - scrPlace->virtualViewableMin[0])
                      + cg_debugInfoCornerOffset->current.value;
     labelWidth = (float)R_TextWidth("wwwwwwwwwwww", 0, cgMedia.smallDevFont) * 1.0;
-    fpsMin = (int)((float)(1000.0 / (float)cg_perfInfo.frame.max) + 9.313225746154785e-10);
-    fpsMax = (int)((float)(1000.0 / (float)cg_perfInfo.frame.min) + 9.313225746154785e-10);
-    fps = (int)((float)(1000.0 / cg_perfInfo.frame.average) + 9.313225746154785e-10);
+    // FPSFREE (2026-12-11): guard denominators — a 0 ms sample (two
+    // CG_PerfUpdate calls in the same ms, common around background
+    // returns) made frame.min=0 and 1000/0 = inf, printed as garbage.
+    // Hamza reported the counter reading "inf" after background return.
+    fpsMin = cg_perfInfo.frame.max > 0 ? (int)(1000.0f / (float)cg_perfInfo.frame.max) : 0;
+    fpsMax = cg_perfInfo.frame.min > 0 ? (int)(1000.0f / (float)cg_perfInfo.frame.min) : 0;
+    if (fpsMax > 1000) fpsMax = 1000;
+    fps = cg_perfInfo.frame.average > 0.0f ? (int)(1000.0f / cg_perfInfo.frame.average) : 0;
+    if (fps > 1000) fps = 1000;
     v12 = (float)((float)((float)fps - 60.0) + 20.0) / 20.0;
     if ( (float)(v12 - 1.0) < 0.0 )
-        v13 = (float)((float)((float)(int)((float)(1000.0 / cg_perfInfo.frame.average) + 9.313225746154785e-10) - 60.0)
+        v13 = (float)((float)((float)fps - 60.0)
                                 + 20.0)
                 / 20.0;
     else

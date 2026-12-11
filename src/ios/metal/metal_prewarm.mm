@@ -1222,6 +1222,10 @@ unsigned FillFormatPairs(int techType, FillFormatPair *out) {
         out[n++] = {kR32, kDepth}; out[n++] = {kR32, kInv};
     } else if (techType == 2) {   // shadowmap depth
         out[n++] = {kInv, kDepth};
+        // COVERAGE (2026-12-11): play's shadowmap RT is B5G6R5 (40)
+        // writeMask=0 — 22/10/21 midgamebuild lines across the three
+        // test logs. Fill only built Invalid color for tech2.
+        out[n++] = {MTLPixelFormatB5G6R5Unorm, kDepth};
     } else if (techType == 3) {   // shadowmap color
         out[n++] = {kR32, kDepth};
     } else if (techType == 4) {   // unlit (+ bloom/post pairs)
@@ -1229,6 +1233,11 @@ unsigned FillFormatPairs(int techType, FillFormatPair *out) {
         out[n++] = {MTLPixelFormatRGBA16Unorm, kInv};
         out[n++] = {MTLPixelFormatRGBA16Float, kInv};
         out[n++] = {kR32, kInv};
+        // COVERAGE: play requests tech4 into RGBA16Unorm/R32Float WITH
+        // depth attached (16/8/24 midgamebuild lines); fill had both
+        // colors only with depth=Invalid.
+        out[n++] = {MTLPixelFormatRGBA16Unorm, kDepth};
+        out[n++] = {kR32, kDepth};
     } else {                      // 5-129 emissive/lit/fakelight/debug/impact
         out[n++] = {kScene, kDepth};
         if (techType >= 115) out[n++] = {kScene, kInv};
@@ -1373,7 +1382,7 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                 addRow(17, 8, 0, 0);   // PARTICLECLOUD
                 // POS_TEX (14): no setter in the tree — journal covers it.
 
-                FillFormatPair pairs[5];
+                FillFormatPair pairs[8]; // COVERAGE: tech4 now yields 7 pairs
                 const unsigned pairCount = FillFormatPairs(techType, pairs);
                 for (unsigned r = 0; r < rowCount; ++r) {
                     MetalVertexDecl *decl = Metal_Unwrap<MetalVertexDecl>(

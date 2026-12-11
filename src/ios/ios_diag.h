@@ -83,6 +83,9 @@ void IOS_DiagNote(const char *fmt, ...);
 // event lines (hit, quit, load failure) keep their existing
 // unthrottled tags and do NOT go through this.
 void IOS_DiagSummary(const char *category, const char *fmt, ...);
+// LOGSYS bgtimeline: lifecycle marks; tick emits before/after fps.
+void IOS_DiagMarkBackground(void);
+void IOS_DiagMarkForeground(void);
 
 // PROBES1 (P6/P7): snapshot of the backend state a draw is about to use,
 // filled by IOS_MetalDrawSnapshot (metal_device.mm) from the current

@@ -531,6 +531,26 @@ void __cdecl RB_DrawStretchPicW(
     R_SetVertex4d(&tess.verts[tess.vertexCount + 1], x + w, y, 0.0, w0, s1, t0, color);
     R_SetVertex4d(&tess.verts[tess.vertexCount + 2], x + w, y + h, 0.0, w0, s1, t1, color);
     R_SetVertex4d(&tess.verts[tess.vertexCount + 3], x, y + h, 0.0, w0, s0, t1, color);
+#ifdef KISAK_IOS
+    // HITVEIL probe (item: dark/gray hit filter, log-only): the
+    // damage veil is a white-material quad coloured (0.2,0,0,a);
+    // flashlog proves packing/blend/$white correct, RGB still dies
+    // before the framebuffer. Log packed vs tess vertex colour +
+    // applied blend, 1/s, only for tinted white quads. Tess colour
+    // already black => overwritten in tess path; tess correct =>
+    // white tech-4 shader does not multiply v_COLOR0.
+    if (material && material->info.name
+        && !strcmp(material->info.name, "white")
+        && (color >> 24) > 0
+        && ((color >> 16) & 0xff) != ((color >> 8) & 0xff)) {
+        unsigned int src = 0, dst = 0;
+        IOS_MetalAppliedBlend(&src, &dst);
+        IOS_DiagSummary("hitveil",
+            "hitveil: packed=0x%08x tessColor=0x%08x appliedBlend=src%u/dst%u xy=%.0f,%.0f wh=%.0fx%.0f",
+            color, tess.verts[tess.vertexCount].color.packed,
+            src, dst, x, y, w, h);
+    }
+#endif
     tess.vertexCount += 4;
     tess.indexCount += 6;
 }
@@ -608,6 +628,32 @@ void __cdecl RB_DrawFullScreenColoredQuad(
   if ( tess.indexCount )
     RB_EndTessSurface();
   R_Set2D(&gfxCmdBufSourceState);
+  // BLOOMVP (2026-12-11, proven from bloomdraw logs): R_Set2D only
+  // re-issues the viewport when viewMode changes. Bloom/post stages
+  // change the render target (full -> 1/2 -> 1/4 -> 1/8) while
+  // viewMode stays 2D, so the HW viewport stayed at full display
+  // size into quarter-size RTs (measured vp=2436x1125 rt=609x281):
+  // only the top-left quadrant of each quad rasterised, each stage
+  // cropped again, PING/PONG measured ~0 — bloom dead. Force the HW
+  // viewport to the current RT for every fullscreen quad (bloom
+  // stages, Gaussian/UI3D ping-pong, film/apply filters are all
+  // fullscreen-quad-into-RT by construction) and sync the cache.
+#ifdef KISAK_IOS
+  {
+    GfxViewport vp;
+    vp.x = 0;
+    vp.y = 0;
+    vp.width = gfxCmdBufSourceState.renderTargetWidth;
+    vp.height = gfxCmdBufSourceState.renderTargetHeight;
+    if (vp.width > 0 && vp.height > 0 && gfxCmdBufState.prim.device)
+    {
+      gfxCmdBufState.viewport = vp;
+      R_HW_SetViewport(gfxCmdBufState.prim.device, &vp,
+                       gfxCmdBufState.depthRangeNear,
+                       gfxCmdBufState.depthRangeFar);
+    }
+  }
+#endif
   RB_DrawStretchPic(
     material,
     0.0,

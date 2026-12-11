@@ -18,6 +18,7 @@ bool Use_R_SetVertexShaderConstantFromCode_New = true;
 const char *g_metalCurrentMaterialName = nullptr;
 int g_metalCurrentTechType = -1;
 int g_metalCurrentPassIndex = -1;
+int g_metalCurrentVertDeclType = -1; // COVERAGE probe (midgamebuild declType=)
 
 
 void __cdecl R_SetupPassPerPrimArgs(GfxCmdBufContext context)
@@ -1063,6 +1064,7 @@ void __cdecl R_SetupPass(GfxCmdBufContext context, unsigned int passIndex)
     g_metalCurrentMaterialName = material ? material->info.name : nullptr;
     g_metalCurrentTechType = (int)context.state->techType;
     g_metalCurrentPassIndex = (int)passIndex;
+    g_metalCurrentVertDeclType = (int)context.state->prim.vertDeclType;
     if ( material->stateBitsEntry[context.state->techType] >= (unsigned int)material->stateBitsCount
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_shade.cpp",

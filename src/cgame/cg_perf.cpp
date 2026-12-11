@@ -35,7 +35,11 @@ void __cdecl CG_PerfUpdate()
     currentMS = Sys_Milliseconds();
     frameMS = currentMS - previousMS;
     previousMS = currentMS;
-    UpdateData(&cg_perfInfo.frame, frameMS);
+    // FPSFREE: a 0 ms sample poisons frame.min (counter inf); a
+    // >1000 ms sample is a background pause, not a frame. Skip both
+    // (previousMS still advances, so the next sample is clean).
+    if (frameMS > 0 && frameMS <= 1000)
+        UpdateData(&cg_perfInfo.frame, frameMS);
     UpdateData(&cg_perfInfo.server, (int)((double)gRunFrameTicks * msecPerRawTimerTick));
     UpdateData(&cg_perfInfo.script, gScrExecuteTime[0]);
     UpdateData(&cg_perfInfo.cscript, gScrExecuteTime[1]);

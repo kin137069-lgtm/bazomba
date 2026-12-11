@@ -630,6 +630,14 @@ unsigned Metal_FnCacheVerifyFails(void); // DEDUPHARDEN, lock-free
 // compiled keep their own function references; only the dedup shortcut
 // is lost, so eviction can never break a live draw.
 void Metal_EvictFunctionCache(void);
+// PIPECACHE (2026-12-11): request a pipeline-cache trim to 300
+// entries (memory warning). Sets an atomic flag; the render thread
+// performs the eviction in Metal_EnsurePipeline. Never blocks.
+void Metal_TrimPipelineCache(void);
+// BGRETURN: presented-frame counter (addPresentedHandler), beside
+// Metal_GetFrameIndex (present attempts). Divergence = dropped /
+// unpresented frames (the 1 fps proof).
+unsigned Metal_GetPresentedFrameCount(void);
 // Compile one shader by content hash from the persistent source cache
 // into the dedup cache (no MetalShader object needed). Returns true when
 // the function is resident afterwards (already cached counts). Used by
@@ -814,6 +822,22 @@ unsigned Metal_MidgameBuildCount(void);
 extern const char *g_metalCurrentMaterialName;
 extern int g_metalCurrentTechType;
 extern int g_metalCurrentPassIndex;
+extern int g_metalCurrentVertDeclType; // COVERAGE probe
+// LOGSYS (2026-12-11, Hamza: logs that prove future fixes alone):
+// cumulative cause counters diffed per frame for framespike:.
+#include <atomic>
+extern std::atomic<uint64_t> g_logPresentWaitUs;
+extern std::atomic<uint64_t> g_logSerializeUsTotal;
+extern std::atomic<uint64_t> g_logPipeBuildUs;
+void Metal_GetPipelineCacheCounts(unsigned *hit, unsigned *miss,
+                                  unsigned *evict, unsigned *distinct,
+                                  unsigned *size, unsigned *cap);
+void Metal_SessionSummaryLog(const char *event);
+extern "C" void IOS_MetalHWViewport(unsigned *x, unsigned *y,
+                                    unsigned *w, unsigned *h);
+// COVERAGE (2026-12-11): journal replay into the pipeline cache on
+// map change (metal_device.mm), called per frame from win_main.
+extern "C" void Metal_MaybeJournalReplay(void);
 
 // ===========================================================================
 // END one-build archive-fill block

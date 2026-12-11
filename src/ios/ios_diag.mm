@@ -146,6 +146,27 @@ static void diagRotateIfNeeded(void) {
         diagRotateNow();
 }
 
+// LOGSYS bgtimeline state.
+double g_diagLastFps = 0, g_diagLastFrameMs = 0, g_diagPeakFootprintMB = 0;
+int g_diagBgReturnPending = 0;
+double g_diagBgSec = 0, g_diagFpsBefore = 0, g_diagFrameMsBefore = 0;
+static CFAbsoluteTime s_diagBgTime = 0;
+void IOS_DiagMarkBackground(void)
+{
+    s_diagBgTime = CFAbsoluteTimeGetCurrent();
+    g_diagFpsBefore = g_diagLastFps;
+    g_diagFrameMsBefore = g_diagLastFrameMs;
+    IOS_DiagNote("bgtimeline: background fpsBefore=%.1f frameMsBefore=%.1f peakFootprint=%.0f",
+                 g_diagFpsBefore, g_diagFrameMsBefore, g_diagPeakFootprintMB);
+}
+void IOS_DiagMarkForeground(void)
+{
+    g_diagBgSec = s_diagBgTime ? CFAbsoluteTimeGetCurrent() - s_diagBgTime : 0;
+    g_diagBgReturnPending = 1;
+    IOS_DiagNote("bgtimeline: foreground bgSec=%.1f (fpsAfter on next tick)",
+                 g_diagBgSec);
+}
+
 void IOS_DiagNote(const char *fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -621,10 +642,12 @@ void IOS_DiagTick(void) {
     // be attributed to a shader hitch vs memory pressure vs draw cost.
     // Compute fps + frame time from the Metal frame index deltas.
     static unsigned s_lastFrameIndex = 0;
+    static unsigned s_lastPresentedIndex = 0;
     static CFAbsoluteTime s_lastTickTime = 0;
-    double fps = 0.0, frameMs = 0.0;
+    double fps = 0.0, frameMs = 0.0, presentFps = 0.0;
     {
         unsigned curFrame = Metal_GetFrameIndex();
+        unsigned curPresented = Metal_GetPresentedFrameCount();
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         if (s_lastTickTime > 0 && now > s_lastTickTime) {
             double dt = now - s_lastTickTime;
@@ -632,17 +655,61 @@ void IOS_DiagTick(void) {
             if (dt > 0) {
                 fps = (double)df / dt;
                 frameMs = (df > 0) ? (dt * 1000.0 / (double)df) : 0.0;
+                // BGRETURN: presented rate beside attempt rate —
+                // divergence proves dropped/unpresented frames.
+                presentFps = (double)(curPresented - s_lastPresentedIndex) / dt;
             }
         }
         s_lastFrameIndex = curFrame;
+        s_lastPresentedIndex = curPresented;
         s_lastTickTime = now;
     }
-    IOS_DiagNote("tick: mem footprint=%llu MB (internal=%llu external=%llu) avail=%llu MB | fps=%.1f frameMs=%.1f | snd unit=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",
+    // LOGSYS: remember last tick for bgtimeline before/after, peak
+    // footprint for sessionsum correlation, and emit the return
+    // half of bgtimeline on the first tick after foreground.
+    {
+        static double s_peakFootprintMB = 0;
+        if ((double)footprintMB > s_peakFootprintMB)
+            s_peakFootprintMB = (double)footprintMB;
+        extern double g_diagLastFps, g_diagLastFrameMs, g_diagPeakFootprintMB;
+        extern int g_diagBgReturnPending;
+        extern double g_diagBgSec, g_diagFpsBefore, g_diagFrameMsBefore;
+        g_diagPeakFootprintMB = s_peakFootprintMB;
+        if (g_diagBgReturnPending && fps > 0) {
+            g_diagBgReturnPending = 0;
+            IOS_DiagNote("bgtimeline: return bgSec=%.1f fpsBefore=%.1f frameMsBefore=%.1f fpsAfter=%.1f presentFpsAfter=%.1f frameMsAfter=%.1f footprint=%llu avail=%llu compressed=%llu peakFootprint=%.0f",
+                         g_diagBgSec, g_diagFpsBefore, g_diagFrameMsBefore,
+                         fps, presentFps, frameMs,
+                         (unsigned long long)footprintMB,
+                         (unsigned long long)availMB,
+                         (unsigned long long)internalCompressedMB,
+                         s_peakFootprintMB);
+        }
+        if (fps > 0) {
+            g_diagLastFps = fps;
+            g_diagLastFrameMs = frameMs;
+        }
+    }
+    IOS_DiagNote("tick: mem footprint=%llu MB (internal=%llu external=%llu) avail=%llu MB | fps=%.1f presentFps=%.1f frameMs=%.1f | snd unit=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",
         (unsigned long long)footprintMB, (unsigned long long)internalMB,
         (unsigned long long)externalMB, (unsigned long long)availMB,
-        fps, frameMs,
+        fps, presentFps, frameMs,
         unitUp, (unsigned long long)played, (unsigned long long)submitted,
         ringUsed, starved);
+    // LOGSYS pipecache: per-interval hit/miss/evict deltas (2 s tick)
+    // so thrash is visible as a rate, not only a session total.
+    {
+        void Metal_GetPipelineCacheCounts(unsigned *, unsigned *,
+                                          unsigned *, unsigned *,
+                                          unsigned *, unsigned *);
+        unsigned hit = 0, miss = 0, evict = 0, distinct = 0, size = 0, cap = 0;
+        Metal_GetPipelineCacheCounts(&hit, &miss, &evict, &distinct, &size, &cap);
+        static unsigned s_lastHit = 0, s_lastMiss = 0, s_lastEvict = 0;
+        IOS_DiagNote("pipecache: dHit=%u dMiss=%u dEvict=%u size=%u cap=%u distinct=%u hit=%u miss=%u evict=%u",
+                     hit - s_lastHit, miss - s_lastMiss, evict - s_lastEvict,
+                     size, cap, distinct, hit, miss, evict);
+        s_lastHit = hit; s_lastMiss = miss; s_lastEvict = evict;
+    }
     // LOADFIX (ultimate log): warn the MOMENT avail drops under 200 MB —
     // before the 100 MB JETSAM_RISK verdict, so the log names the
     // approach instead of only the crisis. Checked every 2 s tick (a

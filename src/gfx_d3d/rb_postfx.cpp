@@ -2881,6 +2881,33 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
   {
       IOSMetalFrameSnapshot ms;
       IOS_MetalFrameSnapshot(&ms);
+      // SHOCKBURST probe (item 17 white flash, log-only): the 1/s
+      // shocksum never captured the blend half — white saved screen
+      // measured, blurOn never 1 in samples. Emit every frame for
+      // 30 frames after the enable edge. blurOn=1 + white savedMean
+      // on flash frames => saved-screen blend is the flash.
+      {
+          static unsigned s_shockBurstUntil = 0;
+          static int s_shockWasOn = 0;
+          const int shockOn = (viewInfo->saveScreenFx.blendBlurredParam.enabled
+              || viewInfo->saveScreenFx.blendFlashedParam.enabled
+              || viewInfo->saveScreenFx.saveScreenParam.mode) ? 1 : 0;
+          if (shockOn && !s_shockWasOn)
+              s_shockBurstUntil = ms.frame + 30;
+          s_shockWasOn = shockOn;
+          if (ms.frame <= s_shockBurstUntil) {
+              IOS_DiagNote("shockburst: frame=%u mode=%d blurOn=%d blurAlpha=%.3f flashOn=%d whiteout=%.3f savedOk=%u savedMean=(%.3f,%.3f,%.3f) savedMax=%.3f",
+                  ms.frame,
+                  (int)viewInfo->saveScreenFx.saveScreenParam.mode,
+                  (int)viewInfo->saveScreenFx.blendBlurredParam.enabled,
+                  RB_ProbeBlurAlpha(),
+                  (int)viewInfo->saveScreenFx.blendFlashedParam.enabled,
+                  viewInfo->saveScreenFx.blendFlashedParam.intensityWhiteout,
+                  ms.savedOk,
+                  ms.savedMean[0], ms.savedMean[1], ms.savedMean[2],
+                  ms.savedMax);
+          }
+      }
       IOS_DiagSummary("shocksum",
           "shocksum: frame=%u mode=%d blurOn=%d fadeMsec=%d blurAlpha=%.3f flashOn=%d whiteout=%.3f screengrab=%.3f savedFrame=%u savedOk=%u savedMean=(%.3f,%.3f,%.3f) savedMax=%.3f",
           ms.frame,

@@ -6,6 +6,11 @@
 #include "r_state_utils.h"
 #include "r_state.h"
 #include "rb_imagefilter.h"
+#ifdef KISAK_IOS
+#include <ios/ios_diag.h> // UI3DSUM probe (item 13 Online tab)
+extern "C" void IOS_MetalHWViewport(unsigned *x, unsigned *y,
+                                    unsigned *w, unsigned *h);
+#endif
 
 GfxUI3DStack g_ui3dStack;
 Ui3dTextureWindow g_ui3d_windows[6];
@@ -474,6 +479,27 @@ void __cdecl RB_UI3D_RenderToTexture(const void *cmds, const GfxUI3DBackend *rbU
             R_Set2D(&gfxCmdBufSourceState);
             RB_ExecuteRenderCommandsLoop(cmds, &ui3dTextureWindow);
           }
+#ifdef KISAK_IOS
+            // UI3DSUM probe (item 13, log-only): Online renders into
+            // this UI3D RT. Per-window viewport vs HW viewport
+            // actually issued — mismatch = the viewport-dedupe class
+            // proven under bloom (BLOOMVP) cropping/scaling text.
+            {
+                unsigned hx = 0, hy = 0, hw = 0, hh = 0;
+                IOS_MetalHWViewport(&hx, &hy, &hw, &hh);
+                IOS_DiagSummary("ui3dsum",
+                    "ui3dsum: rt=%dx%d blurRadius=%.2f validWindows=%d win0=(%d,%d %dx%d) hwVp=(%u,%u %ux%u) vpBounds=(%d,%d %dx%d)",
+                    gfxRenderTargets[R_RENDERTARGET_UI3D].width,
+                    gfxRenderTargets[R_RENDERTARGET_UI3D].height,
+                    rbUI3D->blurRadius, validWindowsCount,
+                    validWindowsCount ? rbUI3D->viewport[validWindows[0]].x : -1,
+                    validWindowsCount ? rbUI3D->viewport[validWindows[0]].y : -1,
+                    validWindowsCount ? rbUI3D->viewport[validWindows[0]].width : -1,
+                    validWindowsCount ? rbUI3D->viewport[validWindows[0]].height : -1,
+                    hx, hy, hw, hh,
+                    vpBounds.x, vpBounds.y, vpBounds.width, vpBounds.height);
+            }
+#endif
           R_HW_DisableScissor(gfxCmdBufContext.state->prim.device);
           memcpy(gfxCmdBufState.refSamplerState, gfxCmdBufState.refSamplerState, sizeof(gfxCmdBufState));
           if (rbUI3D->blurRadius > 0.0

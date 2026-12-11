@@ -4,8 +4,8 @@
 // return handles wrapping the CAMetalLayer's current drawable texture;
 // Present -> [layer nextDrawable], encode the frame into
 // drawable.texture, [commandBuffer presentDrawable:], commit. Vsync is
-// FIFO (implicit in the drawable pipeline) + the engine's com_maxfps 30
-// cap. Frame latency mirrors d3d9.maxFrameLatency=1 — a 1-deep in-flight
+// FIFO (implicit in the drawable pipeline). FPSFREE: com_maxfps 0,
+// no engine cap; presentation is panel-vsync-bound. Frame latency mirrors d3d9.maxFrameLatency=1 — a 1-deep in-flight
 // MTLCommandBuffer semaphore (MetalDeviceState::frameSemaphore); the
 // wait happens exactly once per frame, BEFORE the drawable is acquired
 // (Metal_WaitForFrameSlot in metal_device.mm), and the completion
@@ -37,6 +37,8 @@ void Metal_SignalFrameSlot(MetalDeviceState *state);
 bool Metal_FrameSlotWaited();
 void Metal_PresentPassSetup(MetalDeviceState *state);
 void Metal_EndFrameBookkeeping(MetalDeviceState *state);
+void Metal_NoteFramePresented(void); // BGRETURN (metal_device.mm)
+extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
 // Build Q: screen size in points (ios_main.mm) — the contentsScale is
 // backBufferWidth / screenPointsWidth.
@@ -192,7 +194,25 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
         }];
     }
     const auto commitStart = std::chrono::steady_clock::now();
-    [state->cmdBuf presentDrawable:state->drawable];
+    // BGRETURN: never present while backgrounded (occluded present
+    // stalls the drawable pool ~1 s/frame = 1 fps on return). Commit
+    // without present; the completion handler still signals the
+    // frame slot, so pacing stays balanced.
+    if (IOS_AppInBackground()) {
+        static bool s_bgPresentLogged = false;
+        if (!s_bgPresentLogged) {
+            s_bgPresentLogged = true;
+            Metal_Log("present: background gate — present skipped, commit only");
+        }
+    } else {
+        // BGRETURN: count frames the compositor actually presents,
+        // beside the attempt counter (tick presentFps= vs fps=).
+        [state->drawable addPresentedHandler:^(id<MTLDrawable> d) {
+            (void)d;
+            Metal_NoteFramePresented();
+        }];
+        [state->cmdBuf presentDrawable:state->drawable];
+    }
     [state->cmdBuf commit];
     Metal_LogSlowPresent("commit",
         std::chrono::duration<double, std::milli>(

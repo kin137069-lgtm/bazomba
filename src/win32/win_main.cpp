@@ -59,6 +59,7 @@ extern "C" void IOS_DiagNote(const char *fmt, ...);
 // frontend's shader warm-up once, the first time the frontend's
 // technique sets are registered. C linkage.
 extern "C" void Metal_MaybeWarmupFrontend(void);
+extern "C" void Metal_MaybeJournalReplay(void); // COVERAGE: journal -> pipeline cache on map change
 #endif
 
 bool g_allowMature = true;
@@ -1196,6 +1197,10 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
                 // technique sets are registered (they are not, at
                 // Com_Init return). No-op unless the warm-up is pending.
                 Metal_MaybeWarmupFrontend();
+                // COVERAGE: on map change, build journaled residue
+                // pipelines into the cache during loading (no
+                // overlay; no-op when the map has not changed).
+                Metal_MaybeJournalReplay();
                 // fix-12 (advanced log): frame-drop event. A frame over
                 // 66 ms (two 30 fps budgets) is a hitch — log it with
                 // the frame time so the log names the drops instead of

@@ -145,6 +145,9 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector> // SESSIONARCHIVE
+#include <algorithm> // SESSIONARCHIVE sort
+#include <ctime> // SESSIONARCHIVE epoch name
 
 // PROBES1 P8 (metalsum): counters owned by this file (externs in
 // metal_internal.h). All updates happen under g_shaderMutex; the
@@ -993,9 +996,24 @@ bool g_archiveLoadedFromDisk = false; // archive file existed + loaded: fail-on-
 // sticky for the session; next launch loads both files if present.
 id<MTLBinaryArchive> g_archiveB = nil;
 bool g_archiveBLoadedFromDisk = false;
-bool g_archiveSplitActive = false;
-unsigned g_serializeConsecutiveFails = 0; // primary archive, guarded by g_archiveMutex
-std::atomic<unsigned> g_archiveBDirtyAdds{0};
+unsigned g_serializeConsecutiveFails = 0; // session archive, guarded by g_archiveMutex
+// SESSIONARCHIVE (2026-12-11): measured archive decay — serializing
+// an archive that was LOADED from disk writes back only (or mostly)
+// this session's adds: primary file shrank 16.6 -> 8.6 -> 6.5 MB
+// across sessions while adds grew, and 393/412 of one session's
+// mid-game misses were tuples added in the previous session.
+// Coverage decayed instead of accumulating. Fix: loaded archives
+// (primary, -b, prior session files) are LOOKUP-ONLY, never added
+// to and never serialized over. All adds go to a fresh empty
+// session archive serialized to its own per-launch file
+// (pipelines-<tag>-s<epoch>.metallibarchive); prior session files
+// load read-only at first use (newest 16 kept, older pruned with a
+// log line — journal replay covers their residue). Hamza's built
+// 42 MB archive is never rewritten or wiped.
+id<MTLBinaryArchive> g_archiveSession = nil;
+char g_sessionArchivePath[1024] = {0};
+std::vector<id<MTLBinaryArchive>> g_priorSessionArchives;
+bool g_sessionArchivesEnumerated = false;
 // Adds not yet serialized; serialize is skipped entirely at 0, so an
 // empty archive can never produce "Nothing to serialize" again.
 std::atomic<unsigned> g_archiveDirtyAdds{0};
@@ -1318,7 +1336,7 @@ id<MTLBinaryArchive> Metal_GetArchiveB(id<MTLDevice> device) {
     Metal_ArchivePathB(path, sizeof(path));
     NSString *pathStr = [NSString stringWithUTF8String:path];
     bool fileExists = [[NSFileManager defaultManager] fileExistsAtPath:pathStr];
-    if (!fileExists && !g_archiveSplitActive) return nil;
+    if (!fileExists) return nil; // SESSIONARCHIVE: lookup-only
     NSURL *url = [NSURL fileURLWithPath:pathStr];
     MTLBinaryArchiveDescriptor *desc = [[MTLBinaryArchiveDescriptor alloc] init];
     if (fileExists) desc.url = url;
@@ -1343,6 +1361,95 @@ id<MTLBinaryArchive> Metal_GetArchiveB(id<MTLDevice> device) {
     Metal_Log("shader cache: split pipeline archive %s %s (%lld bytes)",
               fileExists ? "loaded from" : "started empty at", path, bytes);
     return g_archiveB;
+}
+
+// SESSIONARCHIVE: create this launch's empty add-target archive and
+// load prior session files read-only. Caller holds g_archiveMutex.
+id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
+    if (g_archiveSession) return g_archiveSession;
+    const char *dir = Metal_CacheDir();
+    if (!dir || !*dir || !device) return nil;
+    if (!g_sessionArchivesEnumerated) {
+        g_sessionArchivesEnumerated = true;
+        // Enumerate prior session files, newest first.
+        struct Ent { std::string path; long long mtime; long long bytes; };
+        std::vector<Ent> ents;
+        char prefix[128];
+        snprintf(prefix, sizeof(prefix), "pipelines-%s-s", kMetalShaderCacheTag);
+        const size_t prefixLen = strlen(prefix);
+        const char *suffix = ".metallibarchive";
+        const size_t suffixLen = strlen(suffix);
+        if (DIR *d = opendir(dir)) {
+            while (dirent *e = readdir(d)) {
+                const char *name = e->d_name;
+                const size_t len = strlen(name);
+                if (len <= prefixLen + suffixLen) continue;
+                if (strncmp(name, prefix, prefixLen) != 0) continue;
+                if (strcmp(name + len - suffixLen, suffix) != 0) continue;
+                char full[1200];
+                snprintf(full, sizeof(full), "%s/%s", dir, name);
+                struct stat st;
+                if (stat(full, &st) != 0) continue;
+                ents.push_back({full, (long long)st.st_mtime,
+                                (long long)st.st_size});
+            }
+            closedir(d);
+        }
+        std::sort(ents.begin(), ents.end(),
+                  [](const Ent &a, const Ent &b) { return a.mtime > b.mtime; });
+        const size_t kKeep = 16;
+        long long totalBytes = 0;
+        for (size_t i = 0; i < ents.size(); ++i) {
+            if (i >= kKeep) {
+                remove(ents[i].path.c_str());
+                Metal_Log("shader cache: pruned old session archive %s (%lld bytes, keep newest %zu; journal covers residue)",
+                          ents[i].path.c_str(), ents[i].bytes, kKeep);
+                continue;
+            }
+            MTLBinaryArchiveDescriptor *desc =
+                [[MTLBinaryArchiveDescriptor alloc] init];
+            desc.url = [NSURL fileURLWithPath:
+                [NSString stringWithUTF8String:ents[i].path.c_str()]];
+            NSError *err = nil;
+            id<MTLBinaryArchive> a =
+                [device newBinaryArchiveWithDescriptor:desc error:&err];
+            if (a) {
+                g_priorSessionArchives.push_back(a);
+                totalBytes += ents[i].bytes;
+            } else {
+                Metal_Log("shader cache: prior session archive unloadable %s (%s) — skipped, file kept",
+                          ents[i].path.c_str(),
+                          err ? [[err localizedDescription] UTF8String] : "?");
+            }
+        }
+        if (!ents.empty())
+            Metal_Log("shader cache: %zu prior session archive(s) loaded read-only (%lld bytes total)",
+                      g_priorSessionArchives.size(), totalBytes);
+    }
+    // This launch's add target: empty archive, own file. Epoch name;
+    // pid suffix if a same-second relaunch already created it.
+    snprintf(g_sessionArchivePath, sizeof(g_sessionArchivePath),
+             "%s/pipelines-%s-s%lld.metallibarchive", dir,
+             kMetalShaderCacheTag, (long long)time(nullptr));
+    struct stat st;
+    if (stat(g_sessionArchivePath, &st) == 0)
+        snprintf(g_sessionArchivePath, sizeof(g_sessionArchivePath),
+                 "%s/pipelines-%s-s%lld-%d.metallibarchive", dir,
+                 kMetalShaderCacheTag, (long long)time(nullptr),
+                 (int)getpid());
+    MTLBinaryArchiveDescriptor *desc = [[MTLBinaryArchiveDescriptor alloc] init];
+    NSError *err = nil;
+    id<MTLBinaryArchive> archive =
+        [device newBinaryArchiveWithDescriptor:desc error:&err];
+    if (!archive) {
+        Metal_Log("shader cache: session archive unavailable (%s) — adds will not persist this launch",
+                  err ? [[err localizedDescription] UTF8String] : "unknown error");
+        return nil;
+    }
+    g_archiveSession = archive;
+    Metal_Log("shader cache: session archive started empty at %s (adds go here; loaded archives are lookup-only)",
+              g_sessionArchivePath);
+    return g_archiveSession;
 }
 
 // Serialize the session archive to disk. Caller holds g_archiveMutex.
@@ -1374,9 +1481,8 @@ id<MTLBinaryArchive> Metal_GetArchiveB(id<MTLDevice> device) {
 // the call. A non-forced call below the batch threshold, or any call
 // skipped by failure backoff, leaves dirty adds in memory -> false.
 bool Metal_MaybeSerializeArchive(bool force) {
-    const unsigned dirtyA = g_archiveDirtyAdds.load(std::memory_order_acquire);
-    const unsigned dirtyB = g_archiveBDirtyAdds.load(std::memory_order_acquire);
-    const unsigned dirtyTotal = dirtyA + dirtyB;
+    // SESSIONARCHIVE: only the session archive is ever serialized.
+    const unsigned dirtyTotal = g_archiveDirtyAdds.load(std::memory_order_acquire);
     if (dirtyTotal == 0) return true;
     auto now = std::chrono::steady_clock::now();
     if (force) {
@@ -1401,7 +1507,10 @@ bool Metal_MaybeSerializeArchive(bool force) {
         // adds (9 MB -> ~1152, 25 MB -> 3200). Forced zone-end/background
         // flushes still bound durability per zone. The stat only runs
         // once dirty >= 512, never per add below that.
-        const long long archiveBytes = Metal_ShaderArchiveFileBytes();
+        struct stat sst;
+        const long long archiveBytes =
+            (g_sessionArchivePath[0] && stat(g_sessionArchivePath, &sst) == 0)
+                ? (long long)sst.st_size : 0;
         const long long archiveMB = archiveBytes > 0
             ? archiveBytes / (1024 * 1024) : 0;
         long long threshold = archiveMB * 128;
@@ -1479,19 +1588,12 @@ bool Metal_MaybeSerializeArchive(bool force) {
             if (isPrimary) ++g_serializeConsecutiveFails;
             const double failMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - serializeStart).count();
+            g_logSerializeUsTotal.fetch_add((uint64_t)(failMs * 1000.0),
+                                            std::memory_order_relaxed); // LOGSYS
             Metal_Log("shader cache: archive serialize failed (%s) — %u failures this session (%u consecutive primary, %u since last success) path=%s dirtyBefore=%u serializeMs=%.0f",
                       err ? [[err localizedDescription] UTF8String] : "unknown error",
                       s_serializeFailures, g_serializeConsecutiveFails,
                       s_serializeFailsSinceSuccess, path, dirtyBefore, failMs);
-            // ONBUILD split: >=3 consecutive primary failures quarantines
-            // the poisoned batch — subsequent adds go to the -b archive
-            // (created lazily at the next add), both stay in
-            // desc.binaryArchives, the existing archive is never deleted.
-            if (isPrimary && !g_archiveSplitActive && g_serializeConsecutiveFails >= 3) {
-                g_archiveSplitActive = true;
-                Metal_Log("shader cache: archive split ACTIVE after %u consecutive serialize failures — new pipeline adds go to pipelines-%s-b.metallibarchive, both archives consulted",
-                          g_serializeConsecutiveFails, kMetalShaderCacheTag);
-            }
             return false;
         }
         dirty.store(0, std::memory_order_release);
@@ -1505,6 +1607,8 @@ bool Metal_MaybeSerializeArchive(bool force) {
         long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : -1;
         const double serializeMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - serializeStart).count();
+        g_logSerializeUsTotal.fetch_add((uint64_t)(serializeMs * 1000.0),
+                                        std::memory_order_relaxed); // LOGSYS
         Metal_Log("shader cache: pipeline archive serialized ok (%s, %u writes this session, %lld bytes, adds=%u addFails=%u hits=%u misses=%u dirtyBefore=%u serializeMs=%.0f failsSinceLastSuccess=%u)",
                   path, s_archiveSerializeSuccesses, bytes,
                   g_pipelineArchiveAdds.load(std::memory_order_acquire),
@@ -1516,17 +1620,13 @@ bool Metal_MaybeSerializeArchive(bool force) {
         return true;
     };
 
-    char path[1024];
-    Metal_ArchivePath(path, sizeof(path));
-    bool ok = serializeOne(g_archive, path, g_archiveDirtyAdds, true);
-    if (g_archiveB) {
-        char pathB[1024];
-        Metal_ArchivePathB(pathB, sizeof(pathB));
-        ok = serializeOne(g_archiveB, pathB, g_archiveBDirtyAdds, false) && ok;
-    }
+    // SESSIONARCHIVE: serialize only this launch's session archive
+    // to its own file. Loaded archives are never written over.
+    bool ok = serializeOne(g_archiveSession, g_sessionArchivePath,
+                           g_archiveDirtyAdds, true);
     // FILLHARDEN B: dirty adds with no archive object to serialize them
     // into are unpersisted, never a success.
-    if ((dirtyA > 0 && !g_archive) || (dirtyB > 0 && !g_archiveB)) ok = false;
+    if (dirtyTotal > 0 && !g_archiveSession) ok = false;
     // FILLSPEED: attempt-end timestamp + failure backoff state.
     g_lastArchiveSerialize = std::chrono::steady_clock::now();
     g_lastSerializeFailed = !ok;
@@ -1694,23 +1794,26 @@ id<MTLRenderPipelineState> Metal_CreateRenderPipeline(id<MTLDevice> device,
                                                       NSError **outError)
 {
     MetalCompileActivityGuard activity; // burst tracker: PSO builds count, no overlay
-    id<MTLBinaryArchive> archive = nil;
-    id<MTLBinaryArchive> archiveB = nil;
+    // SESSIONARCHIVE: lookup set = primary + -b + prior session
+    // files (all read-only) + this launch's session archive (the
+    // only add target). Nothing loaded is ever serialized over.
+    NSMutableArray *archiveSet = [NSMutableArray array];
     bool loadedFromDisk = false;
-    bool splitActive = false;
     {
         std::lock_guard<std::mutex> lock(g_archiveMutex);
-        archive = Metal_GetArchive(device);
-        // Split archive joins when active, or when a previous session
-        // left its file behind (GetArchiveB returns nil otherwise).
-        archiveB = Metal_GetArchiveB(device);
-        loadedFromDisk = g_archiveLoadedFromDisk || g_archiveBLoadedFromDisk;
-        splitActive = g_archiveSplitActive;
+        if (id<MTLBinaryArchive> a = Metal_GetArchive(device))
+            [archiveSet addObject:a];
+        if (id<MTLBinaryArchive> b = Metal_GetArchiveB(device))
+            [archiveSet addObject:b];
+        id<MTLBinaryArchive> session = Metal_GetSessionArchive(device);
+        for (id<MTLBinaryArchive> prior : g_priorSessionArchives)
+            [archiveSet addObject:prior];
+        if (session) [archiveSet addObject:session];
+        loadedFromDisk = g_archiveLoadedFromDisk || g_archiveBLoadedFromDisk ||
+                         !g_priorSessionArchives.empty();
     }
-    if (archive && archiveB) desc.binaryArchives = @[ archive, archiveB ];
-    else if (archive) desc.binaryArchives = @[ archive ];
-    else if (archiveB) desc.binaryArchives = @[ archiveB ];
-    const bool haveArchive = (archive != nil || archiveB != nil);
+    if (archiveSet.count) desc.binaryArchives = archiveSet;
+    const bool haveArchive = archiveSet.count > 0;
     NSError *err = nil;
     id<MTLRenderPipelineState> pipeline = nil;
     bool archiveHit = false;
@@ -1739,21 +1842,14 @@ id<MTLRenderPipelineState> Metal_CreateRenderPipeline(id<MTLDevice> device,
         pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&err];
     if (pipeline && haveArchive && !archiveHit) {
         std::lock_guard<std::mutex> lock(g_archiveMutex);
-        // Adds go to the split archive once the split is active (created
-        // here on first use), else the primary. Re-read the flag under
-        // the mutex: a serialize failure may have activated it since.
-        id<MTLBinaryArchive> addTarget = archive;
-        bool addToB = false;
-        if (g_archiveSplitActive) {
-            id<MTLBinaryArchive> b = Metal_GetArchiveB(device);
-            if (b) { addTarget = b; addToB = true; }
-        }
-        (void)splitActive;
+        // SESSIONARCHIVE: adds go only to this launch's session
+        // archive — never into a loaded archive (serializing one
+        // back decays its contents, measured 2026-12-11).
+        id<MTLBinaryArchive> addTarget = Metal_GetSessionArchive(device);
         NSError *aerr = nil;
         if (addTarget && [addTarget addRenderPipelineFunctionsWithDescriptor:desc error:&aerr]) {
             const unsigned adds = g_pipelineArchiveAdds.fetch_add(1, std::memory_order_acq_rel) + 1;
-            if (addToB) g_archiveBDirtyAdds.fetch_add(1, std::memory_order_acq_rel);
-            else g_archiveDirtyAdds.fetch_add(1, std::memory_order_acq_rel);
+            g_archiveDirtyAdds.fetch_add(1, std::memory_order_acq_rel);
             Metal_NoteArchiveAddMs(std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - missStart).count());
             if (adds <= 5 || (adds % 500) == 0)
@@ -2091,8 +2187,7 @@ void Metal_GetShaderCompileStats(MetalShaderCompileStats *out)
     out->fnCacheSize = (unsigned)g_fnCache.size();
     out->fnCacheVerifyFails = g_fnCacheVerifyFails.load(std::memory_order_relaxed); // DEDUPHARDEN
     out->fnCachePeak = g_fnCachePeak;               // DEDUPHARDEN
-    out->archiveDirty = g_archiveDirtyAdds.load(std::memory_order_acquire) +
-                        g_archiveBDirtyAdds.load(std::memory_order_acquire); // FILLHARDEN E
+    out->archiveDirty = g_archiveDirtyAdds.load(std::memory_order_acquire); // FILLHARDEN E
     out->archiveAddMs = (double)g_archiveAddUsTotal.load(std::memory_order_acquire) / 1000.0;
     out->archiveAddMaxMs = (double)g_archiveAddUsMax.load(std::memory_order_acquire) / 1000.0;
 }
@@ -2130,6 +2225,30 @@ long long Metal_ShaderArchiveFileBytes(void)
     Metal_ArchivePathB(path, sizeof(path));
     if (stat(path, &st) == 0)
         total = (total < 0 ? 0 : total) + (long long)st.st_size;
+    // SESSIONARCHIVE: session files count too (fill-marker gate and
+    // metalsum must see the archive a fresh install actually built).
+    const char *dir = Metal_CacheDir();
+    if (dir && *dir) {
+        char prefix[128];
+        snprintf(prefix, sizeof(prefix), "pipelines-%s-s", kMetalShaderCacheTag);
+        const size_t prefixLen = strlen(prefix);
+        const char *suffix = ".metallibarchive";
+        const size_t suffixLen = strlen(suffix);
+        if (DIR *d = opendir(dir)) {
+            while (dirent *e = readdir(d)) {
+                const char *name = e->d_name;
+                const size_t len = strlen(name);
+                if (len <= prefixLen + suffixLen) continue;
+                if (strncmp(name, prefix, prefixLen) != 0) continue;
+                if (strcmp(name + len - suffixLen, suffix) != 0) continue;
+                char full[1200];
+                snprintf(full, sizeof(full), "%s/%s", dir, name);
+                if (stat(full, &st) == 0)
+                    total = (total < 0 ? 0 : total) + (long long)st.st_size;
+            }
+            closedir(d);
+        }
+    }
     return total;
 }
 
