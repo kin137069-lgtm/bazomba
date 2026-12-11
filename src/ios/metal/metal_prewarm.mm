@@ -200,6 +200,12 @@ void DB_PrewarmRestoreWorld(void);
 // use — unload would Sys_Error "Cannot unload world while it is in
 // use"; the zone stays resident, unloadfix2).
 int DB_PrewarmUnloadZoneEntries(const char *name, int *entriesRemovedOut, int *staleRemainingOut);
+// FILLPOOL (2026-12-11): live pool entries (main + override) and pool
+// sizes per asset type, one hash scan (db_registry.cpp). Logged at each
+// fill zone end so pool headroom — and in-use default-stub accumulation
+// across zones, which killed the fill at zombietron on fx — is proven
+// by the log, not guessed.
+void DB_CountAllPoolEntries(int *counts, int *poolSizes);
 
 // Phase 2 log hub (src/ios/ios_diag.h:85) and the UIKit progress overlay
 // (src/ios/ios_main.mm). Declared locally; both are extern "C".
@@ -1426,6 +1432,33 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
 // the zone-end flush persisted (or nothing was dirty) AND no pipeline
 // build failed. Callers mark status 2 (retryable) instead of 1 on
 // false; the existing prior==2 -> permanent logic bounds retries.
+// FILLPOOL: one line per fill zone end with used/limit for every
+// stub-capable type (non-empty default asset name — in-use entries of
+// these types revert to permanent stubs on unload and accumulate
+// across the 40 fill zones; fx died this way at zombietron,
+// 2026-12-11). Type indices match XAssetType / g_poolSize order.
+void FillLogPoolUsage(const char *zone) {
+    static const struct { int type; const char *name; } kTypes[] = {
+        {1, "physpreset"}, {2, "physconstraints"}, {4, "xanim"},
+        {5, "xmodel"}, {6, "material"}, {7, "techset"}, {8, "image"},
+        {18, "lightdef"}, {20, "font"}, {21, "menufile"}, {22, "menu"},
+        {23, "localize"}, {24, "weapon"}, {28, "fx"}, {29, "impactfx"},
+        {37, "stringtable"},
+    };
+    int counts[43], sizes[43];
+    DB_CountAllPoolEntries(counts, sizes);
+    char line[1024];
+    int n = snprintf(line, sizeof(line), "archivefill: pools zone=%s", zone);
+    for (const auto &t : kTypes) {
+        if (n < 0 || n >= (int)sizeof(line))
+            break;
+        n += snprintf(line + n, sizeof(line) - n, " %s=%d/%d",
+                      t.name, counts[t.type], sizes[t.type]);
+    }
+    Metal_Log("%s", line);
+    IOS_DiagNote("%s", line);
+}
+
 bool FillEnumerateZone(const char *zone, bool collectPrecompile) {
     FillCtx ctx;
     ctx.device = FillDevice();
@@ -1465,6 +1498,7 @@ bool FillEnumerateZone(const char *zone, bool collectPrecompile) {
              zoneSec, zoneSec > 0 ? (double)ctx.built / zoneSec : 0.0);
     Metal_Log("%s", line);
     IOS_DiagNote("%s", line);
+    FillLogPoolUsage(zone); // FILLPOOL: prove pool headroom per zone
     if (!flushed || ctx.failed > 0)
         Metal_Log("archivefill: zone=%s NOT durable (flushed=%d failedPipes=%u) — marking retryable, not done",
                   zone, flushed ? 1 : 0, ctx.failed);

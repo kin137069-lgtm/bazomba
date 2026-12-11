@@ -51,14 +51,32 @@ extern bool g_minimumFastFileLoaded;                                        // d
 #include <client_mp/cl_scrn_mp.h>
 
 
+// FILLPOOL (2026-12-11): the archive fill loads+unloads 40 zones in ONE
+// process. On each unload, in-use entries whose type has a default asset
+// revert to permanent zoneIndex=0 default stubs (POSTSWEEP fix in
+// DB_UnloadXZoneInternal) and keep their pool slot forever — live
+// references (weapon defs, animtree leaves) point at those slots, so they
+// cannot be freed. Stubs therefore ACCUMULATE across fill zones, bounded
+// only by unique asset names. Measured on device (FILLPAINT log
+// 2026-12-11 18:07): reverted_inuse_default summed 268 over just the last
+// 9 zombie zones (sampled lines mostly type=fx), and loading the last
+// zone zombietron (365 fx) died "Exceeded limit of 1024 'fx' assets"
+// with base fx only 326 — proving >333 fx stub slots had accumulated
+// over 39 zones. The old base+largest-zone sizing does not hold under
+// fill. Every stub-capable type (non-empty g_defaultAssetName) with a
+// small pool is raised below; material/image/xanim/localize pools are
+// already large (measured headroom >1300) and stay, with per-zone pool
+// usage now logged by the fill (archivefill: pools ...) to prove it.
+// RAM only: compile-time template arrays, total growth ~1 MB. Disk
+// storage untouched.
 #define POOLSIZE_XMODELPIECES      64
-#define POOLSIZE_PHYSPRESET        96 // was 64: measured .kbz PhysPreset peak is base 9 + largest zone cuba 40 = 49 (0.77 of 64) — borderline, raised as cheap insurance against another one-at-a-time pool crash (2026-12-10). RAM only: compile-time template array, +32 entries x 84 B = ~3 KB. Disk storage untouched.
-#define POOLSIZE_PHYSCONSTRAINTS   64
+#define POOLSIZE_PHYSPRESET        384 // FILLPOOL: was 96 (stub accumulation, see above); was 64: measured .kbz PhysPreset peak is base 9 + largest zone cuba 40 = 49 (0.77 of 64) — borderline, raised as cheap insurance against another one-at-a-time pool crash (2026-12-10). RAM only: compile-time template array, +32 entries x 84 B = ~3 KB. Disk storage untouched.
+#define POOLSIZE_PHYSCONSTRAINTS   256 // FILLPOOL: was 64 (stub accumulation, see above)
 #define POOLSIZE_DESTRUCTIBLEDEF   64
 #define POOLSIZE_XANIM             10240 // was 5100: the pre-warm base resident set alone (frontend + shared zones kept resident by UNLOADFIX3 + background .kbz loads) exceeds 5100 — ERR_DROPped on "Exceeded limit of 5100 'xanim' assets" while registering common_zombie.kbz at sweep start (2026-12-10 15:23:38), before any sweep zone loaded. Measured .kbz XAnimParts counts: common_zombie 1882, common 1320, largest sweep zone creek_1 1498, 20964 across all 94 .kbz. Full-base peak ~6100 + largest zone ~1500 = ~7600, so 10240 gives ~35% headroom. XAnimParts pool is a compile-time template array (DB_InitPool<XAssetPool<XAnimParts, POOLSIZE_XANIM>>), so this only grows the array (+5140 entries x 0x68 = ~535 KB).
-#define POOLSIZE_XMODEL            2048 // was 1000: the pre-warm sweep + background .kbz load peak past 1000 xmodels (frontend + pentagon + .kbz + one sweep zone) and ERR_DROPped on "Exceeded limit of 1000 'xmodel' assets" (2026-12-10 08:34:53); 2048 gives headroom for the sweep peak. XModel pool is a compile-time template array (DB_InitPool<XAssetPool<XModel, POOLSIZE_XMODEL>>), so this only grows the array.
+#define POOLSIZE_XMODEL            4096 // FILLPOOL: was 2048 (stub accumulation, see above); was 1000: the pre-warm sweep + background .kbz load peak past 1000 xmodels (frontend + pentagon + .kbz + one sweep zone) and ERR_DROPped on "Exceeded limit of 1000 'xmodel' assets" (2026-12-10 08:34:53); 2048 gives headroom for the sweep peak. XModel pool is a compile-time template array (DB_InitPool<XAssetPool<XModel, POOLSIZE_XMODEL>>), so this only grows the array.
 #define POOLSIZE_MATERIAL          5120 // was 4096: measured .kbz Material peak is base 1575 + largest zone cuba 2160 = 3735 (0.91 of 4096) — within 20% of the limit, would crash next (2026-12-10). 5120 gives ~37% headroom. RAM only: compile-time template array, +1024 entries x 192 B = ~192 KB. Disk storage untouched.
-#define POOLSIZE_TECHSET           2048
+#define POOLSIZE_TECHSET           4096 // FILLPOOL: was 2048 (stub accumulation, see above; techset stub sampled in 18:07 log)
 //#define POOLSIZE_IMAGE             4224
 #define POOLSIZE_IMAGE             5632 // was 4608: measured .kbz GfxImage peak is base 1842 + largest zone zombietron 2263 = 4105 (0.89 of 4608) — within 20% of the limit, would crash next (2026-12-10). 5632 gives ~37% headroom. RAM only: compile-time template array, +1024 entries x 72 B = ~72 KB. Disk storage untouched.
 #define POOLSIZE_SOUND             32
@@ -70,21 +88,21 @@ extern bool g_minimumFastFileLoaded;                                        // d
 #define POOLSIZE_GAME_MAP_MP       1
 #define POOLSIZE_MAP_ENTS          32 // was 2: map_ents is pool-allocated (DB_AllocXAsset<MapEnts>), NOT a singleton — each map zone registers its own distinct 'maps/<zone>.d3dbsp' entry, and the sweep never unloads map zones (every map zone has a comWorld and the frontend world's isInUse stays set, so DB_PrewarmUnloadZoneEntries skips them all). Pool dump in the 2026-12-10 16:01:46 crash proves 2 resident ('maps/frontend.d3dbsp','frontend' + 'maps/zombie_temple.d3dbsp','zombie_temple') when zombie_moon needed a 3rd. Peak = 1 frontend + 28 map zones in the sweep list = 29 on a fresh install (8 in the current resumed session: 1 + 7 pending map zones), so 32 gives headroom. RAM only: compile-time template array, +30 entries x 12 B = ~360 B. Disk storage untouched. The other world types (clipmap, comworld, gameworld_sp/mp, gfxworld) are XASSET_SINGLETON handlers that never allocate, and xglobals/glasses/snddriver_globals are same-named or single-instance so the XGLOBFIX early-return (pool size 1) protects them — verified from the handler table + .kbz counts (2026-12-10).
 #define POOLSIZE_GFX_MAP           1
-#define POOLSIZE_LIGHTDEF          32
+#define POOLSIZE_LIGHTDEF          128 // FILLPOOL: was 32 (stub accumulation, see above)
 #define POOLSIZE_UI_MAP            0
-#define POOLSIZE_FONT              16
+#define POOLSIZE_FONT              64 // FILLPOOL: was 16 (stub accumulation, see above)
 //#define POOLSIZE_MENUFILE          128
-#define POOLSIZE_MENUFILE          164
+#define POOLSIZE_MENUFILE          512 // FILLPOOL: was 164 (stub accumulation, see above)
 //#define POOLSIZE_MENU              850
-#define POOLSIZE_MENU              1024
+#define POOLSIZE_MENU              2048 // FILLPOOL: was 1024 (stub accumulation, see above)
 #define POOLSIZE_LOCALIZE          10240
-#define POOLSIZE_WEAPON            2048
+#define POOLSIZE_WEAPON            4096 // FILLPOOL: was 2048 (stub accumulation, see above)
 #define POOLSIZE_WEAPONDEF         0
 #define POOLSIZE_WEAPONVARIANT     0
 #define POOLSIZE_SNDDRIVERGLOBALS  1
 //#define POOLSIZE_FX                450
-#define POOLSIZE_FX                1024 // was 500: measured .kbz FxEffectDef peak is base 326 + largest zone zombietron 365 = 691 — ERR_DROPped on "Exceeded limit of 500 'fx' assets" while loading zombie_coast (base 326 + 292 = 618 > 500) on 2026-12-10 15:34:20; pool dump in the crash log confirms base 323 (common 105, common_zombie 187, frontend 26, code_post_gfx 4). 1024 gives ~48% headroom. RAM only: compile-time template array, +524 entries x 60 B = ~31 KB. Disk storage untouched.
-#define POOLSIZE_IMPACTFX          8 // was 4: measured .kbz FxImpactTable peak is base 3 + largest zone 1 = 4 — exactly at the limit (2026-12-10). RAM only: compile-time template array, +4 entries x 8 B = 32 B. Disk storage untouched.
+#define POOLSIZE_FX                4096 // FILLPOOL: was 1024 — fill died at zombietron after 39 zones (base 326 + >333 accumulated fx stubs + 365 > 1024, 2026-12-11 18:07); 4096 bounds unique fx names across all zones. RAM +3072 x 60 B = ~184 KB. Was 500: measured .kbz FxEffectDef peak is base 326 + largest zone zombietron 365 = 691 — ERR_DROPped on "Exceeded limit of 500 'fx' assets" while loading zombie_coast (base 326 + 292 = 618 > 500) on 2026-12-10 15:34:20; pool dump in the crash log confirms base 323 (common 105, common_zombie 187, frontend 26, code_post_gfx 4). 1024 gives ~48% headroom. RAM only: compile-time template array, +524 entries x 60 B = ~31 KB. Disk storage untouched.
+#define POOLSIZE_IMPACTFX          64 // FILLPOOL: was 8 (stub accumulation, see above; headroom was 4); was 4: measured .kbz FxImpactTable peak is base 3 + largest zone 1 = 4 — exactly at the limit (2026-12-10). RAM only: compile-time template array, +4 entries x 8 B = 32 B. Disk storage untouched.
 #define POOLSIZE_AITYPE            0
 #define POOLSIZE_MPTYPE            0
 #define POOLSIZE_MPBODY            0
@@ -93,7 +111,7 @@ extern bool g_minimumFastFileLoaded;                                        // d
 #define POOLSIZE_XMODELALIAS       0
 #define POOLSIZE_RAWFILE           1536 // was 1024: measured .kbz RawFile peak is base 833 + largest zone terminal 219 = 1052 (1.03 of 1024) — already exceeds the limit, would crash next (2026-12-10). 1536 gives ~46% headroom. RAM only: compile-time template array, +512 entries x 12 B = ~6 KB. Disk storage untouched.
 //#define POOLSIZE_STRINGTABLE       256
-#define POOLSIZE_STRINGTABLE       576
+#define POOLSIZE_STRINGTABLE       1536 // FILLPOOL: was 576 (stub accumulation, see above)
 #define POOLSIZE_PACKINDEX         16
 #define POOLSIZE_XGLOBALS          1
 #define POOLSIZE_DDL               24
@@ -1149,6 +1167,42 @@ void __cdecl DB_GetAssetTypeUsageInfo(XAssetType assetType, const char **outName
     *outUsed = s_usageCounts[assetType];
     *outPool = g_poolSize[assetType];
     *outName = g_assetNames[assetType];
+}
+
+// FILLPOOL (2026-12-11): count live pool entries per type (main hash
+// entries + override-chain entries — both hold a pool slot) in one hash
+// scan, for the archive fill's per-zone pool-usage log line. The fill
+// died at the last zone on accumulated in-use default stubs (see the
+// POOLSIZE block), and no log line showed pool usage growing; this
+// makes the next log prove headroom zone by zone. counts[] must hold
+// 43 ints; poolSizes[] (optional, may be NULL) receives g_poolSize.
+void DB_CountAllPoolEntries(int *counts, int *poolSizes)
+{
+    for (int i = 0; i < 43; ++i)
+    {
+        counts[i] = 0;
+        if (poolSizes)
+            poolSizes[i] = g_poolSize[i];
+    }
+    Sys_EnterCriticalSection(CRITSECT_DBHASH);
+    for (unsigned int hash = 0; hash < 0x8000; ++hash)
+    {
+        for (unsigned int idx = db_hashTable[hash]; idx;
+             idx = g_assetEntryPool[idx].entry.nextHash)
+        {
+            XAssetEntry *e = &g_assetEntryPool[idx].entry;
+            if (e->asset.type >= 0 && e->asset.type < 43)
+                ++counts[e->asset.type];
+            for (unsigned int o = e->nextOverride; o;
+                 o = g_assetEntryPool[o].entry.nextOverride)
+            {
+                XAssetEntry *oe = &g_assetEntryPool[o].entry;
+                if (oe->asset.type >= 0 && oe->asset.type < 43)
+                    ++counts[oe->asset.type];
+            }
+        }
+    }
+    Sys_LeaveCriticalSection(CRITSECT_DBHASH);
 }
 
 // CRASH FIX (2026-12-10, SIGTRAP 08:34:53): validates an asset name
