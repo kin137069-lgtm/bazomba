@@ -688,12 +688,15 @@ void __cdecl RB_DrawFullScreenColoredQuad(
       // split by viewportBehavior so the apply pass (FOR_VIEW)
       // is not starved by the downsample (FULL) in the 1/s throttle.
       R_UpdateViewport(&gfxCmdBufSourceState, &vp);
+      // GLOWCONST: also log postfx code consts 121-124/133 per pass —
+      // transforms all sane in logs-2156, shader-side tap/remap
+      // constants are the unlogged suspects.
       // GLOWCENT2: throttle per material, not per behavior — the
       // Full category was starved by bloom_downsample_ldr (first
       // each second), so convolution/remap/blur/smooth transforms
       // were never logged. Category = material name.
       IOS_DiagSummary((material && material->info.name) ? material->info.name : "glowprobeNull",
-          "glowprobe: mat=%s rt=%dx%d projVp=(%d,%d %dx%d) sceneVp=(%d,%d %dx%d) behavior=%d scEn=%d sc=(%d,%d %dx%d) clipScale=(%.4f,%.4f) clipOff=(%.4f,%.4f)",
+          "glowprobe: mat=%s rt=%dx%d projVp=(%d,%d %dx%d) sceneVp=(%d,%d %dx%d) behavior=%d scEn=%d sc=(%d,%d %dx%d) clipScale=(%.4f,%.4f) clipOff=(%.4f,%.4f) c121=(%.5f,%.5f,%.5f,%.5f) c122=(%.5f,%.5f,%.5f,%.5f) c123=(%.4f,%.4f,%.4f,%.4f) c124=(%.4f,%.4f,%.4f,%.4f) c133=(%.4f,%.4f,%.4f,%.4f)",
           (material && material->info.name) ? material->info.name : "(null)",
           gfxCmdBufSourceState.renderTargetWidth,
           gfxCmdBufSourceState.renderTargetHeight,
@@ -711,7 +714,12 @@ void __cdecl RB_DrawFullScreenColoredQuad(
           gfxCmdBufSourceState.input.consts[72][0],
           gfxCmdBufSourceState.input.consts[72][1],
           gfxCmdBufSourceState.input.consts[73][0],
-          gfxCmdBufSourceState.input.consts[73][1]);
+          gfxCmdBufSourceState.input.consts[73][1],
+          gfxCmdBufSourceState.input.consts[121][0], gfxCmdBufSourceState.input.consts[121][1], gfxCmdBufSourceState.input.consts[121][2], gfxCmdBufSourceState.input.consts[121][3],
+          gfxCmdBufSourceState.input.consts[122][0], gfxCmdBufSourceState.input.consts[122][1], gfxCmdBufSourceState.input.consts[122][2], gfxCmdBufSourceState.input.consts[122][3],
+          gfxCmdBufSourceState.input.consts[123][0], gfxCmdBufSourceState.input.consts[123][1], gfxCmdBufSourceState.input.consts[123][2], gfxCmdBufSourceState.input.consts[123][3],
+          gfxCmdBufSourceState.input.consts[124][0], gfxCmdBufSourceState.input.consts[124][1], gfxCmdBufSourceState.input.consts[124][2], gfxCmdBufSourceState.input.consts[124][3],
+          gfxCmdBufSourceState.input.consts[133][0], gfxCmdBufSourceState.input.consts[133][1], gfxCmdBufSourceState.input.consts[133][2], gfxCmdBufSourceState.input.consts[133][3]);
       gfxCmdBufState.viewport = vp;
       R_HW_SetViewport(gfxCmdBufState.prim.device, &vp,
                        gfxCmdBufState.depthRangeNear,
