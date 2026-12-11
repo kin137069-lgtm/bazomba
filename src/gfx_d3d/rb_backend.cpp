@@ -2891,7 +2891,7 @@ static bool RB_TouchButtonForLetter(unsigned int letter, TouchButtonMini *out)
 // comes solely from the vertex-colour tint. Set to 1 for ONE diagnostic
 // round to see whether pure red renders red and pure blue renders blue.
 // Leave at 0 for shipping — the test draws change the visible UI.
-#define PROMPT_COLOR_TEST 1 // PROBES1 P4: red/blue prompt discs; MUST return to 0 next build
+#define PROMPT_COLOR_TEST 0 // PROBES1 P4 red/blue discs removed in OCCQ build
 
 // Draw the touch-button miniature in the OG glyph's rect (x,y = the
 // glyph's top-left, w/h = the glyph's pixel size * scale). Returns false

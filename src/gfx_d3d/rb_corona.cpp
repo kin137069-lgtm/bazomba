@@ -5,6 +5,11 @@
 #include "rb_logfile.h"
 #include "r_dvars.h"
 #include "r_stream.h"
+#ifdef KISAK_IOS
+// OCCQ: Com_Printf / Sys_Milliseconds for the corona visibility proof log.
+#include <qcommon/common.h>
+#include <win32/win_shared.h>
+#endif
 
 CoronaState coronaState[4];
 int coronaTimeLastUpdated;
@@ -509,6 +514,22 @@ void __cdecl RB_DrawCoronaQuerySprite(Corona *corona)
                 {
                     targetVisibility = 0.0f;
                 }
+#ifdef KISAK_IOS
+                // OCCQ proof, 1/s: num==tot through walls would mean the
+                // query draw is not depth-testing.
+                {
+                    static unsigned int s_coronaLogLastMs = 0;
+                    unsigned int nowMs = Sys_Milliseconds();
+                    if (nowMs - s_coronaLogLastMs >= 1000)
+                    {
+                        s_coronaLogLastMs = nowMs;
+                        Com_Printf(14, "corona: vis=%.2f num=%u tot=%u\n",
+                                   (!error && totalPixels)
+                                       ? (double)numVisible / (double)totalPixels : 0.0,
+                                   numVisible, totalPixels);
+                    }
+                }
+#endif
             }
             else
             {

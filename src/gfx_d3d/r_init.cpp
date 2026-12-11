@@ -932,6 +932,12 @@ void __cdecl R_Init()
     RB_RegisterBackendAssets();
     R_InitWater();
     dx.sunSpriteSamples = RB_CalcSunSpriteSamples();
+#ifdef KISAK_IOS
+    // OCCQ whole-path proof: 256 = real query counted the calibration
+    // sprite; 0 = coherence/draw fail; 1 = stub. (dx.sunSpriteSamples is
+    // int — %d, not %u.)
+    Com_Printf(8, "occlusion: sunSpriteSamples=%d (expect 256)\n", dx.sunSpriteSamples);
+#endif
     if ( !dx.sunSpriteSamples )
     {
         Com_Printf(8, "Sun sprite occlusion query calibration failed; reverting to low-quality sun visibility test");

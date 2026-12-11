@@ -114,9 +114,13 @@ DepthCopyEntry s_depthCopy;
 // while a render encoder is active on the same command buffer.
 void Metal_EndEncoder(MetalDeviceState *state)
 {
-    if (state && state->encoder) {
-        [state->encoder endEncoding];
-        state->encoder = nil;
+    if (state) {
+        // OCCQ: the pass that carried visBuffer is over.
+        state->visBufferInPass = false;
+        if (state->encoder) {
+            [state->encoder endEncoding];
+            state->encoder = nil;
+        }
     }
 }
 
@@ -333,6 +337,10 @@ void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clea
         }
     }
     MTLRenderPassDescriptor *desc = [MTLRenderPassDescriptor renderPassDescriptor];
+    // OCCQ: every pass carries the occlusion visibility buffer (nil until
+    // the first occlusion CreateQuery / kill switch off — mode stays
+    // Disabled then). This is the only render-encoder site in src/ios/.
+    desc.visibilityResultBuffer = state->visBuffer;
     desc.colorAttachments[0].texture = colorTex;
     desc.colorAttachments[0].loadAction = (colorClear && colorClear->clearColor) ? MTLLoadActionClear : MTLLoadActionLoad;
     if (colorClear && colorClear->clearColor)
@@ -362,6 +370,7 @@ void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clea
         return;
     }
     state->encoder = encoder;
+    state->visBufferInPass = state->visBuffer != nil;
 }
 
 // End the current render pass. No-op when no encoder is active. Does

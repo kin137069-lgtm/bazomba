@@ -2479,7 +2479,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -3628,6 +3628,29 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
     id<MTLRenderCommandEncoder> enc = state->encoder;
     [enc setRenderPipelineState:state->pipeline];
     [enc setDepthStencilState:state->depthStencilState];
+    // OCCQ: set the visibility mode explicitly on EVERY draw — counting
+    // into the innermost open query's slot, Disabled otherwise. Always-set
+    // kills the stale-mode class (missed END, pass switch, encoder
+    // recreated mid-query) at one encoder call per draw. A skipped draw
+    // encodes nothing, so its count stays 0 (occluded-safe).
+    if (state->visBuffer && state->visBufferInPass) {
+        if (state->openQueryDepth > 0) {
+            [enc setVisibilityResultMode:MTLVisibilityResultModeCounting
+                                  offset:(NSUInteger)state->openQuerySlot[state->openQueryDepth - 1] * 8];
+            // OCCQ proof: first 8 counting draws name the depth state the
+            // query materials actually run with (zEnable=0 would mean the
+            // $additive technique lacks DEPTHTEST_DISABLE in game data).
+            static unsigned s_occqDrawLogs = 0;
+            if (s_occqDrawLogs < 8) {
+                ++s_occqDrawLogs;
+                Metal_Log("occlusion: query draw #%u zEnable=%u zFunc=%u stencil=%u",
+                          s_occqDrawLogs, (unsigned)rs[D3DRS_ZENABLE],
+                          (unsigned)rs[D3DRS_ZFUNC], (unsigned)rs[D3DRS_STENCILENABLE]);
+            }
+        } else {
+            [enc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+        }
+    }
     [enc setStencilReferenceValue:(uint32_t)rs[D3DRS_STENCILREF]];
     // D3D front faces are clockwise; Metal's default winding is
     // counter-clockwise, so set it explicitly (no Y-flip anywhere).
@@ -4172,6 +4195,31 @@ HRESULT IDirect3DDevice9::CreateQuery(D3DQUERYTYPE type, IDirect3DQuery9 **query
     if (!native)
         return E_OUTOFMEMORY;
     native->type = type;
+    native->state = Metal_DeviceState(this);
+#if METAL_OCCLUSION_QUERIES
+    // OCCQ: create the visibility buffer at the first occlusion query
+    // (r_init allocates sun queries before the calibration clear pass, so
+    // the descriptor already carries it). Failure latches visBufferFailed
+    // — hundreds of corona/superflare queries must not retry/log. Tests
+    // the macro directly, not the ready-aware enabled() (circular).
+    MetalDeviceState *state = native->state;
+    if (type == D3DQUERYTYPE_OCCLUSION && state && state->device &&
+        !state->visBuffer && !state->visBufferFailed) {
+        const NSUInteger len = (NSUInteger)MetalDeviceState::kVisSlots * 8;
+        id<MTLBuffer> buf = [state->device newBufferWithLength:len
+                                                       options:MTLResourceStorageModeShared];
+        if (buf && buf.contents) {
+            buf.label = @"MetalVisResults";
+            memset(buf.contents, 0, (size_t)len);
+            state->visBuffer = buf;
+            Metal_Log("occlusion: visibility buffer ready slots=%u",
+                      (unsigned)MetalDeviceState::kVisSlots);
+        } else {
+            state->visBufferFailed = true;
+            Metal_Log("occlusion: visibility buffer creation FAILED — always-visible stub stays");
+        }
+    }
+#endif
     return Metal_Wrap(native, query);
 }
 

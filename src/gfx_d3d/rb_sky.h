@@ -1,7 +1,7 @@
 #pragma once
 #include "rb_backend.h"
 
-struct SunFlareDynamic // sizeof=0x2C
+struct SunFlareDynamic // sizeof=0x2C + OCCQ lastDrawnSamples at end
 {                                       // XREF: .data:SunFlareDynamic * sunFlareArray/r
     float flareIntensity;
     float sunVisibilityAdjust;
@@ -16,6 +16,7 @@ struct SunFlareDynamic // sizeof=0x2C
     IDirect3DQuery9 *sunQuery[2];       // XREF: RB_CalcSunSpriteSamples(void):loc_B0161A/r
                                         // RB_AllocSunSpriteQueries(void)+49/w ...
     int hitNum;
+    unsigned int lastDrawnSamples;      // OCCQ: raw drawn count for sunvis log
 };
 
 unsigned int __cdecl RB_CalcSunSpriteSamples();

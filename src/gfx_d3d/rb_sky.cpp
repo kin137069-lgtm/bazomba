@@ -13,6 +13,9 @@
 // sunfix (K): Com_Printf / Sys_Milliseconds for the sunvis proof log.
 #include <qcommon/common.h>
 #include <win32/win_shared.h>
+// OCCQ: ready-aware kill switch (metal_query.mm). File scope — an
+// extern "C" declaration cannot be block-scope.
+extern "C" int Metal_OcclusionQueriesEnabled(void);
 #endif
 
 SunFlareDynamic sunFlareArray[4];
@@ -215,8 +218,14 @@ void __cdecl RB_DrawSunQuerySprite(SunFlareDynamic *sunFlare)
     // (separate queries). metal_query.mm's 1-pixel fallback is
     // deliberately left alone — zeroing it would also cull
     // coronas/superflare, and this is the wrong layer to fix it in.
-    RB_UpdateSunVisibilityWithoutQuery(sunFlare);
-    return;
+    // OCCQ: real occlusion queries now exist (visibility result buffer,
+    // counting mode). Only fall back to the rect path when the kill
+    // switch is off or the buffer failed to create.
+    if (!Metal_OcclusionQueriesEnabled())
+    {
+        RB_UpdateSunVisibilityWithoutQuery(sunFlare);
+        return;
+    }
 #endif
     queryIndex = r_glob.backEndFrameCount % 2;
     if ((unsigned int)(r_glob.backEndFrameCount % 2) >= 2
@@ -246,7 +255,18 @@ void __cdecl RB_DrawSunQuerySprite(SunFlareDynamic *sunFlare)
     {
         drawnSampleCount = RB_HW_ReadOcclusionQuery(sunFlare->sunQuery[queryIndex]);
         if (drawnSampleCount == -1)
+        {
             sunFlare->error = 1;
+#ifdef KISAK_IOS
+            // OCCQ: read error this frame — rect fallback instead of
+            // keeping stale lastVisibility. Never stash -1 as drawn.
+            RB_UpdateSunVisibilityWithoutQuery(sunFlare);
+#endif
+        }
+        else
+        {
+            sunFlare->lastDrawnSamples = drawnSampleCount;
+        }
         sunSpriteSamples = dx.sunSpriteSamples;
         if (!dx.sunSpriteSamples
             && !Assert_MyHandler(
@@ -548,8 +568,9 @@ void __cdecl RB_DrawSunPostEffects(unsigned int localClientNum, float sunVisibil
         if ( nowMs - s_sunvisLastMs >= 1000 )
         {
             s_sunvisLastMs = nowMs;
-            Com_Printf(14, "sunvis: lastVis=%.2f glare=%.3f blind=%.3f sunDot=%.2f\n",
-                       sunFlare->lastVisibility, sunFlare->currentGlare,
+            Com_Printf(14, "sunvis: lastVis=%.2f drawn=%u/%d glare=%.3f blind=%.3f sunDot=%.2f\n",
+                       sunFlare->lastVisibility, sunFlare->lastDrawnSamples,
+                       dx.sunSpriteSamples, sunFlare->currentGlare,
                        sunFlare->currentBlind, sunFlare->lastDot);
         }
     }

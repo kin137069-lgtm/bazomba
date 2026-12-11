@@ -5,6 +5,11 @@
 #include "rb_shade.h"
 #include "rb_stats.h"
 #include <physics/phys_render.h>
+#ifdef KISAK_IOS
+// OCCQ: Com_Printf / Sys_Milliseconds for the superflare occlusion log.
+#include <qcommon/common.h>
+#include <win32/win_shared.h>
+#endif
 
 IDirect3DQuery9 *SuperFlareQuery[5][2][4][4];
 bool SuperFlareQueryIssued[5][4][4];
@@ -143,6 +148,22 @@ void __cdecl RB_DrawSuperFlareOccluders(const GfxViewInfo *viewInfo)
                                 v4 = v3;
                             }
                             FilterInfo->passFlareOcclusion[iFilter][iPass] = v4;
+#ifdef KISAK_IOS
+                            // OCCQ proof, 1/s, filter0/pass0 only.
+                            if (iFilter == 0 && iPass == 0)
+                            {
+                                static unsigned int s_superLogLastMs = 0;
+                                unsigned int nowMs = Sys_Milliseconds();
+                                if (nowMs - s_superLogLastMs >= 1000)
+                                {
+                                    s_superLogLastMs = nowMs;
+                                    Com_Printf(14, "superflare: occ=%.2f poss=%u vis=%u\n",
+                                               (!Error && PossiblePixelCount)
+                                                   ? (double)VisiblePixelCount / (double)PossiblePixelCount : 0.0,
+                                               PossiblePixelCount, VisiblePixelCount);
+                                }
+                            }
+#endif
                         }
                         else
                         {

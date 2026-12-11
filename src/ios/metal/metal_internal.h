@@ -63,6 +63,11 @@ unsigned Metal_RowPitchForLevel(D3DFORMAT fmt, unsigned w);
 // D3D9 state cache. Created by IDirect3D9::CreateDevice, destroyed by the
 // device's Release (last ref).
 // ---------------------------------------------------------------------------
+// OCCQ: real occlusion queries via MTLRenderPassDescriptor
+// visibilityResultBuffer (counting mode). Kill switch: flip to 0 and
+// ship +OCCQOFF — restores the always-visible stub + sun rect fallback.
+#define METAL_OCCLUSION_QUERIES 1
+struct MetalQuery;
 struct MetalDeviceState {
     id<MTLDevice> device = nil;              // == layer.device (reused, not created)
     id<MTLCommandQueue> queue = nil;
@@ -124,6 +129,18 @@ struct MetalDeviceState {
     // Depth-stencil state cache (derived from render states).
     id<MTLDepthStencilState> depthStencilState = nil;
     uint64_t depthStencilKey = 0;
+
+    // OCCQ: occlusion visibility results (uint64 slots, ring-allocated;
+    // 8192 slots / <=83 issues per frame = ~98-frame reuse vs 3 command
+    // buffers in flight, so a slot is never re-zeroed while counting).
+    static constexpr uint32_t kVisSlots = 8192;
+    id<MTLBuffer> visBuffer = nil;           // shared-storage result buffer
+    uint32_t visSlotNext = 0;                // ring cursor, wraps at kVisSlots
+    MetalQuery *openQuery[4] = {};           // BEGIN/END stack (nesting: pixel-cost)
+    uint32_t openQuerySlot[4] = {};
+    unsigned openQueryDepth = 0;
+    bool visBufferInPass = false;            // current pass descriptor carries visBuffer
+    bool visBufferFailed = false;            // creation failed once; never retry/log again
 
     std::mutex mutex;                        // guards main-thread access
 };
@@ -304,14 +321,20 @@ struct MetalShader {
     int countedLibKind = 0;
 };
 
-// Query (EVENT fence or OCCLUSION). Metal has no occlusion queries — see
-// DESIGN.md §4. EVENT fences use command-buffer completion handlers.
+// Query (EVENT fence or OCCLUSION). OCCQ: occlusion uses the render
+// pass visibility result buffer in counting mode (metal_query.mm).
+// EVENT fences complete immediately.
 struct MetalQuery {
     D3DQUERYTYPE type = D3DQUERYTYPE_EVENT;
     bool issued = false;
     bool signalled = false;
     uint64_t result = 0;                     // occlusion pixel count (or 0)
     dispatch_semaphore_t fence = nullptr;    // EVENT: signalled on completion
+    MetalDeviceState *state = nullptr;       // OCCQ borrowed; set in CreateQuery
+    uint32_t slot = 0xFFFFFFFFu;             // OCCQ ring slot of current issue
+    id<MTLCommandBuffer> queryCmdBuf = nil;  // OCCQ buffer holding END (retained)
+    bool resultReady = false;                // OCCQ count latched in result
+    double getDataFirstPollMs = 0;           // OCCQ bounded-spin clock
 };
 
 // Swap chain: wraps the CAMetalLayer. The backbuffer surface is a
@@ -399,6 +422,14 @@ inline Native *Metal_Unwrap(const Handle *handle)
 
 // Logging (mirror the bridge's [nx-dxvk] prefix style, but [nx-metal]).
 void Metal_Log(const char *fmt, ...);
+
+// OCCQ: end the current render pass without committing (metal_target.mm;
+// GetData's FLUSH path commits the query buffer itself).
+void Metal_EndRenderPass(MetalDeviceState *state);
+// OCCQ kill switch, ready-aware: 1 only when compiled in AND the
+// visibility buffer exists. Engine (rb_sky) reads it to choose the real
+// query path vs the rect fallback.
+extern "C" int Metal_OcclusionQueriesEnabled(void);
 
 // Build Q: current device state, for the UIKit side (layoutSubviews /
 // foreground handlers) to call Metal_SetDrawableSize without a D3D9 handle.
