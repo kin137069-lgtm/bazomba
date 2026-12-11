@@ -173,8 +173,32 @@ MetalTexture::~MetalTexture()
     volumeShadowSize = 0;
 }
 
+// LOCKFIX: surface-lock map lives further down (kisak_d3d9 anon ns);
+// forward-declared here so the destructor can erase a pending entry.
+namespace kisak_d3d9 {
+namespace {
+struct SurfaceLock {
+    void *bits;
+    size_t size;
+    unsigned pitch;
+    bool owned;
+};
+extern std::unordered_map<MetalSurface *, SurfaceLock> s_surfaceLocks;
+extern std::mutex s_surfaceLocksMutex;
+} // namespace
+} // namespace kisak_d3d9
+
 MetalSurface::~MetalSurface()
 {
+    {
+        std::lock_guard<std::mutex> lock(kisak_d3d9::s_surfaceLocksMutex);
+        auto it = kisak_d3d9::s_surfaceLocks.find(this);
+        if (it != kisak_d3d9::s_surfaceLocks.end()) {
+            if (it->second.owned)
+                std::free(it->second.bits);
+            kisak_d3d9::s_surfaceLocks.erase(it);
+        }
+    }
     std::free(readbackBits);
     readbackBits = nullptr;
     readbackSize = 0;
@@ -493,6 +517,32 @@ const void *Metal_PrepareSliceBytes(D3DFORMAT fmt, const void *src, unsigned w, 
         *outBytesPerImage = (size_t)w * h * 4;
         return expanded;
     }
+    if (fmt == D3DFMT_G16R16 || fmt == D3DFMT_G16R16F) {
+        // S14SWAP: D3D G16R16 stores G low / R high; Metal RG16 stores
+        // R low / G high. Swap each 32-bit word's halves on upload
+        // (upload-only path; RT G16R16 is GPU-written in Metal order).
+        uint8_t *swapped = (uint8_t *)std::malloc((size_t)w * h * 4);
+        if (!swapped)
+            return nullptr;
+        const uint8_t *s = (const uint8_t *)src;
+        uint32_t *d = (uint32_t *)swapped;
+        for (unsigned y = 0; y < h; ++y) {
+            const uint32_t *row = (const uint32_t *)(s + (size_t)y * srcRowPitch);
+            for (unsigned x = 0; x < w; ++x) {
+                const uint32_t v = row[x];
+                *d++ = (v << 16) | (v >> 16);
+            }
+        }
+        static bool s_g16Logged = false;
+        if (!s_g16Logged) {
+            s_g16Logged = true;
+            Metal_Log("g16r16: swapped %ux%u (s14 lightmap channel order)", w, h);
+        }
+        *outTemp = swapped;
+        *outPitch = w * 4;
+        *outBytesPerImage = (size_t)w * h * 4;
+        return swapped;
+    }
     if (Metal_FormatIsCompressed(fmt)) {
         const unsigned blockRows = std::max(1u, (h + 3) / 4);
         *outPitch = srcRowPitch;
@@ -593,12 +643,7 @@ bool Metal_UploadSlice(MetalTexture *tex, unsigned level, unsigned face,
 // is NOT freed on unlock — the readback buffer survives for the next
 // LockRect. The MetalSurface destructor frees readbackBits, so a surface
 // destroyed while locked no longer leaks (Phase 1 caveat fixed).
-struct SurfaceLock {
-    void *bits;
-    size_t size;
-    unsigned pitch;
-    bool owned; // true = malloc'd here, free on unlock
-};
+// (SurfaceLock struct + externs declared above ~MetalSurface, LOCKFIX.)
 std::unordered_map<MetalSurface *, SurfaceLock> s_surfaceLocks;
 std::mutex s_surfaceLocksMutex;
 

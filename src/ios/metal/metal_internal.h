@@ -95,6 +95,10 @@ struct MetalDeviceState {
     IDirect3DVertexDeclaration9 *vertexDecl = nullptr;
     IDirect3DVertexShader9 *vertexShader = nullptr;
     IDirect3DPixelShader9 *pixelShader = nullptr;
+    // PIPEKEY: identities captured at Set time (facade provably live);
+    // pipeline key never dereferences a possibly-dangling facade.
+    uint64_t vsIdentity = 0, psIdentity = 0, declIdentity = 0;
+    uint32_t vsCompiled = 0, psCompiled = 0;
     float vsConst[256][4];                   // vertex shader constants
     float psConst[256][4];                   // pixel shader constants
     unsigned vsConstVersion = 0;             // bumped on change (upload gating)
@@ -246,6 +250,7 @@ struct MetalVertexDecl {
     D3DVERTEXELEMENT9 elements[64];
     unsigned count = 0;
     MTLVertexDescriptor *vertexDesc = nil;   // built at creation
+    uint64_t contentHash = 0; // PIPEKEY: FNV over elements
 };
 
 // Shader (VS or PS). Holds the translated MSL source + compiled library +
@@ -268,6 +273,8 @@ struct MetalShader {
     unsigned unknownOps = 0;                 // skipped opcodes (correctness canary)
     bool compiled = false;
     bool compileFailed = false;
+    uint64_t contentHash = 0; // PIPEKEY: bytecode+stage hash
+    uint64_t uniqueId = 0;    // PIPEKEY: never-reused per-object id
 };
 
 // Query (EVENT fence or OCCLUSION). Metal has no occlusion queries — see
@@ -423,17 +430,20 @@ struct MetalShaderCompileStats {
     unsigned srcCacheMisses = 0;
     unsigned failed = 0;
     double totalMs = 0.0;
-    unsigned archiveHits = 0; // LOADFIX: shaders served from the persisted binary archive (no source compile, no per-shader library retained)
-    unsigned archiveMisses = 0; // ARCHIVEFIX: archive lookups that fell through to source compile (a miss on every shader = the archive file is missing or the names don't match)
+    unsigned archiveHits = 0; // ARCHIVEFIX2: PIPELINES served from the persisted binary archive (fail-on-miss attempt succeeded; backend compile skipped)
+    unsigned archiveMisses = 0; // ARCHIVEFIX2: pipeline archive misses (fail-on-miss attempt failed; created normally + added)
+    unsigned archiveAdds = 0; // ARCHIVEFIX2: pipelines added via addRenderPipelineFunctionsWithDescriptor
+    unsigned archiveAddFails = 0; // ARCHIVEFIX2: archive adds that failed (pipeline itself still created)
 };
 void Metal_GetShaderCompileStats(MetalShaderCompileStats *out);
 
 // LOADFIX (2026-12-10): archive-only mode for the deferred frontend
-// warm-up — when set, Metal_CompileShader serves archive hits and SKIPS
-// any shader not in the archive (returns false without compiling, and
-// without marking the shader failed, so it still compiles on demand
-// later). Lets the warm-up touch the frontend's shaders at startup
-// without ever stalling a frame on a source compile.
+// warm-up. ARCHIVEFIX2: per-shader archive retrieval does not exist
+// (entry points cannot be stored individually), so when set,
+// Metal_CompileShader SKIPS every shader (returns false without
+// compiling, without marking it failed; it compiles on demand later,
+// with the progress overlay if it stalls). The warm-up builds 0 and
+// logs so — it can never stall a frame on a source compile.
 void Metal_SetShaderArchiveOnly(bool archiveOnly);
 
 // Phase 3 (shader pre-warm): sweep every game zone once, compiling
@@ -451,6 +461,22 @@ extern "C" void Metal_PrewarmAllZones(void);
 // loaded from it when one does. Returns nil when unavailable — callers must
 // tolerate nil (only set desc.binaryArchives when non-nil).
 id<MTLBinaryArchive> Metal_GetShaderArchive(id<MTLDevice> device);
+
+// ARCHIVEFIX2 (metal_shader.mm): create a render pipeline through the
+// binary archive — fail-on-binary-archive-miss first attempt when the
+// archive was loaded from disk (proven hit/miss counting), normal
+// creation + addRenderPipelineFunctionsWithDescriptor on a miss,
+// throttled serialize. Metal_BuildPipeline's only creation call.
+// Archive failures never fail the pipeline.
+id<MTLRenderPipelineState> Metal_CreateRenderPipeline(id<MTLDevice> device,
+                                                      MTLRenderPipelineDescriptor *desc,
+                                                      NSError **outError);
+
+// ARCHIVEFIX2 (metal_shader.mm): one-time wipe of all old shader data
+// in Documents/BO1/metal on the first run with the current cache tag
+// (Hamza's order). Once per process + once ever (marker file); safe
+// to call from every cache-dir entry point.
+void Metal_WipeOldShaderDataOnce(void);
 
 // LOADFIX (2026-12-10): deferred frontend warm-up — runs
 // DB_BuildLoadedTechniqueSets once, the first time the frontend map is

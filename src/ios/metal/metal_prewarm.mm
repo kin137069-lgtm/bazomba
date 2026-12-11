@@ -22,15 +22,15 @@
 //   the zone again, so at most ONE sweep zone is resident at a time.
 //
 //   The sweep is RESUMABLE and fail-open. Progress lives in a manifest
-//   (prewarm-msl4-manifest.txt) in the same cache dir: one line per zone
+//   (prewarm-msl5-manifest.txt) in the same cache dir: one line per zone
 //   (`zone` = done, `!zone` = failed, never retry, `~zone` = was loading
 //   when the app died). A zone interrupted by a jetsam / user kill is
 //   marked failed on the next launch and skipped — its shaders compile on
-//   demand later, exactly like today. A marker file (prewarm-msl4.done)
+//   demand later, exactly like today. A marker file (prewarm-msl5.done)
 //   is written only when every zone is done or permanently skipped; a
 //   later launch with a valid marker skips the sweep entirely (~0 s).
 //   The manifest header (tag + FNV-1a of the zone list) invalidates the
-//   sweep when the translator tag bumps (msl3 -> msl4) or the zone list
+//   sweep when the translator tag bumps (msl4 -> msl5) or the zone list
 //   changes. ARCHIVEFIX: the cache dir is Documents/BO1/metal now
 //   (persistent — survives app deletion, like the game data), so the
 //   manifest/marker and the archive survive with it.
@@ -174,6 +174,10 @@ int DB_PrewarmUnloadZoneEntries(const char *name, int *entriesRemovedOut, int *s
 extern "C" void IOS_DiagSummary(const char *category, const char *fmt, ...);
 extern "C" void IOS_DiagNote(const char *fmt, ...);
 extern "C" void IOS_PrewarmOverlay(const char *text);
+// ARCHIVEFIX2: sweep progress with a 0..1 fraction for the progress
+// bar (fraction < 0 hides the bar). text == NULL hides. Sweep-owned:
+// the on-demand compile overlay can never override or hide it.
+extern "C" void IOS_ShaderProgress(const char *text, float fraction);
 
 namespace {
 
@@ -181,7 +185,7 @@ namespace {
 // Bumping the tag there without bumping it here re-sweeps (correct:
 // every cached source was abandoned); bumping it here without a real
 // tag change only costs one redundant sweep.
-const char *kPrewarmTag = "msl4"; // ARCHIVEFIX: was "msl3" — must match kMetalShaderCacheTag (metal_shader.mm); bumped with the move to the persistent Documents/BO1/metal cache dir, so the sweep runs once and rebuilds the source cache + archive in the new location.
+const char *kPrewarmTag = "msl5"; // ARCHIVEFIX2: was "msl4" — must match kMetalShaderCacheTag (metal_shader.mm); bumped with the pipeline-archive fix + one-time wipe, so the sweep rebuilds all 38 zones from zero.
 
 // Zone list (38). Order: shared zones first (their materials are used
 // by every level), then Campaign, then Zombies. See the file header
@@ -597,7 +601,9 @@ void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
              "Building all shaders — first launch only, may take several minutes\n"
              "Zone %u/%u: %s — %u shaders built so far",
              done + 1, total, zone, shadersBuilt);
-    IOS_PrewarmOverlay(text);
+    // ARCHIVEFIX2: full-screen opaque overlay + progress bar (was a
+    // translucent label on a white window — looked like a hang).
+    IOS_ShaderProgress(text, total ? (float)done / (float)total : -1.0f);
 }
 
 // OVERLAY TICKER (2026-12-10, crashfix2): the overlay is only refreshed
@@ -717,10 +723,12 @@ static unsigned s_warmupPendingSinceMs = 0;
 // the frontend's technique sets are registered. Called once per frame
 // from the WinMain loop (after Com_Frame) — no-op until the warm-up is
 // pending and the frontend is loaded. Runs in archive-only mode
-// (Metal_SetShaderArchiveOnly): shaders already in the binary archive
-// are served instantly, and any shader NOT in the archive is skipped
-// (it compiles on demand later, as today) — so the warm-up can never
-// stall a frame on a source compile. Gives up after 60 s if the
+// (Metal_SetShaderArchiveOnly). ARCHIVEFIX2: that mode now skips every
+// shader (per-shader archive retrieval never worked — entry points
+// cannot be stored individually), so the warm-up builds 0 and only
+// proves the technique sets exist; shaders compile on demand with the
+// progress overlay covering any stall. It can never stall a frame on
+// a source compile. Gives up after 60 s if the
 // frontend never loads (the warm-up must not keep probing forever).
 // The count check is what makes a "0" explainable: 0 sets = frontend
 // not loaded yet (retry next frame); >0 sets = frontend loaded (run).
@@ -738,10 +746,11 @@ extern "C" void Metal_MaybeWarmupFrontend(void) {
     unsigned warmed = DB_BuildLoadedTechniqueSets();
     Metal_SetShaderArchiveOnly(false);
     s_warmupPending = false;
-    Metal_Log("whitefix: deferred warm-up built %u shader/vertex-decl objects from %u technique sets (frontend + builtin materials)", warmed, sets);
+    Metal_Log("whitefix: deferred warm-up touched %u technique sets (%u objects) in archive-only mode — ARCHIVEFIX2: builds 0 shaders by design (no per-shader archive retrieval exists); frontend shaders compile on demand, progress overlay shows if it stalls", sets, warmed);
 }
 
 extern "C" void Metal_PrewarmAllZones(void) {
+    Metal_WipeOldShaderDataOnce(); // ARCHIVEFIX2: before the manifest/marker read
     const char *dir = Metal_CacheDir();
     if (!dir || !*dir) {
         Metal_Log("prewarm: no cache dir — sweep aborted, game starts as today");
@@ -839,6 +848,14 @@ extern "C" void Metal_PrewarmAllZones(void) {
         // when its own load evicted its dependency) would otherwise never
         // be resident. Recount done/failed afterwards: a previously
         // skipped shared zone that just loaded is now done, not failed.
+        // ARCHIVEFIX2: show progress BEFORE the shared-zone load — it
+        // compiles hundreds of shaders and used to run with no overlay
+        // at all (white screen). The ticker zone is set first so its
+        // 1 s refreshes keep painting the live count during the load.
+        g_prewarmTickDone.store(zonesDone + zonesFailed, std::memory_order_release);
+        g_prewarmTickZone.store("shared zones", std::memory_order_release);
+        PrewarmShowProgress(zonesDone + zonesFailed, kPrewarmZoneCount,
+                            "shared zones", 0);
         PrewarmLoadSharedZones(st);
         zonesDone = 0;
         zonesFailed = 0;
@@ -1106,7 +1123,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
     char doneLine[1024];
     snprintf(doneLine, sizeof(doneLine),
              "prewarmsum: DONE zones=%u done=%u failed=%u failedZones=%s "
-             "compiled=%u hit=%u miss=%u archiveHits=%u failedShaders=%u distinct=%u "
+             "compiled=%u hit=%u miss=%u archiveHits=%u archiveMisses=%u archiveAdds=%u archiveAddFails=%u failedShaders=%u distinct=%u "
              "totalMs=%.0f sweepSec=%.1f",
              kPrewarmZoneCount, zonesDone, zonesFailed,
              failedList[0] ? failedList : "(none)",
@@ -1114,6 +1131,9 @@ extern "C" void Metal_PrewarmAllZones(void) {
              endStats.srcCacheHits - baseStats.srcCacheHits,
              endStats.srcCacheMisses - baseStats.srcCacheMisses,
              endStats.archiveHits - baseStats.archiveHits,
+             endStats.archiveMisses - baseStats.archiveMisses,
+             endStats.archiveAdds - baseStats.archiveAdds,
+             endStats.archiveAddFails - baseStats.archiveAddFails,
              endStats.failed - baseStats.failed,
              endStats.distinct,
              endStats.totalMs - baseStats.totalMs, sweepSec);

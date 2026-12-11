@@ -5119,9 +5119,20 @@ const GfxBackEndData *RB_PatchStaticModelCache()
 
 void __cdecl RB_EndFrame(char drawType)
 {
-    // Phase 0 census: fold this frame's constant uploads + prim/tri
-    // totals into the 1-second window (dumps the summary when due).
-    IOS_CensusFrameEnd(RB_Stats_TotalPrimCount(), RB_Stats_TotalTriCount());
+    // CENSUSFIX: real counts land in cmdbuf-local frameStats; the
+    // global g_frameStatsCur is only ever zero (draws/frame=0 forever).
+    // Sum local, pass to census, zero local after consuming (no
+    // per-frame zeroing exists; without it counts are cumulative).
+    {
+        int censusPrim = 0, censusTri = 0;
+        for (int v = 0; v < 2; ++v)
+            for (int p = 0; p < 10; ++p) {
+                censusPrim += gfxCmdBufState.prim.frameStats.viewStats[v].primStats[p].primCount;
+                censusTri += gfxCmdBufState.prim.frameStats.viewStats[v].primStats[p].triCount;
+            }
+        IOS_CensusFrameEnd(censusPrim, censusTri);
+        memset(&gfxCmdBufState.prim.frameStats, 0, sizeof(gfxCmdBufState.prim.frameStats));
+    }
     if ( (drawType & 2) != 0 )
     {
         if ( r_logFile->current.integer )

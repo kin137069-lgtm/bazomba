@@ -115,7 +115,7 @@ MetalSurface *Metal_BackbufferSurface(MetalDeviceState *state)
 }
 
 // Present one frame.
-HRESULT Metal_Present(MetalDeviceState *state)
+static HRESULT Metal_PresentInner(MetalDeviceState *state)
 {
     if (!state)
         return D3D_OK;
@@ -176,6 +176,15 @@ HRESULT Metal_Present(MetalDeviceState *state)
     state->drawable = nil;
     Metal_EndFrameBookkeeping(state);
     return D3D_OK;
+}
+
+// POOLFIX: engine thread never returns to a runloop pool; drain
+// per-frame autoreleased temporaries here.
+HRESULT Metal_Present(MetalDeviceState *state)
+{
+    @autoreleasepool {
+        return Metal_PresentInner(state);
+    }
 }
 
 namespace kisak_d3d9 {

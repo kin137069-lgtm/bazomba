@@ -167,62 +167,115 @@ extern "C" double IOS_ScreenScale(void) {
     return s_scale;
 }
 
-// Phase 3 (shader pre-warm): plain progress overlay for the first-launch
-// sweep. The sweep runs synchronously on the engine thread (a background
-// queue — WinMain never runs on the main thread), so this function only
-// ever dispatches to the main queue; the main runloop paints the label
-// while the engine thread is busy loading zones. text == NULL hides
-// and removes the label. Called ONLY from Metal_PrewarmAllZones
-// (src/ios/metal/metal_prewarm.mm); it touches no button or controls
-// code. The label is a plain UIKit label on the root view — no new
-// assets. The idle timer is disabled while the overlay is up so iOS
-// does not dim/lock the screen during a 10-20 minute first launch,
-// and re-enabled when the overlay hides.
-static UILabel *s_prewarmLabel = nil;
-extern "C" void IOS_PrewarmOverlay(const char *text) {
-    // Copy the text: the caller may free/reuse its buffer before the
-    // main queue runs.
+// Shader progress overlay (Phase 3 pre-warm + ARCHIVEFIX2 on-demand).
+// Hamza: "if you want me to wait it needs to show that it builds the
+// shaders not just a white screen." The old overlay was a translucent
+// label centred on a white window, set only inside the sweep zone
+// loop — the shared-zone load and every on-demand compile (map loads)
+// showed plain white. Now: a full-screen OPAQUE BLACK container +
+// centred label + UIProgressView (or spinner when no fraction is
+// known), brought to front on every update; window/root/game view
+// backgrounds are black too (didFinishLaunchingWithOptions), so no
+// white can show through anywhere. All entry points dispatch to the
+// main queue (callers run on engine/render/watchdog threads); the
+// main runloop paints while those threads compile. The idle timer is
+// disabled while the overlay is up so iOS does not dim/lock the
+// screen during a long first launch, re-enabled when it hides.
+// Ownership: the sweep (IOS_PrewarmOverlay / IOS_ShaderProgress) owns
+// the overlay while active — on-demand updates (watchdog in
+// metal_shader.mm) are ignored until the sweep hides it, so the
+// watchdog can never override or hide sweep progress. All owner state
+// is touched only inside main-queue blocks (FIFO), so no locking.
+static UIView *s_shaderProgressView = nil;
+static UILabel *s_shaderProgressLabel = nil;
+static UIProgressView *s_shaderProgressBar = nil;
+static UIActivityIndicatorView *s_shaderProgressSpinner = nil;
+static BOOL s_shaderProgressSweepOwns = NO;
+
+// Main queue only. text == nil hides + removes the overlay.
+static void BO1ShowShaderProgress(NSString *text, float fraction) {
+    if (!text) {
+        [s_shaderProgressView removeFromSuperview];
+        s_shaderProgressView = nil;
+        s_shaderProgressLabel = nil;
+        s_shaderProgressBar = nil;
+        s_shaderProgressSpinner = nil;
+        [UIApplication sharedApplication].idleTimerDisabled = NO;
+        return;
+    }
+    UIView *parent = s_gameView ? s_gameView.superview : nil;
+    if (!parent) parent = s_gameView;
+    if (!parent) return; // window not built yet: nothing to show on
+    if (!s_shaderProgressView) {
+        s_shaderProgressView = [[UIView alloc] initWithFrame:parent.bounds];
+        s_shaderProgressView.backgroundColor = [UIColor blackColor]; // opaque
+        s_shaderProgressView.opaque = YES;
+        s_shaderProgressView.userInteractionEnabled = NO; // touches pass through
+        s_shaderProgressView.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        s_shaderProgressLabel = [[UILabel alloc] init];
+        s_shaderProgressLabel.numberOfLines = 0;
+        s_shaderProgressLabel.textAlignment = NSTextAlignmentCenter;
+        s_shaderProgressLabel.textColor = [UIColor whiteColor];
+        s_shaderProgressLabel.font = [UIFont boldSystemFontOfSize:17];
+        [s_shaderProgressView addSubview:s_shaderProgressLabel];
+        s_shaderProgressBar = [[UIProgressView alloc]
+            initWithProgressViewStyle:UIProgressViewStyleDefault];
+        [s_shaderProgressView addSubview:s_shaderProgressBar];
+        s_shaderProgressSpinner = [[UIActivityIndicatorView alloc]
+            initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+        s_shaderProgressSpinner.color = [UIColor whiteColor];
+        [s_shaderProgressView addSubview:s_shaderProgressSpinner];
+        [parent addSubview:s_shaderProgressView];
+        [UIApplication sharedApplication].idleTimerDisabled = YES;
+    }
+    if (s_shaderProgressView.superview != parent)
+        [parent addSubview:s_shaderProgressView];
+    s_shaderProgressView.frame = parent.bounds;
+    [parent bringSubviewToFront:s_shaderProgressView];
+    s_shaderProgressLabel.text = text;
+    CGRect b = s_shaderProgressView.bounds;
+    CGFloat labelW = MIN(b.size.width - 48, 640);
+    CGSize fit = [s_shaderProgressLabel sizeThatFits:CGSizeMake(labelW, CGFLOAT_MAX)];
+    CGFloat cx = b.size.width / 2, cy = b.size.height / 2;
+    s_shaderProgressLabel.frame = CGRectMake(cx - labelW / 2, cy - fit.height - 16,
+                                             labelW, fit.height);
+    if (fraction >= 0) {
+        s_shaderProgressBar.hidden = NO;
+        [s_shaderProgressSpinner stopAnimating];
+        s_shaderProgressBar.progress = MIN(MAX(fraction, 0.0f), 1.0f);
+        CGFloat barW = MIN(b.size.width - 96, 480);
+        s_shaderProgressBar.frame = CGRectMake(cx - barW / 2, cy + 12, barW, 4);
+    } else {
+        s_shaderProgressBar.hidden = YES;
+        s_shaderProgressSpinner.center = CGPointMake(cx, cy + 28);
+        [s_shaderProgressSpinner startAnimating];
+    }
+}
+
+// Sweep progress with a 0..1 fraction (fraction < 0 = spinner).
+// text == NULL hides and releases sweep ownership.
+extern "C" void IOS_ShaderProgress(const char *text, float fraction) {
     NSString *nsText = text ? [NSString stringWithUTF8String:text] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!nsText) {
-            [s_prewarmLabel removeFromSuperview];
-            s_prewarmLabel = nil;
-            [UIApplication sharedApplication].idleTimerDisabled = NO;
-            return;
-        }
-        if (!s_prewarmLabel) {
-            UIView *parent = s_gameView ? s_gameView.superview : nil;
-            if (!parent) parent = s_gameView;
-            if (!parent) return; // window not built yet: nothing to show on
-            s_prewarmLabel = [[UILabel alloc] init];
-            s_prewarmLabel.numberOfLines = 0;
-            s_prewarmLabel.textAlignment = NSTextAlignmentCenter;
-            s_prewarmLabel.textColor = [UIColor whiteColor];
-            s_prewarmLabel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.7];
-            s_prewarmLabel.font = [UIFont boldSystemFontOfSize:16];
-            s_prewarmLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth |
-                UIViewAutoresizingFlexibleHeight |
-                UIViewAutoresizingFlexibleLeftMargin |
-                UIViewAutoresizingFlexibleRightMargin |
-                UIViewAutoresizingFlexibleTopMargin |
-                UIViewAutoresizingFlexibleBottomMargin;
-            [parent addSubview:s_prewarmLabel];
-            [UIApplication sharedApplication].idleTimerDisabled = YES;
-        }
-        s_prewarmLabel.text = nsText;
-        [s_prewarmLabel sizeToFit];
-        // Centre it, keeping it inside the view with a margin. The
-        // label is re-centred on every update because the interface
-        // rotates (portrait launch -> landscape) during boot.
-        UIView *parent = s_prewarmLabel.superview;
-        if (parent) {
-            CGRect b = parent.bounds;
-            CGRect f = s_prewarmLabel.frame;
-            CGFloat w = MIN(f.size.width + 40, b.size.width - 40);
-            CGFloat h = f.size.height + 24;
-            s_prewarmLabel.frame = CGRectMake((b.size.width - w) / 2,
-                                              (b.size.height - h) / 2, w, h);
-        }
+        s_shaderProgressSweepOwns = nsText != nil;
+        BO1ShowShaderProgress(nsText, fraction);
+    });
+}
+
+// Legacy sweep entry point (kept working): no fraction known.
+extern "C" void IOS_PrewarmOverlay(const char *text) {
+    IOS_ShaderProgress(text, -1.0f);
+}
+
+// On-demand compile progress (watchdog, metal_shader.mm). Ignored
+// while the sweep owns the overlay — including its hide, so the
+// watchdog can never hide sweep progress.
+extern "C" void IOS_OnDemandShaderProgress(const char *text) {
+    NSString *nsText = text ? [NSString stringWithUTF8String:text] : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (s_shaderProgressSweepOwns) return;
+        BO1ShowShaderProgress(nsText, -1.0f);
     });
 }
 
@@ -2306,10 +2359,15 @@ static void BO1UpdateHideButton(void) {
     // -> black screen. Let the system own the rotation; the game view
     // resizes with it (autoresizing masks below).
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    // ARCHIVEFIX2: black everywhere behind the game — the white window
+    // was half the "white screen" during shader building.
+    self.window.backgroundColor = [UIColor blackColor];
     BO1RootViewController *rootVC = [[BO1RootViewController alloc] init];
     UIView *root = [[UIView alloc] initWithFrame:self.window.bounds];
+    root.backgroundColor = [UIColor blackColor];
     root.multipleTouchEnabled = YES;
     BO1View *gameView = [[BO1View alloc] initWithFrame:root.bounds];
+    gameView.backgroundColor = [UIColor blackColor];
     // Track the root view through the rotation: the Metal layer follows the
     // view's bounds, so the drawable becomes 812x375 once landscape lands.
     gameView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;

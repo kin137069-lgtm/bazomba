@@ -49,6 +49,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <dispatch/dispatch.h>
@@ -623,8 +624,25 @@ void Metal_RenderTargetSize(MetalDeviceState *state, unsigned *w, unsigned *h);
 // write/test func, stencil state, cull mode, fill mode, scissor enable.
 // Cull/fill/scissor are encoder state in Metal, not pipeline state, but
 // they are folded into the key anyway (harmless: only extra lookups).
+// PIPEKEY: content identity for compiled shaders, never-reused unique
+// id for uncompiled/failed (nil entries stay per-object; a freed
+// object's entry can never false-hit a reused address).
+uint64_t Metal_ShaderIdentity(const MetalShader *sh, uint32_t *compiledOut)
+{
+    if (!sh) { *compiledOut = 0; return 0; }
+    if (sh->compiled && sh->function && sh->contentHash) {
+        *compiledOut = 1;
+        return sh->contentHash;
+    }
+    *compiledOut = 0;
+    return sh->uniqueId;
+}
+std::atomic<uint64_t> s_nextShaderId{1};
+unsigned s_pipeHits = 0, s_pipeMisses = 0, s_pipeNilHits = 0, s_pipeAbaGuard = 0;
+
 struct Metal_PipelineKeyData {
     uint64_t vs, ps, decl, device;
+    uint32_t vsCompiled, psCompiled;
     uint32_t rtFormat, depthFormat;
     uint32_t streamStride0, streamStride1, streamStride2;
     uint32_t blendEnable, srcBlend, dstBlend, blendOp;
@@ -642,9 +660,11 @@ uint64_t Metal_PipelineKey(MetalDeviceState *state)
     Metal_PipelineKeyData d;
     std::memset(&d, 0, sizeof(d)); // padding bytes must not affect the hash
     const DWORD *rs = state->renderState;
-    d.vs = (uint64_t)(uintptr_t)state->vertexShader;
-    d.ps = (uint64_t)(uintptr_t)state->pixelShader;
-    d.decl = (uint64_t)(uintptr_t)state->vertexDecl;
+    d.vs = state->vsIdentity;
+    d.ps = state->psIdentity;
+    d.decl = state->declIdentity;
+    d.vsCompiled = state->vsCompiled;
+    d.psCompiled = state->psCompiled;
     d.device = (uint64_t)(uintptr_t)state->device;
     // Stream strides are part of the key: the same declaration is used
     // with different vertex sizes (world 44, model 32, particle 8...),
@@ -756,10 +776,11 @@ void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline
 void Metal_DiagSessionTotalsImpl(void) {
     MetalShaderCompileStats st;
     Metal_GetShaderCompileStats(&st);
-    IOS_DiagNote("shadersum: session compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu (totals so far)",
+    IOS_DiagNote("shadersum: session compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu pipeHit=%u pipeMiss=%u pipeNil=%u pipeAba=%u (totals so far)",
                  s_shaderCompiled, st.archiveHits, st.archiveMisses, st.distinct, s_shaderFailed, s_shaderTotalMs,
                  s_shaderSlowestMs, s_shaderSlowestStage,
-                 s_pipelineEvicted, s_pipelineCache.size());
+                 s_pipelineEvicted, s_pipelineCache.size(),
+                 s_pipeHits, s_pipeMisses, s_pipeNilHits, s_pipeAbaGuard);
 }
 
 id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t key)
@@ -940,7 +961,9 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
     if (rs[D3DRS_COLORWRITEENABLE] & 8) mask |= MTLColorWriteMaskAlpha;
     attach.writeMask = mask;
     NSError *error = nil;
-    id<MTLRenderPipelineState> pipeline = [state->device newRenderPipelineStateWithDescriptor:desc error:&error];
+    // ARCHIVEFIX2: creation goes through the binary archive (proven
+    // hit/miss counting + addRenderPipelineFunctions on a miss).
+    id<MTLRenderPipelineState> pipeline = Metal_CreateRenderPipeline(state->device, desc, &error);
     if (!pipeline) {
         Metal_Log("pipeline: build failed for key %llu: %s", (unsigned long long)key,
                   error ? [[error localizedDescription] UTF8String] : "unknown error");
@@ -951,20 +974,25 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
 bool Metal_EnsurePipeline(MetalDeviceState *state)
 {
     const uint64_t key = Metal_PipelineKey(state);
-    if (key == state->pipelineKey && state->pipeline != nil)
+    if (key == state->pipelineKey && state->pipeline != nil) {
+        ++s_pipeHits;
         return true;
+    }
     auto it = s_pipelineCache.find(key);
     if (it != s_pipelineCache.end()) {
         // Cache hit — including a cached nil (failed build): skip quietly.
         state->pipeline = it->second;
         state->pipelineKey = key;
         if (it->second != nil) {
+            ++s_pipeHits;
             s_pipelineLRU.remove(key);
             s_pipelineLRU.push_front(key);
             return true;
         }
+        ++s_pipeNilHits;
         return false;
     }
+    ++s_pipeMisses;
     id<MTLRenderPipelineState> pipeline = Metal_BuildPipeline(state, key);
     Metal_PipelineCacheInsert(key, pipeline);
     state->pipeline = pipeline;
@@ -1866,7 +1894,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -2434,11 +2462,12 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 MetalShaderCompileStats st;
                 Metal_GetShaderCompileStats(&st);
                 IOS_DiagSummary("shader",
-                    "shadersum: compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu constOverflow=%u",
+                    "shadersum: compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu constOverflow=%u pipeHit=%u pipeMiss=%u pipeNil=%u pipeAba=%u",
                     s_shaderCompiled, st.archiveHits, st.archiveMisses, st.distinct, s_shaderFailed, s_shaderTotalMs,
                     s_shaderSlowestMs, s_shaderSlowestStage,
                     s_pipelineEvicted, s_pipelineCache.size(),
-                    s_constOverflowCount);
+                    s_constOverflowCount,
+                    s_pipeHits, s_pipeMisses, s_pipeNilHits, s_pipeAbaGuard);
             }
         }
         // Build Q (lineprobe, L12): the SCENE RT's last row/col vs the
@@ -3247,6 +3276,18 @@ HRESULT IDirect3DDevice9::CreateVertexDeclaration(const D3DVERTEXELEMENT9 *eleme
         ++count;
     }
     native->count = count;
+    {
+        uint64_t h = Metal_Fnv1a(&count, sizeof(count));
+        for (unsigned i = 0; i < count; ++i) {
+            const D3DVERTEXELEMENT9 &e = native->elements[i];
+            h = Metal_Fnv1a(&e.Stream, sizeof(e.Stream), h);
+            h = Metal_Fnv1a(&e.Offset, sizeof(e.Offset), h);
+            h = Metal_Fnv1a(&e.Type, sizeof(e.Type), h);
+            h = Metal_Fnv1a(&e.Usage, sizeof(e.Usage), h);
+            h = Metal_Fnv1a(&e.UsageIndex, sizeof(e.UsageIndex), h);
+        }
+        native->contentHash = h ? h : 1;
+    }
     Metal_BuildVertexDescriptor(native);
     return Metal_Wrap(native, decl);
 }
@@ -3259,6 +3300,7 @@ HRESULT IDirect3DDevice9::CreateVertexShader(const DWORD *function, IDirect3DVer
     if (!native)
         return E_OUTOFMEMORY;
     native->isPixel = false;
+    native->uniqueId = s_nextShaderId.fetch_add(1, std::memory_order_relaxed);
     native->version = function[0] & 0xFFFF; // 0x0300 for SM3
     native->bytecode = function; // borrowed from loadDef (not owned)
     native->bytecodeSize = 0;    // unknown here — the shader agent walks
@@ -3290,6 +3332,7 @@ HRESULT IDirect3DDevice9::CreatePixelShader(const DWORD *function, IDirect3DPixe
     if (!native)
         return E_OUTOFMEMORY;
     native->isPixel = true;
+    native->uniqueId = s_nextShaderId.fetch_add(1, std::memory_order_relaxed);
     native->version = function[0] & 0xFFFF; // 0x0300 for SM3
     native->bytecode = function; // borrowed from loadDef (not owned)
     native->bytecodeSize = 0;    // unknown here — see CreateVertexShader.
@@ -3801,9 +3844,15 @@ HRESULT IDirect3DDevice9::SetVertexDeclaration(IDirect3DVertexDeclaration9 *decl
     MetalDeviceState *s = Metal_DeviceState(this);
     if (!s)
         return D3DERR_INVALIDCALL;
-    if (s->vertexDecl != decl) {
-        s->vertexDecl = decl;
-        Metal_InvalidatePipeline(s);
+    {
+        MetalVertexDecl *nd = decl ? Metal_Unwrap<MetalVertexDecl>(decl) : nullptr;
+        const uint64_t id = nd ? nd->contentHash : 0;
+        if (s->vertexDecl != decl || s->declIdentity != id) {
+            if (s->vertexDecl == decl && s->declIdentity != id) ++s_pipeAbaGuard;
+            s->vertexDecl = decl;
+            s->declIdentity = id;
+            Metal_InvalidatePipeline(s);
+        }
     }
     return D3D_OK;
 }
@@ -3819,9 +3868,22 @@ HRESULT IDirect3DDevice9::SetVertexShader(IDirect3DVertexShader9 *shader)
     MetalDeviceState *s = Metal_DeviceState(this);
     if (!s)
         return D3DERR_INVALIDCALL;
-    if (s->vertexShader != shader) {
-        s->vertexShader = shader;
-        Metal_InvalidatePipeline(s);
+    {
+        uint32_t comp = 0;
+        const uint64_t id = Metal_ShaderIdentity(
+            shader ? Metal_Unwrap<MetalShader>(shader) : nullptr, &comp);
+        if (s->vertexShader != shader || s->vsIdentity != id || s->vsCompiled != comp) {
+            if (s->vertexShader == shader && shader && s->vsIdentity != id) {
+                ++s_pipeAbaGuard;
+                Metal_Log("pipeline: PIPEKEY aba-guard vs addr=%p oldId=%llx newId=%llx",
+                          (void *)shader, (unsigned long long)s->vsIdentity,
+                          (unsigned long long)id);
+            }
+            s->vertexShader = shader;
+            s->vsIdentity = id;
+            s->vsCompiled = comp;
+            Metal_InvalidatePipeline(s);
+        }
     }
     return D3D_OK;
 }
@@ -3851,9 +3913,22 @@ HRESULT IDirect3DDevice9::SetPixelShader(IDirect3DPixelShader9 *shader)
     MetalDeviceState *s = Metal_DeviceState(this);
     if (!s)
         return D3DERR_INVALIDCALL;
-    if (s->pixelShader != shader) {
-        s->pixelShader = shader;
-        Metal_InvalidatePipeline(s);
+    {
+        uint32_t comp = 0;
+        const uint64_t id = Metal_ShaderIdentity(
+            shader ? Metal_Unwrap<MetalShader>(shader) : nullptr, &comp);
+        if (s->pixelShader != shader || s->psIdentity != id || s->psCompiled != comp) {
+            if (s->pixelShader == shader && shader && s->psIdentity != id) {
+                ++s_pipeAbaGuard;
+                Metal_Log("pipeline: PIPEKEY aba-guard ps addr=%p oldId=%llx newId=%llx",
+                          (void *)shader, (unsigned long long)s->psIdentity,
+                          (unsigned long long)id);
+            }
+            s->pixelShader = shader;
+            s->psIdentity = id;
+            s->psCompiled = comp;
+            Metal_InvalidatePipeline(s);
+        }
     }
     return D3D_OK;
 }

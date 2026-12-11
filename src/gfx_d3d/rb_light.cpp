@@ -1060,8 +1060,11 @@ unsigned int __cdecl R_GetLightingAtPoint(
     {
         primaryLightIndex = LOBYTE(lightGrid->sunPrimaryLightIndex);
     }
-    else if (lightGrid->hasLightRegions && primaryLightIndex != lightGrid->sunPrimaryLightIndex)
+    else if (lightGrid->hasLightRegions && primaryLightIndex != lightGrid->sunPrimaryLightIndex && nonSunPrimaryLightIndex)
     {
+        // FIXA: only override when the box test found a real non-sun
+        // light; overriding with 0 discarded the grid light for NONE
+        // (black faces, lt=0). Keep the grid light otherwise.
         primaryLightIndex = nonSunPrimaryLightIndex;
     }
     // 6h round (black faces) — DIAGNOSTIC ONLY, cause NOT proven: when
