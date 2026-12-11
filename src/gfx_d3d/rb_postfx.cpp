@@ -351,6 +351,7 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) * 0.25f : (float)(32.0 - v11) / 32.0;
   gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) * 0.25f : (float)(32.0 - v10) / 32.0;
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8);
+  // glowtune2 stronger (2026-12-11: GLOWTUNE never reached device, logs-2301 subst ends HITVEIL5; exponent 1.5 convex + gain x0.35 so halo hugs bright cores, diffuse wall blob ~0.1x)
   // glowtune (2026-12-11, Hamza's eyes): menu halo sits as a diffuse
   // blob above the right TVs. Chain geometry/constants are stock
   // (audited), but the remap lo branch is strongly concave
@@ -368,19 +369,19 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
        && viewInfo->bloom.bloomColorScale[1] < 0.5f
        && viewInfo->bloom.bloomColorScale[2] < 0.5f )
   {
-      gfxCmdBufSourceState.input.consts[126][0] = 1.0f;
-      gfxCmdBufSourceState.input.consts[126][1] = 1.0f;
-      gfxCmdBufSourceState.input.consts[126][2] = 1.0f;
+      gfxCmdBufSourceState.input.consts[126][0] = 1.5f;
+      gfxCmdBufSourceState.input.consts[126][1] = 1.5f;
+      gfxCmdBufSourceState.input.consts[126][2] = 1.5f;
       R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL5);
-      gfxCmdBufSourceState.input.consts[129][0] *= 0.5f;
-      gfxCmdBufSourceState.input.consts[129][1] *= 0.5f;
-      gfxCmdBufSourceState.input.consts[129][2] *= 0.5f;
+      gfxCmdBufSourceState.input.consts[129][0] *= 0.35f;
+      gfxCmdBufSourceState.input.consts[129][1] *= 0.35f;
+      gfxCmdBufSourceState.input.consts[129][2] *= 0.35f;
       R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8);
       static bool s_glowtuneLogged = false;
       if ( !s_glowtuneLogged )
       {
           s_glowtuneLogged = true;
-          Com_Printf(14, "glowtune: loExp=1.0 loGainX=0.5 cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f)\n",
+          Com_Printf(14, "glowtune2: loExp=1.5 loGainX=0.35 cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f)\n",
                      viewInfo->bloom.bloomColorScale[0],
                      viewInfo->bloom.bloomColorScale[1],
                      viewInfo->bloom.bloomColorScale[2],
