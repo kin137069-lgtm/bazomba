@@ -673,6 +673,26 @@ void __cdecl RB_DrawFullScreenColoredQuad(
             gfxCmdBufSourceState.renderTargetHeight,
             vp.x, vp.y, vp.width, vp.height,
             (int)gfxCmdBufSourceState.viewportBehavior);
+      // GLOWOFF probe: glow still offset after magenta band cleared
+      // (logs-20261211-2119 bloomsum clean). Log every fullscreen
+      // quad's material + geometry inputs 1/s so the next log names
+      // which stage's rt/projVp/scissor/clip-lookup disagrees.
+      IOS_DiagSummary("glowprobe",
+          "glowprobe: mat=%s rt=%dx%d projVp=(%d,%d %dx%d) behavior=%d scEn=%d sc=(%d,%d %dx%d) clipScale=(%.4f,%.4f) clipOff=(%.4f,%.4f)",
+          (material && material->info.name) ? material->info.name : "(null)",
+          gfxCmdBufSourceState.renderTargetWidth,
+          gfxCmdBufSourceState.renderTargetHeight,
+          vp.x, vp.y, vp.width, vp.height,
+          (int)gfxCmdBufSourceState.viewportBehavior,
+          (int)gfxCmdBufSourceState.scissorEnabled,
+          gfxCmdBufSourceState.scissorViewport.x,
+          gfxCmdBufSourceState.scissorViewport.y,
+          gfxCmdBufSourceState.scissorViewport.width,
+          gfxCmdBufSourceState.scissorViewport.height,
+          gfxCmdBufSourceState.input.consts[72][0],
+          gfxCmdBufSourceState.input.consts[72][1],
+          gfxCmdBufSourceState.input.consts[73][0],
+          gfxCmdBufSourceState.input.consts[73][1]);
       gfxCmdBufState.viewport = vp;
       R_HW_SetViewport(gfxCmdBufState.prim.device, &vp,
                        gfxCmdBufState.depthRangeNear,

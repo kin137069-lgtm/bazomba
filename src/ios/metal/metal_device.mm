@@ -2899,7 +2899,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -4157,8 +4157,11 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
                                             : MTLCullModeBack];
     const float depthBias = Metal_FloatBits(rs[D3DRS_DEPTHBIAS]);
     const float slopeBias = Metal_FloatBits(rs[D3DRS_SLOPESCALEDEPTHBIAS]);
-    if (depthBias != 0.0f || slopeBias != 0.0f)
-        [enc setDepthBias:depthBias slopeScale:slopeBias clamp:0.0f];
+    // GLOWOFF: encoder state persists across draws in a pass. Setting
+    // depth bias / scissor only when non-default leaves the previous
+    // draw's values live for later draws in the same pass (D3D9 has
+    // explicit enable bits; Metal does not). Always set both.
+    [enc setDepthBias:depthBias slopeScale:slopeBias clamp:0.0f];
     // Blend colour (BLENDFACTOR): only when a blend factor is actually used.
     if (rs[D3DRS_SRCBLEND] == D3DBLEND_BLENDFACTOR || rs[D3DRS_DESTBLEND] == D3DBLEND_BLENDFACTOR ||
         rs[D3DRS_SRCBLENDALPHA] == D3DBLEND_BLENDFACTOR ||
@@ -4202,13 +4205,19 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
                   state->vsConst[0][0], state->vsConst[0][1], state->vsConst[0][2], state->vsConst[0][3],
                   state->vsConst[1][0], state->vsConst[1][1], state->vsConst[1][2], state->vsConst[1][3]);
     }
-    // Scissor (only when SCISSORTESTENABLE; clamped to the target, so a
-    // bad rect cannot trip Metal validation).
-    if (rs[D3DRS_SCISSORTESTENABLE]) {
-        const long x0 = std::max(0l, (long)state->scissor.left);
-        const long y0 = std::max(0l, (long)state->scissor.top);
-        const long x1 = std::max(x0, std::min((long)rtW, (long)state->scissor.right));
-        const long y1 = std::max(y0, std::min((long)rtH, (long)state->scissor.bottom));
+    // Scissor: always set. When SCISSORTESTENABLE is off, D3D9 means
+    // no clipping, but a Metal encoder keeps the last scissor rect
+    // set in this pass — a stale rect from an earlier draw would
+    // silently clip later draws (fullscreen post/bloom quads in a
+    // shared pass) to that rect. Off = full target rect.
+    {
+        long x0 = 0, y0 = 0, x1 = (long)rtW, y1 = (long)rtH;
+        if (rs[D3DRS_SCISSORTESTENABLE]) {
+            x0 = std::max(0l, (long)state->scissor.left);
+            y0 = std::max(0l, (long)state->scissor.top);
+            x1 = std::max(x0, std::min((long)rtW, (long)state->scissor.right));
+            y1 = std::max(y0, std::min((long)rtH, (long)state->scissor.bottom));
+        }
         MTLScissorRect sr;
         sr.x = (NSUInteger)x0;
         sr.y = (NSUInteger)y0;
