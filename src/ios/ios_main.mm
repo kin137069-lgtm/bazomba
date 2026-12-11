@@ -1055,6 +1055,10 @@ extern "C" void IOS_SndResume(void);
 // plays while the Notification Center / Control Center is open.
 extern "C" void IOS_SndPause(void);
 extern "C" int CG_IsDrivingVehicle(int localClientNum);
+extern "C" int IOS_RunProbeState(int localClientNum, float *speed,
+                                 int *pmFlags, int *sprintBtnUpReq,
+                                 int *lastSprintStart, int *lastSprintEnd,
+                                 int *sprintDuration); // RUNPROBE
 extern "C" void IOS_SetCarMode(int on);
 extern "C" int IOS_CarMode(void);
 // 6h round: sprint key state for the runbind verification log below.
@@ -1216,7 +1220,10 @@ static void IOS_UpdateButtonVisibility(int force) {
         static int s_runbindTick = 0;
         static int s_runbindLastTick = -100;
         ++s_runbindTick;
-        if (gameplay && playersKb[0][KB_SPRINT].active && s_runbindTick - s_runbindLastTick >= 10)
+        // RUNPROBE: also log when the RUN touch is held but kb30 never
+        // activates (that split is the discriminator), and carry map,
+        // touch state, cmd moves and predicted sprint state/speed.
+        if (gameplay && (IOS_SprintHeld() || playersKb[0][KB_SPRINT].active) && s_runbindTick - s_runbindLastTick >= 10)
         {
             s_runbindLastTick = s_runbindTick;
             const char *runBind = Key_GetBinding(0, 16, 0);
@@ -1224,13 +1231,20 @@ static void IOS_UpdateButtonVisibility(int force) {
             int cmdOk = CL_GetUserCmd(0, CL_GetCurrentCmdNumber(0), &cmd);
             // Phase 2: same line, through the summary hub (both logs,
             // 1/s) instead of kisakblack-only printf. Text unchanged.
+            float rpSpeed = -1.0f;
+            int rpPmFlags = 0, rpBtnUp = -1, rpStart = -1, rpEnd = -1, rpDur = -1;
+            int rpOk = IOS_RunProbeState(0, &rpSpeed, &rpPmFlags, &rpBtnUp,
+                                         &rpStart, &rpEnd, &rpDur);
             IOS_DiagSummary("runbind",
-                "bazomba runbind: binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d%s",
+                "bazomba runbind: map=%s touchHeld=%d binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d rightmove=%d speed=%.1f pmFlags=0x%x sprintBtnUpReq=%d lastSprintStart=%d lastSprintEnd=%d sprintDuration=%d%s%s",
+                   map, IOS_SprintHeld() ? 1 : 0,
                    runBind ? runBind : "(none)",
                    playersKb[0][KB_SPRINT].active ? 1 : 0,
                    cmdOk ? (cmd.button_bits.testBit(1) ? 1 : 0) : -1,
                    cmdOk ? (int)cmd.forwardmove : 0,
-                   cmdOk ? "" : " (no cmd)");
+                   cmdOk ? (int)cmd.rightmove : 0,
+                   rpSpeed, (unsigned)rpPmFlags, rpBtnUp, rpStart, rpEnd, rpDur,
+                   cmdOk ? "" : " (no cmd)", rpOk ? "" : " (no ps)");
         }
     }
     // Build Q (car mode): driving = the local player is the DRIVER of a

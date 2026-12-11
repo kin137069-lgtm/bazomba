@@ -78,6 +78,7 @@
 //   Metal_EnsureDrawableTexture ..... metal_device.mm (current drawable)
 //   Metal_TextureEnsureGPU .......... metal_texture.mm (create a texture's GPU texture)
 MetalSurface *Metal_BackbufferSurface(MetalDeviceState *state);
+extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
 bool Metal_TextureEnsureGPU(MetalTexture *tex);
 // Defined below in this file (forward-declared for the resolver helper).
@@ -494,6 +495,37 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
         Metal_LogSurface(state, "dst", dstSurf, dstSurf->tex);
         return D3DERR_INVALIDCALL;
     }
+    // STRETCHBG (2026-12-11, logs-2051 tail): backgrounded, the BGRETURN
+    // gate skips drawable acquire, draws are skipped (no render pass),
+    // then the engine still resolves the backbuffer placeholder into an
+    // image. The placeholder has no texture (no presented frame exists
+    // to copy), resolution returned nil, StretchRect returned
+    // D3DERR_INVALIDCALL, and every engine StretchRect caller treats
+    // failure as ERR_FATAL (rb_backend.cpp:1348/1352/1808,
+    // rb_postfx.cpp:3175, RB_BlurScreen) — SYS ERROR death on
+    // backgrounding. Rule: while backgrounded, a StretchRect touching
+    // the backbuffer placeholder (src resolve or dst frame-buffer
+    // write) succeeds as a no-op: there is no presented frame to copy
+    // into or out of, and the next foreground frame re-resolves from a
+    // real drawable. Foreground is untouched: an unresolved texture
+    // in the foreground still logs and fails exactly as before.
+    if (IOS_AppInBackground()
+        && (srcSurf == Metal_BackbufferSurface(state)
+            || dstSurf == Metal_BackbufferSurface(state))) {
+        static unsigned s_stretchBgSkipped = 0;
+        static double s_stretchBgLastLog = 0;
+        ++s_stretchBgSkipped;
+        double nowSec = CFAbsoluteTimeGetCurrent();
+        if (nowSec - s_stretchBgLastLog >= 1.0) {
+            s_stretchBgLastLog = nowSec;
+            Metal_Log("stretchbg: skipped-background count=%u srcBB=%d dstBB=%d fmt=%u %ux%u (no presented frame; no-op success)",
+                      s_stretchBgSkipped,
+                      srcSurf == Metal_BackbufferSurface(state) ? 1 : 0,
+                      dstSurf == Metal_BackbufferSurface(state) ? 1 : 0,
+                      unsigned(srcSurf->format), srcSurf->width, srcSurf->height);
+        }
+        return D3D_OK;
+    }
     // Resolve each side to the texture the blit should use. A nil tex is
     // legitimate (backbuffer placeholder, never-uploaded parent, fresh
     // standalone surface) and is fixed here, not a failure — the engine
@@ -580,6 +612,24 @@ HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3D
         return D3DERR_INVALIDCALL;
     MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(renderTarget);
     MetalSurface *dstSurf = Metal_Unwrap<MetalSurface>(destSurface);
+    // STRETCHBG class sweep: GetRenderTargetData has a fatal-treated
+    // caller (rb_backend.cpp:3129). While backgrounded with the
+    // backbuffer placeholder as source there is no presented frame to
+    // read back — succeed as a no-op instead of failing fatally.
+    // Foreground behaviour unchanged.
+    if (srcSurf && IOS_AppInBackground()
+        && srcSurf == Metal_BackbufferSurface(state)) {
+        static unsigned s_grtdBgSkipped = 0;
+        static double s_grtdBgLastLog = 0;
+        ++s_grtdBgSkipped;
+        double nowSec = CFAbsoluteTimeGetCurrent();
+        if (nowSec - s_grtdBgLastLog >= 1.0) {
+            s_grtdBgLastLog = nowSec;
+            Metal_Log("stretchbg: GetRenderTargetData skipped-background count=%u (no presented frame; no-op success)",
+                      s_grtdBgSkipped);
+        }
+        return D3D_OK;
+    }
     if (!srcSurf || !dstSurf || !srcSurf->tex)
         return D3DERR_INVALIDCALL;
     if (srcSurf->isDepth || Metal_FormatIsDepth(srcSurf->format)) {

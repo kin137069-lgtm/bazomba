@@ -2899,7 +2899,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -5209,6 +5209,45 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                     (const void *)state->boundTexture[3],
                     (const void *)state->boundTexture[4]);
             }
+        }
+    }
+    // HITVEIL2 probe (log-only, FINDINGS-20261211-1932 \u00a71.5): at draw
+    // time, white material + tech4 + fullscreen quad \u2014 log what is
+    // actually bound in s0. s0 != 1x1 $white => stale-slot binding is
+    // the gray-veil cause; s0 == 1x1 => binding exonerated, loss is
+    // varying/post. 1/s. No behaviour change.
+    if (g_metalCurrentTechType == 4 && g_metalCurrentMaterialName
+        && !strcmp(g_metalCurrentMaterialName, "white")
+        && primCount == 2
+        && state->viewportSet
+        && state->viewport.Width * 2 >= state->backBufferWidth) {
+        static double s_hitveil2LastEmit = 0;
+        double hvNow = CFAbsoluteTimeGetCurrent();
+        if (hvNow - s_hitveil2LastEmit >= 1.0) {
+            s_hitveil2LastEmit = hvNow;
+            id<MTLTexture> s0 = Metal_TextureForBinding(state, state->boundTexture[0]);
+            MetalSurface *rt = state->renderTarget
+                ? Metal_Unwrap<MetalSurface>(state->renderTarget) : nullptr;
+            IOS_DiagSummary("hitveil2",
+                "hitveil2: frame=%u s0=%p s0tex=%p %lux%lu fmt=%u type=%u lv=%u rt=%p %ux%u fmt=%u blendEn=%u src%u/dst%u vsId=%llu psId=%llu vp=%lux%lu",
+                s_frameIndex,
+                (const void *)state->boundTexture[0],
+                s0 ? (const void *)s0 : nullptr,
+                s0 ? (unsigned long)s0.width : 0UL,
+                s0 ? (unsigned long)s0.height : 0UL,
+                s0 ? unsigned(s0.pixelFormat) : 0u,
+                s0 ? unsigned(s0.textureType) : 0u,
+                s0 ? unsigned(s0.mipmapLevelCount) : 0u,
+                (const void *)state->renderTarget,
+                rt ? rt->width : 0u, rt ? rt->height : 0u,
+                rt ? unsigned(rt->format) : 0u,
+                unsigned(state->renderState[D3DRS_ALPHABLENDENABLE]),
+                unsigned(state->renderState[D3DRS_SRCBLEND]),
+                unsigned(state->renderState[D3DRS_DESTBLEND]),
+                (unsigned long long)state->vsIdentity,
+                (unsigned long long)state->psIdentity,
+                (unsigned long)state->viewport.Width,
+                (unsigned long)state->viewport.Height);
         }
     }
     Metal_NoteDrawTarget(state);

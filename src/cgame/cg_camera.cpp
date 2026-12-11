@@ -557,6 +557,29 @@ extern "C" int CG_IsDrivingVehicle(int localClientNum)
     return ((ps->eFlags & 0x4000) != 0 && ps->viewlocked_entNum != 1023 && !ps->vehiclePos) ? 1 : 0;
 }
 
+// RUNPROBE (log-only): predicted player sprint state for the iOS RUN
+// discriminating log (ios_main.mm runbind). Returns 0 with no snapshot.
+// speed = horizontal velocity magnitude; pm_flags reported raw so no
+// stance-bit guess is baked in.
+extern "C" int IOS_RunProbeState(int localClientNum, float *speed,
+                                 int *pmFlags, int *sprintBtnUpReq,
+                                 int *lastSprintStart, int *lastSprintEnd,
+                                 int *sprintDuration)
+{
+    cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    if (!cgameGlob || !cgameGlob->snap)
+        return 0;
+    playerState_s *ps = &cgameGlob->predictedPlayerState;
+    float vx = ps->velocity[0], vy = ps->velocity[1];
+    *speed = __builtin_sqrtf(vx * vx + vy * vy);
+    *pmFlags = ps->pm_flags;
+    *sprintBtnUpReq = ps->sprintState.sprintButtonUpRequired;
+    *lastSprintStart = ps->sprintState.lastSprintStart;
+    *lastSprintEnd = ps->sprintState.lastSprintEnd;
+    *sprintDuration = ps->sprintState.sprintDuration;
+    return 1;
+}
+
 int __cdecl CG_RemapVehicleButton(int localClientNum, int *twokeys, int button)
 {
     int bindCount; // [esp+0h] [ebp-4h]
