@@ -833,6 +833,7 @@ void Metal_GetPipelineCacheCounts(unsigned *hit, unsigned *miss,
                                   unsigned *evict, unsigned *distinct,
                                   unsigned *size, unsigned *cap);
 void Metal_SessionSummaryLog(const char *event);
+extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
 extern "C" void IOS_MetalHWViewport(unsigned *x, unsigned *y,
                                     unsigned *w, unsigned *h);
 // COVERAGE (2026-12-11): journal replay into the pipeline cache on

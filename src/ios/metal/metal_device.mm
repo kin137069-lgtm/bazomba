@@ -865,10 +865,9 @@ uint64_t Metal_ShaderIdentity(const MetalShader *sh, uint32_t *compiledOut)
 }
 std::atomic<uint64_t> s_nextShaderId{1};
 unsigned s_pipeHits = 0, s_pipeMisses = 0, s_pipeNilHits = 0, s_pipeAbaGuard = 0;
-// LOGSYS cause counters (see metal_internal.h).
-std::atomic<uint64_t> g_logPresentWaitUs{0};
-std::atomic<uint64_t> g_logSerializeUsTotal{0};
-std::atomic<uint64_t> g_logPipeBuildUs{0};
+// LOGSYS cause counters defined at global scope below (extern in
+// metal_internal.h; defining them in this anonymous namespace made
+// every use ambiguous).
 uint64_t s_worstFrameUs = 0;
 double s_launchTime = 0;
 // LOGSYS midgamebuild reason: keys ever inserted this session.
@@ -2507,6 +2506,11 @@ void Metal_DiagSessionTotals(void)
     Metal_DiagSessionTotalsImpl();
 }
 
+// LOGSYS cause counters (global scope; extern in metal_internal.h).
+std::atomic<uint64_t> g_logPresentWaitUs{0};
+std::atomic<uint64_t> g_logSerializeUsTotal{0};
+std::atomic<uint64_t> g_logPipeBuildUs{0};
+
 // LOGSYS: pipeline cache counts for the diag tick deltas.
 void Metal_GetPipelineCacheCounts(unsigned *hit, unsigned *miss,
                                   unsigned *evict, unsigned *distinct,
@@ -2623,7 +2627,6 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     // existing balance path in Present (commit without present,
     // semaphore signalled). Logged once per background episode.
     {
-        extern "C" int IOS_AppInBackground(void);
         static bool s_bgGateLogged = false;
         if (IOS_AppInBackground()) {
             if (!s_bgGateLogged) {
