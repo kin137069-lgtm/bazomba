@@ -5232,7 +5232,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                 "hitveil2: frame=%u s0=%p s0tex=%p %lux%lu fmt=%u type=%u lv=%u rt=%p %ux%u fmt=%u blendEn=%u src%u/dst%u vsId=%llu psId=%llu vp=%lux%lu",
                 s_frameIndex,
                 (const void *)state->boundTexture[0],
-                s0 ? (const void *)s0 : nullptr,
+                s0 ? (__bridge const void *)s0 : nullptr,
                 s0 ? (unsigned long)s0.width : 0UL,
                 s0 ? (unsigned long)s0.height : 0UL,
                 s0 ? unsigned(s0.pixelFormat) : 0u,
