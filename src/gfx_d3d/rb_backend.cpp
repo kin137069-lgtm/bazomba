@@ -688,8 +688,11 @@ void __cdecl RB_DrawFullScreenColoredQuad(
       // split by viewportBehavior so the apply pass (FOR_VIEW)
       // is not starved by the downsample (FULL) in the 1/s throttle.
       R_UpdateViewport(&gfxCmdBufSourceState, &vp);
-      IOS_DiagSummary(gfxCmdBufSourceState.viewportBehavior == GFX_USE_VIEWPORT_FULL
-                          ? "glowprobeFull" : "glowprobeView",
+      // GLOWCENT2: throttle per material, not per behavior — the
+      // Full category was starved by bloom_downsample_ldr (first
+      // each second), so convolution/remap/blur/smooth transforms
+      // were never logged. Category = material name.
+      IOS_DiagSummary((material && material->info.name) ? material->info.name : "glowprobeNull",
           "glowprobe: mat=%s rt=%dx%d projVp=(%d,%d %dx%d) sceneVp=(%d,%d %dx%d) behavior=%d scEn=%d sc=(%d,%d %dx%d) clipScale=(%.4f,%.4f) clipOff=(%.4f,%.4f)",
           (material && material->info.name) ? material->info.name : "(null)",
           gfxCmdBufSourceState.renderTargetWidth,

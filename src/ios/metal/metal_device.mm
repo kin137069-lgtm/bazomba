@@ -2899,7 +2899,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -2962,16 +2962,19 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                                   float *alphaMean = nullptr,
                                   float *alphaMax = nullptr,
                                   float *quadMax = nullptr, // [TL,TR,BL,BR]
-                                  // GLOWCENT: [centX, centY, bboxMaxX, bboxMaxY]
-                                  // normalized 0-1; centroid luma-weighted,
-                                  // bbox = max x/y with luma > 0.02.
+                                  // GLOWCENT: [centX, centY, bboxMaxX, bboxMaxY,
+                                  // centTX, centTY] normalized 0-1; centroid
+                                  // luma-weighted, bbox = max x/y with
+                                  // luma > 0.02, centT = centroid of only
+                                  // luma > 0.02 pixels (separates remap
+                                  // thresholding from geometry shift).
                                   float *centBBox = nullptr)
 {
     meanR = meanG = meanB = maxV = 0.0f;
     if (alphaMean) *alphaMean = 0.0f;
     if (alphaMax) *alphaMax = 0.0f;
     if (quadMax) quadMax[0] = quadMax[1] = quadMax[2] = quadMax[3] = 0.0f;
-    if (centBBox) centBBox[0] = centBBox[1] = centBBox[2] = centBBox[3] = 0.0f;
+    if (centBBox) centBBox[0] = centBBox[1] = centBBox[2] = centBBox[3] = centBBox[4] = centBBox[5] = 0.0f;
     w = h = 0;
     if (failReason)
         *failReason = "none";
@@ -3019,6 +3022,7 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     double sumR = 0.0, sumG = 0.0, sumB = 0.0, maxD = 0.0;
     double sumA = 0.0, maxA = 0.0, quadD[4] = {0.0, 0.0, 0.0, 0.0}; // BLOOMPROBE
     double centW = 0.0, centX = 0.0, centY = 0.0; // GLOWCENT
+    double centTW = 0.0, centTX = 0.0, centTY = 0.0; // GLOWCENT2
     unsigned bboxX = 0, bboxY = 0;
     const double count = (double)w * (double)h;
     for (unsigned y = 0; y < h; ++y)
@@ -3045,6 +3049,9 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                 if (luma > 0.02) {
                     if (x > bboxX) bboxX = x;
                     if (y > bboxY) bboxY = y;
+                    centTW += luma;
+                    centTX += luma * (x + 0.5);
+                    centTY += luma * (y + 0.5);
                 }
             }
         }
@@ -3063,6 +3070,10 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
         centBBox[1] = (float)(centY / centW / h);
         centBBox[2] = (float)((bboxX + 1) / (double)w);
         centBBox[3] = (float)((bboxY + 1) / (double)h);
+        if (centTW > 0.0) {
+            centBBox[4] = (float)(centTX / centTW / w);
+            centBBox[5] = (float)(centTY / centTW / h);
+        }
     }
     return true;
 }
@@ -3545,9 +3556,9 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         // raw vision bp), and a stage verdict. Two lines/session-second
         // become one; no numbers are lost.
         const char *m3why = "none", *pgwhy = "none", *powhy = "none";
-        float m3cPre[4] = {0,0,0,0}; bool m3ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3, m3r, m3g, m3b, m3max, m3w, m3h, &m3why, nullptr, nullptr, nullptr, m3cPre);
+        float m3cPre[6] = {0,0,0,0,0,0}; float m3q[4] = {0,0,0,0}; bool m3ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3, m3r, m3g, m3b, m3max, m3w, m3h, &m3why, nullptr, nullptr, m3q, m3cPre);
         float pgq[4] = {0, 0, 0, 0}; // MAGENTA2 bandprobe
-        float pgc[4] = {0,0,0,0}, poc[4] = {0,0,0,0}; // GLOWCENT
+        float pgc[6] = {0,0,0,0,0,0}, poc[6] = {0,0,0,0,0,0}; // GLOWCENT
         bool pgok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PING, pgr, pgg, pgb, pgmax, pgw, pgh, &pgwhy, nullptr, nullptr, pgq, pgc);
         bool pook = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PONG, por, pog, pob, pomax, pow, poh, &powhy, nullptr, nullptr, nullptr, poc);
         float bpClamped[4] = {0, 0, 0, 0}, bc123 = 0, bc128 = 0, bc129 = 0;
@@ -3570,7 +3581,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         const char *m1why = "none", *m2why = "none", *rswhy = "none";
         float m1aMean = 0, m1aMax = 0, m1q[4] = {0, 0, 0, 0}; // BLOOMPROBE
         float m2aMean = 0, m2aMax = 0, m2q[4] = {0, 0, 0, 0};
-        float m1c[4] = {0,0,0,0}, m2c[4] = {0,0,0,0}; // GLOWCENT
+        float m1c[6] = {0,0,0,0,0,0}, m2c[6] = {0,0,0,0,0,0}; // GLOWCENT
         bool m1ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP1, m1r, m1g, m1b, m1max, m1w, m1h, &m1why, &m1aMean, &m1aMax, m1q, m1c);
         bool m2ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP2, m2r, m2g, m2b, m2max, m2w, m2h, &m2why, &m2aMean, &m2aMax, m2q, m2c);
         bool rsok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsr, rsg, rsb, rsmax, rsw, rsh, &rswhy);
@@ -3609,13 +3620,14 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             // toward top-left is where the glow shift enters; equal
             // ratios across stages put the shift in apply/composite.
             IOS_DiagSummary("glowcent",
-                "glowcent: frame=%u MIP1 cent=(%.4f,%.4f) bbox=(%.4f,%.4f) MIP2 cent=(%.4f,%.4f) bbox=(%.4f,%.4f) MIP3 cent=(%.4f,%.4f) bbox=(%.4f,%.4f) PING cent=(%.4f,%.4f) bbox=(%.4f,%.4f) PONG cent=(%.4f,%.4f) bbox=(%.4f,%.4f)",
+                "glowcent: frame=%u MIP1 cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) MIP2 cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) MIP3 %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) q3=(%.3f,%.3f,%.3f,%.3f) PING %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) PONG %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f)",
                 s_frameIndex,
-                m1c[0], m1c[1], m1c[2], m1c[3],
-                m2c[0], m2c[1], m2c[2], m2c[3],
-                m3cPre[0], m3cPre[1], m3cPre[2], m3cPre[3],
-                pgc[0], pgc[1], pgc[2], pgc[3],
-                poc[0], poc[1], poc[2], poc[3]);
+                m1c[0], m1c[1], m1c[4], m1c[5], m1c[2], m1c[3],
+                m2c[0], m2c[1], m2c[4], m2c[5], m2c[2], m2c[3],
+                m3w, m3h, m3cPre[0], m3cPre[1], m3cPre[4], m3cPre[5], m3cPre[2], m3cPre[3],
+                m3q[0], m3q[1], m3q[2], m3q[3],
+                pgw, pgh, pgc[0], pgc[1], pgc[4], pgc[5], pgc[2], pgc[3],
+                pow, poh, poc[0], poc[1], poc[4], poc[5], poc[2], poc[3]);
             // Phase 2 (blacksum): the black-screen verdict — resolve
             // ran + draws happened + scene mean ~0 means BLACK. The
             // RESOLVED_SCENE mean is the downsample's input, read
