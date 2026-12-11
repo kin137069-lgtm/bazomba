@@ -2899,7 +2899,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -3523,7 +3523,8 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         // become one; no numbers are lost.
         const char *m3why = "none", *pgwhy = "none", *powhy = "none";
         bool m3ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3, m3r, m3g, m3b, m3max, m3w, m3h, &m3why);
-        bool pgok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PING, pgr, pgg, pgb, pgmax, pgw, pgh, &pgwhy);
+        float pgq[4] = {0, 0, 0, 0}; // MAGENTA2 bandprobe
+        bool pgok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PING, pgr, pgg, pgb, pgmax, pgw, pgh, &pgwhy, nullptr, nullptr, pgq);
         bool pook = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PONG, por, pog, pob, pomax, pow, poh, &powhy);
         float bpClamped[4] = {0, 0, 0, 0}, bc123 = 0, bc128 = 0, bc129 = 0;
         RB_GetBloomDiagConsts(bpClamped, &bc123, &bc128, &bc129);
@@ -3566,7 +3567,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             else if (strcmp(powhy, "none") != 0) readFail = powhy;
             else if (strcmp(rswhy, "none") != 0) readFail = rswhy;
             IOS_DiagSummary("bloom",
-                "bloomsum: frame=%u MIP1 %s %ux%u mean=(%.5f,%.5f,%.5f) max=%.3f a1=(%.5f,%.3f) q1=(%.3f,%.3f,%.3f,%.3f) MIP2 %s %ux%u mean=(%.5f,%.5f,%.5f) max=%.3f a2=(%.5f,%.3f) q2=(%.3f,%.3f,%.3f,%.3f) MIP3 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f PING %s mean=(%.3f,%.3f,%.3f) max=%.3f PONG %s mean=(%.3f,%.3f,%.3f) max=%.3f RESOLVED %s mean=(%.3f,%.3f,%.3f) max=%.3f bpClamped=(%.3f,%.3f,%.3f,%.3f) c123=%.3f c128=%.3f c129=%.3f streak=OFF verdict=%s readFail=%s",
+                "bloomsum: frame=%u MIP1 %s %ux%u mean=(%.5f,%.5f,%.5f) max=%.3f a1=(%.5f,%.3f) q1=(%.3f,%.3f,%.3f,%.3f) MIP2 %s %ux%u mean=(%.5f,%.5f,%.5f) max=%.3f a2=(%.5f,%.3f) q2=(%.3f,%.3f,%.3f,%.3f) MIP3 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f PING %s mean=(%.3f,%.3f,%.3f) max=%.3f PONG %s mean=(%.3f,%.3f,%.3f) max=%.3f RESOLVED %s mean=(%.3f,%.3f,%.3f) max=%.3f bpClamped=(%.3f,%.3f,%.3f,%.3f) c123=%.3f c128=%.3f c129=%.3f streak=OFF verdict=%s readFail=%s bandprobe pingQ=(%.3f,%.3f,%.3f,%.3f)",
                 s_frameIndex,
                 m1ok ? "ok" : "FAIL", m1w, m1h, m1r, m1g, m1b, m1max,
                 m1aMean, m1aMax, m1q[0], m1q[1], m1q[2], m1q[3],
@@ -3577,7 +3578,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 pook ? "ok" : "FAIL", por, pog, pob, pomax,
                 rsok ? "ok" : "FAIL", rsr, rsg, rsb, rsmax,
                 bpClamped[0], bpClamped[1], bpClamped[2], bpClamped[3],
-                bc123, bc128, bc129, verdict, readFail);
+                bc123, bc128, bc129, verdict, readFail, pgq[0], pgq[1], pgq[2], pgq[3]);
             // Phase 2 (blacksum): the black-screen verdict — resolve
             // ran + draws happened + scene mean ~0 means BLACK. The
             // RESOLVED_SCENE mean is the downsample's input, read

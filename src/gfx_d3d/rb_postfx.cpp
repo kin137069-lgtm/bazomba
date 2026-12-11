@@ -586,7 +586,7 @@ void __cdecl RB_BloomStreak(const GfxViewInfo *viewInfo, GfxRenderTargetId *srcR
   {
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_STREAK);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_STREAK);
-    R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_STREAK);
+    RB_ClearBloomTarget(R_RENDERTARGET_BLOOM_STREAK);
     ib = viewInfo->bloom.bloomStreakXLevels1[0];
     if ( ib < viewInfo->bloom.bloomStreakXLevels1[1] )
       v4 = viewInfo->bloom.bloomStreakXLevels1[1];
@@ -821,7 +821,7 @@ void __cdecl RB_BloomStreak(const GfxViewInfo *viewInfo, GfxRenderTargetId *srcR
   {
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_STREAK);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_STREAK);
-    R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_STREAK);
+    RB_ClearBloomTarget(R_RENDERTARGET_BLOOM_STREAK);
     ib = viewInfo->bloom.bloomStreakYLevels1[0];
     if ( ib < viewInfo->bloom.bloomStreakYLevels1[1] )
       v3 = viewInfo->bloom.bloomStreakYLevels1[1];
@@ -1512,6 +1512,20 @@ static bool RB_CanRenderBloomToTexture(const GfxViewInfo *viewInfo)
 }
 #endif
 
+// MAGENTA2: bloom RTs are never cleared on single GPU
+// (R_ClearRenderTargetForMultiGpu is a no-op below 2 GPUs), so any
+// pixel a fullscreen quad fails to cover keeps stale content
+// forever — measured magenta in MIP1/MIP2 outside the TL quadrant
+// and PING/PONG magenta means ~0.1 feeding the menu band. Clear
+// each bloom target to black before its pass; the quad then only
+// has to be right, not perfect, and stale magenta cannot survive.
+static void RB_ClearBloomTarget(GfxRenderTargetId targetId)
+{
+    R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, targetId);
+    if (gfxCmdBufState.prim.device)
+        gfxCmdBufState.prim.device->Clear(0, 0, 1, 0, 0.0f, 0);
+}
+
 static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
 {
     float v1; // [esp+14h] [ebp-50h]
@@ -1553,7 +1567,7 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
 #endif
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP1);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP1);
-    R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP1);
+    RB_ClearBloomTarget(R_RENDERTARGET_BLOOM_MIP1);
     v10 = -2.0 / (float)gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].height;
     v11 = 2.0 / (float)gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].width;
     v12 = 2.0 / (float)gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].height;
@@ -1566,7 +1580,7 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     RB_Filter(rgp.bloomDownsampleLDR, viewInfo);
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP2);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP2);
-    R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP2);
+    RB_ClearBloomTarget(R_RENDERTARGET_BLOOM_MIP2);
     // MIP2 consts hygiene (6h round): the stock MIP1/MIP3 steps set
     // consts[121] (source texel size) before their filter; the MIP2 step
     // was missing it. Restored from build Y — hygiene only, it did NOT
@@ -1605,7 +1619,7 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     RB_Filter(rgp.resampleFinal, viewInfo);
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP3);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3);
-    R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3);
+    RB_ClearBloomTarget(R_RENDERTARGET_BLOOM_MIP3);
     v7 = -2.0 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP2].height;
     v8 = 2.0 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP2].width;
     v9 = 2.0 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP2].height;
@@ -1618,7 +1632,7 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     RB_Filter(rgp.bloomDownsampleConvolution, viewInfo);
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP3_PING);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3_PING);
-    R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3_PING);
+    RB_ClearBloomTarget(R_RENDERTARGET_BLOOM_MIP3_PING);
     RB_SetBloomConstants(viewInfo);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].image);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x23u, gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].image);
@@ -1626,13 +1640,13 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     RB_SetBlurConstants(viewInfo->bloom.bloomBlurRadius, 1.0 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].width);
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP3_PONG);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3_PONG);
-    R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3_PONG);
+    RB_ClearBloomTarget(R_RENDERTARGET_BLOOM_MIP3_PONG);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3_PING].image);
     RB_Filter(rgp.bloomBlurX, viewInfo);
     RB_SetBlurConstants(viewInfo->bloom.bloomBlurRadius, 1.0 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].height);
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP3_PING);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3_PING);
-    R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP3_PING);
+    RB_ClearBloomTarget(R_RENDERTARGET_BLOOM_MIP3_PING);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3_PONG].image);
     RB_Filter(rgp.bloomBlurY, viewInfo);
     srcRt = R_RENDERTARGET_BLOOM_MIP3_PING;
@@ -1701,7 +1715,7 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL1);
     R_SetRenderTargetSize(&gfxCmdBufSourceState, dstRt);
     R_SetRenderTarget(gfxCmdBufContext, dstRt);
-    R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, dstRt);
+    RB_ClearBloomTarget(dstRt);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[srcRt].image);
     RB_Filter(rgp.bloomSmoothA, viewInfo);
     tmp = srcRt;

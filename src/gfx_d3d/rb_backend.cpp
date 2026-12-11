@@ -627,6 +627,17 @@ void __cdecl RB_DrawFullScreenColoredQuad(
 {
   if ( tess.indexCount )
     RB_EndTessSurface();
+  // MAGENTA2 (2026-12-11 round 2): R_Set2D only rebuilds the 2D
+  // projection when viewMode CHANGES. A fullscreen quad issued while
+  // viewMode is already 2D (previous filter/UI pass at a different
+  // RT size) keeps the STALE projection viewport while vertices are
+  // current-RT-sized and HW viewport is forced below — coverage
+  // shrinks to a sub-rect and the never-cleared bloom RTs keep stale
+  // magenta outside it (bloomsum q1/q2 TL max 0.125, other quadrants
+  // 1.0; PING/PONG magenta means ~0.1; menu band bottom/right).
+  // Force a projection rebuild for every fullscreen quad so
+  // projection, vertices, and HW viewport always agree.
+  gfxCmdBufSourceState.viewMode = VIEW_MODE_NONE;
   R_Set2D(&gfxCmdBufSourceState);
   // BLOOMVP (2026-12-11, proven from bloomdraw logs): R_Set2D only
   // re-issues the viewport when viewMode changes. Bloom/post stages
