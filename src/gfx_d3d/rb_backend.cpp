@@ -1941,7 +1941,8 @@ unsigned int __cdecl R_RenderDrawSurfListMaterial(const GfxDrawSurfListArgs *lis
                 if (strstr(skyName, "skybox") != nullptr)
                     IOS_ProbeArmSkyDraw((int)listArgs->context.state->techType,
                                         (int)passIndex,
-                                        (int)listArgs->context.state->prim.vertDeclType);
+                                        (int)listArgs->context.state->prim.vertDeclType,
+                                        skyName);
             }
             if ( passIndex || !prepassContext.state )
             {

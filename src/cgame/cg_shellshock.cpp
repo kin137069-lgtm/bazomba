@@ -619,7 +619,18 @@ void __cdecl CG_StartShellShock(cg_s *cgameGlob, const shellshock_parms_t *parms
     cgameGlob->shellshock.duration = duration;
     // PROBES1 P3 (shockstart): one line per real shock (duration>0;
     // the (0,0) call is a reset). type: 0 blurred, 1 flashed, 2 none.
+    // FLASHPROBE2: CG_StartShellShock is called every frame from
+    // cg_view_mp.cpp with the snapshot's shellShockTime/Duration, so
+    // duration>0 alone flooded 2,770 identical lines in logs-2301.
+    // Dedupe on (type,start,duration): first line per real shock kept.
     if (duration > 0 && parms) {
+        static int s_lastShockType = -1, s_lastShockStart = 0, s_lastShockDur = 0;
+        if ((int)parms->screenBlend.type == s_lastShockType
+            && start == s_lastShockStart && duration == s_lastShockDur)
+            return;
+        s_lastShockType = (int)parms->screenBlend.type;
+        s_lastShockStart = start;
+        s_lastShockDur = duration;
         IOS_DiagNote("shockstart: type=%d start=%d dur=%d time=%d blurFade=%d blurFx=%d flashWhiteFade=%d flashShotFade=%d",
                      (int)parms->screenBlend.type, start, duration,
                      cgameGlob->time,

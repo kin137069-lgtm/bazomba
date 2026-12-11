@@ -565,8 +565,10 @@ float s_savedMean[3] = {0, 0, 0};
 float s_savedMax = 0;
 bool s_savedOk = false;
 unsigned s_savedFrame = 0;
+int s_savedReadDue = 0; // FLASHPROBE2: forced saved-screen reads left
 // PROBES1 P7 (skydraw): engine arm, backend DIP consume.
 int s_skyArmTech = -1, s_skyArmPass = 0, s_skyArmDecl = 0;
+char s_skyArmMat[64] = ""; // FLASHPROBE2: armed skybox material name
 bool s_skyArmed = false;
 unsigned s_skyArmFrame = 0;
 // Phase 2 (shadersum): shader-compile counters. Metal_CompileShader
@@ -2899,7 +2901,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -3915,22 +3917,28 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                       mcOk ? "ok" : "FAIL", mcW, mcH, mcR, mcG, mcB,
                       rsOk ? "ok" : "FAIL", rsW, rsH, rsR, rsG, rsB);
         }
-        // PROBES1 P3 (shocksum): SAVED_SCREEN mean/max for the
-        // shellshock overlay discrimination. ok=0 = unreadable,
-        // never black. Stashed for IOS_MetalFrameSnapshot; the
-        // shocksum emit (rb_postfx.cpp) labels staleness via
-        // savedFrame. Read unconditionally on cadence so the value
-        // already exists when a shock starts.
-        {
-            float svR = 0, svG = 0, svB = 0, svMax = 0;
-            unsigned svW = 0, svH = 0;
-            bool svOk = Metal_ProbeMeanMaxRT(state, R_RENDERTARGET_SAVED_SCREEN,
-                                             svR, svG, svB, svMax, svW, svH);
-            s_savedMean[0] = svR; s_savedMean[1] = svG; s_savedMean[2] = svB;
-            s_savedMax = svMax;
-            s_savedOk = svOk;
-            s_savedFrame = s_frameIndex;
-        }
+    }
+    // PROBES1 P3 (shocksum): SAVED_SCREEN mean/max for the
+    // shellshock overlay discrimination. ok=0 = unreadable, never
+    // black. Stashed for IOS_MetalFrameSnapshot; the shocksum emit
+    // (rb_postfx.cpp) labels staleness via savedFrame. Read
+    // unconditionally on the %30 cadence so the value already exists
+    // when a shock starts. FLASHPROBE2: IOS_ProbeRequestSavedRead
+    // forces this read (only this read — not the whole %30
+    // bloomsum/viewprobe block above) for the first frames after a
+    // shock enable edge, when the flash window actually is.
+    if (s_frameIndex % 30 == 0 || s_savedReadDue > 0)
+    {
+        if (s_savedReadDue > 0)
+            --s_savedReadDue;
+        float svR = 0, svG = 0, svB = 0, svMax = 0;
+        unsigned svW = 0, svH = 0;
+        bool svOk = Metal_ProbeMeanMaxRT(state, R_RENDERTARGET_SAVED_SCREEN,
+                                         svR, svG, svB, svMax, svW, svH);
+        s_savedMean[0] = svR; s_savedMean[1] = svG; s_savedMean[2] = svB;
+        s_savedMax = svMax;
+        s_savedOk = svOk;
+        s_savedFrame = s_frameIndex;
     }
     s_totalDraws += s_frameDraws; // cumulative draws for texsum
     s_lastFrameDraws = s_frameDraws; // black-gap snapshot (6h round): keep
@@ -4085,13 +4093,21 @@ extern "C" void IOS_MetalAppliedBlend(unsigned int *src, unsigned int *dst)
     if (dst)
         *dst = state ? (unsigned)state->renderState[D3DRS_DESTBLEND] : 0;
 }
-extern "C" void IOS_ProbeArmSkyDraw(int techType, int passIndex, int vertDeclType)
+extern "C" void IOS_ProbeArmSkyDraw(int techType, int passIndex, int vertDeclType, const char *matName)
 {
     s_skyArmTech = techType;
     s_skyArmPass = passIndex;
     s_skyArmDecl = vertDeclType;
+    // FLASHPROBE2: copy (bounded) — the name pointer is zone-owned
+    // and may not outlive the arm; mat= in skydraw1 names the draw.
+    snprintf(s_skyArmMat, sizeof(s_skyArmMat), "%s", matName ? matName : "");
     s_skyArmFrame = s_frameIndex;
     s_skyArmed = true;
+}
+extern "C" void IOS_ProbeRequestSavedRead(int frames)
+{
+    if (frames > s_savedReadDue)
+        s_savedReadDue = frames;
 }
 
 // PROBES1 P8 (metalsum): snapshot every counter (relaxed atomics;
@@ -5372,8 +5388,8 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
             IOSMetalDrawSnapshot snap;
             if (IOS_MetalDrawSnapshot(&snap)) {
                 IOS_DiagSummary("skydraw",
-                    "skydraw1: frame=%u tech=%d pass=%d decl=%d stride=%u off=%u baseVertex=%d startIndex=%u idx=%u effBase=%u vsC0=(%.4g,%.4g,%.4g,%.4g) vsC1=(%.4g,%.4g,%.4g,%.4g) vsC2=(%.4g,%.4g,%.4g,%.4g) vsC3=(%.4g,%.4g,%.4g,%.4g) vsC22=(%.4g,%.4g,%.4g,%.4g) vsC23=(%.4g,%.4g,%.4g,%.4g) vsC36=(%.4g,%.4g,%.4g,%.4g) vsC37=(%.4g,%.4g,%.4g,%.4g) vsC56=(%.4g,%.4g,%.4g,%.4g) vsC64=(%.4g,%.4g,%.4g,%.4g) vsC65=(%.4g,%.4g,%.4g,%.4g) vsC66=(%.4g,%.4g,%.4g,%.4g) vsC67=(%.4g,%.4g,%.4g,%.4g)",
-                    s_frameIndex, s_skyArmTech, s_skyArmPass, s_skyArmDecl,
+                    "skydraw1: frame=%u mat=%s tech=%d pass=%d decl=%d stride=%u off=%u baseVertex=%d startIndex=%u idx=%u effBase=%u vsC0=(%.4g,%.4g,%.4g,%.4g) vsC1=(%.4g,%.4g,%.4g,%.4g) vsC2=(%.4g,%.4g,%.4g,%.4g) vsC3=(%.4g,%.4g,%.4g,%.4g) vsC22=(%.4g,%.4g,%.4g,%.4g) vsC23=(%.4g,%.4g,%.4g,%.4g) vsC36=(%.4g,%.4g,%.4g,%.4g) vsC37=(%.4g,%.4g,%.4g,%.4g) vsC56=(%.4g,%.4g,%.4g,%.4g) vsC64=(%.4g,%.4g,%.4g,%.4g) vsC65=(%.4g,%.4g,%.4g,%.4g) vsC66=(%.4g,%.4g,%.4g,%.4g) vsC67=(%.4g,%.4g,%.4g,%.4g)",
+                    s_frameIndex, s_skyArmMat, s_skyArmTech, s_skyArmPass, s_skyArmDecl,
                     snap.streamStride0, snap.streamOffset0,
                     (int)baseVertexIndex, (unsigned)startIndex,
                     (unsigned)primCount * 3u,

@@ -124,7 +124,11 @@ void IOS_ProbeSetPhase(int phase);
 // two DWORD reads, no texture resolves. nil device state -> 0,0.
 void IOS_MetalAppliedBlend(unsigned int *src, unsigned int *dst);
 // PROBES1 P7 (skydraw): engine arms, backend DIP consumes + logs.
-void IOS_ProbeArmSkyDraw(int techType, int passIndex, int vertDeclType);
+void IOS_ProbeArmSkyDraw(int techType, int passIndex, int vertDeclType, const char *matName);
+// FLASHPROBE2: force the SAVED_SCREEN mean/max read in
+// Metal_EndFrameBookkeeping for the next `frames` frames, bypassing
+// the %30 cadence gate only for that read. Log-only.
+void IOS_ProbeRequestSavedRead(int frames);
 // PROBES1 P8 (metalsum): emit the Metal memory breakdown line under
 // the given summary category ("metalsum" on the 10 s tick,
 // "metalsumw" on memory warning so the 1/s per-category throttle

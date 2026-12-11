@@ -279,8 +279,18 @@ void __cdecl RB_DrawSunQuerySprite(SunFlareDynamic *sunFlare)
         {
             __debugbreak();
         }
+#ifdef KISAK_IOS
+        // SUNCAP: calibration counts 225 (15x15) on every launch while
+        // a fully visible in-game sun sprite counts 256 (16x16) —
+        // measured logs-1916 drawn=256/225. Treating over-count as
+        // error froze lastVisibility above ~88% visibility instead of
+        // reaching full glare. Over-count is full visibility: the
+        // clamp below already maps ratio>1 to 1.0. The -1 read-error
+        // path above (error + rect fallback) is unchanged.
+#else
         if (drawnSampleCount > sunSpriteSamples)
             sunFlare->error = 1;
+#endif
         lastVisibilitya = (double)drawnSampleCount / (double)sunSpriteSamples;
         if ((float)(1.0 - lastVisibilitya) < 0.0)
             v2 = 1.0f;

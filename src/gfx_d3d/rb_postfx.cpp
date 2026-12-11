@@ -1757,7 +1757,30 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     R_SetRenderTarget(gfxCmdBufContext, dstRt);
     RB_ClearBloomTarget(dstRt);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[srcRt].image);
+#ifdef KISAK_IOS
+    // GLOWSHIFT (2026-12-11, Hamza ground truth): glow of ALL lights
+    // is moved UP and RIGHT vs the lights themselves. In-buffer
+    // centroids align with the scene (glowcent/PONG vs RESOLVED), so
+    // the displacement enters at final bloom sampling/presentation,
+    // magnitude matching the measured coverage inset (95.1% width,
+    // 89.4% height => ~80 scene px per axis at 1624x750; Hamza
+    // 21:06: glow missing its place by the same distance as the
+    // magenta band). Correct at the last bloom stage: sample the
+    // smooth quad at uv+(dx,-dy), shifting glow content LEFT by dx
+    // and DOWN by dy in the output. Scene/UI untouched. Log once.
+    {
+        const float dx = 0.049f, dy = 0.106f;
+        static bool s_glowshiftLogged = false;
+        if (!s_glowshiftLogged) {
+            s_glowshiftLogged = true;
+            Com_Printf(14, "glowshift: dx=%.3f dy=%.3f (glow moved left/down)\n", dx, dy);
+        }
+        R_UpdateCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_VIEWPORT_DIMENSIONS, 0.0, 0.0, 1.0, 1.0);
+        RB_DrawFullScreenColoredQuad(rgp.bloomSmoothA, dx, -dy, 1.0f + dx, 1.0f - dy, 0xFFFFFFFF);
+    }
+#else
     RB_Filter(rgp.bloomSmoothA, viewInfo);
+#endif
     tmp = srcRt;
     srcRt = dstRt;
     dstRt = tmp;
@@ -2946,18 +2969,25 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
           const int shockOn = (viewInfo->saveScreenFx.blendBlurredParam.enabled
               || viewInfo->saveScreenFx.blendFlashedParam.enabled
               || viewInfo->saveScreenFx.saveScreenParam.mode) ? 1 : 0;
-          if (shockOn && !s_shockWasOn)
+          if (shockOn && !s_shockWasOn) {
               s_shockBurstUntil = ms.frame + 30;
+              // FLASHPROBE2: savedMean was only refreshed every 30
+              // frames, so the first frames after the edge (the flash
+              // window) read a stale/pre-capture saved screen —
+              // measured logs-2301 (zeros until frame 420 %30==0).
+              // Force fresh reads for the first 6 frames.
+              IOS_ProbeRequestSavedRead(6);
+          }
           s_shockWasOn = shockOn;
           if (ms.frame <= s_shockBurstUntil) {
-              IOS_DiagNote("shockburst: frame=%u mode=%d blurOn=%d blurAlpha=%.3f flashOn=%d whiteout=%.3f savedOk=%u savedMean=(%.3f,%.3f,%.3f) savedMax=%.3f",
+              IOS_DiagNote("shockburst: frame=%u mode=%d blurOn=%d blurAlpha=%.3f flashOn=%d whiteout=%.3f savedFrame=%u savedOk=%u savedMean=(%.3f,%.3f,%.3f) savedMax=%.3f",
                   ms.frame,
                   (int)viewInfo->saveScreenFx.saveScreenParam.mode,
                   (int)viewInfo->saveScreenFx.blendBlurredParam.enabled,
                   RB_ProbeBlurAlpha(),
                   (int)viewInfo->saveScreenFx.blendFlashedParam.enabled,
                   viewInfo->saveScreenFx.blendFlashedParam.intensityWhiteout,
-                  ms.savedOk,
+                  ms.savedFrame, ms.savedOk,
                   ms.savedMean[0], ms.savedMean[1], ms.savedMean[2],
                   ms.savedMax);
           }
