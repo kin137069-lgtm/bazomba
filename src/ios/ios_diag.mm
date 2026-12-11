@@ -427,7 +427,11 @@ void IOS_DiagInit(const char *gameDir) {
     // (The streakskip 1/s line retired to this once-per-session note:
     // the streak is off everywhere since build T, skipped=1 always.)
     {
-        char hdr[512];
+        // LOGHDR: subst alone is ~1,036 chars and grows every build;
+        // hdr[512] truncated the header mid-marker (…+AUDITF), so logs
+        // could never identify the build tail. diagWrite fprintf's the
+        // line with no fixed buffer downstream.
+        char hdr[2048];
         snprintf(hdr, sizeof(hdr),
                  "diagsummary: started build=%s install=%s streak=OFF caps=kisakblack5MB/ios-diag2MB",
                  Metal_TexSumSubst(), installMethod);

@@ -128,7 +128,9 @@ void Metal_TakeImmortalRefOnce(void *native, IUnknown9Like *handle)
 // ---------------------------------------------------------------------------
 void Metal_Log(const char *fmt, ...)
 {
-    char buf[1024];
+    // LOGHDR: texsum line is ~1,163 chars (subst ~1,036 + prefix/uv/
+    // draws); buf[1024] truncated the subst tail. Log-only.
+    char buf[2048];
     va_list args;
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
