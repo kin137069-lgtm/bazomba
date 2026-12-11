@@ -2899,7 +2899,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -3584,7 +3584,11 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         float m1c[6] = {0,0,0,0,0,0}, m2c[6] = {0,0,0,0,0,0}; // GLOWCENT
         bool m1ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP1, m1r, m1g, m1b, m1max, m1w, m1h, &m1why, &m1aMean, &m1aMax, m1q, m1c);
         bool m2ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP2, m2r, m2g, m2b, m2max, m2w, m2h, &m2why, &m2aMean, &m2aMax, m2q, m2c);
-        bool rsok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsr, rsg, rsb, rsmax, rsw, rsh, &rswhy);
+        float rsc[6] = {0,0,0,0,0,0}, bac[6] = {0,0,0,0,0,0}; // GLOWAPPLY
+        float bar = 0, bag = 0, bab = 0, bamax = 0; unsigned baw = 0, bah = 0;
+        const char *bawhy = "none";
+        bool rsok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsr, rsg, rsb, rsmax, rsw, rsh, &rswhy, nullptr, nullptr, nullptr, rsc);
+        bool baok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_APPLIED, bar, bag, bab, bamax, baw, bah, &bawhy, nullptr, nullptr, nullptr, bac);
         // Phase 2 (bloomsum): one line joining all six RT reads +
         // the clamped constants + the stage verdict. A stage counts
         // as black only when its read SUCCEEDED and max < 0.005; an
@@ -3628,6 +3632,20 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 m3q[0], m3q[1], m3q[2], m3q[3],
                 pgw, pgh, pgc[0], pgc[1], pgc[4], pgc[5], pgc[2], pgc[3],
                 pow, poh, poc[0], poc[1], poc[4], poc[5], poc[2], poc[3]);
+            // GLOWAPPLY (glow round 6): every bloom constant verified
+            // stock-consistent in logs-2202 (blur taps symmetric per
+            // axis, smooth diagonal symmetric, remap formulas exact,
+            // expansion material never drawn). Remaining split:
+            // apply/composite vs present. RESOLVED centroid is the
+            // scene truth; BLOOM_APPLIED centroid after apply. Equal
+            // centT => shift is present/perception; jumped centT =>
+            // apply sampling.
+            IOS_DiagSummary("glowapply",
+                "glowapply: frame=%u RESOLVED %s %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) APPLIED %s %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) why=%s/%s",
+                s_frameIndex,
+                rsok ? "ok" : "FAIL", rsw, rsh, rsc[0], rsc[1], rsc[4], rsc[5], rsc[2], rsc[3],
+                baok ? "ok" : "FAIL", baw, bah, bac[0], bac[1], bac[4], bac[5], bac[2], bac[3],
+                rswhy, bawhy);
             // Phase 2 (blacksum): the black-screen verdict — resolve
             // ran + draws happened + scene mean ~0 means BLACK. The
             // RESOLVED_SCENE mean is the downsample's input, read
@@ -5286,6 +5304,37 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
             id<MTLTexture> s0 = Metal_TextureForBinding(state, state->boundTexture[0]);
             MetalSurface *rt = state->renderTarget
                 ? Metal_Unwrap<MetalSurface>(state->renderTarget) : nullptr;
+            // HITVEIL3: decl colour element + shader colour plumbing.
+            // Packed/tess/blend/$white all proven correct, RGB still
+            // zeroed with alpha blending. Decisive split: decl has
+            // no COLOR element / VS MSL never reads aColor0 / PS MSL
+            // never reads colour varying => plumbing drop; all
+            // present => varying value itself (byte order/format).
+            MetalVertexDecl *hvDecl = state->vertexDecl
+                ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
+            MetalShader *hvVs = state->vertexShader
+                ? Metal_Unwrap<MetalShader>(state->vertexShader) : nullptr;
+            MetalShader *hvPs = state->pixelShader
+                ? Metal_Unwrap<MetalShader>(state->pixelShader) : nullptr;
+            int hvColStream = -1, hvColOff = -1, hvColType = -1, hvColIdx = -1;
+            if (hvDecl) {
+                for (unsigned i = 0; i < hvDecl->count && i < 64; ++i) {
+                    const D3DVERTEXELEMENT9 &e = hvDecl->elements[i];
+                    if (e.Usage == D3DDECLUSAGE_COLOR) {
+                        hvColStream = e.Stream; hvColOff = e.Offset;
+                        hvColType = e.Type; hvColIdx = e.UsageIndex;
+                        break;
+                    }
+                }
+            }
+            IOS_DiagSummary("hitveil3",
+                "hitveil3: frame=%u declCount=%u colStream=%d colOff=%d colType=%d colIdx=%d vsHasAColor=%d vsHasBgra=%d psHasColor=%d stride0=%u",
+                s_frameIndex, hvDecl ? hvDecl->count : 0u,
+                hvColStream, hvColOff, hvColType, hvColIdx,
+                (hvVs && hvVs->mslSource && strstr(hvVs->mslSource, "aColor")) ? 1 : 0,
+                (hvVs && hvVs->mslSource && strstr(hvVs->mslSource, ".bgra")) ? 1 : 0,
+                (hvPs && hvPs->mslSource && strstr(hvPs->mslSource, "COLOR")) ? 1 : 0,
+                state->streamStride[0]);
             IOS_DiagSummary("hitveil2",
                 "hitveil2: frame=%u s0=%p s0tex=%p %lux%lu fmt=%u type=%u lv=%u rt=%p %ux%u fmt=%u blendEn=%u src%u/dst%u vsId=%llu psId=%llu vp=%lux%lu",
                 s_frameIndex,
