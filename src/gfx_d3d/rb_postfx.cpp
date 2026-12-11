@@ -351,6 +351,44 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) * 0.25f : (float)(32.0 - v11) / 32.0;
   gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) * 0.25f : (float)(32.0 - v10) / 32.0;
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8);
+  // glowtune (2026-12-11, Hamza's eyes): menu halo sits as a diffuse
+  // blob above the right TVs. Chain geometry/constants are stock
+  // (audited), but the remap lo branch is strongly concave
+  // (loGamma 1.73/2.6/1.73, exponent 0.58/0.38/0.58): dim surround
+  // (MIP3 x=0.02) is amplified 2.2x relative to bright cores
+  // (x=0.09), so the blurred halo mass spreads over the lit wall
+  // above the TVs instead of hugging the bright screens. Visual
+  // tuning, gated to low-colorScale bp>=1 visions (menu cs=0.295;
+  // Campaign cs~1.9 untouched, temple bp<1 already trimmed above):
+  // lo exponent -> 1.0 (linear: dim surround drops to ~0.46x,
+  // bright cores keep ~0.87x) and lo gain x0.5. Bright-core halo
+  // stays visible (~0.44x), diffuse blob drops to ~0.23x.
+  if ( viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
+       && viewInfo->bloom.bloomColorScale[0] < 0.5f
+       && viewInfo->bloom.bloomColorScale[1] < 0.5f
+       && viewInfo->bloom.bloomColorScale[2] < 0.5f )
+  {
+      gfxCmdBufSourceState.input.consts[126][0] = 1.0f;
+      gfxCmdBufSourceState.input.consts[126][1] = 1.0f;
+      gfxCmdBufSourceState.input.consts[126][2] = 1.0f;
+      R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL5);
+      gfxCmdBufSourceState.input.consts[129][0] *= 0.5f;
+      gfxCmdBufSourceState.input.consts[129][1] *= 0.5f;
+      gfxCmdBufSourceState.input.consts[129][2] *= 0.5f;
+      R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8);
+      static bool s_glowtuneLogged = false;
+      if ( !s_glowtuneLogged )
+      {
+          s_glowtuneLogged = true;
+          Com_Printf(14, "glowtune: loExp=1.0 loGainX=0.5 cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f)\n",
+                     viewInfo->bloom.bloomColorScale[0],
+                     viewInfo->bloom.bloomColorScale[1],
+                     viewInfo->bloom.bloomColorScale[2],
+                     viewInfo->bloom.bloomCurveBreakpoint[0],
+                     viewInfo->bloom.bloomCurveBreakpoint[1],
+                     viewInfo->bloom.bloomCurveBreakpoint[2]);
+      }
+  }
   v26 = viewInfo->bloom.bloomExpansionWeights[1] / 16.0;
   v27 = viewInfo->bloom.bloomExpansionWeights[2] / 16.0;
   v28 = viewInfo->bloom.bloomExpansionWeights[3] / 16.0;
