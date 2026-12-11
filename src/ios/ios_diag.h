@@ -84,6 +84,50 @@ void IOS_DiagNote(const char *fmt, ...);
 // unthrottled tags and do NOT go through this.
 void IOS_DiagSummary(const char *category, const char *fmt, ...);
 
+// PROBES1 (P6/P7): snapshot of the backend state a draw is about to use,
+// filled by IOS_MetalDrawSnapshot (metal_device.mm) from the current
+// device state. Plain C so engine TUs can declare it via this header.
+// tex[i] is the RESOLVED texture the shader will sample at PS slot i
+// (fallback/depth-copy substitution already applied — that is the point:
+// it is what the GPU reads, not what the engine asked for).
+struct IOSMetalDrawSnapshot {
+    unsigned int srcBlend, dstBlend;      // applied D3DRS_SRCBLEND/DESTBLEND
+    unsigned int streamStride0, streamOffset0;
+    float vsConst[68][4];                 // c0..c67
+    float psConst[24][4];                 // c0..c23
+    struct {
+        unsigned int w, h, levels, fmt, type, arrayLen;
+        unsigned int samp[6];             // ADDRESSU/V/W, MAG/MIN/MIPFILTER
+    } tex[5];
+};
+int IOS_MetalDrawSnapshot(struct IOSMetalDrawSnapshot *out); // 1 = filled
+// PROBES1 (P2/P3): per-frame backend counters, snapshotted in
+// Metal_EndFrameBookkeeping BEFORE the counter reset. (P1 drawablesum
+// is excluded this build, so no drawableMean fields.)
+struct IOSMetalFrameSnapshot {
+    unsigned int frame, draws, bb, off, hadBBPass, pendClear;
+    unsigned int mainViewDraws, missileViewDraws, postfxDraws;
+    unsigned int missileTexProxyDraws;
+    unsigned int savedOk, savedFrame;
+    float savedMean[3];
+    float savedMax;
+};
+void IOS_MetalFrameSnapshot(struct IOSMetalFrameSnapshot *out);
+// PROBES1 (P3): engine -> backend phase/view tags for draw counting.
+// view: 0 = none, 1 = main, 2 = missile. phase: 0 = normal, 1 = postfx.
+void IOS_ProbeSetCurrentView(int view);
+void IOS_ProbeSetPhase(int phase);
+// PROBES1 P6 (menudraw): applied D3DRS_SRCBLEND/DESTBLEND only —
+// two DWORD reads, no texture resolves. nil device state -> 0,0.
+void IOS_MetalAppliedBlend(unsigned int *src, unsigned int *dst);
+// PROBES1 P7 (skydraw): engine arms, backend DIP consumes + logs.
+void IOS_ProbeArmSkyDraw(int techType, int passIndex, int vertDeclType);
+// PROBES1 P8 (metalsum): emit the Metal memory breakdown line under
+// the given summary category ("metalsum" on the 10 s tick,
+// "metalsumw" on memory warning so the 1/s per-category throttle
+// cannot suppress the warning emit). Defined in ios_diag.mm.
+void IOS_DiagMetalSum(const char *category);
+
 // fix-26: log a one-line memory snapshot (footprint + available) with
 // a tag, e.g. at edit-mode open. Main thread only, like IOS_DiagTick.
 void IOS_DiagMemoryNote(const char *tag);

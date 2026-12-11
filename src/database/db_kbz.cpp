@@ -232,6 +232,27 @@ void __cdecl CountTechniqueSetTrampoline(XAssetHeader h, void *inData) {
     (void)h;
     ++*static_cast<unsigned *>(inData);
 }
+// One-build archive fill (§3/§8.3): per-material trampoline — build the
+// material's technique set first (progs + vertex decls), then hand the
+// Material* to the fill callback. Declared in db_kbz.h.
+struct ArchiveFillEnumCtx {
+    DB_ArchiveFillMaterialCallback callback;
+    void *ctx;
+    unsigned visited = 0;
+};
+void __cdecl ArchiveFillMaterialTrampoline(XAssetHeader h, void *inData) {
+    ArchiveFillEnumCtx *c = static_cast<ArchiveFillEnumCtx *>(inData);
+    Material *material = h.material;
+    if (!material)
+        return;
+    if (material->techniqueSet) {
+        XAssetHeader techHeader;
+        techHeader.techniqueSet = material->techniqueSet;
+        buildTechniqueSet(techHeader, s_warmupCtx);
+    }
+    ++c->visited;
+    c->callback(material, c->ctx);
+}
 } // namespace
 
 // (Linkage note: plain C++ here AND in the metal_prewarm.mm declaration.
@@ -258,6 +279,24 @@ unsigned DB_CountLoadedTechniqueSets(void) {
     unsigned count = 0;
     DB_EnumXAssets(ASSET_TYPE_TECHNIQUE_SET, CountTechniqueSetTrampoline, &count, false);
     return count;
+}
+
+// One-build archive fill (§3/§8.3): enumerate MATERIALS (not technique
+// sets) — a Material carries techniqueSet AND stateBitsTable/
+// stateBitsEntry[130], the exact per-pass blend/write-mask synthesis
+// needs. Each material's technique set is built before the callback
+// sees it (see ArchiveFillMaterialTrampoline). Only materials whose
+// zone is currently loaded are visited; the fill pass calls this once
+// per resident zone (plus once for the already-loaded builtins/
+// frontend). Returns materials handed to the callback.
+unsigned DB_EnumerateMaterialsForArchiveFill(DB_ArchiveFillMaterialCallback callback, void *ctx) {
+    if (!callback)
+        return 0;
+    ArchiveFillEnumCtx c;
+    c.callback = callback;
+    c.ctx = ctx;
+    DB_EnumXAssets(ASSET_TYPE_MATERIAL, ArchiveFillMaterialTrampoline, &c, false);
+    return c.visited;
 }
 
 static const size_t   kFileBatchBytes  = 32u << 20;

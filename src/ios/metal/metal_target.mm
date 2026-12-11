@@ -106,6 +106,7 @@ struct DepthCopyEntry {
     id<MTLTexture> tex = nil;
     unsigned width = 0, height = 0;
     MTLPixelFormat format = MTLPixelFormatInvalid;
+    uint64_t countedBytes = 0; // P8: contributed to g_metalMemRtBytes
 };
 DepthCopyEntry s_depthCopy;
 
@@ -255,6 +256,11 @@ void Metal_InitSurfaceTexture(MetalSurface *surf, id<MTLDevice> device)
     }
     surf->tex = tex;
     surf->device = device;
+    // P8: the ONLY site that sets countedRtBytes — parent-linked,
+    // view and backbuffer surfaces stay 0 and never subtract.
+    surf->countedRtBytes = (uint64_t)tex.allocatedSize;
+    g_metalMemRtBytes.fetch_add(surf->countedRtBytes, std::memory_order_relaxed);
+    g_metalMemRtCount.fetch_add(1, std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------------------
@@ -636,6 +642,12 @@ HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3D
           bytesPerRow:pitch
            fromRegion:MTLRegionMake2D(0, 0, w, h)
           mipmapLevel:0];
+    // P8: persistent readback counts as staging (free in
+    // ~MetalSurface; the owned=false surface-lock alias adds nothing).
+    if (dstSurf->readbackBits)
+        g_metalMemStagingBytes.fetch_sub(dstSurf->readbackSize,
+                                         std::memory_order_relaxed);
+    g_metalMemStagingBytes.fetch_add(size, std::memory_order_relaxed);
     std::free(dstSurf->readbackBits);
     dstSurf->readbackBits = bits;
     dstSurf->readbackSize = size;
@@ -695,6 +707,15 @@ void Metal_ResolveDepthCopy(MetalDeviceState *state)
             Metal_Log("Metal_ResolveDepthCopy: could not create depth-copy texture %ux%u fmt %u", w, h, unsigned(fmt));
             return;
         }
+        // P8: replaced depth-copy leaves the rt total before the
+        // assign releases it; the new one enters it. rtCount is
+        // surfaces only, so it does not move here.
+        if (s_depthCopy.countedBytes)
+            g_metalMemRtBytes.fetch_sub(s_depthCopy.countedBytes,
+                                        std::memory_order_relaxed);
+        s_depthCopy.countedBytes = (uint64_t)copyTex.allocatedSize;
+        g_metalMemRtBytes.fetch_add(s_depthCopy.countedBytes,
+                                    std::memory_order_relaxed);
         s_depthCopy.device = device;
         s_depthCopy.tex = copyTex;
         s_depthCopy.width = w;

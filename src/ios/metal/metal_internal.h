@@ -28,6 +28,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <new>
@@ -183,6 +184,11 @@ struct MetalTexture {
     // Destructor frees a still-locked staging buffer (destroy-while-
     // locked); defined in metal_texture.mm. Never frees the MTLTexture
     // (ARC releases it when the struct is deleted).
+    // PROBES1 P8 (metalsum): bytes this texture contributed to
+    // g_metalMemTexBytes (set in Metal_CreateGPUTexture, subtracted
+    // in ~MetalTexture). 0 for stack/view aliases — never derive the
+    // subtraction from tex.allocatedSize (tmp alias underflow).
+    uint64_t countedTexBytes = 0;
     ~MetalTexture();
 };
 
@@ -216,6 +222,11 @@ struct MetalSurface {
     unsigned parentLevel = 0, parentFace = 0;
     // Destructor frees readbackBits only; MTL objects are ARC-released.
     // Defined in metal_texture.mm.
+    // PROBES1 P8 (metalsum): bytes this surface contributed to
+    // g_metalMemRtBytes (set ONLY in Metal_InitSurfaceTexture,
+    // subtracted in ~MetalSurface). 0 for parent-linked surfaces,
+    // views and the backbuffer placeholder (drawable texture).
+    uint64_t countedRtBytes = 0;
     ~MetalSurface();
 };
 
@@ -239,9 +250,16 @@ struct MetalBuffer {
     // CreateVertexBuffer/CreateIndexBuffer from
     // Metal_DeviceState(this)->device; Lock falls back to
     // MTLCreateSystemDefaultDevice() if still nil). Borrowed pointer.
-    // NOTE: no destructor is needed here — lockPtr aliases ring-buffer
-    // storage (never malloc'd) and the MTLBuffers are ARC-released.
+    // NOTE: lockPtr aliases ring-buffer storage (never malloc'd) and
+    // the MTLBuffers are ARC-released.
     id<MTLDevice> device = nil;
+    // PROBES1 P8 (metalsum): bytes/slots this buffer contributed to
+    // g_metalMemBufBytes/Count (added at each ring/static assign,
+    // subtracted by ~MetalBuffer). The buf alias of a ring slot is
+    // never counted separately.
+    uint64_t countedBufBytes = 0;
+    unsigned countedBufSlots = 0;
+    ~MetalBuffer(); // PROBES1 P8: counter subtraction only (metal_buffer.mm)
 };
 
 // Vertex declaration: the D3DVERTEXELEMENT9 array + the Metal vertex
@@ -275,6 +293,15 @@ struct MetalShader {
     bool compileFailed = false;
     uint64_t contentHash = 0; // PIPEKEY: bytecode+stage hash
     uint64_t uniqueId = 0;    // PIPEKEY: never-reused per-object id
+    // PROBES1 P8 (metalsum): CPU bytes this shader contributed to
+    // g_metalMemCpuShaderBytes (owned bytecode copy + mslSource),
+    // kept exact by Metal_SyncShaderCpuCountLocked (metal_shader.mm).
+    uint64_t countedCpuBytes = 0;
+    // PROBES1 P8: 0 = no live library held, 1 = counted in
+    // g_metalMemLibCount. (No archive-function kind: ARCHIVEFIX2 has
+    // no per-shader archive retrieval; archive numbers come from the
+    // existing g_pipelineArchive* counters, never duplicated.)
+    int countedLibKind = 0;
 };
 
 // Query (EVENT fence or OCCLUSION). Metal has no occlusion queries — see
@@ -434,8 +461,81 @@ struct MetalShaderCompileStats {
     unsigned archiveMisses = 0; // ARCHIVEFIX2: pipeline archive misses (fail-on-miss attempt failed; created normally + added)
     unsigned archiveAdds = 0; // ARCHIVEFIX2: pipelines added via addRenderPipelineFunctionsWithDescriptor
     unsigned archiveAddFails = 0; // ARCHIVEFIX2: archive adds that failed (pipeline itself still created)
+    unsigned fnCacheHits = 0; // ONBUILD: hash->function dedup cache hits (source compile skipped)
+    unsigned fnCacheEvicts = 0; // ONBUILD: dedup-cache evictions (LRU cap + memory-warning evict-all)
+    unsigned fnCacheSize = 0; // ONBUILD: dedup-cache entries resident now (cap 3072)
+    double archiveAddMs = 0.0; // ONBUILD: summed miss-path pipeline create+archive-add ms
+    double archiveAddMaxMs = 0.0; // ONBUILD: slowest single miss-path create+add ms
 };
 void Metal_GetShaderCompileStats(MetalShaderCompileStats *out);
+
+// PROBES1 P8 (metalsum, 2026-12-11): live Metal memory breakdown for
+// the map-load climb discriminator. Counters are maintained at the
+// alloc/release points in the owning files (never by walking the
+// registry at emit time — unsafe) and read relaxed-atomic at emit;
+// a torn snapshot skews a number, never crashes. Byte counters use
+// MTLResource.allocatedSize captured at assign time and the matching
+// per-object counted*Bytes field for subtraction, so views, aliases
+// and the drawable never underflow the totals. Pipeline-archive
+// hit/miss/add numbers are NOT duplicated here: Metal_GetMemStats
+// reads the existing g_pipelineArchive* atomics via
+// Metal_GetArchiveCounts (metal_shader.mm).
+extern std::atomic<uint64_t> g_metalMemTexBytes;    // metal_texture.mm
+extern std::atomic<unsigned> g_metalMemTexCount;    // metal_texture.mm
+extern std::atomic<uint64_t> g_metalMemRtBytes;     // metal_texture.mm (assign in metal_target.mm)
+extern std::atomic<unsigned> g_metalMemRtCount;     // metal_texture.mm
+extern std::atomic<uint64_t> g_metalMemBufBytes;    // metal_device.mm (assigns in metal_buffer.mm + scratch)
+extern std::atomic<unsigned> g_metalMemBufCount;    // metal_device.mm (ring/static slots only)
+extern std::atomic<uint64_t> g_metalMemConstBytes;  // metal_device.mm (const ring slots)
+extern std::atomic<unsigned> g_metalMemPipeCount;   // metal_device.mm
+extern std::atomic<unsigned> g_metalMemPipeEvicted; // metal_device.mm (mirror of s_pipelineEvicted)
+extern std::atomic<unsigned> g_metalMemSamplerCount;// metal_device.mm
+extern std::atomic<unsigned> g_metalMemLibCount;    // metal_shader.mm (live MetalShaders holding a library)
+extern std::atomic<unsigned> g_metalMemFnCacheCount;// metal_shader.mm (dedup-cache entries holding libraries)
+extern std::atomic<uint64_t> g_metalMemCpuShaderBytes; // metal_shader.mm
+extern std::atomic<uint64_t> g_metalMemStagingBytes;   // metal_texture.mm (+ readback in metal_target.mm)
+struct MetalMemStats {
+    uint64_t texBytes = 0;    unsigned texCount = 0;
+    uint64_t rtBytes = 0;     unsigned rtCount = 0;
+    uint64_t bufBytes = 0;    unsigned bufCount = 0;
+    uint64_t constBytes = 0;
+    unsigned pipeCount = 0, pipeEvicted = 0, samplerCount = 0;
+    unsigned libCount = 0, fnCacheCount = 0;
+    unsigned archiveHits = 0, archiveMisses = 0;
+    unsigned archiveAdds = 0, archiveAddFails = 0;
+    long long archiveFileBytes = -1; // bytes (both archive files); -1 = none
+    uint64_t cpuShaderBytes = 0, stagingBytes = 0;
+};
+void Metal_GetMemStats(MetalMemStats *out); // metal_device.mm
+// Archive file size in bytes, -1 when absent (metal_shader.mm; stat
+// only, no g_shaderMutex — the paths are stable after cache-dir setup).
+long long Metal_ShaderArchiveFileBytes(void);
+// Existing g_pipelineArchive* counters, read relaxed (metal_shader.mm).
+void Metal_GetArchiveCounts(unsigned *hits, unsigned *misses,
+                            unsigned *adds, unsigned *addFails);
+
+// ONBUILD (2026-12-11, one-build-at-first-launch): hash->function dedup
+// cache controls + background precompile entry (metal_shader.mm).
+// Metal_EvictFunctionCache drops every cached library/function (memory
+// warning); it never blocks the caller on an in-flight compile — if the
+// compile mutex is busy it defers to the next compile. Shaders already
+// compiled keep their own function references; only the dedup shortcut
+// is lost, so eviction can never break a live draw.
+void Metal_EvictFunctionCache(void);
+// Compile one shader by content hash from the persistent source cache
+// into the dedup cache (no MetalShader object needed). Returns true when
+// the function is resident afterwards (already cached counts). Used by
+// the launch background precompiler (metal_prewarm.mm); safe from a
+// worker thread, no overlay, fail-open on a missing source/.info file.
+bool Metal_PrecompileShaderHash(uint64_t hash, bool isPixel, id<MTLDevice> device);
+// As above, plus hand back the resident MTLFunction (journal replay
+// builds pipelines for hashes no loaded material references).
+bool Metal_FunctionForHash(uint64_t hash, bool isPixel, id<MTLDevice> device,
+                           id<MTLFunction> *outFunction);
+// Compile-burst log context ("menu" | "loading" | "game" + map name).
+// Set by whoever knows the engine state; default menu/-. The burst
+// tracker in metal_shader.mm only reads it for its log line.
+void Metal_SetCompileContext(const char *context, const char *mapName);
 
 // LOADFIX (2026-12-10): archive-only mode for the deferred frontend
 // warm-up. ARCHIVEFIX2: per-shader archive retrieval does not exist
@@ -472,12 +572,6 @@ id<MTLRenderPipelineState> Metal_CreateRenderPipeline(id<MTLDevice> device,
                                                       MTLRenderPipelineDescriptor *desc,
                                                       NSError **outError);
 
-// ARCHIVEFIX2 (metal_shader.mm): one-time wipe of all old shader data
-// in Documents/BO1/metal on the first run with the current cache tag
-// (Hamza's order). Once per process + once ever (marker file); safe
-// to call from every cache-dir entry point.
-void Metal_WipeOldShaderDataOnce(void);
-
 // LOADFIX (2026-12-10): deferred frontend warm-up — runs
 // DB_BuildLoadedTechniqueSets once, the first time the frontend map is
 // actually loaded (the marker-valid warm-up in Metal_PrewarmAllZones
@@ -487,5 +581,134 @@ void Metal_WipeOldShaderDataOnce(void);
 // the frontend's technique sets are registered. Implemented in
 // metal_prewarm.mm.
 extern "C" void Metal_MaybeWarmupFrontend(void);
+
+// ===========================================================================
+// BEGIN one-build archive-fill block (2026-12-11, FINDINGS-20261211-
+// onebuild-archive.md §2/§5.3/§8.1/§8.3/§8.5/§9) — pipeline-descriptor
+// extraction + descriptor journal + midgamebuild log. Kept as one
+// delimited block at end of file to ease merge with the stats worker's
+// edits elsewhere in this header. Implemented in metal_device.mm.
+// ===========================================================================
+
+// Shared pipeline-descriptor construction: the ONE place a
+// MTLRenderPipelineDescriptor is built, used by real draws
+// (Metal_BuildPipeline) and by archive-fill synthesis
+// (metal_prewarm.mm), so a synthesized descriptor can never drift from
+// the descriptor a real draw of the same pass builds — the binary
+// archive matches on exact descriptor equality (§2).
+//
+// Contract for callers:
+// - vs/ps are compiled MTLFunctions; decl is a built MetalVertexDecl
+//   (vertexDesc non-nil). Returns nil if any of those is missing.
+// - strides[3] are the SetStreamSource strides for streams 0..2 (real
+//   path: live streamStride[]; synthesis: the §3 draw-class triple).
+//   Inside: a stride is applied only when both it and the decl's summed
+//   layout stride are non-zero, and any layout stride no attribute
+//   references is cleared (VDESCFIX) — identical to the pre-extraction
+//   Metal_BuildPipeline behaviour.
+// - colorFmt/depthFmt are MTLPixelFormats. colorFmt == Invalid means
+//   "no colour attachment" (depth prepass / shadowmap); it is NOT
+//   resolved to the drawable format here (the real path resolves its
+//   backbuffer placeholder before calling). A depth format passed as
+//   colorFmt is normalized to Invalid inside. depthFmt == Invalid
+//   means no depth/stencil attachment; stencil format follows depthFmt
+//   when it has stencil.
+// - Blend: srcRGB/dstRGB/opRGB/srcA/dstA/opA are D3DBLEND/D3DBLENDOP
+//   enum values, with the alpha half ALREADY resolved by the caller
+//   (separate-alpha off, or stateBits alpha blendOp == 0, means the
+//   caller passes alpha := RGB). Normalization inside: when
+//   !blendEnable the factors/ops are written canonical One/Zero/Add
+//   for RGB and alpha, so stale render-state history can never split
+//   one material pass into two archive descriptors (§2 trap 1).
+// - colorWriteMask is the D3D mask (bit0 R, bit1 G, bit2 B, bit3 A).
+// The returned descriptor has binaryArchives unset; the caller sets it
+// (Metal_GetShaderArchive) before Metal_CreateRenderPipeline.
+MTLRenderPipelineDescriptor *Metal_MakePipelineDescriptor(
+    id<MTLFunction> vs, id<MTLFunction> ps, MetalVertexDecl *decl,
+    const unsigned strides[3], MTLPixelFormat colorFmt, MTLPixelFormat depthFmt,
+    bool blendEnable, DWORD srcRGB, DWORD dstRGB, DWORD opRGB,
+    DWORD srcA, DWORD dstA, DWORD opA, DWORD colorWriteMask);
+
+// Descriptor journal (§5.3): every archive-miss pipeline build in the
+// real path appends its NORMALIZED tuple (post blend canonicalization,
+// post depth-format->color-Invalid, effective strides after
+// unused-stream clearing) as one line to
+// <Metal_CacheDir()>/journal-msl5.txt, deduped against an in-memory set
+// loaded from that file on first use. The fill pass replays these
+// tuples first — exact real variants, including non-material shaders
+// (Bink/MJPEG) enumeration cannot reach.
+//
+// Journal line format (v1, space-separated key=value, one tuple/line):
+//   v1 vs=%016llx ps=%016llx decl=%016llx
+//      elems=<count>:<Stream,Offset,Type,Method,Usage,UsageIndex;>...
+//      strides=<s0>,<s1>,<s2> color=<MTLPixelFormat> depth=<MTLPixelFormat>
+//      blend=<enable>,<srcRGB>,<dstRGB>,<opRGB>,<srcA>,<dstA>,<opA>
+//      writeMask=<D3D mask> tech=<int> pass=<int>
+//      material=<name, spaces written as '_'> map=<name, ditto>
+// vs/ps are MetalShader.contentHash, decl is MetalVertexDecl.contentHash;
+// elems carries the full D3DVERTEXELEMENT9 array so replay can rebuild
+// the MetalVertexDecl even when no loaded material references it.
+// Replaying a tuple = look up MTLFunctions by vsHash/psHash, rebuild a
+// MetalVertexDecl from declElements, then Metal_MakePipelineDescriptor
+// with the tuple fields verbatim (normalization is idempotent) +
+// Metal_CreateRenderPipeline; release the pipeline, do not cache it.
+struct MetalJournalTuple {
+    uint64_t vsHash = 0;        // MetalShader.contentHash (vertex)
+    uint64_t psHash = 0;        // MetalShader.contentHash (pixel)
+    uint64_t declHash = 0;      // MetalVertexDecl.contentHash
+    uint32_t declCount = 0;     // valid entries in declElements
+    D3DVERTEXELEMENT9 declElements[64] = {};
+    unsigned strides[3] = {};   // effective strides (post clearing)
+    uint32_t colorFmt = 0;      // MTLPixelFormat, post depth->Invalid rule
+    uint32_t depthFmt = 0;      // MTLPixelFormat
+    bool blendEnable = false;
+    DWORD srcRGB = 0, dstRGB = 0, opRGB = 0; // D3DBLEND/D3DBLENDOP, canonical if !blendEnable
+    DWORD srcA = 0, dstA = 0, opA = 0;       // resolved alpha half, ditto
+    DWORD writeMask = 0;        // D3D colour write mask (bits R,G,B,A)
+    int techType = -1;          // technique type at build time (-1 unknown)
+    int passIndex = -1;         // pass index at build time (-1 unknown)
+    char material[64] = {};     // material name at build time ("?" unknown)
+    char map[64] = {};          // mapname dvar at build time ("?" unknown)
+};
+
+// Rebuild a MetalVertexDecl from a serialized element array (journal
+// replay): copies elements/count, recomputes contentHash exactly as
+// CreateVertexDeclaration does, and builds vertexDesc. Caller owns the
+// struct (stack or heap; vertexDesc is ARC-retained by the struct
+// field). Implemented in metal_device.mm.
+void Metal_BuildVertexDeclFromElements(MetalVertexDecl *decl,
+                                       const D3DVERTEXELEMENT9 *elements,
+                                       unsigned count);
+
+// Load + parse the whole journal. On success returns the tuple count
+// (>= 0) and *out points at a malloc'd array of that many tuples the
+// CALLER frees with free(). Returns 0 with *out == nullptr when the
+// journal does not exist yet / is empty / cannot be read. Malformed
+// lines are skipped. Implemented in metal_device.mm.
+int Metal_LoadDescriptorJournal(MetalJournalTuple **out);
+
+// Fill/sweep gate for the §9 midgamebuild log: while true, archive-miss
+// pipeline builds in the real path still journal but do NOT emit
+// midgamebuild lines (builds during first-launch sweep/fill are the
+// building itself, not a miss). The prewarm/fill owner MUST bracket its
+// sweep/fill with Metal_SetArchiveFillActive(true/false). Default false.
+void Metal_SetArchiveFillActive(bool active);
+bool Metal_ArchiveFillActive(void);
+
+// Cumulative midgamebuild pipeline lines emitted this session (§9 n=).
+unsigned Metal_MidgameBuildCount(void);
+
+// Current material for §9 logs, written by R_SetupPass (r_shade.cpp
+// §8.5: name pointer + ints, no string copy; the pointer is the
+// material's own info.name and is only read at log time on the render
+// thread). Defined in r_shade.cpp; declared here so metal_device.mm
+// can read them. techType/passIndex are -1 until the first R_SetupPass.
+extern const char *g_metalCurrentMaterialName;
+extern int g_metalCurrentTechType;
+extern int g_metalCurrentPassIndex;
+
+// ===========================================================================
+// END one-build archive-fill block
+// ===========================================================================
 
 #endif // BAZOMBA_METAL_INTERNAL_H

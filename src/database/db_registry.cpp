@@ -5123,6 +5123,7 @@ void __cdecl DB_UnloadXZoneInternal(unsigned int zoneIndex, bool createDefault)
     XAssetEntry *assetEntry; // [esp+20h] [ebp-Ch]
     unsigned __int16 *pOverrideAssetEntryIndex; // [esp+24h] [ebp-8h]
     unsigned int overrideAssetEntryIndex; // [esp+28h] [ebp-4h]
+    int revertedInuseDefault = 0; // POSTSWEEP (2026-12-11): see createDefault=false branch below
 
     if ( !zoneIndex
         && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\database\\db_registry.cpp", 5436, 0, "%s", "zoneIndex") )
@@ -5271,6 +5272,62 @@ LABEL24:
             }
             else
             {
+                // POSTSWEEP (2026-12-11, crash ~2 s after sweep DONE 38/38,
+                // SIGSEGV in GScr_GetNotetracksInDelta_SP on frontend):
+                // the frontend animtrees resolve before the prewarm sweep
+                // and store pool-slot addresses of DEFAULT entries
+                // (zoneIndex=0, clone of e.g. the 'void' xanim) for anims
+                // missing at boot. A sweep zone shipping that anim upgrades
+                // the default entry in place (DB_LinkXAssetEntry tail:
+                // clone into the same slot, zoneIndex becomes the sweep
+                // zone), so the animtree leaf now reads through a slot
+                // whose header points into the sweep zone's .kbz blocks.
+                // Deleting the entry here (the old createDefault=false
+                // behaviour) freed the slot and the caller then freed the
+                // .kbz blocks, leaving the leaf dangling into freed memory.
+                // Fix: an in-use entry whose type has a default asset is
+                // reverted to a default stub instead of freed — the same
+                // stub sequence as the createDefault=true path above —
+                // restoring exactly the pre-sweep state live references
+                // were built against. Entries not in use, and types with
+                // an empty default name (rawfile etc.), keep the delete
+                // behaviour below, so no "Could not load default asset ''"
+                // error can come back. If the default header itself is not
+                // resident we also fall through to delete (no Sys_Error on
+                // this path) and log it, since a stub cannot be built.
+                if ( assetEntry->inuse && *g_defaultAssetName[assetEntry->asset.type] )
+                {
+                    asset.type = assetEntry->asset.type;
+                    asset.header = DB_FindXAssetDefaultHeaderInternal(asset.type);
+                    if ( asset.header.xmodelPieces )
+                    {
+                        ++g_defaultAssetCount;
+                        assetEntry->zoneIndex = 0;
+                        name = DB_GetXAssetName(&assetEntry->asset);
+                        DB_CloneXAssetInternal(&asset, &assetEntry->asset);
+                        // Intern the preserved name the way
+                        // DB_CreateDefaultEntry does: `name` points into
+                        // this zone's memory, which the sweep caller frees
+                        // right after this unload, so storing the raw
+                        // pointer (as the createDefault=true sequence does)
+                        // would leave the stub's name dangling into freed
+                        // .kbz blocks and the next hash walk would read it.
+                        DB_SetXAssetName(&assetEntry->asset,
+                                         SL_ConvertToString(
+                                             SL_GetString((char *)name, 4u, SCRIPTINSTANCE_SERVER),
+                                             SCRIPTINSTANCE_SERVER));
+                        if ( revertedInuseDefault < 8 || asset.type == ASSET_TYPE_XANIMPARTS )
+                            Com_Printf(0, "prewarm: reverted inuse default type=%s name=%s zone=%s\n",
+                                       DB_GetXAssetTypeName(asset.type), name,
+                                       g_zoneNames[zoneIndex].name);
+                        ++revertedInuseDefault;
+                        goto LABEL24;
+                    }
+                    Com_Printf(0, "prewarm: WARNING inuse entry type=%s name=%s zone=%s has a default name but no resident default header; deleting\n",
+                               DB_GetXAssetTypeName(assetEntry->asset.type),
+                               DB_GetXAssetName(&assetEntry->asset),
+                               g_zoneNames[zoneIndex].name);
+                }
                 if ( assetEntry->nextOverride )
                 {
                     if ( !Assert_MyHandler(
@@ -5286,6 +5343,9 @@ LABEL24:
             }
         }
     }
+    if ( !createDefault )
+        Com_Printf(0, "prewarm: zone=%s reverted_inuse_default=%d\n",
+                   g_zoneNames[zoneIndex].name, revertedInuseDefault);
     R_StreamPopSyncDisable();
 }
 

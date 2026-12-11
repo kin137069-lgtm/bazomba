@@ -10,6 +10,8 @@
 #include <universal/com_buildinfo.h>
 #include <client_mp/cl_cgame_mp.h>
 #include "ui_shared.h"
+#include <string.h> // PROBES1 P2: strcmp/snprintf/strncpy (blacktrans)
+#include <atomic>   // PROBES1 P2: snapshot seqlock (Variant S)
 #include <gfx_d3d/r_rendercmds.h>
 #include <client_mp/cl_main_mp.h>
 #include <ui_mp/ui_main_mp.h>
@@ -1874,6 +1876,103 @@ int __cdecl UI_IsFullscreen(int localClientNum)
 
     uiInfo = UI_GetInfo(localClientNum);
     return Menus_AnyFullScreenVisible(&uiInfo->uiDC);
+}
+
+// PROBES1 P2 (blacktrans), Variant S: menu-stack snapshot sampled on
+// the ENGINE thread (IOS_BlackTransSampleEngine, called from
+// SCR_DrawScreenField) and read from the iOS main thread. The stack
+// is only ever walked by its owning thread; the reader copies a
+// seqlock-guarded plain-data snapshot, so no menuDef/window.name
+// pointer is ever dereferenced cross-thread (zone unload frees them
+// on the engine/database threads during loads). snapSeq=0 = no sample
+// yet; snapAgeMs labels staleness (engine stall) instead of hiding it.
+namespace {
+struct BlackTransSnap {
+    char stack[161];
+    int openCount, blackout, blackoutTop, briefing, showLoad, fullscreen;
+    unsigned int sampleMs;
+};
+BlackTransSnap s_btSnap = {};
+std::atomic<unsigned int> s_btSeq{0}; // even = stable, odd = writing
+} // namespace
+
+extern "C" void IOS_BlackTransSampleEngine(void)
+{
+    uiInfo_s *uiInfo = UI_GetInfo(0);
+    int count = uiInfo ? uiInfo->uiDC.openMenuCount : 0;
+    if (count < 0) count = 0;
+    if (count > 16) count = 16;
+    char stackBuf[161];
+    int used = 0, blackout = 0, blackoutTop = 0, briefing = 0;
+    stackBuf[0] = 0;
+    for (int i = 0; i < count; ++i) {
+        menuDef_t *m = uiInfo->uiDC.menuStack[i].menu;
+        const char *name = (m && m->window.name) ? m->window.name : "(null)";
+        if (strcmp(name, "blackout_3d_tv") == 0) {
+            blackout = 1;
+            if (i == count - 1)
+                blackoutTop = 1;
+        }
+        if (strcmp(name, "briefing") == 0)
+            briefing = 1;
+        if (used < (int)sizeof(stackBuf) - 1) {
+            int n = snprintf(stackBuf + used, sizeof(stackBuf) - (size_t)used,
+                             "%s%.24s", i ? "," : "", name);
+            if (n > 0)
+                used += n;
+            if (used >= (int)sizeof(stackBuf))
+                used = (int)sizeof(stackBuf) - 1;
+        }
+    }
+    s_btSeq.fetch_add(1, std::memory_order_acq_rel); // odd: writing
+    memcpy(s_btSnap.stack, stackBuf, sizeof(s_btSnap.stack));
+    s_btSnap.openCount = count;
+    s_btSnap.blackout = blackout;
+    s_btSnap.blackoutTop = blackoutTop;
+    s_btSnap.briefing = briefing;
+    s_btSnap.showLoad = g_showLoadingScreenMenu ? 1 : 0;
+    s_btSnap.fullscreen = UI_IsFullscreen(0) ? 1 : 0;
+    s_btSnap.sampleMs = Sys_Milliseconds();
+    s_btSeq.fetch_add(1, std::memory_order_release); // even: stable
+}
+
+extern "C" void IOS_BlackTransMenuSnapshot(char *stackOut, int stackOutSize,
+                                           int *openCount, int *blackout,
+                                           int *blackoutTop, int *briefing,
+                                           int *showLoad, int *fullscreen,
+                                           unsigned int *snapSeq,
+                                           unsigned int *snapAgeMs)
+{
+    // Main-thread reader. Bounded seqlock retry; on contention fall
+    // back to the last consistent copy (its age keeps growing in the
+    // log, so a fallback can never pose as fresh).
+    static BlackTransSnap s_btLastGood = {};
+    static unsigned int s_btLastGoodSeq = 0;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        unsigned int seq1 = s_btSeq.load(std::memory_order_acquire);
+        if (seq1 & 1u)
+            continue;
+        BlackTransSnap copy = s_btSnap;
+        unsigned int seq2 = s_btSeq.load(std::memory_order_acquire);
+        if (seq1 == seq2) {
+            s_btLastGood = copy;
+            s_btLastGoodSeq = seq1 / 2;
+            break;
+        }
+    }
+    if (stackOut && stackOutSize > 0) {
+        strncpy(stackOut, s_btLastGood.stack, (size_t)stackOutSize - 1);
+        stackOut[stackOutSize - 1] = 0;
+    }
+    *openCount = s_btLastGood.openCount;
+    *blackout = s_btLastGood.blackout;
+    *blackoutTop = s_btLastGood.blackoutTop;
+    *briefing = s_btLastGood.briefing;
+    *showLoad = s_btLastGood.showLoad;
+    *fullscreen = s_btLastGood.fullscreen;
+    *snapSeq = s_btLastGoodSeq;
+    *snapAgeMs = s_btLastGoodSeq
+        ? (Sys_Milliseconds() - s_btLastGood.sampleMs) : 0;
 }
 
 double __cdecl UI_GetBlurRadius(int localClientNum)

@@ -51,6 +51,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dispatch/dispatch.h>
 #include <list>
@@ -111,6 +113,27 @@ struct MetalClearParams {
 };
 
 void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clear);
+
+// One-build archive fill (§9): map/context for the midgamebuild log,
+// read by dvar name only, never dereference the dvar_s — same local-
+// declaration pattern as ios_diag.mm (this TU does not include dvar.h).
+struct dvar_s;
+const dvar_s *Dvar_FindVar(const char *dvarName);
+const char *Dvar_GetString(const char *dvarName);
+bool Dvar_GetBool(const char *dvarName);
+// fix-11 (ios_diag.mm): entity counts from the game; total <= 0 while a
+// map is still loading (lifesum state derivation, ios_diag.mm ~716).
+extern "C" void IOS_DiagEntityCounts(int *totalOut, int *actorsOut);
+
+// PROBES1 P8 (metalsum): counters owned by this file (externs in
+// metal_internal.h). Buf assigns happen in metal_buffer.mm and the
+// fan/UP scratch below; const ring + pipeline/sampler caches here.
+std::atomic<uint64_t> g_metalMemBufBytes{0};
+std::atomic<unsigned> g_metalMemBufCount{0};
+std::atomic<uint64_t> g_metalMemConstBytes{0};
+std::atomic<unsigned> g_metalMemPipeCount{0};
+std::atomic<unsigned> g_metalMemPipeEvicted{0};
+std::atomic<unsigned> g_metalMemSamplerCount{0};
 
 namespace {
 
@@ -446,6 +469,37 @@ unsigned s_frameDrawsMissileCam = 0;
 // means no draw targeted MIP2 this frame.
 id<MTLTexture> s_mip2DrawBoundTex[16] = {};
 bool s_mip2DrawSeen = false;
+// bloomdraw (PROBES1 P5, DIAGNOSTIC ONLY): bound state at the MIP2
+// (bloom resample) draw — effective viewport, VS c0/c1, sampler-0
+// DWORDs — captured in Metal_NoteDrawTarget, emitted beside mip2probe
+// in bookkeeping. Last-draw-wins; s_bloomDrawCount says how many MIP2
+// draws the frame actually had ("one per frame" was only a comment).
+unsigned s_bloomDrawCount = 0;
+unsigned s_bloomVp[4] = {}; // effective x,y,w,h (viewportSet ? viewport : RT size)
+bool s_bloomVpSet = false;
+unsigned s_bloomRtW = 0, s_bloomRtH = 0;
+float s_bloomVsC0[4] = {}, s_bloomVsC1[4] = {};
+unsigned s_bloomSamp0[5] = {}; // ADDRESSU, ADDRESSV, MAG, MIN, MIP filter
+// PROBES1 P2/P3: last-ended-frame counters for IOS_MetalFrameSnapshot.
+unsigned s_snapFrame = 0, s_snapDraws = 0, s_snapBB = 0, s_snapOff = 0;
+unsigned s_snapHadBBPass = 0, s_snapPendClear = 0;
+unsigned s_snapMainViewDraws = 0, s_snapMissileViewDraws = 0;
+unsigned s_snapPostfxDraws = 0, s_snapMissileTexProxyDraws = 0;
+// PROBES1 P3: current-frame counters (reset in bookkeeping with the rest).
+unsigned s_frameMainViewDraws = 0, s_frameMissileViewDraws = 0;
+unsigned s_framePostfxDraws = 0, s_frameMissileTexProxyDraws = 0;
+int s_probeCurrentView = 0; // 0 none, 1 main, 2 missile (P3)
+int s_probePhase = 0;       // 0 normal, 1 postfx (P3)
+// PROBES1 P3 (shocksum): last SAVED_SCREEN mean/max read (Patch 3e),
+// filled in the bookkeeping probe block, read via IOS_MetalFrameSnapshot.
+float s_savedMean[3] = {0, 0, 0};
+float s_savedMax = 0;
+bool s_savedOk = false;
+unsigned s_savedFrame = 0;
+// PROBES1 P7 (skydraw): engine arm, backend DIP consume.
+int s_skyArmTech = -1, s_skyArmPass = 0, s_skyArmDecl = 0;
+bool s_skyArmed = false;
+unsigned s_skyArmFrame = 0;
 // Phase 2 (shadersum): shader-compile counters. Metal_CompileShader
 // itself logs per compile from metal_shader.mm (outside the phase-2
 // file set, so that line is NOT touched here); these counters are
@@ -501,6 +555,28 @@ bool s_texSumFirst = true;
 // RT set, or the RT is the backbuffer placeholder surface.
 void Metal_NoteDrawTarget(MetalDeviceState *state)
 {
+    // PROBES1 P3: count first, classify second — main-view draws take
+    // the backbuffer early-return below (SCENE shares the placeholder
+    // surface), so counting after classification would miss them.
+    // postfxDraws includes the bloom chain (inside RB_ProcessPostEffects).
+    if (s_probeCurrentView == 1)
+        ++s_frameMainViewDraws;
+    else if (s_probeCurrentView == 2)
+        ++s_frameMissileViewDraws;
+    if (s_probePhase == 1)
+        ++s_framePostfxDraws;
+    {
+        GfxImage *mcImg = gfxRenderTargets[R_RENDERTARGET_MISSILE_CAM].image;
+        IDirect3DBaseTexture9 *mcTex = mcImg ? mcImg->texture.basemap : nullptr;
+        if (mcTex) {
+            for (unsigned i = 0; i < 16; ++i) {
+                if (state->boundTexture[i] == mcTex) {
+                    ++s_frameMissileTexProxyDraws;
+                    break;
+                }
+            }
+        }
+    }
     if (!state->renderTarget) {
         ++s_frameDrawsBackbuffer;
         return;
@@ -530,7 +606,60 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
         for (unsigned i = 0; i < 16; ++i)
             s_mip2DrawBoundTex[i] = Metal_TextureForBinding(state, state->boundTexture[i]);
         s_mip2DrawSeen = true;
+        // bloomdraw (P5): capture the bound state of this draw. The
+        // effective viewport mirrors Metal_SetupDrawState (viewportSet
+        // ? viewport : full RT) — logging the raw viewport would
+        // falsely convict a stale/zero rect the GPU never used.
+        ++s_bloomDrawCount;
+        s_bloomVpSet = state->viewportSet;
+        s_bloomRtW = rt->width;
+        s_bloomRtH = rt->height;
+        s_bloomVp[0] = state->viewportSet ? (unsigned)state->viewport.X : 0u;
+        s_bloomVp[1] = state->viewportSet ? (unsigned)state->viewport.Y : 0u;
+        s_bloomVp[2] = state->viewportSet ? (unsigned)state->viewport.Width : rt->width;
+        s_bloomVp[3] = state->viewportSet ? (unsigned)state->viewport.Height : rt->height;
+        for (unsigned i = 0; i < 4; ++i) {
+            s_bloomVsC0[i] = state->vsConst[0][i];
+            s_bloomVsC1[i] = state->vsConst[1][i];
+        }
+        s_bloomSamp0[0] = (unsigned)state->samplerState[0][D3DSAMP_ADDRESSU];
+        s_bloomSamp0[1] = (unsigned)state->samplerState[0][D3DSAMP_ADDRESSV];
+        s_bloomSamp0[2] = (unsigned)state->samplerState[0][D3DSAMP_MAGFILTER];
+        s_bloomSamp0[3] = (unsigned)state->samplerState[0][D3DSAMP_MINFILTER];
+        s_bloomSamp0[4] = (unsigned)state->samplerState[0][D3DSAMP_MIPFILTER];
     }
+}
+
+// PROBES1 (P6/P7): fill IOSMetalDrawSnapshot from the current device
+// state. Helper lives in this anonymous namespace (Metal_TextureForBinding
+// is declared here); the extern "C" wrapper is at global scope below.
+static bool Metal_FillDrawSnapshot(IOSMetalDrawSnapshot *out)
+{
+    MetalDeviceState *state = Metal_GetCurrentDeviceState();
+    if (!state || !out)
+        return false;
+    memset(out, 0, sizeof(*out));
+    out->srcBlend = (unsigned)state->renderState[D3DRS_SRCBLEND];
+    out->dstBlend = (unsigned)state->renderState[D3DRS_DESTBLEND];
+    out->streamStride0 = state->streamStride[0];
+    out->streamOffset0 = state->streamOffset[0];
+    memcpy(out->vsConst, state->vsConst, sizeof(out->vsConst));
+    memcpy(out->psConst, state->psConst, sizeof(out->psConst));
+    static const unsigned kSampIdx[6] = {1, 2, 3, 5, 6, 7}; // ADDRESSU/V/W, MAG/MIN/MIP
+    for (unsigned i = 0; i < 5; ++i) {
+        id<MTLTexture> tex = Metal_TextureForBinding(state, state->boundTexture[i]);
+        if (tex) {
+            out->tex[i].w = (unsigned)tex.width;
+            out->tex[i].h = (unsigned)tex.height;
+            out->tex[i].levels = (unsigned)tex.mipmapLevelCount;
+            out->tex[i].fmt = (unsigned)tex.pixelFormat;
+            out->tex[i].type = (unsigned)tex.textureType;
+            out->tex[i].arrayLen = (unsigned)tex.arrayLength;
+        }
+        for (unsigned s = 0; s < 6; ++s)
+            out->tex[i].samp[s] = (unsigned)state->samplerState[i][kSampIdx[s]];
+    }
+    return true;
 }
 bool s_frameHadPass = false;
 bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
@@ -615,6 +744,10 @@ namespace {
 
 // Forward declaration (defined with the draw-state helpers below).
 void Metal_RenderTargetSize(MetalDeviceState *state, unsigned *w, unsigned *h);
+// Forward declaration (defined below): builds decl->vertexDesc from
+// decl->elements/count. Used by Metal_BuildVertexDeclFromElements
+// (journal replay, global scope below) as well as CreateVertexDeclaration.
+void Metal_BuildVertexDescriptor(MetalVertexDecl *decl);
 
 // ---------------------------------------------------------------------------
 // Pipeline key + cache
@@ -757,11 +890,14 @@ void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline
     }
     s_pipelineCache.emplace(key, pipeline);
     s_pipelineLRU.push_front(key);
+    g_metalMemPipeCount.fetch_add(1, std::memory_order_relaxed); // P8
     while (s_pipelineCache.size() > kPipelineCacheCap) {
         const uint64_t victim = s_pipelineLRU.back();
         s_pipelineLRU.pop_back();
         s_pipelineCache.erase(victim);
         ++s_pipelineEvicted; // Phase 2 (shadersum): pipeline LRU evictions
+        g_metalMemPipeCount.fetch_sub(1, std::memory_order_relaxed); // P8
+        g_metalMemPipeEvicted.fetch_add(1, std::memory_order_relaxed); // P8
     }
 }
 
@@ -776,12 +912,479 @@ void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline
 void Metal_DiagSessionTotalsImpl(void) {
     MetalShaderCompileStats st;
     Metal_GetShaderCompileStats(&st);
-    IOS_DiagNote("shadersum: session compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu pipeHit=%u pipeMiss=%u pipeNil=%u pipeAba=%u (totals so far)",
+    IOS_DiagNote("shadersum: session compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu pipeHit=%u pipeMiss=%u pipeNil=%u pipeAba=%u fnCacheHits=%u fnCacheEvicts=%u fnCacheSize=%u archiveAddMs=%.0f midgameBuilds=%u (totals so far)",
                  s_shaderCompiled, st.archiveHits, st.archiveMisses, st.distinct, s_shaderFailed, s_shaderTotalMs,
                  s_shaderSlowestMs, s_shaderSlowestStage,
                  s_pipelineEvicted, s_pipelineCache.size(),
-                 s_pipeHits, s_pipeMisses, s_pipeNilHits, s_pipeAbaGuard);
+                 s_pipeHits, s_pipeMisses, s_pipeNilHits, s_pipeAbaGuard,
+                 st.fnCacheHits, st.fnCacheEvicts, st.fnCacheSize, st.archiveAddMs,
+                 Metal_MidgameBuildCount());
 }
+
+} // namespace
+
+// ===========================================================================
+// One-build archive fill (2026-12-11, FINDINGS-20261211-onebuild-archive.md
+// §2/§5.3/§8.1/§9): shared pipeline-descriptor construction, descriptor
+// journal, midgamebuild log. Global scope (declared in metal_internal.h);
+// the anonymous-namespace helpers above (Metal_BlendFactor, Metal_Fnv1a,
+// Metal_FormatHasStencil, Metal_BuildVertexDescriptor) are visible here.
+// ===========================================================================
+namespace {
+
+// Journal file tag: MUST match kMetalShaderCacheTag (metal_shader.mm) /
+// kPrewarmTag (metal_prewarm.mm) — a tag bump orphans the old journal
+// with the rest of the old shader data, which is the intent.
+const char *kMetalJournalTag = "msl5";
+
+std::atomic<bool> s_archiveFillActive{false};
+std::atomic<unsigned> s_midgameBuilds{0};
+
+// Effective layout strides for a descriptor: live stride wins when both
+// live and the decl's summed stride are non-zero; otherwise the summed
+// stride stands; a stride no attribute references is cleared (VDESCFIX
+// — Metal aborts on a layout stride for an unused buffer index). This
+// is the exact pre-extraction Metal_BuildPipeline rule, shared by
+// Metal_MakePipelineDescriptor and the journal tuple builder so the
+// journaled strides are the descriptor's strides.
+void Metal_EffectiveStrides(MetalVertexDecl *decl, const unsigned strides[3],
+                            unsigned effective[3])
+{
+    for (unsigned s = 0; s < 3; ++s) {
+        const unsigned summed = (unsigned)decl->vertexDesc.layouts[s].stride;
+        unsigned eff = (strides[s] && summed) ? strides[s] : summed;
+        if (eff) {
+            bool used = false;
+            for (unsigned a = 0; a < 31; ++a) {
+                if (decl->vertexDesc.attributes[a].format != MTLVertexFormatInvalid &&
+                    decl->vertexDesc.attributes[a].bufferIndex == s) {
+                    used = true;
+                    break;
+                }
+            }
+            if (!used)
+                eff = 0;
+        }
+        effective[s] = eff;
+    }
+}
+
+// Depth format in the colour slot means a depth-only pass: no colour
+// attachment. Shared by descriptor construction + journal tuple.
+MTLPixelFormat Metal_NormalizedColorFormat(MTLPixelFormat colorFmt)
+{
+    if (colorFmt == MTLPixelFormatDepth16Unorm ||
+        colorFmt == MTLPixelFormatDepth32Float ||
+        colorFmt == MTLPixelFormatDepth32Float_Stencil8)
+        return MTLPixelFormatInvalid;
+    return colorFmt;
+}
+
+// Blend canonicalization (§2 trap 1): blending disabled -> canonical
+// One/Zero/Add for RGB and alpha, whatever stale factors the caller
+// passed. Shared by descriptor construction + journal tuple.
+void Metal_NormalizeBlend(bool blendEnable, DWORD *srcRGB, DWORD *dstRGB, DWORD *opRGB,
+                          DWORD *srcA, DWORD *dstA, DWORD *opA)
+{
+    if (blendEnable)
+        return;
+    *srcRGB = D3DBLEND_ONE;
+    *dstRGB = D3DBLEND_ZERO;
+    *opRGB = D3DBLENDOP_ADD;
+    *srcA = D3DBLEND_ONE;
+    *dstA = D3DBLEND_ZERO;
+    *opA = D3DBLENDOP_ADD;
+}
+
+void Metal_CopyJournalName(char *dst, size_t dstSize, const char *src)
+{
+    if (!src || !src[0])
+        src = "?";
+    std::snprintf(dst, dstSize, "%s", src);
+    // Journal lines are space-separated key=value; names must not
+    // contain spaces (material/map names normally don't).
+    for (char *p = dst; *p; ++p)
+        if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+            *p = '_';
+}
+
+// Map name + §9 context, derived exactly like the lifesum state in
+// ios_diag.mm: mapname dvar empty/"?"/"frontend" (or a Bink movie
+// playing over the menu) = menu; map set but no entities yet =
+// loading; otherwise game. There is no context global to read.
+void Metal_CurrentMapAndContext(char *mapOut, size_t mapOutSize, const char **contextOut)
+{
+    const char *map = "?";
+    if (Dvar_FindVar("mapname")) {
+        const char *m = Dvar_GetString("mapname");
+        if (m && m[0])
+            map = m;
+    }
+    Metal_CopyJournalName(mapOut, mapOutSize, map);
+    bool movie = false;
+    if (Dvar_FindVar("com_movieIsPlaying"))
+        movie = Dvar_GetBool("com_movieIsPlaying");
+    if (movie || std::strcmp(map, "?") == 0 || std::strcmp(map, "frontend") == 0) {
+        *contextOut = "menu";
+        return;
+    }
+    int totalEnt = 0, actors = 0;
+    IOS_DiagEntityCounts(&totalEnt, &actors);
+    *contextOut = (totalEnt <= 0) ? "loading" : "game";
+}
+
+// --- Descriptor journal (§5.3) -------------------------------------------
+// Line format documented in metal_internal.h. Dedup set is loaded from
+// the file on first use; appends happen under the same mutex.
+std::mutex s_journalMutex;
+std::unordered_set<uint64_t> s_journalSeen;
+bool s_journalLoaded = false;
+
+bool Metal_JournalPath(char *out, size_t outSize)
+{
+    const char *dir = Metal_CacheDir();
+    if (!dir || !dir[0])
+        return false;
+    std::snprintf(out, outSize, "%s/journal-%s.txt", dir, kMetalJournalTag);
+    return true;
+}
+
+// Dedup identity of a normalized tuple: every descriptor field (decl
+// via contentHash + element count; material/tech/pass/map are
+// provenance, not identity, and are excluded).
+uint64_t Metal_JournalTupleHash(const MetalJournalTuple &t)
+{
+    uint64_t h = Metal_Fnv1a(&t.vsHash, sizeof(t.vsHash));
+    h = Metal_Fnv1a(&t.psHash, sizeof(t.psHash), h);
+    h = Metal_Fnv1a(&t.declHash, sizeof(t.declHash), h);
+    h = Metal_Fnv1a(&t.declCount, sizeof(t.declCount), h);
+    h = Metal_Fnv1a(t.strides, sizeof(t.strides), h);
+    h = Metal_Fnv1a(&t.colorFmt, sizeof(t.colorFmt), h);
+    h = Metal_Fnv1a(&t.depthFmt, sizeof(t.depthFmt), h);
+    const uint32_t blendEnable = t.blendEnable ? 1 : 0;
+    h = Metal_Fnv1a(&blendEnable, sizeof(blendEnable), h);
+    const DWORD blend[6] = {t.srcRGB, t.dstRGB, t.opRGB, t.srcA, t.dstA, t.opA};
+    h = Metal_Fnv1a(blend, sizeof(blend), h);
+    h = Metal_Fnv1a(&t.writeMask, sizeof(t.writeMask), h);
+    return h;
+}
+
+bool Metal_ParseJournalLine(const char *line, MetalJournalTuple *out)
+{
+    MetalJournalTuple t;
+    unsigned long long vs = 0, ps = 0, decl = 0;
+    unsigned s0 = 0, s1 = 0, s2 = 0, color = 0, depth = 0, writeMask = 0;
+    unsigned blendEn = 0, srcRGB = 0, dstRGB = 0, opRGB = 0, srcA = 0, dstA = 0, opA = 0;
+    int tech = -1, pass = -1;
+    char material[64] = {}, map[64] = {};
+    // elems= is parsed separately below; locate it first because its
+    // value contains ';' and ',' but no spaces.
+    const char *elems = std::strstr(line, "elems=");
+    if (!elems)
+        return false;
+    elems += 6;
+    unsigned elemCount = 0;
+    if (std::sscanf(elems, "%u:", &elemCount) != 1 || elemCount > 64)
+        return false;
+    const char *p = std::strchr(elems, ':');
+    if (!p)
+        return false;
+    ++p;
+    for (unsigned i = 0; i < elemCount; ++i) {
+        unsigned stream, offset, type, method, usage, usageIndex;
+        int consumed = 0;
+        if (std::sscanf(p, "%u,%u,%u,%u,%u,%u;%n", &stream, &offset, &type,
+                        &method, &usage, &usageIndex, &consumed) != 6)
+            return false;
+        t.declElements[i].Stream = (WORD)stream;
+        t.declElements[i].Offset = (WORD)offset;
+        t.declElements[i].Type = (BYTE)type;
+        t.declElements[i].Method = (BYTE)method;
+        t.declElements[i].Usage = (BYTE)usage;
+        t.declElements[i].UsageIndex = (BYTE)usageIndex;
+        p += consumed;
+    }
+    t.declCount = elemCount;
+    if (std::sscanf(line,
+                    "v1 vs=%llx ps=%llx decl=%llx %*s strides=%u,%u,%u color=%u depth=%u "
+                    "blend=%u,%u,%u,%u,%u,%u,%u writeMask=%u tech=%d pass=%d material=%63s map=%63s",
+                    &vs, &ps, &decl, &s0, &s1, &s2, &color, &depth,
+                    &blendEn, &srcRGB, &dstRGB, &opRGB, &srcA, &dstA, &opA,
+                    &writeMask, &tech, &pass, material, map) != 20)
+        return false;
+    t.vsHash = vs;
+    t.psHash = ps;
+    t.declHash = decl;
+    t.strides[0] = s0;
+    t.strides[1] = s1;
+    t.strides[2] = s2;
+    t.colorFmt = color;
+    t.depthFmt = depth;
+    t.blendEnable = blendEn != 0;
+    t.srcRGB = srcRGB;
+    t.dstRGB = dstRGB;
+    t.opRGB = opRGB;
+    t.srcA = srcA;
+    t.dstA = dstA;
+    t.opA = opA;
+    t.writeMask = writeMask;
+    t.techType = tech;
+    t.passIndex = pass;
+    Metal_CopyJournalName(t.material, sizeof(t.material), material);
+    Metal_CopyJournalName(t.map, sizeof(t.map), map);
+    *out = t;
+    return true;
+}
+
+// Caller holds s_journalMutex.
+void Metal_LoadJournalSeenLocked(void)
+{
+    if (s_journalLoaded)
+        return;
+    s_journalLoaded = true;
+    char path[1024];
+    if (!Metal_JournalPath(path, sizeof(path)))
+        return;
+    FILE *f = std::fopen(path, "r");
+    if (!f)
+        return;
+    char line[8192];
+    while (std::fgets(line, sizeof(line), f)) {
+        MetalJournalTuple t;
+        if (Metal_ParseJournalLine(line, &t))
+            s_journalSeen.insert(Metal_JournalTupleHash(t));
+    }
+    std::fclose(f);
+}
+
+// Append a normalized tuple if not already journaled. Returns true when
+// this tuple was newly written.
+bool Metal_JournalAppend(const MetalJournalTuple &t)
+{
+    std::lock_guard<std::mutex> lock(s_journalMutex);
+    Metal_LoadJournalSeenLocked();
+    if (!s_journalSeen.insert(Metal_JournalTupleHash(t)).second)
+        return false;
+    char path[1024];
+    if (!Metal_JournalPath(path, sizeof(path)))
+        return false;
+    FILE *f = std::fopen(path, "a");
+    if (!f) {
+        Metal_Log("journal: cannot open %s for append", path);
+        return false;
+    }
+    std::fprintf(f, "v1 vs=%016llx ps=%016llx decl=%016llx elems=%u:",
+                 (unsigned long long)t.vsHash, (unsigned long long)t.psHash,
+                 (unsigned long long)t.declHash, t.declCount);
+    for (unsigned i = 0; i < t.declCount; ++i) {
+        const D3DVERTEXELEMENT9 &e = t.declElements[i];
+        std::fprintf(f, "%u,%u,%u,%u,%u,%u;", (unsigned)e.Stream, (unsigned)e.Offset,
+                     (unsigned)e.Type, (unsigned)e.Method, (unsigned)e.Usage,
+                     (unsigned)e.UsageIndex);
+    }
+    std::fprintf(f,
+                 " strides=%u,%u,%u color=%u depth=%u blend=%u,%u,%u,%u,%u,%u,%u "
+                 "writeMask=%u tech=%d pass=%d material=%s map=%s\n",
+                 t.strides[0], t.strides[1], t.strides[2], t.colorFmt, t.depthFmt,
+                 t.blendEnable ? 1u : 0u, (unsigned)t.srcRGB, (unsigned)t.dstRGB,
+                 (unsigned)t.opRGB, (unsigned)t.srcA, (unsigned)t.dstA,
+                 (unsigned)t.opA, (unsigned)t.writeMask, t.techType, t.passIndex,
+                 t.material, t.map);
+    std::fclose(f);
+    return true;
+}
+
+} // namespace
+
+void Metal_SetArchiveFillActive(bool active)
+{
+    s_archiveFillActive.store(active, std::memory_order_release);
+}
+
+bool Metal_ArchiveFillActive(void)
+{
+    return s_archiveFillActive.load(std::memory_order_acquire);
+}
+
+unsigned Metal_MidgameBuildCount(void)
+{
+    return s_midgameBuilds.load(std::memory_order_acquire);
+}
+
+void Metal_BuildVertexDeclFromElements(MetalVertexDecl *decl,
+                                       const D3DVERTEXELEMENT9 *elements,
+                                       unsigned count)
+{
+    if (!decl)
+        return;
+    if (count > 64)
+        count = 64;
+    for (unsigned i = 0; i < count; ++i)
+        decl->elements[i] = elements[i];
+    decl->count = count;
+    // Same contentHash as CreateVertexDeclaration (Method excluded).
+    uint64_t h = Metal_Fnv1a(&count, sizeof(count));
+    for (unsigned i = 0; i < count; ++i) {
+        const D3DVERTEXELEMENT9 &e = decl->elements[i];
+        h = Metal_Fnv1a(&e.Stream, sizeof(e.Stream), h);
+        h = Metal_Fnv1a(&e.Offset, sizeof(e.Offset), h);
+        h = Metal_Fnv1a(&e.Type, sizeof(e.Type), h);
+        h = Metal_Fnv1a(&e.Usage, sizeof(e.Usage), h);
+        h = Metal_Fnv1a(&e.UsageIndex, sizeof(e.UsageIndex), h);
+    }
+    decl->contentHash = h ? h : 1;
+    Metal_BuildVertexDescriptor(decl);
+}
+
+int Metal_LoadDescriptorJournal(MetalJournalTuple **out)
+{
+    if (!out)
+        return 0;
+    *out = nullptr;
+    char path[1024];
+    if (!Metal_JournalPath(path, sizeof(path)))
+        return 0;
+    FILE *f = std::fopen(path, "r");
+    if (!f)
+        return 0;
+    MetalJournalTuple *tuples = nullptr;
+    int count = 0, capacity = 0;
+    char line[8192];
+    while (std::fgets(line, sizeof(line), f)) {
+        MetalJournalTuple t;
+        if (!Metal_ParseJournalLine(line, &t))
+            continue;
+        if (count == capacity) {
+            capacity = capacity ? capacity * 2 : 64;
+            MetalJournalTuple *grown = static_cast<MetalJournalTuple *>(
+                std::realloc(tuples, sizeof(MetalJournalTuple) * (size_t)capacity));
+            if (!grown) {
+                std::free(tuples);
+                std::fclose(f);
+                return 0;
+            }
+            tuples = grown;
+        }
+        tuples[count++] = t;
+    }
+    std::fclose(f);
+    *out = tuples;
+    return count;
+}
+
+MTLRenderPipelineDescriptor *Metal_MakePipelineDescriptor(
+    id<MTLFunction> vs, id<MTLFunction> ps, MetalVertexDecl *decl,
+    const unsigned strides[3], MTLPixelFormat colorFmt, MTLPixelFormat depthFmt,
+    bool blendEnable, DWORD srcRGB, DWORD dstRGB, DWORD opRGB,
+    DWORD srcA, DWORD dstA, DWORD opA, DWORD colorWriteMask)
+{
+    if (!vs || !ps || !decl || !decl->vertexDesc)
+        return nil;
+    MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = vs;
+    desc.fragmentFunction = ps;
+    // Vertex descriptor: a COPY of the declaration's descriptor with the
+    // layout strides replaced by the caller's strides (real path: live
+    // SetStreamSource strides; synthesis: \u00a73 draw-class triple).
+    //
+    // WHY: Metal_BuildVertexDescriptor computes each stream's stride as
+    // the SUM of its declaration elements' sizes. But the engine builds
+    // each material's declaration from a per-material routing SUBSET
+    // (Material_LoadPassVertexDecl: only the fields that shader reads),
+    // while the vertex buffer still holds FULL vertices at the
+    // SetStreamSource stride (world 44, model 32, ...). Whenever the
+    // routing omits a field \u2014 e.g. a depth-prepass/shadow VS that reads
+    // position only \u2014 the summed stride is SMALLER than the real vertex
+    // size, so Metal reads every vertex after the first from the wrong
+    // bytes: vertices drift, triangles stretch into long streaks across
+    // the screen, colours smear. That is the garbled scene on the
+    // drawdiag IPA (logs 2026-12-09 00:44: dip == encoded, cmdBufs=1,
+    // bb=2081, constOverflow=0, geometry 27.1 MB \u2014 everything reaches
+    // the drawable, only the vertex stepping is wrong).
+    //
+    // D3D9 semantics: the stride is the SetStreamSource stride, period;
+    // the declaration only carries formats/offsets. The copy keeps the
+    // shared descriptor untouched (it is also read by
+    // Metal_BindVertexBuffers for the base offset).
+    MTLVertexDescriptor *vd = [decl->vertexDesc copy];
+    unsigned effective[3];
+    Metal_EffectiveStrides(decl, strides, effective);
+    for (unsigned s = 0; s < 3; ++s) {
+        const unsigned live = strides[s];
+        const unsigned summed = (unsigned)decl->vertexDesc.layouts[s].stride;
+        if (live && !summed) {
+            // VDESCFIX: the live SetStreamSource stride is STALE \u2014 the
+            // declaration has no attributes on this stream, so setting a
+            // layout stride would make the descriptor invalid: Metal
+            // aborts in newSerializedDescriptor ("None of the attributes
+            // set bufferIndex to N, but MTLVertexDescriptor set buffer
+            // layout[N].stride(...)"). This killed zombie_cosmodrome in
+            // the sun shadow map draw (19:57:16, SIGABRT): stream 2 had
+            // a stale live stride of 4 but no stream-2 attributes, because
+            // SetStreamSource strides persist across draws (the engine
+            // never clears a stream it stops using) while the shadow VS
+            // reads position only. Leave the stride unset (0) \u2014 no vertex
+            // data is read from this stream \u2014 and log it once per
+            // (decl, stream) so the next log names the exact decl.
+            static std::unordered_set<uint64_t> loggedVdesc;
+            const uint64_t vkey = ((uint64_t)(uintptr_t)decl << 3) | s;
+            if (loggedVdesc.insert(vkey).second) {
+                Metal_Log("render: VDESCFAIL decl %p stream %u liveStride=%u summed=0 \u2014 stale SetStreamSource stride, layout stride NOT set (no attributes on this stream)",
+                          (const void *)decl, s, live);
+            }
+        }
+        // Diagnostic: prove the mismatch on device, once per decl.
+        if (live && summed && live != summed) {
+            static std::unordered_set<const void *> loggedDecls;
+            if (loggedDecls.insert((const void *)decl).second) {
+                Metal_Log("stride: decl %p stream %u summed=%u live=%u \u2014 using live SetStreamSource stride",
+                          (const void *)decl, s, summed, live);
+            }
+        }
+        // VDESCFIX safety net (in Metal_EffectiveStrides): a layout
+        // stride no attribute references is cleared, so no path can
+        // build an invalid descriptor.
+        if ((summed || live) && effective[s] == 0 && summed) {
+            Metal_Log("render: VDESCFAIL decl %p stream %u stride=%u \u2014 no attribute uses bufferIndex %u, clearing layout stride",
+                      (const void *)decl, s, summed, s);
+        }
+        vd.layouts[s].stride = effective[s];
+        if (effective[s]) {
+            vd.layouts[s].stepFunction = MTLVertexStepFunctionPerVertex;
+            vd.layouts[s].stepRate = 1;
+        }
+    }
+    desc.vertexDescriptor = vd;
+    // Colour attachment (depth format in the colour slot = depth-only
+    // pass, normalized to Invalid; Invalid input stays Invalid).
+    desc.colorAttachments[0].pixelFormat = Metal_NormalizedColorFormat(colorFmt);
+    // Depth / stencil attachment formats.
+    if (depthFmt != MTLPixelFormatInvalid) {
+        desc.depthAttachmentPixelFormat = depthFmt;
+        if (Metal_FormatHasStencil(depthFmt))
+            desc.stencilAttachmentPixelFormat = depthFmt;
+    }
+    // Blend, canonicalized when disabled (\u00a72 trap 1) so the descriptor
+    // is a pure function of the material pass, not of draw history.
+    Metal_NormalizeBlend(blendEnable, &srcRGB, &dstRGB, &opRGB, &srcA, &dstA, &opA);
+    MTLRenderPipelineColorAttachmentDescriptor *attach = desc.colorAttachments[0];
+    attach.blendingEnabled = blendEnable;
+    attach.sourceRGBBlendFactor = Metal_BlendFactor(srcRGB);
+    attach.destinationRGBBlendFactor = Metal_BlendFactor(dstRGB);
+    attach.rgbBlendOperation = Metal_BlendOp(opRGB);
+    attach.sourceAlphaBlendFactor = Metal_BlendFactor(srcA);
+    attach.destinationAlphaBlendFactor = Metal_BlendFactor(dstA);
+    attach.alphaBlendOperation = Metal_BlendOp(opA);
+    MTLColorWriteMask mask = 0;
+    if (colorWriteMask & 1) mask |= MTLColorWriteMaskRed;
+    if (colorWriteMask & 2) mask |= MTLColorWriteMaskGreen;
+    if (colorWriteMask & 4) mask |= MTLColorWriteMaskBlue;
+    if (colorWriteMask & 8) mask |= MTLColorWriteMaskAlpha;
+    attach.writeMask = mask;
+    return desc;
+}
+
+namespace {
 
 id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t key)
 {
@@ -809,101 +1412,10 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
         static bool logged = false;
         if (!logged) {
             logged = true;
-            Metal_Log("pipeline: wireframe/point fill has no Metal equivalent — rendering solid (debug-only techniques)");
+            Metal_Log("pipeline: wireframe/point fill has no Metal equivalent \u2014 rendering solid (debug-only techniques)");
         }
     }
-    MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
-    desc.vertexFunction = vs->function;
-    desc.fragmentFunction = ps->function;
-    // Binary archive: let pipeline creation consult the persisted shader
-    // cache first (miss falls through to normal compile). Nil-safe: the
-    // archive is nil until first created/loaded, and the source cache
-    // carries on regardless.
-    id<MTLBinaryArchive> shaderArchive = Metal_GetShaderArchive(state->device);
-    if (shaderArchive) desc.binaryArchives = @[ shaderArchive ];
-    // Vertex descriptor: a COPY of the declaration's descriptor with the
-    // layout strides replaced by the live SetStreamSource strides.
-    //
-    // WHY: Metal_BuildVertexDescriptor computes each stream's stride as
-    // the SUM of its declaration elements' sizes. But the engine builds
-    // each material's declaration from a per-material routing SUBSET
-    // (Material_LoadPassVertexDecl: only the fields that shader reads),
-    // while the vertex buffer still holds FULL vertices at the
-    // SetStreamSource stride (world 44, model 32, ...). Whenever the
-    // routing omits a field — e.g. a depth-prepass/shadow VS that reads
-    // position only — the summed stride is SMALLER than the real vertex
-    // size, so Metal reads every vertex after the first from the wrong
-    // bytes: vertices drift, triangles stretch into long streaks across
-    // the screen, colours smear. That is the garbled scene on the
-    // drawdiag IPA (logs 2026-12-09 00:44: dip == encoded, cmdBufs=1,
-    // bb=2081, constOverflow=0, geometry 27.1 MB — everything reaches
-    // the drawable, only the vertex stepping is wrong).
-    //
-    // D3D9 semantics: the stride is the SetStreamSource stride, period;
-    // the declaration only carries formats/offsets. The copy keeps the
-    // shared descriptor untouched (it is also read by
-    // Metal_BindVertexBuffers for the base offset).
-    MTLVertexDescriptor *vd = [decl->vertexDesc copy];
-    for (unsigned s = 0; s < 3; ++s) {
-        const unsigned live = state->streamStride[s];
-        const unsigned summed = (unsigned)decl->vertexDesc.layouts[s].stride;
-        if (live && summed) {
-            vd.layouts[s].stride = live;
-            vd.layouts[s].stepFunction = MTLVertexStepFunctionPerVertex;
-            vd.layouts[s].stepRate = 1;
-        } else if (live && !summed) {
-            // VDESCFIX: the live SetStreamSource stride is STALE — the
-            // declaration has no attributes on this stream, so setting a
-            // layout stride would make the descriptor invalid: Metal
-            // aborts in newSerializedDescriptor ("None of the attributes
-            // set bufferIndex to N, but MTLVertexDescriptor set buffer
-            // layout[N].stride(...)"). This killed zombie_cosmodrome in
-            // the sun shadow map draw (19:57:16, SIGABRT): stream 2 had
-            // a stale live stride of 4 but no stream-2 attributes, because
-            // SetStreamSource strides persist across draws (the engine
-            // never clears a stream it stops using) while the shadow VS
-            // reads position only. Leave the stride unset (0) — no vertex
-            // data is read from this stream — and log it once per
-            // (decl, stream) so the next log names the exact decl.
-            static std::unordered_set<uint64_t> loggedVdesc;
-            const uint64_t vkey = ((uint64_t)(uintptr_t)decl << 3) | s;
-            if (loggedVdesc.insert(vkey).second) {
-                Metal_Log("render: VDESCFAIL decl %p stream %u liveStride=%u summed=0 — stale SetStreamSource stride, layout stride NOT set (no attributes on this stream)",
-                          (const void *)decl, s, live);
-            }
-        }
-        // Diagnostic: prove the mismatch on device, once per decl.
-        if (live && summed && live != summed) {
-            static std::unordered_set<const void *> loggedDecls;
-            if (loggedDecls.insert((const void *)decl).second) {
-                Metal_Log("stride: decl %p stream %u summed=%u live=%u — using live SetStreamSource stride",
-                          (const void *)decl, s, summed, live);
-            }
-        }
-    }
-    // VDESCFIX safety net: Metal aborts (SIGABRT) if a layout stride is
-    // set for a buffer index no attribute references. Verify the final
-    // descriptor and clear any such stride, so no other path can build
-    // an invalid descriptor. (Pipeline builds are cached, so this runs
-    // only when a new pipeline is created, not per draw.)
-    for (unsigned s = 0; s < 3; ++s) {
-        if (vd.layouts[s].stride == 0) continue;
-        bool used = false;
-        for (unsigned a = 0; a < 31; ++a) {
-            if (vd.attributes[a].format != MTLVertexFormatInvalid &&
-                vd.attributes[a].bufferIndex == s) {
-                used = true;
-                break;
-            }
-        }
-        if (!used) {
-            Metal_Log("render: VDESCFAIL decl %p stream %u stride=%u — no attribute uses bufferIndex %u, clearing layout stride",
-                      (const void *)decl, s, (unsigned)vd.layouts[s].stride, s);
-            vd.layouts[s].stride = 0;
-        }
-    }
-    desc.vertexDescriptor = vd;
-    // Colour attachment: the RT's D3D format via the shared mapping
+    // Colour format: the RT's D3D format via the shared mapping
     // (sRGB note: textures are created _LDR always; D3DSAMP_SRGBTEXTURE
     // is draw-time state — see the report, do not guess a fix here).
     MTLPixelFormat colorFmt = MTLPixelFormatInvalid;
@@ -914,59 +1426,108 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
     }
     if (colorFmt == MTLPixelFormatInvalid) {
         // Backbuffer placeholder (nil RT, or the backbuffer surface):
-        // the drawable format.
+        // the drawable format. Resolved HERE, not in
+        // Metal_MakePipelineDescriptor, where Invalid means a real
+        // depth-only pass (synthesis passes it deliberately).
         colorFmt = state->layer ? state->layer.pixelFormat : MTLPixelFormatBGRA8Unorm;
     }
-    if (colorFmt == MTLPixelFormatDepth16Unorm ||
-        colorFmt == MTLPixelFormatDepth32Float ||
-        colorFmt == MTLPixelFormatDepth32Float_Stencil8) {
-        // Depth-only pass: no colour attachment.
-        desc.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
-    } else {
-        desc.colorAttachments[0].pixelFormat = colorFmt;
-    }
-    // Depth / stencil attachment formats from the depth surface's D3D
-    // format — the same mapping Metal_BeginRenderPass's target uses, so
-    // pipeline and pass agree.
+    // Depth format from the depth surface's D3D format — the same
+    // mapping Metal_BeginRenderPass's target uses, so pipeline and
+    // pass agree.
     MTLPixelFormat depthFmt = MTLPixelFormatInvalid;
     if (state->depthStencil) {
         MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);
         if (ds)
             depthFmt = Metal_PixelFormatForD3D(ds->format, false);
     }
-    if (depthFmt != MTLPixelFormatInvalid) {
-        desc.depthAttachmentPixelFormat = depthFmt;
-        if (Metal_FormatHasStencil(depthFmt))
-            desc.stencilAttachmentPixelFormat = depthFmt;
-    }
-    // Blend (separate alpha only when SEPARATEALPHABLENDENABLE is set).
-    MTLRenderPipelineColorAttachmentDescriptor *attach = desc.colorAttachments[0];
-    attach.blendingEnabled = rs[D3DRS_ALPHABLENDENABLE] != 0;
-    attach.sourceRGBBlendFactor = Metal_BlendFactor(rs[D3DRS_SRCBLEND]);
-    attach.destinationRGBBlendFactor = Metal_BlendFactor(rs[D3DRS_DESTBLEND]);
-    attach.rgbBlendOperation = Metal_BlendOp(rs[D3DRS_BLENDOP]);
+    // Blend state, alpha half resolved (separate alpha only when
+    // SEPARATEALPHABLENDENABLE is set, else alpha := RGB) — the
+    // Metal_MakePipelineDescriptor caller contract.
+    const bool blendEnable = rs[D3DRS_ALPHABLENDENABLE] != 0;
+    DWORD srcRGB = rs[D3DRS_SRCBLEND], dstRGB = rs[D3DRS_DESTBLEND], opRGB = rs[D3DRS_BLENDOP];
+    DWORD srcA = srcRGB, dstA = dstRGB, opA = opRGB;
     if (rs[D3DRS_SEPARATEALPHABLENDENABLE]) {
-        attach.sourceAlphaBlendFactor = Metal_BlendFactor(rs[D3DRS_SRCBLENDALPHA]);
-        attach.destinationAlphaBlendFactor = Metal_BlendFactor(rs[D3DRS_DESTBLENDALPHA]);
-        attach.alphaBlendOperation = Metal_BlendOp(rs[D3DRS_BLENDOPALPHA]);
-    } else {
-        attach.sourceAlphaBlendFactor = attach.sourceRGBBlendFactor;
-        attach.destinationAlphaBlendFactor = attach.destinationRGBBlendFactor;
-        attach.alphaBlendOperation = attach.rgbBlendOperation;
+        srcA = rs[D3DRS_SRCBLENDALPHA];
+        dstA = rs[D3DRS_DESTBLENDALPHA];
+        opA = rs[D3DRS_BLENDOPALPHA];
     }
-    MTLColorWriteMask mask = 0;
-    if (rs[D3DRS_COLORWRITEENABLE] & 1) mask |= MTLColorWriteMaskRed;
-    if (rs[D3DRS_COLORWRITEENABLE] & 2) mask |= MTLColorWriteMaskGreen;
-    if (rs[D3DRS_COLORWRITEENABLE] & 4) mask |= MTLColorWriteMaskBlue;
-    if (rs[D3DRS_COLORWRITEENABLE] & 8) mask |= MTLColorWriteMaskAlpha;
-    attach.writeMask = mask;
+    const unsigned strides[3] = {state->streamStride[0], state->streamStride[1],
+                                 state->streamStride[2]};
+    // One-build (§2): descriptor construction is shared with archive-
+    // fill synthesis; blend canonicalization, depth-format->color-
+    // Invalid and unused-stream stride clearing live inside.
+    MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
+        vs->function, ps->function, decl, strides, colorFmt, depthFmt,
+        blendEnable, srcRGB, dstRGB, opRGB, srcA, dstA, opA,
+        rs[D3DRS_COLORWRITEENABLE]);
+    if (!desc)
+        return nil;
+    // Binary archive: let pipeline creation consult the persisted shader
+    // cache first (miss falls through to normal compile). Nil-safe: the
+    // archive is nil until first created/loaded, and the source cache
+    // carries on regardless.
+    id<MTLBinaryArchive> shaderArchive = Metal_GetShaderArchive(state->device);
+    if (shaderArchive) desc.binaryArchives = @[ shaderArchive ];
     NSError *error = nil;
     // ARCHIVEFIX2: creation goes through the binary archive (proven
     // hit/miss counting + addRenderPipelineFunctions on a miss).
+    // One-build (§5.3/§9): snapshot the miss counter so an archive-miss
+    // build in the real path journals its normalized tuple and, outside
+    // sweep/fill, emits the midgamebuild proof line.
+    MetalShaderCompileStats statsBefore, statsAfter;
+    Metal_GetShaderCompileStats(&statsBefore);
+    const double buildT0 = CFAbsoluteTimeGetCurrent();
     id<MTLRenderPipelineState> pipeline = Metal_CreateRenderPipeline(state->device, desc, &error);
+    const double buildMs = (CFAbsoluteTimeGetCurrent() - buildT0) * 1000.0;
+    Metal_GetShaderCompileStats(&statsAfter);
     if (!pipeline) {
         Metal_Log("pipeline: build failed for key %llu: %s", (unsigned long long)key,
                   error ? [[error localizedDescription] UTF8String] : "unknown error");
+    } else if (statsAfter.archiveMisses > statsBefore.archiveMisses) {
+        // Archive miss: this exact descriptor was not prebuilt. Journal
+        // the NORMALIZED tuple (same normalization helpers the
+        // descriptor went through) so the next fill replays it, and
+        // name the miss in the log (§9) unless sweep/fill is running.
+        MetalJournalTuple tuple;
+        tuple.vsHash = vs->contentHash;
+        tuple.psHash = ps->contentHash;
+        tuple.declHash = decl->contentHash;
+        tuple.declCount = decl->count <= 64 ? decl->count : 64;
+        for (unsigned i = 0; i < tuple.declCount; ++i)
+            tuple.declElements[i] = decl->elements[i];
+        Metal_EffectiveStrides(decl, strides, tuple.strides);
+        tuple.colorFmt = (uint32_t)Metal_NormalizedColorFormat(colorFmt);
+        tuple.depthFmt = (uint32_t)depthFmt;
+        tuple.blendEnable = blendEnable;
+        tuple.srcRGB = srcRGB; tuple.dstRGB = dstRGB; tuple.opRGB = opRGB;
+        tuple.srcA = srcA; tuple.dstA = dstA; tuple.opA = opA;
+        Metal_NormalizeBlend(blendEnable, &tuple.srcRGB, &tuple.dstRGB, &tuple.opRGB,
+                             &tuple.srcA, &tuple.dstA, &tuple.opA);
+        tuple.writeMask = rs[D3DRS_COLORWRITEENABLE];
+        tuple.techType = g_metalCurrentTechType;
+        tuple.passIndex = g_metalCurrentPassIndex;
+        Metal_CopyJournalName(tuple.material, sizeof(tuple.material),
+                              g_metalCurrentMaterialName);
+        const char *context = "game";
+        Metal_CurrentMapAndContext(tuple.map, sizeof(tuple.map), &context);
+        Metal_JournalAppend(tuple);
+        if (!Metal_ArchiveFillActive()) {
+            const unsigned n = s_midgameBuilds.fetch_add(1, std::memory_order_acq_rel) + 1;
+            // §9 format; blend= is enable,srcRGB,dstRGB,opRGB (D3D
+            // enums, normalized) — the journal line carries the full
+            // RGB+alpha tuple.
+            Metal_Log("midgamebuild: n=%u kind=pipeline material=%s tech=%d pass=%d map=%s "
+                      "vs=%016llx ps=%016llx decl=%016llx strides=%u,%u,%u color=%u depth=%u "
+                      "blend=%u,%u,%u,%u writeMask=%u ms=%.1f context=%s",
+                      n, tuple.material, tuple.techType, tuple.passIndex, tuple.map,
+                      (unsigned long long)tuple.vsHash, (unsigned long long)tuple.psHash,
+                      (unsigned long long)tuple.declHash,
+                      tuple.strides[0], tuple.strides[1], tuple.strides[2],
+                      tuple.colorFmt, tuple.depthFmt,
+                      tuple.blendEnable ? 1u : 0u, (unsigned)tuple.srcRGB,
+                      (unsigned)tuple.dstRGB, (unsigned)tuple.opRGB,
+                      (unsigned)tuple.writeMask, buildMs, context);
+        }
     }
     return pipeline;
 }
@@ -1118,9 +1679,12 @@ id<MTLSamplerState> Metal_SamplerFor(MetalDeviceState *state, unsigned slot)
     id<MTLSamplerState> sampler = [state->device newSamplerStateWithDescriptor:desc];
     if (!sampler)
         return nil;
-    if (s_samplerCache.size() >= kSamplerCacheCap)
+    if (s_samplerCache.size() >= kSamplerCacheCap) {
         s_samplerCache.clear(); // sampler states are few; a full clear is cheapest
+        g_metalMemSamplerCount.store(0, std::memory_order_relaxed); // P8
+    }
     s_samplerCache.emplace(key, sampler);
+    g_metalMemSamplerCount.fetch_add(1, std::memory_order_relaxed); // P8
     return sampler;
 }
 
@@ -1432,6 +1996,9 @@ void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
             if (!s_constRing[s_constRingSlot])
                 return;
             s_constRing[s_constRingSlot].label = @"MetalConstRing";
+            g_metalMemConstBytes.fetch_add(
+                (uint64_t)s_constRing[s_constRingSlot].allocatedSize,
+                std::memory_order_relaxed); // P8: once per slot (nil-guarded)
         }
         uint8_t *dst = (uint8_t *)[s_constRing[s_constRingSlot] contents] + cursor;
         std::memcpy(dst, &consts[0][0], bytes);
@@ -1520,6 +2087,9 @@ void Metal_BindShaderUniforms(MetalDeviceState *state)
             if (!s_constRing[s_constRingSlot])
                 return;
             s_constRing[s_constRingSlot].label = @"MetalConstRing";
+            g_metalMemConstBytes.fetch_add(
+                (uint64_t)s_constRing[s_constRingSlot].allocatedSize,
+                std::memory_order_relaxed); // P8: once per slot (nil-guarded)
         }
         uint8_t *dst = (uint8_t *)[s_constRing[s_constRingSlot] contents] + cursor;
         std::memcpy(dst, &u, sizeof(u));
@@ -1717,7 +2287,22 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     if (state->drawable)
         return state->drawable.texture;
     Metal_WaitForFrameSlot(state);
+    // 1FPS proof (FINDINGS-20261211-1fps-stall): time drawable acquisition;
+    // a ~1 s block here was the prime suspect and was previously untimed.
+    double ndStart = CFAbsoluteTimeGetCurrent();
     id<CAMetalDrawable> drawable = [state->layer nextDrawable];
+    double ndMs = (CFAbsoluteTimeGetCurrent() - ndStart) * 1000.0;
+    if (ndMs > 50.0) {
+        static double s_lastNdLog = 0;
+        double ndNow = CFAbsoluteTimeGetCurrent();
+        if (ndNow - s_lastNdLog >= 1.0) {
+            s_lastNdLog = ndNow;
+            Metal_Log("present: nextDrawable took %.0f ms frame=%u maxDrawables=%lu timeout=%d (throttled 1/s)",
+                      ndMs, s_frameIndex,
+                      (unsigned long)state->layer.maximumDrawableCount,
+                      (int)state->layer.allowsNextDrawableTimeout);
+        }
+    }
     if (!drawable) {
         // Build Q: throttled (1/sec) instead of once-only, so repeat resume
         // failures show up in the log instead of going silent.
@@ -1894,7 +2479,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -2244,6 +2829,105 @@ static bool Metal_ViewProbeMeanRT(MetalDeviceState *state, int rtId,
     return true;
 }
 
+// PROBES1 P3 (shocksum): mean RGB + max luma over the full interior
+// of one RT. Same readback idiom as Metal_ViewProbeMeanRT above
+// (GetRenderTargetData into a cached 1x1 dest surface of matching
+// format, then LockRect) with its OWN dest statics, plus max luma
+// (Metal_LineProbe weights). Returns false on any failure; outputs
+// are zeroed first, so ok=0 can never pose as a black RT. Only
+// A8R8G8B8 and A16B16G16R16 are supported.
+static bool Metal_ProbeMeanMaxRT(MetalDeviceState *state, int rtId,
+                                 float &meanR, float &meanG, float &meanB,
+                                 float &maxLuma,
+                                 unsigned &w, unsigned &h)
+{
+    meanR = meanG = meanB = 0.0f;
+    maxLuma = 0.0f;
+    w = h = 0;
+    if (rtId < 0 || rtId >= R_RENDERTARGET_COUNT)
+        return false;
+    IDirect3DSurface9 *rtSurf = gfxRenderTargets[rtId].surface.color;
+    if (!rtSurf)
+        return false;
+    MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(rtSurf);
+    if (!srcSurf || !srcSurf->tex)
+        return false;
+    w = srcSurf->width;
+    h = srcSurf->height;
+    if (w == 0 || h == 0)
+        return false;
+    bool is16 = (srcSurf->format == D3DFMT_A16B16G16R16);
+    bool is8 = (srcSurf->format == D3DFMT_A8R8G8B8);
+    if (!is16 && !is8)
+        return false;
+    static IDirect3DSurface9 *s_pmDest8 = nullptr;   // A8R8G8B8
+    static IDirect3DSurface9 *s_pmDest16 = nullptr;  // A16B16G16R16
+    IDirect3DSurface9 **slot = is16 ? &s_pmDest16 : &s_pmDest8;
+    if (!*slot) {
+        MetalSurface *native = new(std::nothrow) MetalSurface;
+        if (!native)
+            return false;
+        native->format = srcSurf->format;
+        native->width = 1;
+        native->height = 1;
+        native->isDepth = false;
+        native->device = state ? state->device : nil;
+        native->usage = 0;
+        if (Metal_Wrap(native, slot) != S_OK) {
+            delete native;
+            *slot = nullptr;
+            return false;
+        }
+    }
+    IDirect3DSurface9 *destSurf = *slot;
+    if (Metal_GetRenderTargetData(state, rtSurf, destSurf) != D3D_OK)
+        return false;
+    D3DLOCKED_RECT locked = {};
+    if (destSurf->LockRect(&locked, nullptr, 0) != D3D_OK)
+        return false;
+    const unsigned char *bits = (const unsigned char *)locked.pBits;
+    const unsigned pitch = (unsigned)locked.Pitch;
+    double sumR = 0.0, sumG = 0.0, sumB = 0.0, maxL = 0.0;
+    const double count = (double)w * (double)h;
+    for (unsigned y = 0; y < h; ++y) {
+        if (is16) {
+            const unsigned short *row = (const unsigned short *)(bits + (size_t)y * pitch);
+            for (unsigned x = 0; x < w; ++x) {
+                const unsigned short *px = row + (size_t)x * 4; // R,G,B,A
+                double r = px[0] / 65535.0;
+                double g = px[1] / 65535.0;
+                double b = px[2] / 65535.0;
+                sumR += r;
+                sumG += g;
+                sumB += b;
+                double luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                if (luma > maxL)
+                    maxL = luma;
+            }
+        } else {
+            const unsigned char *row = bits + (size_t)y * pitch;
+            for (unsigned x = 0; x < w; ++x) {
+                const unsigned char *px = row + (size_t)x * 4; // B,G,R,A
+                double b = px[0] / 255.0;
+                double g = px[1] / 255.0;
+                double r = px[2] / 255.0;
+                sumB += b;
+                sumG += g;
+                sumR += r;
+                double luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                if (luma > maxL)
+                    maxL = luma;
+            }
+        }
+    }
+    destSurf->UnlockRect();
+    meanR = (float)(sumR / count);
+    meanG = (float)(sumG / count);
+    meanB = (float)(sumB / count);
+    maxLuma = (float)maxL;
+    return true;
+}
+
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
 {
     s_constRingSlot = (s_constRingSlot + 1) % kConstRingSlots;
@@ -2462,12 +3146,14 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 MetalShaderCompileStats st;
                 Metal_GetShaderCompileStats(&st);
                 IOS_DiagSummary("shader",
-                    "shadersum: compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu constOverflow=%u pipeHit=%u pipeMiss=%u pipeNil=%u pipeAba=%u",
+                    "shadersum: compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu constOverflow=%u pipeHit=%u pipeMiss=%u pipeNil=%u pipeAba=%u fnCacheHits=%u fnCacheEvicts=%u fnCacheSize=%u archiveAddMs=%.0f midgameBuilds=%u",
                     s_shaderCompiled, st.archiveHits, st.archiveMisses, st.distinct, s_shaderFailed, s_shaderTotalMs,
                     s_shaderSlowestMs, s_shaderSlowestStage,
                     s_pipelineEvicted, s_pipelineCache.size(),
                     s_constOverflowCount,
-                    s_pipeHits, s_pipeMisses, s_pipeNilHits, s_pipeAbaGuard);
+                    s_pipeHits, s_pipeMisses, s_pipeNilHits, s_pipeAbaGuard,
+                    st.fnCacheHits, st.fnCacheEvicts, st.fnCacheSize, st.archiveAddMs,
+                    Metal_MidgameBuildCount());
             }
         }
         // Build Q (lineprobe, L12): the SCENE RT's last row/col vs the
@@ -2535,6 +3221,24 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                       s_mip2DrawSeen ? 1 : 0,
                       (__bridge const void *)(s_mip2DrawSeen ? s_mip2DrawBoundTex[0] : nil),
                       matchSlot);
+            // bloomdraw (PROBES1 P5): bound state at the MIP2 resample
+            // draw (captured in Metal_NoteDrawTarget). draws=0 means no
+            // MIP2 draw this frame and the scalars are last-seen —
+            // only draws>=1 lines carry the verdict. slot0 vs mip1img
+            // is the binding check; vp/vsC encode the resample
+            // geometry (expect MIP2-sized vp, not scene/MIP1-sized).
+            IOS_DiagSummary("bloomdraw",
+                "bloomdraw: frame=%u draws=%u vp=(%u,%u %ux%u) vpSet=%d rt=%ux%u vsC0=(%.6f %.6f %.6f %.6f) vsC1=(%.6f %.6f %.6f %.6f) slot0=%p mip1img=%p same=%d samp0=addr%u/%u mag%u min%u mip%u",
+                s_frameIndex, s_bloomDrawCount,
+                s_bloomVp[0], s_bloomVp[1], s_bloomVp[2], s_bloomVp[3],
+                s_bloomVpSet ? 1 : 0, s_bloomRtW, s_bloomRtH,
+                s_bloomVsC0[0], s_bloomVsC0[1], s_bloomVsC0[2], s_bloomVsC0[3],
+                s_bloomVsC1[0], s_bloomVsC1[1], s_bloomVsC1[2], s_bloomVsC1[3],
+                (__bridge const void *)(s_mip2DrawSeen ? s_mip2DrawBoundTex[0] : nil),
+                (__bridge const void *)mip1ImgTex,
+                (mip1ImgTex && s_mip2DrawSeen && s_mip2DrawBoundTex[0] == mip1ImgTex) ? 1 : 0,
+                s_bloomSamp0[0], s_bloomSamp0[1], s_bloomSamp0[2],
+                s_bloomSamp0[3], s_bloomSamp0[4]);
         }
         // viewprobe (6h round, DIAGNOSTIC ONLY): per-view draw counts
         // (main view rt=3 vs missile-cam rt=22, counted in
@@ -2565,11 +3269,39 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                       mcOk ? "ok" : "FAIL", mcW, mcH, mcR, mcG, mcB,
                       rsOk ? "ok" : "FAIL", rsW, rsH, rsR, rsG, rsB);
         }
+        // PROBES1 P3 (shocksum): SAVED_SCREEN mean/max for the
+        // shellshock overlay discrimination. ok=0 = unreadable,
+        // never black. Stashed for IOS_MetalFrameSnapshot; the
+        // shocksum emit (rb_postfx.cpp) labels staleness via
+        // savedFrame. Read unconditionally on cadence so the value
+        // already exists when a shock starts.
+        {
+            float svR = 0, svG = 0, svB = 0, svMax = 0;
+            unsigned svW = 0, svH = 0;
+            bool svOk = Metal_ProbeMeanMaxRT(state, R_RENDERTARGET_SAVED_SCREEN,
+                                             svR, svG, svB, svMax, svW, svH);
+            s_savedMean[0] = svR; s_savedMean[1] = svG; s_savedMean[2] = svB;
+            s_savedMax = svMax;
+            s_savedOk = svOk;
+            s_savedFrame = s_frameIndex;
+        }
     }
     s_totalDraws += s_frameDraws; // cumulative draws for texsum
     s_lastFrameDraws = s_frameDraws; // black-gap snapshot (6h round): keep
                                      // the ended frame's draw count for
                                      // Metal_GetLastFrameDraws (ios_main.mm).
+    // PROBES1 P2/P3: snapshot before reset (same discipline as
+    // s_lastFrameDraws above).
+    s_snapFrame = s_frameIndex;
+    s_snapDraws = s_frameDraws;
+    s_snapBB = s_frameDrawsBackbuffer;
+    s_snapOff = s_frameDrawsOffscreen;
+    s_snapHadBBPass = s_frameHadBackbufferPass ? 1 : 0;
+    s_snapPendClear = s_pendingClearValid ? 1 : 0;
+    s_snapMainViewDraws = s_frameMainViewDraws;
+    s_snapMissileViewDraws = s_frameMissileViewDraws;
+    s_snapPostfxDraws = s_framePostfxDraws;
+    s_snapMissileTexProxyDraws = s_frameMissileTexProxyDraws;
     s_frameDraws = 0;
     s_frameSkipped = 0;
     s_constOverflowCount = 0;
@@ -2582,6 +3314,12 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     s_frameDrawsScene = 0;
     s_frameDrawsMissileCam = 0;
     s_mip2DrawSeen = false; // mip2probe: re-arm for next frame
+    s_bloomDrawCount = 0; // bloomdraw (P5): per-frame MIP2 draw count
+    s_frameMainViewDraws = 0; // PROBES1 P3 resets
+    s_frameMissileViewDraws = 0;
+    s_framePostfxDraws = 0;
+    s_frameMissileTexProxyDraws = 0;
+    s_skyArmed = false; // PROBES1 P7: arm never survives the frame
     s_frameHadPass = false;
     s_frameHadBackbufferPass = false; // build Q (linefix3): re-arm for next frame
     s_frameWaitDone = false;
@@ -2643,6 +3381,78 @@ unsigned Metal_GetFrameIndex(void)
 unsigned Metal_GetLastFrameDraws(void)
 {
     return s_lastFrameDraws;
+}
+
+// PROBES1 wrappers (global scope; anon-ns statics/helpers above are
+// visible in this TU — same pattern as Metal_GetLastFrameDraws).
+extern "C" int IOS_MetalDrawSnapshot(IOSMetalDrawSnapshot *out)
+{
+    return Metal_FillDrawSnapshot(out) ? 1 : 0;
+}
+extern "C" void IOS_MetalFrameSnapshot(IOSMetalFrameSnapshot *out)
+{
+    if (!out)
+        return;
+    out->frame = s_snapFrame;
+    out->draws = s_snapDraws;
+    out->bb = s_snapBB;
+    out->off = s_snapOff;
+    out->hadBBPass = s_snapHadBBPass;
+    out->pendClear = s_snapPendClear;
+    out->mainViewDraws = s_snapMainViewDraws;
+    out->missileViewDraws = s_snapMissileViewDraws;
+    out->postfxDraws = s_snapPostfxDraws;
+    out->missileTexProxyDraws = s_snapMissileTexProxyDraws;
+    out->savedOk = s_savedOk ? 1 : 0;
+    out->savedFrame = s_savedFrame;
+    out->savedMean[0] = s_savedMean[0];
+    out->savedMean[1] = s_savedMean[1];
+    out->savedMean[2] = s_savedMean[2];
+    out->savedMax = s_savedMax;
+}
+extern "C" void IOS_ProbeSetCurrentView(int view) { s_probeCurrentView = view; }
+extern "C" void IOS_ProbeSetPhase(int phase) { s_probePhase = phase; }
+extern "C" void IOS_MetalAppliedBlend(unsigned int *src, unsigned int *dst)
+{
+    MetalDeviceState *state = Metal_GetCurrentDeviceState();
+    if (src)
+        *src = state ? (unsigned)state->renderState[D3DRS_SRCBLEND] : 0;
+    if (dst)
+        *dst = state ? (unsigned)state->renderState[D3DRS_DESTBLEND] : 0;
+}
+extern "C" void IOS_ProbeArmSkyDraw(int techType, int passIndex, int vertDeclType)
+{
+    s_skyArmTech = techType;
+    s_skyArmPass = passIndex;
+    s_skyArmDecl = vertDeclType;
+    s_skyArmFrame = s_frameIndex;
+    s_skyArmed = true;
+}
+
+// PROBES1 P8 (metalsum): snapshot every counter (relaxed atomics;
+// diagnostic only). Archive numbers reuse the existing
+// g_pipelineArchive* counters (Metal_GetArchiveCounts) — one truth.
+void Metal_GetMemStats(MetalMemStats *out)
+{
+    if (!out)
+        return;
+    out->texBytes = g_metalMemTexBytes.load(std::memory_order_relaxed);
+    out->texCount = g_metalMemTexCount.load(std::memory_order_relaxed);
+    out->rtBytes = g_metalMemRtBytes.load(std::memory_order_relaxed);
+    out->rtCount = g_metalMemRtCount.load(std::memory_order_relaxed);
+    out->bufBytes = g_metalMemBufBytes.load(std::memory_order_relaxed);
+    out->bufCount = g_metalMemBufCount.load(std::memory_order_relaxed);
+    out->constBytes = g_metalMemConstBytes.load(std::memory_order_relaxed);
+    out->pipeCount = g_metalMemPipeCount.load(std::memory_order_relaxed);
+    out->pipeEvicted = g_metalMemPipeEvicted.load(std::memory_order_relaxed);
+    out->samplerCount = g_metalMemSamplerCount.load(std::memory_order_relaxed);
+    out->libCount = g_metalMemLibCount.load(std::memory_order_relaxed);
+    out->fnCacheCount = g_metalMemFnCacheCount.load(std::memory_order_relaxed);
+    Metal_GetArchiveCounts(&out->archiveHits, &out->archiveMisses,
+                           &out->archiveAdds, &out->archiveAddFails);
+    out->archiveFileBytes = Metal_ShaderArchiveFileBytes();
+    out->cpuShaderBytes = g_metalMemCpuShaderBytes.load(std::memory_order_relaxed);
+    out->stagingBytes = g_metalMemStagingBytes.load(std::memory_order_relaxed);
 }
 
 namespace {
@@ -3676,6 +4486,11 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
         if (!buf)
             return D3D_OK;
         buf.label = @"MetalFanIndex";
+        if (s_fanIndexBuf) // P8: replaced scratch leaves the total
+            g_metalMemBufBytes.fetch_sub((uint64_t)s_fanIndexBuf.allocatedSize,
+                                         std::memory_order_relaxed);
+        g_metalMemBufBytes.fetch_add((uint64_t)buf.allocatedSize,
+                                     std::memory_order_relaxed); // P8
         s_fanIndexBuf = buf;
         s_fanIndexCap = indexCount;
     }
@@ -3749,6 +4564,56 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                                baseVertex:(NSInteger)baseVertexIndex
                                baseInstance:0];
     ++s_frameDraws;
+    // PROBES1 P7 (skydraw): consume an armed skybox probe on the
+    // first DIP after the arm, same frame only. <=1/s. Log-only.
+    if (s_skyArmed) {
+        s_skyArmed = false;
+        static double s_skyLastEmit = 0;
+        double skyNow = CFAbsoluteTimeGetCurrent();
+        if (s_skyArmFrame == s_frameIndex && skyNow - s_skyLastEmit >= 1.0) {
+            s_skyLastEmit = skyNow;
+            IOSMetalDrawSnapshot snap;
+            if (IOS_MetalDrawSnapshot(&snap)) {
+                IOS_DiagSummary("skydraw",
+                    "skydraw1: frame=%u tech=%d pass=%d decl=%d stride=%u off=%u baseVertex=%d startIndex=%u idx=%u effBase=%u vsC0=(%.4g,%.4g,%.4g,%.4g) vsC1=(%.4g,%.4g,%.4g,%.4g) vsC2=(%.4g,%.4g,%.4g,%.4g) vsC3=(%.4g,%.4g,%.4g,%.4g) vsC22=(%.4g,%.4g,%.4g,%.4g) vsC23=(%.4g,%.4g,%.4g,%.4g) vsC36=(%.4g,%.4g,%.4g,%.4g) vsC37=(%.4g,%.4g,%.4g,%.4g) vsC56=(%.4g,%.4g,%.4g,%.4g) vsC64=(%.4g,%.4g,%.4g,%.4g) vsC65=(%.4g,%.4g,%.4g,%.4g) vsC66=(%.4g,%.4g,%.4g,%.4g) vsC67=(%.4g,%.4g,%.4g,%.4g)",
+                    s_frameIndex, s_skyArmTech, s_skyArmPass, s_skyArmDecl,
+                    snap.streamStride0, snap.streamOffset0,
+                    (int)baseVertexIndex, (unsigned)startIndex,
+                    (unsigned)primCount * 3u,
+                    snap.streamOffset0 + (unsigned)(baseVertexIndex > 0 ? baseVertexIndex : 0) * snap.streamStride0,
+                    snap.vsConst[0][0], snap.vsConst[0][1], snap.vsConst[0][2], snap.vsConst[0][3],
+                    snap.vsConst[1][0], snap.vsConst[1][1], snap.vsConst[1][2], snap.vsConst[1][3],
+                    snap.vsConst[2][0], snap.vsConst[2][1], snap.vsConst[2][2], snap.vsConst[2][3],
+                    snap.vsConst[3][0], snap.vsConst[3][1], snap.vsConst[3][2], snap.vsConst[3][3],
+                    snap.vsConst[22][0], snap.vsConst[22][1], snap.vsConst[22][2], snap.vsConst[22][3],
+                    snap.vsConst[23][0], snap.vsConst[23][1], snap.vsConst[23][2], snap.vsConst[23][3],
+                    snap.vsConst[36][0], snap.vsConst[36][1], snap.vsConst[36][2], snap.vsConst[36][3],
+                    snap.vsConst[37][0], snap.vsConst[37][1], snap.vsConst[37][2], snap.vsConst[37][3],
+                    snap.vsConst[56][0], snap.vsConst[56][1], snap.vsConst[56][2], snap.vsConst[56][3],
+                    snap.vsConst[64][0], snap.vsConst[64][1], snap.vsConst[64][2], snap.vsConst[64][3],
+                    snap.vsConst[65][0], snap.vsConst[65][1], snap.vsConst[65][2], snap.vsConst[65][3],
+                    snap.vsConst[66][0], snap.vsConst[66][1], snap.vsConst[66][2], snap.vsConst[66][3],
+                    snap.vsConst[67][0], snap.vsConst[67][1], snap.vsConst[67][2], snap.vsConst[67][3]);
+                IOS_DiagSummary("skydraw2",
+                    "skydraw2: frame=%u psC5=(%.4g,%.4g,%.4g,%.4g) psC6=(%.4g,%.4g,%.4g,%.4g) psC10=(%.4g,%.4g,%.4g,%.4g) psC11=(%.4g,%.4g,%.4g,%.4g) s0=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s1=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s2=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s3=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s4=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u)",
+                    s_frameIndex,
+                    snap.psConst[5][0], snap.psConst[5][1], snap.psConst[5][2], snap.psConst[5][3],
+                    snap.psConst[6][0], snap.psConst[6][1], snap.psConst[6][2], snap.psConst[6][3],
+                    snap.psConst[10][0], snap.psConst[10][1], snap.psConst[10][2], snap.psConst[10][3],
+                    snap.psConst[11][0], snap.psConst[11][1], snap.psConst[11][2], snap.psConst[11][3],
+                    snap.tex[0].w, snap.tex[0].h, snap.tex[0].fmt, snap.tex[0].type, snap.tex[0].levels,
+                    snap.tex[0].samp[0], snap.tex[0].samp[1], snap.tex[0].samp[2], snap.tex[0].samp[3], snap.tex[0].samp[4], snap.tex[0].samp[5],
+                    snap.tex[1].w, snap.tex[1].h, snap.tex[1].fmt, snap.tex[1].type, snap.tex[1].levels,
+                    snap.tex[1].samp[0], snap.tex[1].samp[1], snap.tex[1].samp[2], snap.tex[1].samp[3], snap.tex[1].samp[4], snap.tex[1].samp[5],
+                    snap.tex[2].w, snap.tex[2].h, snap.tex[2].fmt, snap.tex[2].type, snap.tex[2].levels,
+                    snap.tex[2].samp[0], snap.tex[2].samp[1], snap.tex[2].samp[2], snap.tex[2].samp[3], snap.tex[2].samp[4], snap.tex[2].samp[5],
+                    snap.tex[3].w, snap.tex[3].h, snap.tex[3].fmt, snap.tex[3].type, snap.tex[3].levels,
+                    snap.tex[3].samp[0], snap.tex[3].samp[1], snap.tex[3].samp[2], snap.tex[3].samp[3], snap.tex[3].samp[4], snap.tex[3].samp[5],
+                    snap.tex[4].w, snap.tex[4].h, snap.tex[4].fmt, snap.tex[4].type, snap.tex[4].levels,
+                    snap.tex[4].samp[0], snap.tex[4].samp[1], snap.tex[4].samp[2], snap.tex[4].samp[3], snap.tex[4].samp[4], snap.tex[4].samp[5]);
+            }
+        }
+    }
     Metal_NoteDrawTarget(state);
     return D3D_OK;
 }
@@ -3793,6 +4658,11 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveC
         if (!buf)
             return D3D_OK;
         buf.label = @"MetalUPSscratch";
+        if (s_upScratchBuf) // P8: replaced scratch leaves the total
+            g_metalMemBufBytes.fetch_sub((uint64_t)s_upScratchBuf.allocatedSize,
+                                         std::memory_order_relaxed);
+        g_metalMemBufBytes.fetch_add((uint64_t)buf.allocatedSize,
+                                     std::memory_order_relaxed); // P8
         s_upScratchBuf = buf;
         s_upScratchCap = (unsigned)bytes;
     }

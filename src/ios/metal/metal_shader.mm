@@ -126,10 +126,6 @@
 
 #include "metal_internal.h"
 
-// On-demand shader-progress overlay (ios_main.mm), driven by the
-// compile watchdog below.
-extern "C" void IOS_OnDemandShaderProgress(const char *text);
-
 #include <atomic>
 #include <chrono>
 #include <dirent.h>
@@ -137,6 +133,7 @@ extern "C" void IOS_OnDemandShaderProgress(const char *text);
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <list>
 #include <map>
 #include <mutex>
 #include <set>
@@ -144,7 +141,17 @@ extern "C" void IOS_OnDemandShaderProgress(const char *text);
 #include <string>
 #include <sys/stat.h>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
+
+// PROBES1 P8 (metalsum): counters owned by this file (externs in
+// metal_internal.h). All updates happen under g_shaderMutex; the
+// atomics exist for the diag-thread emit. Archive hit/miss/add
+// numbers are NOT duplicated: they live in g_pipelineArchive*
+// below and are read via Metal_GetArchiveCounts.
+std::atomic<uint64_t> g_metalMemCpuShaderBytes{0};
+std::atomic<unsigned> g_metalMemLibCount{0};
+std::atomic<unsigned> g_metalMemFnCacheCount{0};
 
 namespace {
 
@@ -785,7 +792,7 @@ uint64_t Metal_Fnv1a(const void *data, size_t len, uint64_t h = 1469598103934665
 // (the 00:05 device test failed 65 shaders with "no member named
 // 'v_TEXCOORD9' in 'vertex_out'"). The new varyings shift COLOR/NORMAL/...
 // locations, so every cached msl2 pipeline is abandoned at once.
-const char *kMetalShaderCacheTag = "msl5"; // ARCHIVEFIX2: was "msl4" — bumped with the pipeline-archive fix + Hamza's one-time wipe order: every msl4 source/.info/archive/manifest file is deleted on first run (Metal_WipeOldShaderDataOnce below) and the sweep rebuilds all 38 zones from zero. Must match kPrewarmTag (metal_prewarm.mm).
+const char *kMetalShaderCacheTag = "msl5"; // ARCHIVEFIX2 tag, kept after WIPEMSL5 removal (2026-12-11): source/.info/archive/manifest names stay msl5, so the existing cache + sweep marker remain valid and nothing re-sweeps. Must match kPrewarmTag (metal_prewarm.mm).
 
 // Walk the token stream to the END token (same advance logic as the census
 // walker / translator: opcode = token & 0xFFFF, length = (token>>24)&0xF
@@ -867,63 +874,11 @@ void Metal_ArchivePath(char *out, size_t outSize) {
              kMetalShaderCacheTag);
 }
 
-// ARCHIVEFIX2 one-time wipe (Hamza's order, 2026-12-11): on the first
-// run with the msl5 tag, delete ALL old shader data in
-// Documents/BO1/metal/ — .metal source cache, .info reflections,
-// pipelines-*.metallibarchive, prewarm manifest/marker — so the sweep
-// rebuilds from zero with the fixed pipeline archive. Everything in
-// that dir is shader data: the only writers are this file (source/
-// .info/archive), metal_prewarm.mm (manifest/marker) and this wipe's
-// marker (verified by grep for Metal_CacheDir — no other caller).
-// Documents/BO1/main|kbz|zone|players are never touched: the wipe
-// only lists the cache dir itself, refuses to run unless the path
-// ends in "/metal", deletes regular files only (subdirectories are
-// left and logged), and runs once per process behind call_once plus
-// once ever behind the wipe-<tag>.done marker it writes last.
-// Called from every entry point that reads the dir (NX_MetalConfigure,
-// Metal_PrewarmAllZones before the manifest read, Metal_CompileShader
-// before the source-cache read, Metal_GetArchive before the archive
-// load) so no path can see pre-wipe state; repeats are no-ops.
-void WipeOldShaderDataOnceImpl(void) {
-    static std::once_flag s_wipeOnce;
-    std::call_once(s_wipeOnce, []() {
-        const char *dir = Metal_CacheDir();
-        if (!dir || !*dir) return;
-        size_t dirLen = strlen(dir);
-        if (dirLen < 6 || strcmp(dir + dirLen - 6, "/metal") != 0) {
-            Metal_Log("shader wipe: REFUSING — cache dir %s does not end in /metal", dir);
-            return;
-        }
-        char marker[1024];
-        snprintf(marker, sizeof(marker), "%s/wipe-%s.done", dir, kMetalShaderCacheTag);
-        struct stat mst;
-        if (stat(marker, &mst) == 0) return; // already wiped for this tag
-        DIR *d = opendir(dir);
-        if (!d) {
-            Metal_Log("shader wipe: cannot open %s — continuing without wipe", dir);
-            return;
-        }
-        unsigned deleted = 0, failed = 0, skippedDirs = 0;
-        while (struct dirent *e = readdir(d)) {
-            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
-                continue;
-            char path[1024];
-            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
-            struct stat st;
-            if (stat(path, &st) != 0) continue;
-            if (S_ISDIR(st.st_mode)) { ++skippedDirs; continue; }
-            if (remove(path) == 0) ++deleted;
-            else ++failed;
-        }
-        closedir(d);
-        FILE *mf = fopen(marker, "wb");
-        if (mf) {
-            fprintf(mf, "tag=%s\ndeleted=%u\nfailed=%u\n", kMetalShaderCacheTag, deleted, failed);
-            fclose(mf);
-        }
-        Metal_Log("shader wipe: one-time %s wipe of %s — deleted=%u failed=%u skippedDirs=%u (sweep rebuilds all zones from zero)",
-                  kMetalShaderCacheTag, dir, deleted, failed, skippedDirs);
-    });
+// ONBUILD split archive (see g_archiveB): second file, same naming shape.
+void Metal_ArchivePathB(char *out, size_t outSize) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/pipelines-%s-b.metallibarchive", dir ? dir : "",
+             kMetalShaderCacheTag);
 }
 
 char *Metal_ReadFile(const char *path, size_t *outLen) {
@@ -962,6 +917,46 @@ bool Metal_WriteFile(const char *path, const char *data, size_t len) {
 // (the original loadDef pointer is borrowed and must never be free()d).
 std::unordered_set<const DWORD *> g_ownedBytecode;
 
+// PROBES1 P8 (metalsum): keep g_metalMemCpuShaderBytes exact for one
+// shader. Recomputes what the shader currently owns (owned bytecode
+// copy + MSL source) and applies the delta vs countedCpuBytes.
+// Call after EVERY mutation of either (copy free/assign, msl assign,
+// inline SHADERMEM free, Metal_FreeShader) with g_shaderMutex held —
+// the sync form is immune to the malloc-fail path (old copy freed
+// before the malloc) and to entry-point rename reallocating msl
+// pre-assign.
+static void Metal_SyncShaderCpuCountLocked(MetalShader *sh)
+{
+    uint64_t now = 0;
+    if (sh->bytecode && g_ownedBytecode.count(sh->bytecode))
+        now += (uint64_t)sh->bytecodeSize * sizeof(DWORD);
+    if (sh->mslSource)
+        now += (uint64_t)strlen(sh->mslSource) + 1;
+    if (now > sh->countedCpuBytes)
+        g_metalMemCpuShaderBytes.fetch_add(now - sh->countedCpuBytes,
+                                           std::memory_order_relaxed);
+    else if (now < sh->countedCpuBytes)
+        g_metalMemCpuShaderBytes.fetch_sub(sh->countedCpuBytes - now,
+                                           std::memory_order_relaxed);
+    sh->countedCpuBytes = now;
+}
+
+// PROBES1 P8: move one shader in/out of g_metalMemLibCount
+// (0 = no live library, 1 = library held; there is no archive-
+// function kind — ARCHIVEFIX2 stores pipelines, not functions).
+// Transition form: recompile/replace paths net correctly.
+// Call with g_shaderMutex held.
+static void Metal_SetShaderLibKindLocked(MetalShader *sh, int kind)
+{
+    if (sh->countedLibKind == kind)
+        return;
+    if (sh->countedLibKind == 1)
+        g_metalMemLibCount.fetch_sub(1, std::memory_order_relaxed);
+    if (kind == 1)
+        g_metalMemLibCount.fetch_add(1, std::memory_order_relaxed);
+    sh->countedLibKind = kind;
+}
+
 // Binary archive (best-effort compiled-PIPELINE cache), kept for the
 // session. ARCHIVEFIX2: populated only by
 // addRenderPipelineFunctionsWithDescriptor in
@@ -974,6 +969,18 @@ id<MTLBinaryArchive> g_archive = nil;
 id<MTLDevice> g_archiveDevice = nil;
 id<MTLDevice> g_archiveFailedDevice = nil; // creation failed for this device: don't retry every pipeline (log once)
 bool g_archiveLoadedFromDisk = false; // archive file existed + loaded: fail-on-miss counting applies
+// ONBUILD archive split: after >=3 consecutive serialize failures of the
+// primary archive (one bad descriptor can poison every serialize — seen
+// 2026-12-11 "expecting 'fragment' stage in pipeline no. '143'"), new
+// adds go to a second archive file (pipelines-<tag>-b.metallibarchive)
+// and BOTH are passed in desc.binaryArchives, so persistence continues
+// and the existing archive's hits are never thrown away. The split is
+// sticky for the session; next launch loads both files if present.
+id<MTLBinaryArchive> g_archiveB = nil;
+bool g_archiveBLoadedFromDisk = false;
+bool g_archiveSplitActive = false;
+unsigned g_serializeConsecutiveFails = 0; // primary archive, guarded by g_archiveMutex
+std::atomic<unsigned> g_archiveBDirtyAdds{0};
 // Adds not yet serialized; serialize is skipped entirely at 0, so an
 // empty archive can never produce "Nothing to serialize" again.
 std::atomic<unsigned> g_archiveDirtyAdds{0};
@@ -1009,6 +1016,27 @@ unsigned g_shaderCompileMisses = 0;
 unsigned g_shaderCompileFailed = 0;
 double g_shaderCompileTotalMs = 0.0;
 std::unordered_set<uint64_t> g_shaderCompileHashes;
+
+// ONBUILD hash->function dedup cache (FINDINGS-20261211-onebuild-archive
+// §5.1): the same shader hash is re-created per material/zone (sweep:
+// 96,419 compiles for 17,786 distinct hashes), and every MetalShader
+// object used to pay its own newLibraryWithSource. This LRU maps content
+// hash -> {library, function, reflection} so a repeat hash fills the
+// MetalShader without a source compile. Cap 3072 entries; eviction only
+// loses the shortcut (live shaders hold their own function refs).
+// Guarded by g_shaderMutex (the compile path already holds it).
+struct MetalFnCacheEntry {
+    id<MTLLibrary> library = nil;
+    id<MTLFunction> function = nil;
+    MslShaderInfo info;
+    std::list<uint64_t>::iterator lruIt;
+};
+const size_t kFnCacheCap = 3072;
+std::unordered_map<uint64_t, MetalFnCacheEntry> g_fnCache;
+std::list<uint64_t> g_fnCacheLru; // front = most recently used
+unsigned g_fnCacheHits = 0;
+unsigned g_fnCacheEvicts = 0;
+std::atomic<bool> g_fnCacheEvictPending{false}; // memory warning while mutex busy
 // ARCHIVEFIX2: PIPELINE archive counters (were per-shader function
 // lookups, which always missed — addFunction stored nothing).
 // Hits/misses are counted by the fail-on-binary-archive-miss attempt
@@ -1019,6 +1047,18 @@ std::atomic<unsigned> g_pipelineArchiveHits{0};
 std::atomic<unsigned> g_pipelineArchiveMisses{0};
 std::atomic<unsigned> g_pipelineArchiveAdds{0};
 std::atomic<unsigned> g_pipelineArchiveAddFails{0};
+// ONBUILD: miss-path pipeline create+add timing (microseconds; atomics so
+// stats reads need no archive mutex). Fill extrapolates from the total.
+std::atomic<long long> g_archiveAddUsTotal{0};
+std::atomic<long long> g_archiveAddUsMax{0};
+void Metal_NoteArchiveAddMs(double ms) {
+    const long long us = (long long)(ms * 1000.0);
+    g_archiveAddUsTotal.fetch_add(us, std::memory_order_acq_rel);
+    long long cur = g_archiveAddUsMax.load(std::memory_order_acquire);
+    while (us > cur &&
+           !g_archiveAddUsMax.compare_exchange_weak(cur, us, std::memory_order_acq_rel)) {
+    }
+}
 
 // LOADFIX (2026-12-10): archive-only mode for the deferred frontend
 // warm-up (see Metal_SetShaderArchiveOnly below). ARCHIVEFIX2: there
@@ -1084,66 +1124,67 @@ bool Metal_RenameEntryPoint(char **mslInOut, bool isPixel, const char *uniqueNam
 }
 
 // ---------------------------------------------------------------------------
-// On-demand compile watchdog (ARCHIVEFIX2 progress display).
-// Hamza: "if you want me to wait it needs to show that it builds the
-// shaders not just a white screen." Compiles outside the sweep (map
-// loads, frontend) had no overlay at all. Atomic counters are updated
-// by Metal_CompileShader / Metal_CreateRenderPipeline via the RAII
-// guard below — no g_shaderMutex, so the watchdog never blocks on a
-// compile in flight. The watchdog thread shows the on-demand overlay
-// only when compile activity has been continuous for >400 ms (a
-// single fast shader never flickers it), updates the built count,
-// and hides it after ~1 s of quiet. While the sweep overlay is up,
-// ios_main ignores on-demand show/hide (the sweep owns the overlay),
-// so the two can never fight.
+// Compile-burst tracker (ONBUILD, 2026-12-11). The ARCHIVEFIX2 watchdog
+// painted a full-screen opaque black overlay whenever residual shader /
+// pipeline building ran >400 ms in menu/loading/game — bursty building
+// meant a black screen every ~2 s over a playable game, and a fully
+// occluded CAMetalLayer is a suspect in the 1 FPS drawable-recycle stall
+// (FINDINGS-20261211-1fps-stall.md). Hamza's rule: visible progress is
+// for first-launch sweep/fill ONLY; residual building is under the hood.
+// So the overlay calls are deleted and this tracker only LOGS: one
+// compileburst: line per burst (activity, then >=1 s quiet) quantifying
+// the residual cost per menu/load/game stretch. Counters + RAII guard
+// are the watchdog's, kept for counting.
 // ---------------------------------------------------------------------------
 std::atomic<unsigned> g_compileActive{0};   // compiles/pipeline builds in flight
 std::atomic<unsigned> g_compileDone{0};     // completed this session
 std::atomic<long long> g_compileLastActivityMs{0};
+
+// Burst log context, set via Metal_SetCompileContext (metal_internal.h).
+std::mutex g_compileContextMutex;
+char g_compileContext[16] = "menu";
+char g_compileContextMap[64] = "-";
 
 long long Metal_NowMs() {
     return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void Metal_CompileWatchdogLoop() {
-    bool showing = false;
-    long long burstStartMs = 0;   // when the current activity burst began
+void Metal_CompileBurstLoop() {
+    long long burstStartMs = 0;   // 0 = no burst in progress
     unsigned burstBaseDone = 0;   // g_compileDone at burst start
-    unsigned lastShownBuilt = 0;
-    long long lastShowMs = 0;
+    unsigned lastDone = 0;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const long long now = Metal_NowMs();
         const unsigned active = g_compileActive.load(std::memory_order_acquire);
         const unsigned done = g_compileDone.load(std::memory_order_acquire);
-        if (active > 0) {
+        const bool activity = active > 0 || done != lastDone;
+        lastDone = done;
+        if (activity) {
             if (burstStartMs == 0) {
                 burstStartMs = now;
                 burstBaseDone = done;
             }
-            if (!showing && now - burstStartMs > 400) {
-                showing = true;
-                lastShownBuilt = (unsigned)-1; // force first paint below
-            }
-            if (showing) {
-                const unsigned built = done - burstBaseDone;
-                if (built != lastShownBuilt || now - lastShowMs >= 500) {
-                    char text[128];
-                    snprintf(text, sizeof(text),
-                             "Building shaders\u2026\n%u built", built);
-                    IOS_OnDemandShaderProgress(text);
-                    lastShownBuilt = built;
-                    lastShowMs = now;
+            continue;
+        }
+        if (burstStartMs != 0 &&
+            now - g_compileLastActivityMs.load(std::memory_order_acquire) > 1000) {
+            const unsigned built = done - burstBaseDone;
+            const double ms = (double)(now - burstStartMs - 1000);
+            // Log only bursts worth attributing; a lone fast shader is
+            // already named by its shadercompile: line.
+            if (built >= 4 || ms >= 100.0) {
+                char context[16], mapName[64];
+                {
+                    std::lock_guard<std::mutex> lock(g_compileContextMutex);
+                    snprintf(context, sizeof(context), "%s", g_compileContext);
+                    snprintf(mapName, sizeof(mapName), "%s", g_compileContextMap);
                 }
+                Metal_Log("compileburst: built=%u ms=%.0f context=%s map=%s",
+                          built, ms > 0 ? ms : 0.0, context, mapName);
             }
-        } else {
             burstStartMs = 0;
-            if (showing &&
-                now - g_compileLastActivityMs.load(std::memory_order_acquire) > 1000) {
-                IOS_OnDemandShaderProgress(nullptr);
-                showing = false;
-            }
         }
     }
 }
@@ -1152,7 +1193,7 @@ struct MetalCompileActivityGuard {
     MetalCompileActivityGuard() {
         static std::atomic<bool> s_started{false};
         if (!s_started.exchange(true, std::memory_order_acq_rel))
-            std::thread(Metal_CompileWatchdogLoop).detach();
+            std::thread(Metal_CompileBurstLoop).detach();
         g_compileActive.fetch_add(1, std::memory_order_acq_rel);
         g_compileLastActivityMs.store(Metal_NowMs(), std::memory_order_release);
     }
@@ -1181,7 +1222,6 @@ struct MetalCompileActivityGuard {
 id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
     if (g_archive && g_archiveDevice == device) return g_archive;
     if (device && g_archiveFailedDevice == device) return nil; // already failed this session: stay quiet
-    WipeOldShaderDataOnceImpl(); // before the archive file is even looked at
     g_archive = nil;
     g_archiveDevice = nil;
     g_archiveLoadedFromDisk = false;
@@ -1228,10 +1268,49 @@ id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
             Metal_Log("shader cache: pipeline archive loaded from %s (%lld bytes) — fail-on-miss counting on (shadersum archive=/miss=)",
                       path, bytes);
         else
-            Metal_Log("shader cache: no pipeline archive file at %s — starting empty in memory (first launch / after wipe; pipelines built in play will populate it)",
+            Metal_Log("shader cache: no pipeline archive file at %s — starting empty in memory (first launch; pipelines built in play will populate it)",
                       path);
     }
     return g_archive;
+}
+
+// ONBUILD: load (or create) the split archive. Caller holds
+// g_archiveMutex. Only called when the split is active or its file
+// already exists (a previous session split), so a healthy install never
+// grows a second file. Same url contract as Metal_GetArchive.
+id<MTLBinaryArchive> Metal_GetArchiveB(id<MTLDevice> device) {
+    if (g_archiveB) return g_archiveB;
+    const char *dir = Metal_CacheDir();
+    if (!dir || !*dir || !device) return nil;
+    char path[1024];
+    Metal_ArchivePathB(path, sizeof(path));
+    NSString *pathStr = [NSString stringWithUTF8String:path];
+    bool fileExists = [[NSFileManager defaultManager] fileExistsAtPath:pathStr];
+    if (!fileExists && !g_archiveSplitActive) return nil;
+    NSURL *url = [NSURL fileURLWithPath:pathStr];
+    MTLBinaryArchiveDescriptor *desc = [[MTLBinaryArchiveDescriptor alloc] init];
+    if (fileExists) desc.url = url;
+    NSError *err = nil;
+    id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+    if (!archive && fileExists) {
+        [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
+        desc.url = nil;
+        err = nil;
+        archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+        fileExists = false;
+    }
+    if (!archive) {
+        Metal_Log("shader cache: split archive unavailable (%s)",
+                  err ? [[err localizedDescription] UTF8String] : "unknown error");
+        return nil;
+    }
+    g_archiveB = archive;
+    g_archiveBLoadedFromDisk = fileExists;
+    struct stat st;
+    long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : -1;
+    Metal_Log("shader cache: split pipeline archive %s %s (%lld bytes)",
+              fileExists ? "loaded from" : "started empty at", path, bytes);
+    return g_archiveB;
 }
 
 // Serialize the session archive to disk, throttled to one write per 5 s
@@ -1243,48 +1322,72 @@ id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
 // the last serialize there is nothing to write, so it is skipped
 // outright instead of asking Metal to serialize an empty archive.
 void Metal_MaybeSerializeArchive(bool force) {
-    if (!g_archive) return;
-    if (g_archiveDirtyAdds.load(std::memory_order_acquire) == 0) return;
+    const unsigned dirtyA = g_archiveDirtyAdds.load(std::memory_order_acquire);
+    const unsigned dirtyB = g_archiveBDirtyAdds.load(std::memory_order_acquire);
+    if ((!g_archive || dirtyA == 0) && (!g_archiveB || dirtyB == 0)) return;
     auto now = std::chrono::steady_clock::now();
     if (!force && now - g_lastArchiveSerialize < std::chrono::seconds(5)) return;
     g_lastArchiveSerialize = now; // success or failure: back off either way
+
+    // One archive file: serialize, count consecutive failures (primary
+    // only drives the split), log throttled. Returns true on success.
+    auto serializeOne = [&](id<MTLBinaryArchive> archive, const char *path,
+                            std::atomic<unsigned> &dirty, bool isPrimary) -> bool {
+        if (!archive || dirty.load(std::memory_order_acquire) == 0) return true;
+        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        NSError *err = nil;
+        if (![archive serializeToURL:url error:&err]) {
+            static unsigned s_serializeFailures = 0;
+            static std::chrono::steady_clock::time_point s_serializeFailLastLog =
+                std::chrono::steady_clock::time_point{};
+            ++s_serializeFailures;
+            if (isPrimary) ++g_serializeConsecutiveFails;
+            if (s_serializeFailures == 1 ||
+                now - s_serializeFailLastLog >= std::chrono::seconds(60)) {
+                s_serializeFailLastLog = now;
+                Metal_Log("shader cache: archive serialize failed (%s) — %u failures this session (%u consecutive primary), retrying throttled",
+                          err ? [[err localizedDescription] UTF8String] : "unknown error",
+                          s_serializeFailures, g_serializeConsecutiveFails);
+            }
+            // ONBUILD split: >=3 consecutive primary failures quarantines
+            // the poisoned batch — subsequent adds go to the -b archive
+            // (created lazily at the next add), both stay in
+            // desc.binaryArchives, the existing archive is never deleted.
+            if (isPrimary && !g_archiveSplitActive && g_serializeConsecutiveFails >= 3) {
+                g_archiveSplitActive = true;
+                Metal_Log("shader cache: archive split ACTIVE after %u consecutive serialize failures — new pipeline adds go to pipelines-%s-b.metallibarchive, both archives consulted",
+                          g_serializeConsecutiveFails, kMetalShaderCacheTag);
+            }
+            return false;
+        }
+        dirty.store(0, std::memory_order_release);
+        if (isPrimary) g_serializeConsecutiveFails = 0;
+        static unsigned s_archiveSerializeSuccesses = 0;
+        static std::chrono::steady_clock::time_point s_archiveSerializeLastLog =
+            std::chrono::steady_clock::time_point{};
+        ++s_archiveSerializeSuccesses;
+        if (s_archiveSerializeSuccesses == 1 ||
+            now - s_archiveSerializeLastLog >= std::chrono::seconds(60)) {
+            s_archiveSerializeLastLog = now;
+            struct stat st;
+            long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : -1;
+            Metal_Log("shader cache: pipeline archive serialized ok (%s, %u writes this session, %lld bytes, adds=%u addFails=%u hits=%u misses=%u)",
+                      path, s_archiveSerializeSuccesses, bytes,
+                      g_pipelineArchiveAdds.load(std::memory_order_acquire),
+                      g_pipelineArchiveAddFails.load(std::memory_order_acquire),
+                      g_pipelineArchiveHits.load(std::memory_order_acquire),
+                      g_pipelineArchiveMisses.load(std::memory_order_acquire));
+        }
+        return true;
+    };
+
     char path[1024];
     Metal_ArchivePath(path, sizeof(path));
-    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
-    NSError *err = nil;
-    if (![g_archive serializeToURL:url error:&err]) {
-        static unsigned s_serializeFailures = 0;
-        static std::chrono::steady_clock::time_point s_serializeFailLastLog =
-            std::chrono::steady_clock::time_point{};
-        ++s_serializeFailures;
-        if (s_serializeFailures == 1 ||
-            now - s_serializeFailLastLog >= std::chrono::seconds(60)) {
-            s_serializeFailLastLog = now;
-            Metal_Log("shader cache: archive serialize failed (%s) — %u failures this session, retrying throttled",
-                      err ? [[err localizedDescription] UTF8String] : "unknown error",
-                      s_serializeFailures);
-        }
-        return;
-    }
-    g_archiveDirtyAdds.store(0, std::memory_order_release);
-    // Log the first success per session and then at most once per 60 s,
-    // with the file size + add/hit/miss totals, so the log proves the
-    // archive is being populated and later served.
-    static unsigned s_archiveSerializeSuccesses = 0;
-    static std::chrono::steady_clock::time_point s_archiveSerializeLastLog =
-        std::chrono::steady_clock::time_point{};
-    ++s_archiveSerializeSuccesses;
-    if (s_archiveSerializeSuccesses == 1 ||
-        now - s_archiveSerializeLastLog >= std::chrono::seconds(60)) {
-        s_archiveSerializeLastLog = now;
-        struct stat st;
-        long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : -1;
-        Metal_Log("shader cache: pipeline archive serialized ok (%u writes this session, %lld bytes, adds=%u addFails=%u hits=%u misses=%u)",
-                  s_archiveSerializeSuccesses, bytes,
-                  g_pipelineArchiveAdds.load(std::memory_order_acquire),
-                  g_pipelineArchiveAddFails.load(std::memory_order_acquire),
-                  g_pipelineArchiveHits.load(std::memory_order_acquire),
-                  g_pipelineArchiveMisses.load(std::memory_order_acquire));
+    serializeOne(g_archive, path, g_archiveDirtyAdds, true);
+    if (g_archiveB) {
+        char pathB[1024];
+        Metal_ArchivePathB(pathB, sizeof(pathB));
+        serializeOne(g_archiveB, pathB, g_archiveBDirtyAdds, false);
     }
 }
 
@@ -1317,12 +1420,62 @@ void Metal_LogShaderWarnings(uint64_t hash, MetalShader *sh, const MslShaderInfo
         Metal_Log("shader %016llx: WARNING texldd in vertex shader (gradients dropped)", (unsigned long long)hash);
 }
 
-} // namespace
+// --- ONBUILD dedup cache helpers (caller holds g_shaderMutex) -------------
+void Metal_FnCacheClearLocked(const char *why) {
+    if (g_fnCache.empty()) return;
+    g_fnCacheEvicts += (unsigned)g_fnCache.size();
+    Metal_Log("fncache: evicted all %zu entries (%s; hits=%u evicts=%u)",
+              g_fnCache.size(), why, g_fnCacheHits, g_fnCacheEvicts);
+    g_fnCache.clear();
+    g_fnCacheLru.clear();
+    g_metalMemFnCacheCount.store(0, std::memory_order_relaxed); // P8
+}
 
-// Global entry point (declared in metal_internal.h) for the one-time
-// wipe — NX_MetalConfigure and Metal_PrewarmAllZones call this; the
-// implementation lives in the anonymous namespace above.
-void Metal_WipeOldShaderDataOnce(void) { WipeOldShaderDataOnceImpl(); }
+// A memory warning that arrived while the compile mutex was busy defers
+// here; checked at the top of every compile/precompile under the lock.
+void Metal_FnCacheApplyPendingEvictLocked() {
+    if (g_fnCacheEvictPending.exchange(false, std::memory_order_acq_rel))
+        Metal_FnCacheClearLocked("memory warning, deferred");
+}
+
+bool Metal_FnCacheLookupLocked(uint64_t hash, MetalFnCacheEntry *out) {
+    auto it = g_fnCache.find(hash);
+    if (it == g_fnCache.end()) return false;
+    g_fnCacheLru.erase(it->second.lruIt);
+    g_fnCacheLru.push_front(hash);
+    it->second.lruIt = g_fnCacheLru.begin();
+    if (out) *out = it->second;
+    return true;
+}
+
+void Metal_FnCacheInsertLocked(uint64_t hash, id<MTLLibrary> library,
+                               id<MTLFunction> function, const MslShaderInfo &info) {
+    if (!library || !function) return;
+    auto it = g_fnCache.find(hash);
+    if (it != g_fnCache.end()) {
+        g_fnCacheLru.erase(it->second.lruIt);
+        g_fnCacheLru.push_front(hash);
+        it->second.lruIt = g_fnCacheLru.begin();
+        return; // first writer wins; identical hash = identical function
+    }
+    g_fnCacheLru.push_front(hash);
+    MetalFnCacheEntry entry;
+    entry.library = library;
+    entry.function = function;
+    entry.info = info;
+    entry.lruIt = g_fnCacheLru.begin();
+    g_fnCache.emplace(hash, entry);
+    g_metalMemFnCacheCount.fetch_add(1, std::memory_order_relaxed); // P8
+    while (g_fnCache.size() > kFnCacheCap) {
+        const uint64_t victim = g_fnCacheLru.back();
+        g_fnCacheLru.pop_back();
+        g_fnCache.erase(victim);
+        ++g_fnCacheEvicts;
+        g_metalMemFnCacheCount.fetch_sub(1, std::memory_order_relaxed); // P8
+    }
+}
+
+} // namespace
 
 // File-scope accessor for the pipeline builder (metal_device.mm):
 // returns the session binary archive, creating it (in memory, when no
@@ -1356,19 +1509,28 @@ id<MTLRenderPipelineState> Metal_CreateRenderPipeline(id<MTLDevice> device,
                                                       MTLRenderPipelineDescriptor *desc,
                                                       NSError **outError)
 {
-    MetalCompileActivityGuard activity; // watchdog: PSO builds can stall a map load too
+    MetalCompileActivityGuard activity; // burst tracker: PSO builds count, no overlay
     id<MTLBinaryArchive> archive = nil;
+    id<MTLBinaryArchive> archiveB = nil;
     bool loadedFromDisk = false;
+    bool splitActive = false;
     {
         std::lock_guard<std::mutex> lock(g_archiveMutex);
         archive = Metal_GetArchive(device);
-        loadedFromDisk = g_archiveLoadedFromDisk;
+        // Split archive joins when active, or when a previous session
+        // left its file behind (GetArchiveB returns nil otherwise).
+        archiveB = Metal_GetArchiveB(device);
+        loadedFromDisk = g_archiveLoadedFromDisk || g_archiveBLoadedFromDisk;
+        splitActive = g_archiveSplitActive;
     }
-    if (archive) desc.binaryArchives = @[ archive ];
+    if (archive && archiveB) desc.binaryArchives = @[ archive, archiveB ];
+    else if (archive) desc.binaryArchives = @[ archive ];
+    else if (archiveB) desc.binaryArchives = @[ archiveB ];
+    const bool haveArchive = (archive != nil || archiveB != nil);
     NSError *err = nil;
     id<MTLRenderPipelineState> pipeline = nil;
     bool archiveHit = false;
-    if (archive && loadedFromDisk) {
+    if (haveArchive && loadedFromDisk) {
         pipeline = [device newRenderPipelineStateWithDescriptor:desc
                                                          options:MTLPipelineOptionFailOnBinaryArchiveMiss
                                                       reflection:nil
@@ -1388,14 +1550,28 @@ id<MTLRenderPipelineState> Metal_CreateRenderPipeline(id<MTLDevice> device,
             err = nil;
         }
     }
+    const auto missStart = std::chrono::steady_clock::now();
     if (!pipeline)
         pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&err];
-    if (pipeline && archive && !archiveHit) {
+    if (pipeline && haveArchive && !archiveHit) {
         std::lock_guard<std::mutex> lock(g_archiveMutex);
+        // Adds go to the split archive once the split is active (created
+        // here on first use), else the primary. Re-read the flag under
+        // the mutex: a serialize failure may have activated it since.
+        id<MTLBinaryArchive> addTarget = archive;
+        bool addToB = false;
+        if (g_archiveSplitActive) {
+            id<MTLBinaryArchive> b = Metal_GetArchiveB(device);
+            if (b) { addTarget = b; addToB = true; }
+        }
+        (void)splitActive;
         NSError *aerr = nil;
-        if ([archive addRenderPipelineFunctionsWithDescriptor:desc error:&aerr]) {
+        if (addTarget && [addTarget addRenderPipelineFunctionsWithDescriptor:desc error:&aerr]) {
             const unsigned adds = g_pipelineArchiveAdds.fetch_add(1, std::memory_order_acq_rel) + 1;
-            g_archiveDirtyAdds.fetch_add(1, std::memory_order_acq_rel);
+            if (addToB) g_archiveBDirtyAdds.fetch_add(1, std::memory_order_acq_rel);
+            else g_archiveDirtyAdds.fetch_add(1, std::memory_order_acq_rel);
+            Metal_NoteArchiveAddMs(std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - missStart).count());
             if (adds <= 5 || (adds % 500) == 0)
                 Metal_Log("pipeline archive: added pipeline functions (%u adds, %u addFails so far)",
                           adds, g_pipelineArchiveAddFails.load(std::memory_order_acquire));
@@ -1451,13 +1627,11 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
                       skipped);
         return false;
     }
-    WipeOldShaderDataOnceImpl(); // before any source-cache read
-    MetalCompileActivityGuard activity; // watchdog overlay if this stalls
+    MetalCompileActivityGuard activity; // burst tracker (log only, no overlay)
     std::lock_guard<std::mutex> lock(g_shaderMutex);
     if (sh->compiled && sh->function) return true; // compiled while waiting
+    Metal_FnCacheApplyPendingEvictLocked();
 
-    // (a) Own a copy of the token stream (the loadDef pointer is borrowed
-    // and may not outlive the shader). Free any previous owned copy.
     unsigned tokenCount = Metal_ShaderTokenCount(sh->bytecode);
     if (tokenCount == 0) {
         Metal_Log("shader compile: malformed token stream (no END within 1M DWORDs)");
@@ -1465,11 +1639,51 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
         ++g_shaderCompileFailed; // phase 3: pre-warm counter
         return false;
     }
+    // ONBUILD dedup: hash the borrowed token stream first; a repeat hash
+    // fills from the function cache with NO source compile, NO translation
+    // and NO bytecode copy. Reflection comes from the cache entry.
+    {
+        uint64_t hash = Metal_Fnv1a(sh->bytecode, tokenCount * sizeof(DWORD));
+        uint8_t stage = sh->isPixel ? 1 : 0;
+        hash = Metal_Fnv1a(&stage, 1, hash);
+        MetalFnCacheEntry cached;
+        if (Metal_FnCacheLookupLocked(hash, &cached)) {
+            ++g_fnCacheHits;
+            if ((g_fnCacheHits % 5000) == 1)
+                Metal_Log("fncache: hit hash=%016llx stage=%s (hits=%u evicts=%u size=%zu) — source compile skipped",
+                          (unsigned long long)hash, sh->isPixel ? "ps" : "vs",
+                          g_fnCacheHits, g_fnCacheEvicts, g_fnCache.size());
+            // Drop any owned copy from a previous failed attempt; the
+            // borrowed loadDef pointer is never freed.
+            auto ownedIt = g_ownedBytecode.find(sh->bytecode);
+            if (ownedIt != g_ownedBytecode.end()) {
+                free((void *)sh->bytecode);
+                g_ownedBytecode.erase(ownedIt);
+            }
+            free(sh->mslSource);
+            sh->mslSource = nullptr;
+            sh->bytecode = nullptr;
+            sh->bytecodeSize = 0;
+            Metal_SyncShaderCpuCountLocked(sh); // P8: CPU copies released
+            sh->contentHash = hash;
+            sh->library = cached.library;
+            sh->function = cached.function;
+            Metal_SetShaderLibKindLocked(sh, 1); // P8: library live (shared)
+            Metal_FillReflection(sh, &cached.info);
+            sh->compiled = true;
+            sh->compileFailed = false;
+            g_shaderCompileHashes.insert(hash);
+            return true;
+        }
+    }
+    // (a) Own a copy of the token stream (the loadDef pointer is borrowed
+    // and may not outlive the shader). Free any previous owned copy.
     auto ownedIt = g_ownedBytecode.find(sh->bytecode);
     if (ownedIt != g_ownedBytecode.end()) {
         free((void *)sh->bytecode);
         g_ownedBytecode.erase(ownedIt);
     }
+    Metal_SyncShaderCpuCountLocked(sh); // P8: old copy left the total
     DWORD *copy = (DWORD *)malloc(tokenCount * sizeof(DWORD));
     if (!copy) {
         Metal_Log("shader compile: out of memory for %u-DWORD copy", tokenCount);
@@ -1481,6 +1695,7 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
     sh->bytecode = copy;
     sh->bytecodeSize = tokenCount;
     g_ownedBytecode.insert(copy);
+    Metal_SyncShaderCpuCountLocked(sh); // P8: new owned copy counted
 
     // (b) Cache key: FNV-1a over the token stream (version DWORD included)
     // plus the stage bit, under the translator version tag (kMetalShaderCacheTag).
@@ -1571,6 +1786,7 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
 
     free(sh->mslSource);
     sh->mslSource = msl;
+    Metal_SyncShaderCpuCountLocked(sh); // P8: source counted (post-rename size)
     Metal_FillReflection(sh, &info);
     Metal_LogShaderWarnings(hash, sh, &info);
 
@@ -1620,6 +1836,7 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
     sh->function = fn;
     sh->compiled = true;
     sh->compileFailed = false;
+    Metal_SetShaderLibKindLocked(sh, 1); // P8: own library live
 
     // Phase 3 (pre-warm counters): one compile ran — split by
     // source-cache hit/miss and record the distinct hash. This is the
@@ -1629,6 +1846,10 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
     if (srcCacheHit) ++g_shaderCompileHits; else ++g_shaderCompileMisses;
     g_shaderCompileTotalMs += compileMs;
     g_shaderCompileHashes.insert(hash);
+
+    // ONBUILD: publish to the dedup cache so the next material/zone with
+    // this hash skips the source compile entirely.
+    Metal_FnCacheInsertLocked(hash, lib, fn, info);
 
     // SHADERMEM (F5): dead CPU retention — mslSource + owned bytecode
     // are never re-read after success (compiled guard blocks re-entry).
@@ -1641,6 +1862,7 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
         sh->bytecode = nullptr;
         sh->bytecodeSize = 0;
     }
+    Metal_SyncShaderCpuCountLocked(sh); // P8: both copies left the total
     return true;
 }
 
@@ -1677,6 +1899,40 @@ void Metal_GetShaderCompileStats(MetalShaderCompileStats *out)
     out->archiveMisses = g_pipelineArchiveMisses.load(std::memory_order_acquire);
     out->archiveAdds = g_pipelineArchiveAdds.load(std::memory_order_acquire);
     out->archiveAddFails = g_pipelineArchiveAddFails.load(std::memory_order_acquire);
+    out->fnCacheHits = g_fnCacheHits;
+    out->fnCacheEvicts = g_fnCacheEvicts;
+    out->fnCacheSize = (unsigned)g_fnCache.size();
+    out->archiveAddMs = (double)g_archiveAddUsTotal.load(std::memory_order_acquire) / 1000.0;
+    out->archiveAddMaxMs = (double)g_archiveAddUsMax.load(std::memory_order_acquire) / 1000.0;
+}
+
+// PROBES1 P8 (metalsum): the existing pipeline-archive counters,
+// read relaxed for the diag emit (no g_shaderMutex, no duplicates).
+void Metal_GetArchiveCounts(unsigned *hits, unsigned *misses,
+                            unsigned *adds, unsigned *addFails)
+{
+    if (hits) *hits = g_pipelineArchiveHits.load(std::memory_order_relaxed);
+    if (misses) *misses = g_pipelineArchiveMisses.load(std::memory_order_relaxed);
+    if (adds) *adds = g_pipelineArchiveAdds.load(std::memory_order_relaxed);
+    if (addFails) *addFails = g_pipelineArchiveAddFails.load(std::memory_order_relaxed);
+}
+
+// PROBES1 P8 (metalsum): archive file size in bytes, both archive
+// files summed (-1 = neither exists). Stat only, no g_shaderMutex:
+// the paths are stable once the cache dir is set up, and a racing
+// serialize skews one sample at most.
+long long Metal_ShaderArchiveFileBytes(void)
+{
+    char path[1024];
+    struct stat st;
+    long long total = -1;
+    Metal_ArchivePath(path, sizeof(path));
+    if (stat(path, &st) == 0)
+        total = (long long)st.st_size;
+    Metal_ArchivePathB(path, sizeof(path));
+    if (stat(path, &st) == 0)
+        total = (total < 0 ? 0 : total) + (long long)st.st_size;
+    return total;
 }
 
 // Free the resources Metal_CompileShader owns for a shader: the owned
@@ -1699,4 +1955,109 @@ void Metal_FreeShader(MetalShader *sh)
     sh->bytecodeSize = 0;
     sh->library = nil;
     sh->function = nil;
+    Metal_SetShaderLibKindLocked(sh, 0); // P8: no live library held
+    Metal_SyncShaderCpuCountLocked(sh); // P8: CPU copies released
+}
+
+// ONBUILD: memory-warning evict-all for the dedup cache (declared in
+// metal_internal.h; called from ios_main's memory-warning handler).
+// Never blocks the UIKit thread on a compile in flight: if the compile
+// mutex is busy, the eviction defers to the next compile/precompile.
+void Metal_EvictFunctionCache(void)
+{
+    std::unique_lock<std::mutex> lock(g_shaderMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        g_fnCacheEvictPending.store(true, std::memory_order_release);
+        Metal_Log("fncache: memory-warning evict deferred (compile in flight)");
+        return;
+    }
+    Metal_FnCacheClearLocked("memory warning");
+}
+
+// ONBUILD: burst-log context setter (declared in metal_internal.h).
+void Metal_SetCompileContext(const char *context, const char *mapName)
+{
+    std::lock_guard<std::mutex> lock(g_compileContextMutex);
+    snprintf(g_compileContext, sizeof(g_compileContext), "%s",
+             context && *context ? context : "menu");
+    snprintf(g_compileContextMap, sizeof(g_compileContextMap), "%s",
+             mapName && *mapName ? mapName : "-");
+}
+
+// ONBUILD background precompile (declared in metal_internal.h): compile
+// one shader by content hash from the persistent source cache into the
+// dedup cache, so the first real draw/material referencing it hits the
+// cache instead of paying newLibraryWithSource on the engine thread.
+// This is the under-the-hood residue of the one-build design: iOS 17
+// has no API to retrieve a vertex/fragment MTLFunction from the binary
+// archive, so each distinct shader still source-compiles once per
+// session — here it happens on a background worker, before use.
+// Fail-open: missing source/.info (hash never swept) returns false and
+// the shader compiles on demand exactly as today. The source read +
+// compile run OUTSIDE g_shaderMutex (newLibraryWithSource is thread-
+// safe); only cache/counter updates take the lock, so a foreground
+// compile is never blocked behind a background one for more than the
+// insert. A duplicate compile racing the engine thread is harmless:
+// first insert wins.
+bool Metal_PrecompileShaderHash(uint64_t hash, bool isPixel, id<MTLDevice> device)
+{
+    if (!device || !hash) return false;
+    @autoreleasepool {
+        {
+            std::lock_guard<std::mutex> lock(g_shaderMutex);
+            Metal_FnCacheApplyPendingEvictLocked();
+            if (Metal_FnCacheLookupLocked(hash, nullptr)) return true;
+        }
+        char path[1024], infoPath[1024];
+        Metal_CachePath(path, sizeof(path), hash, isPixel);
+        Metal_CacheInfoPath(infoPath, sizeof(infoPath), hash, isPixel);
+        char *msl = Metal_ReadFile(path, nullptr);
+        if (!msl) return false;
+        MslShaderInfo info;
+        if (!Metal_ReadInfoFile(infoPath, &info)) {
+            free(msl);
+            return false; // no reflection cached: on-demand path translates
+        }
+        char uniqueName[64];
+        Metal_UniqueEntryName(uniqueName, sizeof(uniqueName), isPixel, hash);
+        const bool renamed = Metal_RenameEntryPoint(&msl, isPixel, uniqueName);
+        MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+        opts.languageVersion = MTLLanguageVersion2_4;
+        opts.fastMathEnabled = NO;
+        NSError *err = nil;
+        NSString *src = [NSString stringWithUTF8String:msl];
+        const auto compileStart = std::chrono::steady_clock::now();
+        id<MTLLibrary> lib = [device newLibraryWithSource:src options:opts error:&err];
+        const double compileMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - compileStart).count();
+        free(msl);
+        if (!lib) {
+            Metal_Log("precompile: hash=%016llx stage=%s failed (%s) — compiles on demand",
+                      (unsigned long long)hash, isPixel ? "ps" : "vs",
+                      err ? [[err localizedDescription] UTF8String] : "unknown error");
+            return false;
+        }
+        id<MTLFunction> fn = [lib newFunctionWithName:
+            [NSString stringWithUTF8String:renamed ? uniqueName
+                                                   : (isPixel ? "fragment_main" : "vertex_main")]];
+        if (!fn) return false;
+        std::lock_guard<std::mutex> lock(g_shaderMutex);
+        Metal_FnCacheInsertLocked(hash, lib, fn, info);
+        ++g_shaderCompileCount;
+        ++g_shaderCompileHits; // source-cache hit by construction
+        g_shaderCompileTotalMs += compileMs;
+        g_shaderCompileHashes.insert(hash);
+        return true;
+    }
+}
+
+bool Metal_FunctionForHash(uint64_t hash, bool isPixel, id<MTLDevice> device,
+                           id<MTLFunction> *outFunction)
+{
+    if (!Metal_PrecompileShaderHash(hash, isPixel, device)) return false;
+    std::lock_guard<std::mutex> lock(g_shaderMutex);
+    MetalFnCacheEntry entry;
+    if (!Metal_FnCacheLookupLocked(hash, &entry)) return false;
+    if (outFunction) *outFunction = entry.function;
+    return entry.function != nil;
 }

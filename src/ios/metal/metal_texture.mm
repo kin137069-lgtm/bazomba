@@ -59,6 +59,16 @@
 #include <gfx_d3d/r_material.h> // GfxImage (whiteprobe pixel read)
 #include <gfx_d3d/r_image.h> // MAPTYPE_2D (whiteprobe pixel read)
 
+// PROBES1 P8 (metalsum): counters owned by this file (externs in
+// metal_internal.h). RT assigns happen in metal_target.mm; the
+// subtraction lives in ~MetalSurface below. Staging also counts the
+// readback buffer (alloc in metal_target.mm, free in ~MetalSurface).
+std::atomic<uint64_t> g_metalMemTexBytes{0};
+std::atomic<unsigned> g_metalMemTexCount{0};
+std::atomic<uint64_t> g_metalMemRtBytes{0};
+std::atomic<unsigned> g_metalMemRtCount{0};
+std::atomic<uint64_t> g_metalMemStagingBytes{0};
+
 namespace {
 
 // MAKEFOURCC('I','N','T','Z') — depth-as-texture (also in metal_factory.mm).
@@ -162,6 +172,20 @@ id<MTLCommandQueue> Metal_UploadQueue(id<MTLDevice> device)
 // (nxDestroy deletes the struct).
 MetalTexture::~MetalTexture()
 {
+    // P8: subtract exactly what this texture added (0 for aliases).
+    if (countedTexBytes) {
+        g_metalMemTexBytes.fetch_sub(countedTexBytes, std::memory_order_relaxed);
+        g_metalMemTexCount.fetch_sub(1, std::memory_order_relaxed);
+        countedTexBytes = 0;
+    }
+    // P8 staging: a still-locked staging buffer and the volume shadow
+    // may alias — count each live allocation once, mirroring the
+    // free-once logic below. volumeShadowSize is stale when a calloc
+    // failed (pointer null), hence the pointer guard.
+    if (staging && staging != volumeShadow)
+        g_metalMemStagingBytes.fetch_sub(stagingSize, std::memory_order_relaxed);
+    if (volumeShadow)
+        g_metalMemStagingBytes.fetch_sub(volumeShadowSize, std::memory_order_relaxed);
     // staging and volumeShadow may alias (destroy-while-locked on a
     // volume): free each pointer at most once.
     if (staging != volumeShadow)
@@ -194,11 +218,26 @@ MetalSurface::~MetalSurface()
         std::lock_guard<std::mutex> lock(kisak_d3d9::s_surfaceLocksMutex);
         auto it = kisak_d3d9::s_surfaceLocks.find(this);
         if (it != kisak_d3d9::s_surfaceLocks.end()) {
-            if (it->second.owned)
+            if (it->second.owned) {
+                // P8: owned lock staging was counted at LockRect malloc
+                // (owned=false aliases readbackBits, counted below).
+                g_metalMemStagingBytes.fetch_sub(it->second.size,
+                                                 std::memory_order_relaxed);
                 std::free(it->second.bits);
+            }
             kisak_d3d9::s_surfaceLocks.erase(it);
         }
     }
+    // P8: subtract exactly what this surface added (0 for parent-
+    // linked/view/backbuffer surfaces — countedRtBytes is set only
+    // in Metal_InitSurfaceTexture).
+    if (countedRtBytes) {
+        g_metalMemRtBytes.fetch_sub(countedRtBytes, std::memory_order_relaxed);
+        g_metalMemRtCount.fetch_sub(1, std::memory_order_relaxed);
+        countedRtBytes = 0;
+    }
+    if (readbackBits) // P8: persistent readback counts as staging
+        g_metalMemStagingBytes.fetch_sub(readbackSize, std::memory_order_relaxed);
     std::free(readbackBits);
     readbackBits = nullptr;
     readbackSize = 0;
@@ -421,6 +460,11 @@ bool Metal_CreateGPUTexture(MetalTexture *tex)
     }
     tex->tex = mtl;
     tex->gpuCreated = true;
+    // P8: count once, at the assign that makes the texture live
+    // (Metal_CreateGPUTexture early-returns when tex->tex is set).
+    tex->countedTexBytes = (uint64_t)mtl.allocatedSize;
+    g_metalMemTexBytes.fetch_add(tex->countedTexBytes, std::memory_order_relaxed);
+    g_metalMemTexCount.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -664,6 +708,7 @@ HRESULT Metal_TextureLock(MetalTexture *tex, unsigned level, unsigned face, unsi
     void *bits = std::malloc(size ? size : 1);
     if (!bits)
         return E_OUTOFMEMORY;
+    g_metalMemStagingBytes.fetch_add(size, std::memory_order_relaxed); // P8
     tex->staging = bits;
     tex->stagingLevel = level;
     tex->stagingFace = face;
@@ -688,6 +733,10 @@ HRESULT Metal_TextureUnlock(MetalTexture *tex)
     const unsigned pitch = tex->stagingRowPitch;
     // Clear staging fields first: the texture is unlocked whatever
     // happens below (a failed upload must not wedge the one-lock guard).
+    // P8: staging was counted at lock malloc; every path below frees
+    // it, so subtract once here. (Volume locks never reach this
+    // function — UnlockBox keeps the shadow, counted separately.)
+    g_metalMemStagingBytes.fetch_sub(tex->stagingSize, std::memory_order_relaxed);
     tex->staging = nullptr;
     tex->stagingSize = 0;
     tex->stagingRowPitch = 0;
@@ -812,6 +861,7 @@ HRESULT IDirect3DSurface9::LockRect(D3DLOCKED_RECT *lockedRect, const RECT *rect
     void *bits = std::malloc(size ? size : 1);
     if (!bits)
         return E_OUTOFMEMORY;
+    g_metalMemStagingBytes.fetch_add(size, std::memory_order_relaxed); // P8 owned lock
     s_surfaceLocks[surf] = SurfaceLock{bits, size, pitch, true};
     lockedRect->Pitch = (INT)pitch;
     lockedRect->pBits = bits;
@@ -825,6 +875,7 @@ HRESULT IDirect3DSurface9::UnlockRect()
         return D3DERR_INVALIDCALL;
     void *bits = nullptr;
     unsigned pitch = 0;
+    size_t lockSize = 0; // P8
     bool owned = false;
     {
         std::lock_guard<std::mutex> lock(s_surfaceLocksMutex);
@@ -833,6 +884,7 @@ HRESULT IDirect3DSurface9::UnlockRect()
             return D3DERR_INVALIDCALL; // not locked
         bits = it->second.bits;
         pitch = it->second.pitch;
+        lockSize = it->second.size; // P8
         owned = it->second.owned;
         s_surfaceLocks.erase(it);
     }
@@ -840,8 +892,10 @@ HRESULT IDirect3DSurface9::UnlockRect()
     // writes; a CPU-only surface just drops its staging buffer.
     if (owned)
         Metal_SurfaceUpload(surf, bits, pitch);
-    if (owned)
+    if (owned) {
+        g_metalMemStagingBytes.fetch_sub(lockSize, std::memory_order_relaxed); // P8
         std::free(bits);
+    }
     return D3D_OK;
 }
 
@@ -1093,10 +1147,14 @@ HRESULT IDirect3DVolumeTexture9::LockBox(UINT level, D3DLOCKED_BOX *lockedBox, c
     // other volume is fully written on each lock (image load), so
     // reallocating on a level change is safe.
     if (!tex->volumeShadow || tex->volumeShadowLevel != level || tex->volumeShadowSize != size) {
+        if (tex->volumeShadow) // P8: old shadow leaves the total
+            g_metalMemStagingBytes.fetch_sub(tex->volumeShadowSize,
+                                             std::memory_order_relaxed);
         std::free(tex->volumeShadow);
         tex->volumeShadow = std::calloc(size ? size : 1, 1);
         if (!tex->volumeShadow)
             return E_OUTOFMEMORY;
+        g_metalMemStagingBytes.fetch_add(size, std::memory_order_relaxed); // P8
         tex->volumeShadowSize = size;
         tex->volumeShadowLevel = level;
     }

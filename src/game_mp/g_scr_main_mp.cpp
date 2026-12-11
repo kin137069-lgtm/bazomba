@@ -19,6 +19,7 @@
 #include <game/g_sp_crosshair.h>
 #include "g_scr_main_mp.h"
 #include <ios/ios_diag.h> // fix-11: IOS_DiagNote for the bar-scene marker
+#include <database/db_kbz.h> // POSTSWEEP: DB_IsLiveWorldPointer guard in GScr_GetNotetracksInDelta_SP
 #include <qcommon/com_gamemodes.h>
 #ifdef KISAK_SP
 #include <qcommon/common.h>                // zombiemode, SpawnVar
@@ -20240,9 +20241,35 @@ static void __cdecl GScr_GetNotetracksInDelta_SP()
 
     const XAnim_s *anims = Scr_GetAnims(anim.tree, SCRIPTINSTANCE_SERVER);
     const XAnimParts *parts = anims->entries[anim.index].parts;
+    // POSTSWEEP belt-and-braces (2026-12-11): parts is a pool-slot address
+    // (permanent memory), but parts->notify points into the owning zone's
+    // .kbz/PMem blocks. If that zone was unloaded under a live animtree
+    // (the post-sweep crash: default entry upgraded by a sweep zone, then
+    // freed on unload), notify dangles into freed blocks and the loop
+    // below SIGSEGVs. The root-cause fix reverts such entries to a
+    // default stub in DB_UnloadXZoneInternal; this guard only converts
+    // any residual dangle of the same class into a log line + empty
+    // array instead of a crash. parts itself is deliberately NOT passed
+    // to DB_IsLiveWorldPointer: a pool slot is in neither a .kbz block
+    // nor PMem, so it would always fail the check.
+    if ( !parts )
+        return;
     const XAnimNotifyInfo *notify = parts->notify;
     if ( !notify )
         return;
+    if ( !DB_IsLiveWorldPointer(notify) )
+    {
+        static bool s_loggedDanglingNotify = false;
+        if ( !s_loggedDanglingNotify )
+        {
+            s_loggedDanglingNotify = true;
+            // parts->name is not printed: on a stale slot it dangles
+            // into the same freed blocks as notify.
+            Com_Printf(0, "getnotetracksindelta: WARNING dangling notify=%p parts=%p; returning empty array\n",
+                       (const void *)notify, (const void *)parts);
+        }
+        return;
+    }
 
     const float animLength = static_cast<float>(parts->numframes) / parts->framerate;
     for ( unsigned int notifyIndex = 0; notifyIndex < parts->notifyCount; ++notifyIndex, ++notify )

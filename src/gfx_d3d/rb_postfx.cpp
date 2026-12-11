@@ -17,6 +17,7 @@
 // Phase 2 (filmsum): IOS_DiagSummary for the film summary line
 // (both logs, 1/s). Precedent: r_image.cpp includes this header.
 #include <ios/ios_diag.h>
+float RB_ProbeBlurAlpha(void); // PROBES1 P3 (rb_backend.cpp)
 #endif
 
 static void RB_BlurScreen(const GfxViewInfo *viewInfo, float blurRadius, bool sceneAlreadyResolved);
@@ -2867,6 +2868,33 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
   {
     __debugbreak();
   }
+#ifdef KISAK_IOS
+  // PROBES1 P3 (shocksum): shellshock saved-screen state, 1/s, only
+  // while a saveScreenFx term is active. blurAlpha is the value
+  // computed in RB_SaveScreen_BlendBlurred (rb_backend.cpp), stashed
+  // there; -1 = not computed this frame (blur off / out of window).
+  // Emitted before that call runs this frame, so alpha is last
+  // frame's — one-frame skew, same labelling as viewsum.
+  if (viewInfo->saveScreenFx.blendBlurredParam.enabled
+      || viewInfo->saveScreenFx.blendFlashedParam.enabled
+      || viewInfo->saveScreenFx.saveScreenParam.mode)
+  {
+      IOSMetalFrameSnapshot ms;
+      IOS_MetalFrameSnapshot(&ms);
+      IOS_DiagSummary("shocksum",
+          "shocksum: frame=%u mode=%d blurOn=%d fadeMsec=%d blurAlpha=%.3f flashOn=%d whiteout=%.3f screengrab=%.3f savedFrame=%u savedOk=%u savedMean=(%.3f,%.3f,%.3f) savedMax=%.3f",
+          ms.frame,
+          (int)viewInfo->saveScreenFx.saveScreenParam.mode,
+          (int)viewInfo->saveScreenFx.blendBlurredParam.enabled,
+          viewInfo->saveScreenFx.blendBlurredParam.fadeMsec,
+          RB_ProbeBlurAlpha(),
+          (int)viewInfo->saveScreenFx.blendFlashedParam.enabled,
+          viewInfo->saveScreenFx.blendFlashedParam.intensityWhiteout,
+          viewInfo->saveScreenFx.blendFlashedParam.intensityScreengrab,
+          ms.savedFrame, ms.savedOk,
+          ms.savedMean[0], ms.savedMean[1], ms.savedMean[2], ms.savedMax);
+  }
+#endif
   RB_GetResolvedScene();
   bool renderBloomToTexture = false;
 #ifdef KISAK_NX

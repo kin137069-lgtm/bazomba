@@ -4,6 +4,8 @@
 #include "rb_pixelcost.h"
 #include "r_state.h"
 #include "r_shade.h"
+#include <ios/ios_diag.h> // PROBES1 P6: IOS_DiagNote + metal snapshot
+#include <string.h>       // PROBES1 P6: strstr (font gate)
 
 void __cdecl RB_ClearPixelShader()
 {
@@ -444,6 +446,64 @@ void RB_DrawTessSurface()
   tess.vertexCount = 0;
 }
 
+// PROBES1 P6 (menudraw): per-surface state log for the Online-text
+// outline. Deduped by (material, stateBits0, applied blend, slot0);
+// font surfaces get a reserved budget (24) so menu navigation cannot
+// exhaust the cap before the Online page; other surfaces cap at 8.
+// Dedup uses the light blend accessor; the full snapshot (texture
+// resolves) is taken only on emit. Log-only, <=34 lines/session.
+static void RB_ProbeMenuDraw(GfxCmdBufContext context, unsigned int passIndex)
+{
+    const Material *mat = context.state->material;
+    const char *name = (mat && mat->info.name) ? mat->info.name : "(null)";
+    const bool isFont = strstr(name, "font") != nullptr;
+    struct Seen { const void *mat; unsigned int bits0, src, dst; const void *slot0; };
+    static Seen s_fontSeen[24];
+    static Seen s_otherSeen[8];
+    static unsigned s_fontCount = 0, s_otherCount = 0;
+    static bool s_fontCapLogged = false, s_otherCapLogged = false;
+    Seen *seen = isFont ? s_fontSeen : s_otherSeen;
+    unsigned &count = isFont ? s_fontCount : s_otherCount;
+    bool &capLogged = isFont ? s_fontCapLogged : s_otherCapLogged;
+    const unsigned cap = isFont ? 24u : 8u;
+    if (count >= cap) {
+        if (!capLogged) {
+            capLogged = true;
+            IOS_DiagNote("menudraw: capHit=1 font=%u other=%u (further distinct %s surfaces not logged)",
+                         s_fontCount, s_otherCount, isFont ? "font" : "other");
+        }
+        return;
+    }
+    const unsigned int bits0 = context.state->refStateBits[0];
+    const void *slot0 = (const void *)context.state->samplerTexture[0];
+    unsigned int appliedSrc = 0, appliedDst = 0;
+    IOS_MetalAppliedBlend(&appliedSrc, &appliedDst);
+    for (unsigned i = 0; i < count; ++i) {
+        if (seen[i].mat == (const void *)mat && seen[i].bits0 == bits0
+            && seen[i].src == appliedSrc && seen[i].dst == appliedDst
+            && seen[i].slot0 == slot0)
+            return; // already logged this exact state
+    }
+    seen[count].mat = (const void *)mat;
+    seen[count].bits0 = bits0;
+    seen[count].src = appliedSrc;
+    seen[count].dst = appliedDst;
+    seen[count].slot0 = slot0;
+    ++count;
+    // Full snapshot only now (emit path, <=32 times/session). If it
+    // fails, still emit with zeroed tex fields — the blend facts are
+    // the point of the probe; snap=0 labels the zeroed fields.
+    IOSMetalDrawSnapshot snap = {};
+    const int snapOk = IOS_MetalDrawSnapshot(&snap);
+    IOS_DiagNote("menudraw: mat=%s tech=%u pass=%u stateBits0=0x%08X authSrc=%u authDst=%u appliedSrc=%u appliedDst=%u slot0ptr=%p slot0=%ux%u fmt=%u type=%u levels=%u font=%d snap=%d",
+                 name, (unsigned)context.state->techType, passIndex, bits0,
+                 bits0 & 0xFu, (bits0 >> 4) & 0xFu,
+                 appliedSrc, appliedDst, slot0,
+                 snap.tex[0].w, snap.tex[0].h, snap.tex[0].fmt,
+                 snap.tex[0].type, snap.tex[0].levels, isFont ? 1 : 0,
+                 snapOk);
+}
+
 void __cdecl R_DrawTessTechnique(GfxCmdBufContext context, const GfxDrawPrimArgs *args)
 {
     const char *v2; // eax
@@ -512,6 +572,7 @@ void __cdecl R_DrawTessTechnique(GfxCmdBufContext context, const GfxDrawPrimArgs
         R_SetStreamSource(&context.state->prim, vb, vertexOffset, 0x20u);
         R_SetupPassPerObjectArgs(context);
         R_SetupPassPerPrimArgs(context);
+        RB_ProbeMenuDraw(context, passIndex); // PROBES1 P6
         R_DrawIndexedPrimitive(&context.state->prim, args);
     }
     if ( isPixelCostEnabled )

@@ -10,6 +10,7 @@
 #include <client_mp/cl_cgame_mp.h>
 #include <sound/snd.h>
 #include <demo/demo_playback.h>
+#include <ios/ios_diag.h> // PROBES1 P3: shockstart note
 
 const float cg_perturbations[131][2] =
 {
@@ -616,6 +617,17 @@ void __cdecl CG_StartShellShock(cg_s *cgameGlob, const shellshock_parms_t *parms
     cgameGlob->shellshock.parms = parms;
     cgameGlob->shellshock.startTime = start;
     cgameGlob->shellshock.duration = duration;
+    // PROBES1 P3 (shockstart): one line per real shock (duration>0;
+    // the (0,0) call is a reset). type: 0 blurred, 1 flashed, 2 none.
+    if (duration > 0 && parms) {
+        IOS_DiagNote("shockstart: type=%d start=%d dur=%d time=%d blurFade=%d blurFx=%d flashWhiteFade=%d flashShotFade=%d",
+                     (int)parms->screenBlend.type, start, duration,
+                     cgameGlob->time,
+                     parms->screenBlend.blurredFadeTime,
+                     parms->screenBlend.blurredEffectTime,
+                     parms->screenBlend.flashWhiteFadeTime,
+                     parms->screenBlend.flashShotFadeTime);
+    }
 }
 
 bool __cdecl CG_Flashbanged(int localClientNum)

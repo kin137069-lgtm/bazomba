@@ -80,10 +80,6 @@ extern "C" void NX_MetalConfigure(const char *executable)
 {
     (void)executable;
     Metal_EnsureCacheDir();
-    // ARCHIVEFIX2: one-time wipe of old shader data (first run with a
-    // new cache tag) — earliest safe point, before anything reads the
-    // cache dir. No-op on every later launch.
-    Metal_WipeOldShaderDataOnce();
     // fix-11 diag style (NX_DxvkConfigure): log the cache path and whether
     // anything persisted there, so the next test can confirm the cache
     // survives between sessions.

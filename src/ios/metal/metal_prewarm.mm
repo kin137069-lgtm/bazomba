@@ -115,6 +115,13 @@
 #include <atomic>
 #include <chrono>
 #include <thread>
+#include <unordered_set>
+#include <sys/stat.h>
+#include <pthread.h>
+#include <sys/qos.h>
+#include <mach/mach.h>
+
+#include <gfx_d3d/r_material.h> // Material/technique/stateBits (archive fill enumeration)
 
 // ---------------------------------------------------------------------------
 // Engine functions used by the sweep. Declared locally (same pattern as
@@ -156,6 +163,31 @@ unsigned DB_BuildLoadedTechniqueSets(void);
 // hash (db_kbz.cpp). The deferred warm-up uses it to tell "the
 // frontend is not loaded yet" (0) from "the frontend is loaded" (>0).
 unsigned DB_CountLoadedTechniqueSets(void);
+// ONBUILD (parallel worker, db_kbz.cpp): enumerate every registered
+// Material, building its technique set first (shaders + vertex decls),
+// handing Material* to the callback. Plain C++ linkage both sides.
+// Material is visible here via <gfx_d3d/r_material.h> above, so the
+// callback takes Material* directly (no void* cast needed).
+unsigned DB_EnumerateMaterialsForArchiveFill(void (*cb)(Material *, void *), void *ctx);
+// ONBUILD (parallel worker, metal_device.mm; also declared in the
+// delimited metal_internal.h block): the ONE descriptor constructor
+// shared by real draws and fill synthesis, incl. blend normalization
+// (!blendEnable -> canonical One/Zero/Add) and unused-stream stride
+// clearing, so a synthesized descriptor matches the real draw's exactly.
+// Declared locally here as well so this file does not depend on block
+// placement; identical signature, no conflict.
+MTLRenderPipelineDescriptor *Metal_MakePipelineDescriptor(
+    id<MTLFunction> vs, id<MTLFunction> ps, MetalVertexDecl *decl,
+    const unsigned strides[3], MTLPixelFormat colorFmt, MTLPixelFormat depthFmt,
+    bool blendEnable, DWORD srcRGB, DWORD dstRGB, DWORD opRGB,
+    DWORD srcA, DWORD dstA, DWORD opA, DWORD colorWriteMask);
+// ONBUILD journal replay (defined below, after the fill helpers):
+// replay descriptor-journal tuples recorded on real archive-miss builds
+// (Metal_LoadDescriptorJournal, metal_device.mm), building each into
+// the archive; returns pipelines built.
+int Metal_ReplayJournalTuples(void);
+// World layer strides by decl type (r_draw_bsp.cpp).
+extern int g_layerDataStride[18];
 // PATHFIX: save/restore the four singleton world structs (gameWorldMp,
 // cm, comWorld, s_world) around the sweep. Defined in db_registry.cpp.
 void DB_PrewarmSaveWorld(void);
@@ -185,7 +217,7 @@ namespace {
 // Bumping the tag there without bumping it here re-sweeps (correct:
 // every cached source was abandoned); bumping it here without a real
 // tag change only costs one redundant sweep.
-const char *kPrewarmTag = "msl5"; // ARCHIVEFIX2: was "msl4" — must match kMetalShaderCacheTag (metal_shader.mm); bumped with the pipeline-archive fix + one-time wipe, so the sweep rebuilds all 38 zones from zero.
+const char *kPrewarmTag = "msl5"; // ARCHIVEFIX2 tag, kept after WIPEMSL5 removal — must match kMetalShaderCacheTag (metal_shader.mm); manifest/marker names stay msl5 so the completed sweep is never re-run.
 
 // Zone list (38). Order: shared zones first (their materials are used
 // by every level), then Campaign, then Zombies. See the file header
@@ -628,6 +660,7 @@ void PrewarmTickerLoop()
 {
     while (!g_prewarmTickStop.load(std::memory_order_acquire))
     {
+        @autoreleasepool {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         if (g_prewarmTickStop.load(std::memory_order_acquire))
             break;
@@ -641,6 +674,7 @@ void PrewarmTickerLoop()
                             g_prewarmTickTotal.load(std::memory_order_acquire),
                             zone,
                             cur.distinct - base);
+        } // @autoreleasepool: ticker thread has no runloop pool
     }
 }
 
@@ -711,46 +745,774 @@ struct PrewarmWorldGuard
     PrewarmWorldGuard &operator=(const PrewarmWorldGuard &) = delete;
 };
 
+// ---------------------------------------------------------------------------
+// ONBUILD archive fill (2026-12-11, FINDINGS-20261211-onebuild-archive
+// §3-§6): the sweep compiles FUNCTIONS only, so the pipeline binary
+// archive stayed empty and every pipeline variant first-drawn in menu /
+// loading / mid-game paid a backend compile there (black overlay +
+// stutter). The fill pass enumerates every material x technique x pass
+// while its zone is resident, synthesizes every pipeline descriptor a
+// real draw can produce (decl rows/strides + format pairs by techType +
+// blend/writeMask decoded from stateBits0), dedupes tuples globally,
+// builds each through Metal_MakePipelineDescriptor +
+// Metal_CreateRenderPipeline (fail-on-miss probe + archive add), and
+// releases the pipeline immediately (never the 300-cap play LRU).
+// Resumable per zone via archivefill-<tag>-manifest.txt/.done beside
+// the sweep manifest; runs when the sweep marker is valid and the fill
+// marker is absent (existing installs), and fuses into the sweep zone
+// loop on a fresh install (one visible building, first launch).
+// ---------------------------------------------------------------------------
+
+void FillManifestPath(char *out, size_t outSize) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/archivefill-%s-manifest.txt", dir ? dir : "", kPrewarmTag);
+}
+void FillMarkerPath(char *out, size_t outSize) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/archivefill-%s.done", dir ? dir : "", kPrewarmTag);
+}
+void PrecompileListPath(char *out, size_t outSize) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/precompile-%s.txt", dir ? dir : "", kPrewarmTag);
+}
+
+// Fill zone order: builtins (already-loaded code_post_gfx materials:
+// white/cinematic/postfx/bloom), shared, frontend, then the sweep list
+// minus the shared three. Frontend is fill-only (not in kPrewarmZones,
+// so the sweep manifest hash/marker are untouched).
+std::vector<std::string> FillZoneList() {
+    std::vector<std::string> zones = {"builtins", "common", "common_zombie",
+                                      "patch", "frontend"};
+    for (unsigned i = 3; i < kPrewarmZoneCount; ++i)
+        zones.emplace_back(kPrewarmZones[i]);
+    return zones;
+}
+
+struct FillState {
+    uint64_t zonesHash = 0;
+    bool headerValid = false;
+    std::vector<std::string> zones;
+    std::vector<int> status; // 0 pending, 1 done, 2 failed, 3 in progress
+};
+
+uint64_t FillZoneListHash(const std::vector<std::string> &zones) {
+    uint64_t h = 14695981039346656037ull;
+    for (const std::string &z : zones) {
+        h = PrewarmFnv1a(z.data(), z.size(), h);
+        h = PrewarmFnv1a("\n", 1, h);
+    }
+    return h;
+}
+
+void FillWriteManifest(const FillState &st) {
+    char path[1024], tmp[1024];
+    FillManifestPath(path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    std::string text;
+    char header[128];
+    snprintf(header, sizeof(header), "tag=%s\nzones=%016llx\n", kPrewarmTag,
+             (unsigned long long)st.zonesHash);
+    text += header;
+    for (size_t i = 0; i < st.zones.size(); ++i) {
+        if (st.status[i] == 1) { text += st.zones[i]; text += "\n"; }
+        else if (st.status[i] == 2) { text += "!"; text += st.zones[i]; text += "\n"; }
+        else if (st.status[i] == 3) { text += "~"; text += st.zones[i]; text += "\n"; }
+    }
+    FILE *f = fopen(tmp, "wb");
+    if (!f) { Metal_Log("archivefill: manifest write failed (%s)", tmp); return; }
+    size_t w = fwrite(text.data(), 1, text.size(), f);
+    if (fclose(f) != 0 || w != text.size()) {
+        Metal_Log("archivefill: manifest write failed (short write)");
+        remove(tmp);
+        return;
+    }
+    if (rename(tmp, path) != 0)
+        Metal_Log("archivefill: manifest rename failed");
+}
+
+FillState FillReadManifest() {
+    FillState st;
+    st.zones = FillZoneList();
+    st.zonesHash = FillZoneListHash(st.zones);
+    st.status.assign(st.zones.size(), 0);
+    char path[1024];
+    FillManifestPath(path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) return st;
+    char line[128];
+    bool sawTag = false, sawZones = false, zonesMatch = false;
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = '\0';
+        if (strncmp(line, "tag=", 4) == 0) {
+            sawTag = (strcmp(line + 4, kPrewarmTag) == 0);
+            continue;
+        }
+        if (strncmp(line, "zones=", 6) == 0) {
+            unsigned long long v = 0;
+            sawZones = true;
+            zonesMatch = (sscanf(line + 6, "%llx", &v) == 1 &&
+                          v == (unsigned long long)st.zonesHash);
+            continue;
+        }
+        if (line[0] == '\0' || line[0] == '#') continue;
+        const char *name = line;
+        int status = 1;
+        if (name[0] == '!') { status = 2; ++name; }
+        else if (name[0] == '~') { status = 3; ++name; }
+        for (size_t i = 0; i < st.zones.size(); ++i)
+            if (st.zones[i] == name) { st.status[i] = status; break; }
+    }
+    fclose(f);
+    st.headerValid = (sawTag && sawZones && zonesMatch);
+    if (!st.headerValid)
+        st.status.assign(st.zones.size(), 0);
+    return st;
+}
+
+FillState g_fill;
+bool g_fillLoaded = false;
+bool g_fillFused = false;          // fused into sweep: ticker owns overlay
+bool g_fillJournalReplayed = false;
+bool g_fillDoneLogged = false;
+unsigned g_fillStartMs = 0;
+unsigned g_fillTotalCandidates = 0, g_fillTotalDeduped = 0;
+unsigned g_fillTotalBuilt = 0, g_fillTotalHit = 0, g_fillTotalFailed = 0;
+std::unordered_set<uint64_t> g_fillSeen;       // tuple dedup, across zones
+std::unordered_set<uint64_t> g_precompileVs;   // frontend/common hashes
+std::unordered_set<uint64_t> g_precompilePs;
+
+int FillZoneIndex(const char *zone) {
+    for (size_t i = 0; i < g_fill.zones.size(); ++i)
+        if (g_fill.zones[i] == zone) return (int)i;
+    return -1;
+}
+int FillZoneStatus(const char *zone) {
+    int i = FillZoneIndex(zone);
+    return i >= 0 ? g_fill.status[i] : 2;
+}
+void FillMarkZone(const char *zone, int status) {
+    int i = FillZoneIndex(zone);
+    if (i < 0) return;
+    g_fill.status[i] = status;
+    FillWriteManifest(g_fill);
+}
+
+id<MTLDevice> FillDevice() {
+    MetalDeviceState *state = Metal_GetCurrentDeviceState();
+    if (state && state->device) return state->device;
+    return MTLCreateSystemDefaultDevice();
+}
+
+long long FillFootprintMB() {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
+        return (long long)(info.phys_footprint / (1024 * 1024));
+    return -1;
+}
+
+void FillShowProgress(const char *zone) {
+    if (g_fillFused) return; // sweep ticker owns the overlay text
+    unsigned done = 0;
+    for (int s : g_fill.status) if (s == 1 || s == 2) ++done;
+    char text[512];
+    snprintf(text, sizeof(text),
+             "Building all shaders — first launch only, may take several minutes\n"
+             "Zone %u/%u: %s — %u pipelines built so far",
+             done + 1, (unsigned)g_fill.zones.size(), zone,
+             g_fillTotalBuilt + g_fillTotalHit);
+    IOS_ShaderProgress(text, g_fill.zones.empty() ? -1.0f
+                       : (float)done / (float)g_fill.zones.size());
+}
+
+// Precompile hash list (frontend/common/common_zombie/builtins shader
+// hashes recorded during enumeration; the launch background precompiler
+// walks it). Rewritten whole (tmp+rename) after each collecting zone;
+// loaded back at FillBegin so a resumed fill never truncates it.
+void FillWritePrecompileList() {
+    if (g_precompileVs.empty() && g_precompilePs.empty()) return;
+    char path[1024], tmp[1024];
+    PrecompileListPath(path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) { Metal_Log("archivefill: precompile list write failed"); return; }
+    for (uint64_t h : g_precompileVs)
+        fprintf(f, "%016llx vs\n", (unsigned long long)h);
+    for (uint64_t h : g_precompilePs)
+        fprintf(f, "%016llx ps\n", (unsigned long long)h);
+    if (fclose(f) != 0) { remove(tmp); return; }
+    rename(tmp, path);
+}
+
+void FillLoadPrecompileList() {
+    char path[1024];
+    PrecompileListPath(path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char line[64];
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long long h = 0;
+        char stage[8] = {0};
+        if (sscanf(line, "%llx %7s", &h, stage) == 2 && h)
+            (strcmp(stage, "ps") == 0 ? g_precompilePs : g_precompileVs)
+                .insert((uint64_t)h);
+    }
+    fclose(f);
+}
+
+// Load fill state once per session: manifest (interrupted zones become
+// failed, never retried — same contract as the sweep), precompile list,
+// and journal replay FIRST (exact real variants, incl. non-material
+// Bink/MJPEG shaders enumeration cannot reach).
+void FillBegin() {
+    if (g_fillLoaded) return;
+    g_fillLoaded = true;
+    g_fillStartMs = Sys_Milliseconds();
+    g_fill = FillReadManifest();
+    if (!g_fill.headerValid) {
+        char marker[1024];
+        FillMarkerPath(marker, sizeof(marker));
+        remove(marker); // stale fill from a tag/list change: re-fill once
+    }
+    for (size_t i = 0; i < g_fill.zones.size(); ++i) {
+        if (g_fill.status[i] == 3) {
+            g_fill.status[i] = 2;
+            Metal_Log("archivefill: zone %s was interrupted last run — skipping permanently (its pipelines build on demand + journal)",
+                      g_fill.zones[i].c_str());
+        }
+    }
+    FillLoadPrecompileList();
+    if (!g_fillJournalReplayed) {
+        g_fillJournalReplayed = true;
+        const int replayed = Metal_ReplayJournalTuples();
+        Metal_Log("archivefill: journal replay built %d pipelines", replayed);
+    }
+}
+
+bool FillMarkerValid() {
+    FillState st = FillReadManifest();
+    if (!st.headerValid) return false;
+    char marker[1024];
+    FillMarkerPath(marker, sizeof(marker));
+    return PrewarmFileExists(marker);
+}
+
+// Write the fill marker + DONE proof line once every zone is done/failed.
+bool FillFinishIfComplete() {
+    unsigned done = 0, failed = 0;
+    for (int s : g_fill.status) {
+        if (s == 1) ++done;
+        else if (s == 2) ++failed;
+        else return false;
+    }
+    char marker[1024];
+    FillMarkerPath(marker, sizeof(marker));
+    FILE *mf = fopen(marker, "wb");
+    if (mf) {
+        fprintf(mf, "tag=%s\nzones=%016llx\ndone=%u\nfailed=%u\npipelines=%u\n",
+                kPrewarmTag, (unsigned long long)g_fill.zonesHash, done, failed,
+                g_fillTotalBuilt + g_fillTotalHit);
+        fclose(mf);
+    } else {
+        Metal_Log("archivefill: marker write failed (%s) — fill will repeat next launch", marker);
+        return false;
+    }
+    if (!g_fillDoneLogged) {
+        g_fillDoneLogged = true;
+        const char *dir = Metal_CacheDir();
+        long long bytes = 0;
+        char path[1024];
+        struct stat st;
+        snprintf(path, sizeof(path), "%s/pipelines-%s.metallibarchive",
+                 dir ? dir : "", kPrewarmTag);
+        if (stat(path, &st) == 0) bytes += (long long)st.st_size;
+        snprintf(path, sizeof(path), "%s/pipelines-%s-b.metallibarchive",
+                 dir ? dir : "", kPrewarmTag);
+        if (stat(path, &st) == 0) bytes += (long long)st.st_size;
+        const double seconds = (double)(Sys_Milliseconds() - g_fillStartMs) / 1000.0;
+        char line[512];
+        snprintf(line, sizeof(line),
+                 "archivefill: DONE zones=%u done=%u failed=%u candidates=%u deduped=%u pipelines=%u built=%u hit=%u failedPipes=%u archiveBytes=%lld seconds=%.0f",
+                 (unsigned)g_fill.zones.size(), done, failed,
+                 g_fillTotalCandidates, g_fillTotalDeduped,
+                 g_fillTotalBuilt + g_fillTotalHit,
+                 g_fillTotalBuilt, g_fillTotalHit, g_fillTotalFailed,
+                 bytes, seconds);
+        Metal_Log("%s", line);
+        IOS_DiagNote("%s", line);
+    }
+    return true;
+}
+
+// Format pairs by techType (§3 table). Scene BGRA8 + Depth32Float_Stencil8;
+// shadow R32Float; bloom/post RGBA16Unorm/Float; depth-only Invalid color.
+struct FillFormatPair { MTLPixelFormat color, depth; };
+unsigned FillFormatPairs(int techType, FillFormatPair *out) {
+    const MTLPixelFormat kScene = MTLPixelFormatBGRA8Unorm;
+    const MTLPixelFormat kDepth = MTLPixelFormatDepth32Float_Stencil8;
+    const MTLPixelFormat kInv = MTLPixelFormatInvalid;
+    const MTLPixelFormat kR32 = MTLPixelFormatR32Float;
+    unsigned n = 0;
+    if (techType == 0) {          // depth prepass
+        out[n++] = {kScene, kDepth}; out[n++] = {kInv, kDepth}; out[n++] = {kR32, kDepth};
+    } else if (techType == 1) {   // build floatz
+        out[n++] = {kR32, kDepth}; out[n++] = {kR32, kInv};
+    } else if (techType == 2) {   // shadowmap depth
+        out[n++] = {kInv, kDepth};
+    } else if (techType == 3) {   // shadowmap color
+        out[n++] = {kR32, kDepth};
+    } else if (techType == 4) {   // unlit (+ bloom/post pairs)
+        out[n++] = {kScene, kDepth}; out[n++] = {kScene, kInv};
+        out[n++] = {MTLPixelFormatRGBA16Unorm, kInv};
+        out[n++] = {MTLPixelFormatRGBA16Float, kInv};
+        out[n++] = {kR32, kInv};
+    } else {                      // 5-129 emissive/lit/fakelight/debug/impact
+        out[n++] = {kScene, kDepth};
+        if (techType >= 115) out[n++] = {kScene, kInv};
+    }
+    return n;
+}
+
+struct FillCtx {
+    id<MTLDevice> device = nil;
+    const char *zone = "?";
+    bool collectPrecompile = false;
+    unsigned materials = 0, candidates = 0, deduped = 0;
+    unsigned built = 0, failed = 0, skippedPasses = 0;
+    unsigned sinceOverlay = 0;
+};
+
+uint64_t FillTupleHash(uint64_t vs, uint64_t ps, uint64_t decl,
+                       const unsigned strides[3], MTLPixelFormat color,
+                       MTLPixelFormat depth, bool blendEnable,
+                       DWORD srcRGB, DWORD dstRGB, DWORD opRGB,
+                       DWORD srcA, DWORD dstA, DWORD opA, DWORD writeMask) {
+    const uint64_t vals[] = {vs, ps, decl, strides[0], strides[1], strides[2],
+                             (uint64_t)color, (uint64_t)depth,
+                             blendEnable ? 1ull : 0ull,
+                             srcRGB, dstRGB, opRGB, srcA, dstA, opA, writeMask};
+    uint64_t h = 14695981039346656037ull;
+    for (uint64_t v : vals) h = PrewarmFnv1a(&v, sizeof(v), h);
+    return h;
+}
+
+// Per-material enumeration callback. The DB enumerator builds the
+// material's technique set first (shaders + vertex decls), so prog
+// objects exist; a pass whose shaders still are not compiled is skipped
+// and counted, never guessed at.
+void FillMaterialCallback(Material *mat, void *ctxPtr) {
+    FillCtx *ctx = (FillCtx *)ctxPtr;
+    if (!mat || !mat->techniqueSet || !mat->stateBitsTable) return;
+    @autoreleasepool {
+        ++ctx->materials;
+        MaterialTechniqueSet *techSet = mat->techniqueSet;
+        for (int techType = 0; techType < 130; ++techType) {
+            MaterialTechnique *tech = techSet->techniques[techType];
+            if (!tech) continue;
+            for (unsigned passIndex = 0; passIndex < tech->passCount; ++passIndex) {
+                MaterialPass *pass = &tech->passArray[passIndex];
+                if (!pass->vertexShader || !pass->vertexShader->prog.vs ||
+                    !pass->pixelShader || !pass->pixelShader->prog.ps ||
+                    !pass->vertexDecl) {
+                    ++ctx->skippedPasses;
+                    continue;
+                }
+                MetalShader *vs = Metal_Unwrap<MetalShader>(pass->vertexShader->prog.vs);
+                MetalShader *ps = Metal_Unwrap<MetalShader>(pass->pixelShader->prog.ps);
+                if (!vs || !ps || !vs->compiled || !vs->function ||
+                    !ps->compiled || !ps->function ||
+                    !vs->contentHash || !ps->contentHash) {
+                    ++ctx->skippedPasses;
+                    continue;
+                }
+                if (ctx->collectPrecompile) {
+                    g_precompileVs.insert(vs->contentHash);
+                    g_precompilePs.insert(ps->contentHash);
+                }
+                // Blend/writeMask from stateBits0, decoded exactly as
+                // R_ChangeState_0/R_HW_SetBlend (r_state.cpp). Values are
+                // D3DBLEND/D3DBLENDOP enums directly. Alpha half copies
+                // RGB when alpha blendOp bits are 0 and blend is enabled.
+                const unsigned stateBits0 =
+                    mat->stateBitsTable[mat->stateBitsEntry[techType] + passIndex].loadBits[0];
+                const DWORD opRGB = (stateBits0 >> 8) & 0x7;
+                const bool blendEnable = opRGB != 0;
+                const DWORD srcRGB = stateBits0 & 0xF;
+                const DWORD dstRGB = (stateBits0 >> 4) & 0xF;
+                DWORD opA = (stateBits0 >> 24) & 0x7;
+                DWORD srcA = (stateBits0 >> 16) & 0xF;
+                DWORD dstA = (stateBits0 >> 20) & 0xF;
+                if (blendEnable && opA == 0) { opA = opRGB; srcA = srcRGB; dstA = dstRGB; }
+                DWORD writeMask = 0;
+                if (stateBits0 & (1u << 27)) writeMask |= 7; // RGB
+                if (stateBits0 & (1u << 28)) writeMask |= 8; // A
+
+                // Decl rows by draw class (§3): only rows whose routing
+                // decl exists. WORLD_T* only the technique set's own
+                // worldVertFormat row, only when technique flags & 8.
+                struct DeclRow { int type; unsigned strides[3]; };
+                DeclRow rows[10];
+                unsigned rowCount = 0;
+                auto addRow = [&](int type, unsigned s0, unsigned s1, unsigned s2) {
+                    if (type < 0 || type >= 18) return;
+                    if (!pass->vertexDecl->routing.decl[type]) return;
+                    rows[rowCount++] = {type, {s0, s1, s2}};
+                };
+                addRow(0, 32, 0, 0);   // GENERIC tess/2D/FX
+                addRow(1, 32, 0, 0);   // PACKED models/skinned
+                addRow(2, 44, 0, 4);   // WORLD BSP, stream2 present
+                addRow(2, 44, 0, 0);   // WORLD BSP, stream2 absent
+                const int worldType = (int)techSet->worldVertFormat + 2;
+                if (worldType >= 3 && worldType <= 13 && (tech->flags & 8)) {
+                    const unsigned layer = (unsigned)g_layerDataStride[worldType];
+                    addRow(worldType, 44, layer, 4);
+                    addRow(worldType, 44, layer, 0);
+                }
+                addRow(15, 32, 0, 0);  // STATICMODELCACHE
+                addRow(16, 16, 16, 0); // WATER
+                addRow(17, 8, 0, 0);   // PARTICLECLOUD
+                // POS_TEX (14): no setter in the tree — journal covers it.
+
+                FillFormatPair pairs[5];
+                const unsigned pairCount = FillFormatPairs(techType, pairs);
+                for (unsigned r = 0; r < rowCount; ++r) {
+                    MetalVertexDecl *decl = Metal_Unwrap<MetalVertexDecl>(
+                        pass->vertexDecl->routing.decl[rows[r].type]);
+                    if (!decl || !decl->vertexDesc) continue;
+                    for (unsigned f = 0; f < pairCount; ++f) {
+                        ++ctx->candidates;
+                        const uint64_t tuple = FillTupleHash(
+                            vs->contentHash, ps->contentHash, decl->contentHash,
+                            rows[r].strides, pairs[f].color, pairs[f].depth,
+                            blendEnable, srcRGB, dstRGB, opRGB,
+                            srcA, dstA, opA, writeMask);
+                        if (!g_fillSeen.insert(tuple).second) continue;
+                        ++ctx->deduped;
+                        MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
+                            vs->function, ps->function, decl, rows[r].strides,
+                            pairs[f].color, pairs[f].depth, blendEnable,
+                            srcRGB, dstRGB, opRGB, srcA, dstA, opA, writeMask);
+                        if (!desc) { ++ctx->failed; continue; }
+                        NSError *err = nil;
+                        id<MTLRenderPipelineState> pipe =
+                            Metal_CreateRenderPipeline(ctx->device, desc, &err);
+                        if (pipe) ++ctx->built;
+                        else ++ctx->failed;
+                        pipe = nil; // release immediately, no LRU insert
+                        if (++ctx->sinceOverlay >= 512) {
+                            ctx->sinceOverlay = 0;
+                            FillShowProgress(ctx->zone);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Enumerate all currently-loaded materials once, attributed to `zone`.
+// Enumeration is global (every registered material), so zones loaded
+// earlier contribute again — the tuple dedup set makes repeats cheap
+// and the per-zone deduped= count is the honest new work.
+void FillEnumerateZone(const char *zone, bool collectPrecompile) {
+    FillCtx ctx;
+    ctx.device = FillDevice();
+    ctx.zone = zone;
+    ctx.collectPrecompile = collectPrecompile;
+    MetalShaderCompileStats before, after;
+    Metal_GetShaderCompileStats(&before);
+    FillShowProgress(zone);
+    const unsigned enumerated = DB_EnumerateMaterialsForArchiveFill(
+        &FillMaterialCallback, &ctx);
+    Metal_FlushShaderCache(); // serialize flush per zone
+    Metal_GetShaderCompileStats(&after);
+    const unsigned hit = after.archiveHits - before.archiveHits;
+    // built counts every created pipeline; archive hits are the subset
+    // the archive already had. Report built= as new adds (deduped-hit).
+    const unsigned newBuilt = ctx.built > hit ? ctx.built - hit : 0;
+    g_fillTotalCandidates += ctx.candidates;
+    g_fillTotalDeduped += ctx.deduped;
+    g_fillTotalBuilt += newBuilt;
+    g_fillTotalHit += hit;
+    g_fillTotalFailed += ctx.failed;
+    char line[512];
+    snprintf(line, sizeof(line),
+             "archivefill: zone=%s materials=%u enumerated=%u candidates=%u deduped=%u built=%u hit=%u failed=%u skippedPasses=%u addMs=%.0f footprint=%lld",
+             zone, ctx.materials, enumerated, ctx.candidates, ctx.deduped,
+             newBuilt, hit, ctx.failed, ctx.skippedPasses,
+             after.archiveAddMs - before.archiveAddMs, FillFootprintMB());
+    Metal_Log("%s", line);
+    IOS_DiagNote("%s", line);
+    if (collectPrecompile) FillWritePrecompileList();
+}
+
+bool FillCollectsPrecompile(const char *zone) {
+    return strcmp(zone, "builtins") == 0 || strcmp(zone, "frontend") == 0 ||
+           strcmp(zone, "common") == 0 || strcmp(zone, "common_zombie") == 0;
+}
+
+// Load one fill zone at the sweep tier and enumerate it. Returns false
+// when the zone cannot load (missing .ff / not resident after load).
+bool FillLoadAndEnumerateZone(const char *zone) {
+    if (DB_IsZoneLoaded(zone)) {
+        FillEnumerateZone(zone, FillCollectsPrecompile(zone));
+        return true; // resident (shared/frontend): never unload here
+    }
+    if (!PrewarmZoneFileExists(zone)) {
+        Metal_Log("archivefill: zone=%s has no .ff on disk — skipping permanently", zone);
+        IOS_DiagNote("archivefill: zone=%s has no .ff on disk — skipping permanently", zone);
+        return false;
+    }
+    FillShowProgress(zone);
+    Metal_Log("archivefill: zone=%s load=start", zone);
+    XZoneInfo zi;
+    zi.name = zone;
+    zi.allocFlags = kPrewarmAllocFlags;
+    zi.freeFlags = 0;
+    DB_LoadXAssets(&zi, 1, 1);
+    DB_SyncXAssets(); // drain overrides before unload (sweep crash fix)
+    if (!DB_IsZoneLoaded(zone)) {
+        Metal_Log("archivefill: zone=%s load returned but zone not resident — marking failed", zone);
+        IOS_DiagNote("archivefill: zone=%s load returned but zone not resident — marking failed", zone);
+        Metal_FlushShaderCache();
+        PrewarmUnloadSweepZone(zone);
+        return false;
+    }
+    FillEnumerateZone(zone, FillCollectsPrecompile(zone));
+    PrewarmUnloadSweepZone(zone); // shared zones skip inside; frontend unloads
+    return true;
+}
+
+// Fill-only pass (existing install: sweep marker valid, fill absent).
+// Same guards as the sweep: sweep flag, world save/restore, shared
+// zones resident first. Visible progress throughout; resumable.
+void RunArchiveFillPass(PrewarmState &sweepSt) {
+    Metal_SetArchiveFillActive(true); // §9 gate: fill builds are not midgamebuilds
+    FillBegin();
+    if (FillMarkerValid()) { Metal_SetArchiveFillActive(false); return; }
+    Metal_Log("archivefill: starting fill pass (%u zones)", (unsigned)g_fill.zones.size());
+    try {
+        PrewarmSweepFlagGuard sweepFlag;
+        PrewarmWorldGuard worldGuard;
+        FillShowProgress("shared zones");
+        PrewarmLoadSharedZones(sweepSt);
+        for (size_t i = 0; i < g_fill.zones.size(); ++i) {
+            const std::string &zone = g_fill.zones[i];
+            if (g_fill.status[i] == 1 || g_fill.status[i] == 2) continue;
+            FillMarkZone(zone.c_str(), 3);
+            bool ok;
+            if (zone == "builtins") {
+                // Currently-loaded materials (code_post_gfx builtins +
+                // whatever else is resident): enumerate, no load.
+                FillEnumerateZone("builtins", true);
+                ok = true;
+            } else if (zone == "common" || zone == "common_zombie" ||
+                       zone == "patch") {
+                // Shared zones were loaded above and stay resident.
+                if (DB_IsZoneLoaded(zone.c_str())) {
+                    FillEnumerateZone(zone.c_str(), FillCollectsPrecompile(zone.c_str()));
+                    ok = true;
+                } else {
+                    ok = FillLoadAndEnumerateZone(zone.c_str());
+                }
+            } else {
+                ok = FillLoadAndEnumerateZone(zone.c_str());
+            }
+            FillMarkZone(zone.c_str(), ok ? 1 : 2);
+        }
+    } catch (...) {
+        Metal_Log("archivefill: C++ exception during fill — aborting, no marker written");
+        IOS_PrewarmOverlay(nullptr);
+        Metal_SetArchiveFillActive(false);
+        return;
+    }
+    IOS_PrewarmOverlay(nullptr);
+    FillFinishIfComplete();
+    Metal_SetArchiveFillActive(false);
+}
+
+// Fused sweep hooks (fresh install): builtins/shared/frontend fill
+// after the shared-zone load, each sweep zone filled while resident.
+void FillFusedPreZones() {
+    FillBegin();
+    if (FillMarkerValid()) return;
+    const char *pre[] = {"builtins", "common", "common_zombie", "patch", "frontend"};
+    for (const char *zone : pre) {
+        if (FillZoneStatus(zone) == 1 || FillZoneStatus(zone) == 2) continue;
+        FillMarkZone(zone, 3);
+        bool ok;
+        if (strcmp(zone, "builtins") == 0) {
+            FillEnumerateZone(zone, true);
+            ok = true;
+        } else if (strcmp(zone, "frontend") == 0) {
+            ok = FillLoadAndEnumerateZone(zone);
+        } else if (DB_IsZoneLoaded(zone)) {
+            FillEnumerateZone(zone, FillCollectsPrecompile(zone));
+            ok = true;
+        } else {
+            ok = FillLoadAndEnumerateZone(zone);
+        }
+        FillMarkZone(zone, ok ? 1 : 2);
+    }
+}
+
+void FillFusedZone(const char *zone) {
+    if (!g_fillLoaded || FillMarkerValid()) return;
+    if (FillZoneStatus(zone) == 1 || FillZoneStatus(zone) == 2) return;
+    FillMarkZone(zone, 3);
+    FillEnumerateZone(zone, FillCollectsPrecompile(zone));
+    FillMarkZone(zone, 1);
+}
+
+// Launch background precompile (§5.2): walk the recorded frontend/
+// common/common_zombie/builtins hash list at background QoS, compiling
+// into the dedup cache so menu draws hit it. No overlay; menu is
+// interactive immediately. Bounded honestly: there is no clean
+// map-load flag visible from this file, so instead of pausing during
+// loads the worker is throttled (1 ms/hash) at background QoS and each
+// compile is a source-cache hit (~0.1-1.5 ms); a draw that beats the
+// worker compiles synchronously at the same cost, no overlay.
+void StartBackgroundPrecompile() {
+    static std::atomic<bool> s_started{false};
+    if (s_started.exchange(true, std::memory_order_acq_rel)) return;
+    char path[1024];
+    PrecompileListPath(path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        Metal_Log("precompile: no hash list at %s — skipping (fill records it)", path);
+        return;
+    }
+    std::vector<std::pair<uint64_t, bool>> hashes;
+    char line[64];
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long long h = 0;
+        char stage[8] = {0};
+        if (sscanf(line, "%llx %7s", &h, stage) == 2 && h)
+            hashes.emplace_back((uint64_t)h, strcmp(stage, "ps") == 0);
+    }
+    fclose(f);
+    if (hashes.empty()) {
+        Metal_Log("precompile: hash list empty — skipping");
+        return;
+    }
+    id<MTLDevice> device = FillDevice();
+    Metal_Log("precompile: background worker starting (%zu hashes, frontend/common set)",
+              hashes.size());
+    std::thread([hashes, device]() {
+        pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
+        const unsigned t0 = Sys_Milliseconds();
+        unsigned done = 0, failed = 0;
+        for (const auto &entry : hashes) {
+            @autoreleasepool {
+                if (Metal_PrecompileShaderHash(entry.first, entry.second, device))
+                    ++done;
+                else
+                    ++failed;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Metal_Log("precompile: background worker done done=%u failed=%u seconds=%.1f",
+                  done, failed, (double)(Sys_Milliseconds() - t0) / 1000.0);
+    }).detach();
+}
+
+
 } // namespace
 
-// LOADFIX: deferred marker-valid warm-up (see the marker-valid branch
-// of Metal_PrewarmAllZones below). Set there; cleared by
-// Metal_MaybeWarmupFrontend() once the warm-up runs or gives up.
+// ONBUILD journal replay (§5.3): build every journaled tuple into the
+// archive first — exact real variants, including non-material shaders
+// (Bink/MJPEG) enumeration cannot reach. Functions come from the dedup
+// cache by hash (source-cache compile on first touch); the vertex decl
+// is rebuilt from the serialized elements. Deduped against the same
+// tuple set enumeration uses, released immediately, no LRU insert.
+int Metal_ReplayJournalTuples(void) {
+    MetalJournalTuple *tuples = nullptr;
+    const int count = Metal_LoadDescriptorJournal(&tuples);
+    if (count <= 0 || !tuples) {
+        Metal_Log("archivefill: journal empty/absent — enumeration only");
+        return 0;
+    }
+    id<MTLDevice> device = FillDevice();
+    unsigned built = 0, skipped = 0, failed = 0;
+    for (int i = 0; i < count; ++i) {
+        @autoreleasepool {
+            const MetalJournalTuple &t = tuples[i];
+            const uint64_t tuple = FillTupleHash(
+                t.vsHash, t.psHash, t.declHash, t.strides,
+                (MTLPixelFormat)t.colorFmt, (MTLPixelFormat)t.depthFmt,
+                t.blendEnable, t.srcRGB, t.dstRGB, t.opRGB,
+                t.srcA, t.dstA, t.opA, t.writeMask);
+            if (!g_fillSeen.insert(tuple).second) { ++skipped; continue; }
+            id<MTLFunction> vsFn = nil, psFn = nil;
+            if (!Metal_FunctionForHash(t.vsHash, false, device, &vsFn) ||
+                !Metal_FunctionForHash(t.psHash, true, device, &psFn)) {
+                ++failed;
+                continue;
+            }
+            MetalVertexDecl decl;
+            Metal_BuildVertexDeclFromElements(&decl, t.declElements, t.declCount);
+            MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
+                vsFn, psFn, &decl, t.strides,
+                (MTLPixelFormat)t.colorFmt, (MTLPixelFormat)t.depthFmt,
+                t.blendEnable, t.srcRGB, t.dstRGB, t.opRGB,
+                t.srcA, t.dstA, t.opA, t.writeMask);
+            if (!desc) { ++failed; continue; }
+            NSError *err = nil;
+            id<MTLRenderPipelineState> pipe =
+                Metal_CreateRenderPipeline(device, desc, &err);
+            if (pipe) ++built; else ++failed;
+            pipe = nil;
+        }
+    }
+    free(tuples);
+    Metal_FlushShaderCache();
+    Metal_Log("archivefill: journal replay tuples=%d built=%u dedupSkipped=%u failed=%u",
+              count, built, skipped, failed);
+    return (int)built;
+}
+
+// ONBUILD deferred frontend fill (FINDINGS-20261211-onebuild-archive
+// §6): pending only when the fill pass could not fill `frontend` (its
+// .ff missing / load failed at Com_Init, before `map frontend` ran).
+// If fill-done, this never arms — frontend pipelines are already in
+// the archive and its functions arrive via background precompile +
+// dedup cache. When armed, the first frame the frontend's technique
+// sets are registered runs its enumeration ONCE under the sweep
+// overlay (it is still first-building), then writes the fill marker.
+// Gives up after 60 s; pipelines then build on demand + journal.
 static bool s_warmupPending = false;
 static unsigned s_warmupPendingSinceMs = 0;
 
-// LOADFIX: run the deferred marker-valid warm-up, once, the first time
-// the frontend's technique sets are registered. Called once per frame
-// from the WinMain loop (after Com_Frame) — no-op until the warm-up is
-// pending and the frontend is loaded. Runs in archive-only mode
-// (Metal_SetShaderArchiveOnly). ARCHIVEFIX2: that mode now skips every
-// shader (per-shader archive retrieval never worked — entry points
-// cannot be stored individually), so the warm-up builds 0 and only
-// proves the technique sets exist; shaders compile on demand with the
-// progress overlay covering any stall. It can never stall a frame on
-// a source compile. Gives up after 60 s if the
-// frontend never loads (the warm-up must not keep probing forever).
-// The count check is what makes a "0" explainable: 0 sets = frontend
-// not loaded yet (retry next frame); >0 sets = frontend loaded (run).
 extern "C" void Metal_MaybeWarmupFrontend(void) {
     if (!s_warmupPending) return;
     unsigned nowMs = Sys_Milliseconds();
     if (nowMs - s_warmupPendingSinceMs > 60000) {
         s_warmupPending = false;
-        Metal_Log("whitefix: deferred warm-up gave up — frontend technique sets never appeared within 60 s (shaders compile on demand as today)");
+        Metal_Log("archivefill: deferred frontend fill gave up — technique sets never appeared within 60 s (frontend pipelines build on demand + journal)");
         return;
     }
     unsigned sets = DB_CountLoadedTechniqueSets();
     if (sets == 0) return; // frontend not loaded yet — retry next frame
-    Metal_SetShaderArchiveOnly(true);
-    unsigned warmed = DB_BuildLoadedTechniqueSets();
-    Metal_SetShaderArchiveOnly(false);
     s_warmupPending = false;
-    Metal_Log("whitefix: deferred warm-up touched %u technique sets (%u objects) in archive-only mode — ARCHIVEFIX2: builds 0 shaders by design (no per-shader archive retrieval exists); frontend shaders compile on demand, progress overlay shows if it stalls", sets, warmed);
+    FillBegin();
+    if (FillZoneStatus("frontend") == 1) {
+        Metal_Log("archivefill: deferred frontend fill not needed — already filled");
+        return;
+    }
+    Metal_Log("archivefill: deferred frontend fill running (%u technique sets registered)", sets);
+    Metal_SetArchiveFillActive(true);
+    FillMarkZone("frontend", 3);
+    FillShowProgress("frontend");
+    FillEnumerateZone("frontend", true);
+    FillMarkZone("frontend", 1);
+    IOS_PrewarmOverlay(nullptr);
+    FillFinishIfComplete();
+    Metal_SetArchiveFillActive(false);
 }
 
 extern "C" void Metal_PrewarmAllZones(void) {
-    Metal_WipeOldShaderDataOnce(); // ARCHIVEFIX2: before the manifest/marker read
     const char *dir = Metal_CacheDir();
     if (!dir || !*dir) {
         Metal_Log("prewarm: no cache dir — sweep aborted, game starts as today");
@@ -768,29 +1530,26 @@ extern "C" void Metal_PrewarmAllZones(void) {
     } else if (PrewarmFileExists(markerPath)) {
         IOS_DiagSummary("prewarm", "prewarm: skipped (marker valid) tag=%s zones=%u",
                         kPrewarmTag, kPrewarmZoneCount);
-        // WHITEFIX: the sweep is skipped, but the shaders are per-process
-        // — the sweep's compiles do not survive a relaunch, and the
-        // frontend's shaders were never swept at all (the `frontend` zone
-        // is not in kPrewarmZones, and the builtin materials "white" /
-        // "cinematic" are not in any zone file). So a marker-valid launch
-        // used to compile the frontend's 2121 shaders on demand (64.6 s
-        // in a 68 s session, draws=0, white screen).
-        // LOADFIX: the warm-up does NOT run here. WHITEFIX called
-        // DB_BuildLoadedTechniqueSets() at this point (end of Com_Init),
-        // but Com_LoadFrontEnd() only QUEUES the `map frontend` command
-        // (Cbuf_AddServerText_f) — the map has not executed yet, so the
-        // technique-set pool holds 0 sets and the warm-up built 0
-        // objects (proven by the 21:35 log: "built 0", shaderlate lines
-        // for 'white'/'cinematic' still appearing). Instead the warm-up
-        // is DEFERRED: Metal_MaybeWarmupFrontend() runs it from the
-        // WinMain frame loop the first time the frontend's technique
-        // sets are registered, in archive-only mode (see below), so it
-        // can never stall a frame on a source compile. Fail-open: if
-        // the frontend never loads, the warm-up gives up after 60 s and
-        // the shaders compile on demand as today.
-        s_warmupPending = true;
-        s_warmupPendingSinceMs = Sys_Milliseconds();
-        Metal_Log("whitefix: marker-valid warm-up deferred until the frontend loads (technique sets not registered yet at Com_Init return)");
+        // ONBUILD: sweep done. If the archive fill is also done, this
+        // launch is pure under-the-hood: background-precompile the
+        // frontend/common function set into the dedup cache, no overlay,
+        // menu interactive immediately. If fill is absent (existing
+        // install whose sweep predates fill), run the one visible fill
+        // pass now — same zone loop, source-cache hits only, resumable.
+        if (FillMarkerValid()) {
+            Metal_Log("archivefill: skipped (marker valid) — background precompile only");
+            StartBackgroundPrecompile();
+            return;
+        }
+        RunArchiveFillPass(st);
+        if (FillZoneStatus("frontend") == 2) {
+            // Frontend could not fill at Com_Init: retry its enumeration
+            // once the menu actually loads it (Metal_MaybeWarmupFrontend).
+            s_warmupPending = true;
+            s_warmupPendingSinceMs = Sys_Milliseconds();
+            Metal_Log("archivefill: frontend fill deferred until the frontend loads");
+        }
+        StartBackgroundPrecompile();
         return;
     }
 
@@ -825,6 +1584,11 @@ extern "C" void Metal_PrewarmAllZones(void) {
     g_prewarmTickBase.store(baseStats.distinct, std::memory_order_release);
     g_prewarmTickTotal.store(kPrewarmZoneCount, std::memory_order_release);
     g_prewarmTickZone.store(nullptr, std::memory_order_release);
+    // ONBUILD fused fill: fresh install builds functions (sweep) and
+    // pipelines (fill) in ONE pass per zone — one visible building.
+    g_fillFused = true;
+    Metal_SetArchiveFillActive(true); // §9 gate for sweep+fused fill builds
+    FillBegin();
 
     try {
         // Ticker lives only for the sweep: it stops + joins when this
@@ -863,9 +1627,19 @@ extern "C" void Metal_PrewarmAllZones(void) {
             if (st.status[i] == 1) ++zonesDone;
             else if (st.status[i] == 2) ++zonesFailed;
         }
+        // ONBUILD: fill builtins/shared/frontend while shared zones are
+        // resident (frontend loads + unloads here, before map zones).
+        g_prewarmTickZone.store("frontend", std::memory_order_release);
+        FillFusedPreZones();
         for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
             const char *zone = kPrewarmZones[i];
-            if (st.status[i] == 1 || st.status[i] == 2)
+            const bool isSharedZone = strcmp(zone, "common") == 0 ||
+                strcmp(zone, "common_zombie") == 0 || strcmp(zone, "patch") == 0;
+            const bool fillPending = !isSharedZone &&
+                FillZoneStatus(zone) != 1 && FillZoneStatus(zone) != 2;
+            if (st.status[i] == 2 && fillPending)
+                FillMarkZone(zone, 2); // sweep failed it: fill cannot load it either
+            if ((st.status[i] == 1 || st.status[i] == 2) && !fillPending)
             {
                 // Shared zones must stay resident (their assets are
                 // needed by later zones — see PrewarmUnloadSweepZone).
@@ -905,6 +1679,8 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 continue; // done, or failed permanently
             }
 
+            if (st.status[i] == 1 && fillPending)
+                --zonesDone; // re-loading a swept zone for fill only; recount below
             MetalShaderCompileStats curStats;
             Metal_GetShaderCompileStats(&curStats);
             // zonesDone already counts zones skipped as already-loaded,
@@ -925,6 +1701,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 ++zonesDone;
                 Metal_Log("prewarm: zone %s already loaded — shaders already built",
                           zone);
+                FillFusedZone(zone);
                 PrewarmWriteManifest(st);
                 continue;
             }
@@ -943,6 +1720,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 // is the log that survives to be read.
                 IOS_DiagNote("prewarm: zone %s has no .ff on disk — skipping permanently",
                              zone);
+                if (FillZoneStatus(zone) != 1) FillMarkZone(zone, 2);
                 PrewarmWriteManifest(st);
                 continue;
             }
@@ -1012,10 +1790,14 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 IOS_DiagNote("prewarm: zone %s load returned but zone not resident — "
                              "marking failed (compiled=%u in this zone)",
                              zone, after.compiled - before.compiled);
+                if (FillZoneStatus(zone) != 1) FillMarkZone(zone, 2);
                 PrewarmWriteManifest(st);
                 continue;
             }
 
+            // ONBUILD fused fill: synthesize this zone's pipelines while
+            // it is resident, before the flush/unload.
+            FillFusedZone(zone);
             // Persist what this zone built before moving on, then free
             // the zone so at most one sweep zone is resident.
             Metal_FlushShaderCache();
@@ -1036,7 +1818,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
             // empty. Warn loudly (both logs) so a bad install is visible
             // instead of silently counted done.
             unsigned zoneCompiled = after.compiled - before.compiled;
-            if (zoneCompiled == 0) {
+            if (zoneCompiled == 0 && !fillPending) { // fill-only reload compiles 0 by design (dedup hits)
                 Metal_Log("prewarm: WARNING zone=%s compiled 0 shaders — missing .kbz or empty zone; its shaders will compile on demand",
                           zone);
                 IOS_DiagNote("prewarm: WARNING zone=%s compiled 0 shaders — missing .kbz or empty zone; its shaders will compile on demand",
@@ -1062,6 +1844,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
         // No marker is written, so the next launch retries the sweep.
         Metal_Log("prewarm: C++ exception during sweep — aborting, no marker written");
         IOS_PrewarmOverlay(nullptr);
+        Metal_SetArchiveFillActive(false);
         return;
     }
 
@@ -1139,4 +1922,15 @@ extern "C" void Metal_PrewarmAllZones(void) {
              endStats.totalMs - baseStats.totalMs, sweepSec);
     Metal_Log("%s", doneLine);
     IOS_DiagNote("%s", doneLine);
+    // ONBUILD: fused fill completion + background precompile for the
+    // menu stretch. Frontend fill failure defers to the frame loop.
+    g_fillFused = false;
+    FillFinishIfComplete();
+    Metal_SetArchiveFillActive(false);
+    if (FillZoneStatus("frontend") == 2) {
+        s_warmupPending = true;
+        s_warmupPendingSinceMs = Sys_Milliseconds();
+        Metal_Log("archivefill: frontend fill deferred until the frontend loads");
+    }
+    StartBackgroundPrecompile();
 }

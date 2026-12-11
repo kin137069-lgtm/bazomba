@@ -24,6 +24,7 @@
 #include "r_wind.h"
 #include "rb_postfx.h"
 #include "r_extracam.h"
+#include <ios/ios_diag.h> // PROBES1 P3: IOS_ProbeSetPhase
 
 float r_cloudArea[4] = { 0.0, 0.0, 1.0e7, 0.0 };
 
@@ -1143,7 +1144,9 @@ void __cdecl R_SetResolvedScene(GfxCmdBufContext context)
 void __cdecl RB_ApplyLatePostEffects(const GfxViewInfo *viewInfo)
 {
     PROF_SCOPED("RB_ApplyLatePostEffects");
+    IOS_ProbeSetPhase(1); // PROBES1 P3: postfxDraws definition
     RB_ProcessPostEffects(viewInfo);
+    IOS_ProbeSetPhase(0);
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_SCENE);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_SCENE);
     RB_DrawDebugPostEffects();

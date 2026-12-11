@@ -1812,6 +1812,18 @@ unsigned int __cdecl R_RenderDrawSurfListMaterial(const GfxDrawSurfListArgs *lis
         {
             R_UpdateMaterialTime(listArgs->context.source, 0.0, 0.0, 0.0, 0.0);
             R_SetupPass(listArgs->context, passIndex);
+            // PROBES1 P7 (skydraw): arm the backend probe when this
+            // batch is a skybox material; the next DIP logs bound
+            // state. Name match is the identification (backend has
+            // no material names).
+            {
+                const Material *skyMat = listArgs->context.state->material;
+                const char *skyName = (skyMat && skyMat->info.name) ? skyMat->info.name : "";
+                if (strstr(skyName, "skybox") != nullptr)
+                    IOS_ProbeArmSkyDraw((int)listArgs->context.state->techType,
+                                        (int)passIndex,
+                                        (int)listArgs->context.state->prim.vertDeclType);
+            }
             if ( passIndex || !prepassContext.state )
             {
                 passPrepassContext_4 = 0;
@@ -2879,7 +2891,7 @@ static bool RB_TouchButtonForLetter(unsigned int letter, TouchButtonMini *out)
 // comes solely from the vertex-colour tint. Set to 1 for ONE diagnostic
 // round to see whether pure red renders red and pure blue renders blue.
 // Leave at 0 for shipping — the test draws change the visible UI.
-#define PROMPT_COLOR_TEST 0
+#define PROMPT_COLOR_TEST 1 // PROBES1 P4: red/blue prompt discs; MUST return to 0 next build
 
 // Draw the touch-button miniature in the OG glyph's rect (x,y = the
 // glyph's top-left, w/h = the glyph's pixel size * scale). Returns false
@@ -5473,6 +5485,27 @@ void __cdecl RB_ExecuteRenderCommandsLoop(const void *cmds, int *ui3dTextureWind
     //    D3DPERF_EndEvent();
 }
 
+// PROBES1 P3 (viewsum): per-view camera capture for the interrogation
+// probe. Written in RB_Draw3D, emitted once per RB_Draw3D call through
+// the 1/s summary hub. Gate: only emit when a missile view was present
+// this frame — everywhere else this line is noise.
+static float s_vsMainCam[3] = {0, 0, 0};
+static float s_vsMissileCam[3] = {0, 0, 0};
+static int s_vsHadMain = 0, s_vsHadMissile = 0;
+static void RB_ProbeNoteView(const GfxViewInfo *viewInfo)
+{
+    const float *o = viewInfo->cullViewInfo.viewParms.origin;
+    if (viewInfo->isMissileCamera) {
+        s_vsMissileCam[0] = o[0]; s_vsMissileCam[1] = o[1]; s_vsMissileCam[2] = o[2];
+        s_vsHadMissile = 1;
+        IOS_ProbeSetCurrentView(2);
+    } else {
+        s_vsMainCam[0] = o[0]; s_vsMainCam[1] = o[1]; s_vsMainCam[2] = o[2];
+        s_vsHadMain = 1;
+        IOS_ProbeSetCurrentView(1);
+    }
+}
+
 void __cdecl RB_Draw3D()
 {
     char *v0; // [esp+8h] [ebp-28h]
@@ -5494,7 +5527,7 @@ void __cdecl RB_Draw3D()
             for (v = 0; v < data->viewInfoCount; ++v)
             {
                 RB_ResetStatTracking(v);
-                RB_Draw3DInternal((GfxViewInfo *)&data->viewInfo[v]);
+                RB_ProbeNoteView(&data->viewInfo[v]); RB_Draw3DInternal((GfxViewInfo *)&data->viewInfo[v]);
             }
         }
         else
@@ -5521,7 +5554,7 @@ void __cdecl RB_Draw3D()
                 {
                     PROF_SCOPED_RUNTIME_NAME(Name);
                     RB_ResetStatTracking(v);
-                    RB_Draw3DInternal((GfxViewInfo *)viewInfoa);
+                    RB_ProbeNoteView(viewInfoa); RB_Draw3DInternal((GfxViewInfo *)viewInfoa);
                 }
             }
         }
@@ -5531,10 +5564,26 @@ void __cdecl RB_Draw3D()
             {
                 PROF_SCOPED_RUNTIME_NAME(v0);
                 RB_ResetStatTracking(data->viewInfoIndex);
-                RB_Draw3DInternal((GfxViewInfo *)viewInfo);
+                RB_ProbeNoteView(viewInfo); RB_Draw3DInternal((GfxViewInfo *)viewInfo);
             }
         }
     }
+    // PROBES1 P3 (viewsum): tag always cleared; counters are the
+    // last-ended-frame snapshot (one frame of cam/counter skew,
+    // frame= tags the counter frame — labelled, accepted).
+    IOS_ProbeSetCurrentView(0);
+    if (s_vsHadMissile) {
+        IOSMetalFrameSnapshot ms;
+        IOS_MetalFrameSnapshot(&ms);
+        IOS_DiagSummary("viewsum",
+            "viewsum: frame=%u mainCam=(%.0f,%.0f,%.0f) missileCam=(%.0f,%.0f,%.0f) hadMain=%d mainDraws=%u missileDraws=%u postfxDraws=%u missileTexProxy=%u bb=%u off=%u",
+            ms.frame, s_vsMainCam[0], s_vsMainCam[1], s_vsMainCam[2],
+            s_vsMissileCam[0], s_vsMissileCam[1], s_vsMissileCam[2],
+            s_vsHadMain, ms.mainViewDraws, ms.missileViewDraws,
+            ms.postfxDraws, ms.missileTexProxyDraws, ms.bb, ms.off);
+    }
+    s_vsHadMain = 0;
+    s_vsHadMissile = 0;
 }
 
 void __cdecl RB_CallExecuteRenderCommands()
@@ -6095,12 +6144,15 @@ void __cdecl RB_RegisterBackendAssets()
 //    }
 //}
 
+// PROBES1 P3: last blur alpha actually computed (see shocksum).
+static float s_probeBlurAlpha = -1.0f;
+float RB_ProbeBlurAlpha(void) { return s_probeBlurAlpha; }
+
 void __cdecl RB_SaveScreen_BlendBlurred(
     const GfxBlendSaveScreenBlurredParam *p,
     const GfxViewInfo *viewInfo)
 {
-    if (!p->enabled)
-        return;
+    if (!p->enabled) { s_probeBlurAlpha = -1.0f; return; }
 
     if (tess.indexCount)
         RB_EndTessSurface();
@@ -6136,14 +6188,14 @@ void __cdecl RB_SaveScreen_BlendBlurred(
         gfxCmdBufSourceState.sceneDef.time -
         rgp.savedScreenTimes[p->screenTimerId];
 
-    if (frameTime < 0 || frameTime >= p->fadeMsec)
-        return;
+    if (frameTime < 0 || frameTime >= p->fadeMsec) { s_probeBlurAlpha = -1.0f; return; }
 
     // Retail 0x6EC362: the saved screen fades to 1% over fadeMsec at any frame rate.
     float alpha = (float)pow(0.009999999776482582, (float)frameTime / (float)p->fadeMsec);
 
     if (alpha > 0.99f)
         alpha = 0.99f;
+    s_probeBlurAlpha = alpha; // PROBES1 P3 (shocksum)
 
     /* -----------------------------------------
        Screen size

@@ -167,30 +167,26 @@ extern "C" double IOS_ScreenScale(void) {
     return s_scale;
 }
 
-// Shader progress overlay (Phase 3 pre-warm + ARCHIVEFIX2 on-demand).
-// Hamza: "if you want me to wait it needs to show that it builds the
-// shaders not just a white screen." The old overlay was a translucent
-// label centred on a white window, set only inside the sweep zone
-// loop — the shared-zone load and every on-demand compile (map loads)
-// showed plain white. Now: a full-screen OPAQUE BLACK container +
-// centred label + UIProgressView (or spinner when no fraction is
-// known), brought to front on every update; window/root/game view
-// backgrounds are black too (didFinishLaunchingWithOptions), so no
-// white can show through anywhere. All entry points dispatch to the
-// main queue (callers run on engine/render/watchdog threads); the
-// main runloop paints while those threads compile. The idle timer is
-// disabled while the overlay is up so iOS does not dim/lock the
-// screen during a long first launch, re-enabled when it hides.
-// Ownership: the sweep (IOS_PrewarmOverlay / IOS_ShaderProgress) owns
-// the overlay while active — on-demand updates (watchdog in
-// metal_shader.mm) are ignored until the sweep hides it, so the
-// watchdog can never override or hide sweep progress. All owner state
-// is touched only inside main-queue blocks (FIFO), so no locking.
+// Shader progress overlay (Phase 3 pre-warm sweep + ONBUILD archive
+// fill). Hamza: "if you want me to wait it needs to show that it builds
+// the shaders not just a white screen" — for the FIRST-LAUNCH building.
+// Residual building in menu/loading/game is under the hood and must
+// never paint this overlay (the ARCHIVEFIX2 on-demand watchdog that did
+// so was removed 2026-12-11: bursty building = black screen every ~2 s,
+// and a fully occluded metal layer is a 1 FPS stall suspect). The only
+// callers now are the sweep/fill progress paths in metal_prewarm.mm.
+// Full-screen OPAQUE BLACK container + centred label + UIProgressView
+// (or spinner when no fraction is known), brought to front on every
+// update; window/root/game view backgrounds are black too
+// (didFinishLaunchingWithOptions), so no white can show through. Entry
+// points dispatch to the main queue (callers run on the engine thread);
+// the main runloop paints while that thread compiles. The idle timer is
+// disabled while the overlay is up so iOS does not dim/lock the screen
+// during a long first launch, re-enabled when it hides.
 static UIView *s_shaderProgressView = nil;
 static UILabel *s_shaderProgressLabel = nil;
 static UIProgressView *s_shaderProgressBar = nil;
 static UIActivityIndicatorView *s_shaderProgressSpinner = nil;
-static BOOL s_shaderProgressSweepOwns = NO;
 
 // Main queue only. text == nil hides + removes the overlay.
 static void BO1ShowShaderProgress(NSString *text, float fraction) {
@@ -253,12 +249,12 @@ static void BO1ShowShaderProgress(NSString *text, float fraction) {
     }
 }
 
-// Sweep progress with a 0..1 fraction (fraction < 0 = spinner).
-// text == NULL hides and releases sweep ownership.
+// Sweep/fill progress with a 0..1 fraction (fraction < 0 = spinner).
+// text == NULL hides. First-launch building only — nothing in menu,
+// loading or game may call this.
 extern "C" void IOS_ShaderProgress(const char *text, float fraction) {
     NSString *nsText = text ? [NSString stringWithUTF8String:text] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
-        s_shaderProgressSweepOwns = nsText != nil;
         BO1ShowShaderProgress(nsText, fraction);
     });
 }
@@ -266,17 +262,6 @@ extern "C" void IOS_ShaderProgress(const char *text, float fraction) {
 // Legacy sweep entry point (kept working): no fraction known.
 extern "C" void IOS_PrewarmOverlay(const char *text) {
     IOS_ShaderProgress(text, -1.0f);
-}
-
-// On-demand compile progress (watchdog, metal_shader.mm). Ignored
-// while the sweep owns the overlay — including its hide, so the
-// watchdog can never hide sweep progress.
-extern "C" void IOS_OnDemandShaderProgress(const char *text) {
-    NSString *nsText = text ? [NSString stringWithUTF8String:text] : nil;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (s_shaderProgressSweepOwns) return;
-        BO1ShowShaderProgress(nsText, -1.0f);
-    });
 }
 
 @implementation BO1View
@@ -1004,6 +989,15 @@ static int BO1IsInMenu(void) {
 // "use of undeclared identifier" at the call). C linkage must match
 // the definition so it links.
 extern "C" int IOS_GetLocalClientConnectionState(int localClientNum);
+// PROBES1 P2 (blacktrans): menu-stack snapshot (ui_main.cpp).
+// Variant S: filled on the engine thread, read here. snapSeq=0 means
+// no engine sample yet; snapAgeMs is the sample's age at read time.
+extern "C" void IOS_BlackTransMenuSnapshot(char *stackOut, int stackOutSize,
+                                           int *openCount, int *blackout,
+                                           int *blackoutTop, int *briefing,
+                                           int *showLoad, int *fullscreen,
+                                           unsigned int *snapSeq,
+                                           unsigned int *snapAgeMs);
 // Build Q: audio resume (ios_snd.cpp), driving state (cg_camera.cpp),
 // car-mode flag (ios_touch.cpp). All defined extern "C", so they are
 // declared here at file scope for the same reason.
@@ -1108,6 +1102,42 @@ static void IOS_UpdateButtonVisibility(int force) {
         IOS_DiagSummary("black",
             "blacksum: state=black-gap draws=%u (CA_ACTIVE but no scene frame yet; play controls held hidden)",
             Metal_GetLastFrameDraws());
+    }
+    // PROBES1 P2 (blacktrans): menu-to-game black transition probe.
+    // Fires (<=1/s via its own category) while menu controls are up
+    // with almost no draws, for 5 s after any menu/stack change, or
+    // while the engine-thread menu sample is stale with few draws
+    // (engine stall). Log-only; reads menu, touches no latch.
+    // (drawableMean fields dropped: P1 excluded this build.)
+    {
+        char stackBuf[161];
+        int openCount = 0, blackout = 0, blackoutTop = 0, briefing = 0;
+        int showLoad = 0, btFullscreen = 0;
+        unsigned int snapSeq = 0, snapAgeMs = 0;
+        IOS_BlackTransMenuSnapshot(stackBuf, (int)sizeof(stackBuf), &openCount,
+                                   &blackout, &blackoutTop, &briefing,
+                                   &showLoad, &btFullscreen,
+                                   &snapSeq, &snapAgeMs);
+        IOSMetalFrameSnapshot ms;
+        IOS_MetalFrameSnapshot(&ms);
+        static char s_btLastStack[161] = "";
+        static int s_btLastMenu = -1;
+        static double s_btLastChange = 0;
+        double btNow = CFAbsoluteTimeGetCurrent();
+        if (menu != s_btLastMenu || strcmp(stackBuf, s_btLastStack) != 0) {
+            s_btLastMenu = menu;
+            strncpy(s_btLastStack, stackBuf, sizeof(s_btLastStack) - 1);
+            s_btLastStack[sizeof(s_btLastStack) - 1] = 0;
+            s_btLastChange = btNow;
+        }
+        if ((menu && ms.draws < 50) || (btNow - s_btLastChange < 5.0)
+            || (snapAgeMs > 1000 && ms.draws < 50)) {
+            IOS_DiagSummary("blacktrans",
+                "blacktrans: connstate=%d menu=%d fullscreen=%d stack=[%s] open=%d blackout=%d blackoutTop=%d briefing=%d showLoad=%d movie=%d draws=%u bb=%u off=%u hadBBPass=%u pendClear=%u snapSeq=%u snapAgeMs=%u",
+                connstate, menu, btFullscreen, stackBuf, openCount, blackout,
+                blackoutTop, briefing, showLoad, movie, ms.draws, ms.bb,
+                ms.off, ms.hadBBPass, ms.pendClear, snapSeq, snapAgeMs);
+        }
     }
     // fix-30 (menu RAM eviction): when the client first reaches
     // CA_ACTIVE the map is set and gameplay starts — that is the
@@ -3404,6 +3434,11 @@ static void BO1UpdateHideButton(void) {
     IOS_DiagSummary("life",
         "lifesum: event=memwarn verdict=JETSAM_RISK action=ios_freeload");
     IOS_DiagMemoryNote("memwarn");
+    IOS_DiagMetalSum("metalsumw"); // PROBES1 P8: breakdown at the warning
+    // ONBUILD: drop the hash->function dedup cache (libraries/functions
+    // retained only as a compile shortcut; live shaders keep their own
+    // refs). Non-blocking — defers if a compile is in flight.
+    Metal_EvictFunctionCache();
     if (now - s_lastMemWarnFree < 5.0) {
         printf("bazomba diag: memory warning throttled (%.1fs since last free)\n",
                now - s_lastMemWarnFree);

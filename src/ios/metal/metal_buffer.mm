@@ -83,6 +83,13 @@ bool Metal_BufferEnsureSlot(MetalBuffer *buf, unsigned slot)
     // Label by kind (format is D3DFMT_INDEX16 for IB, VERTEXDATA for VB).
     mtl.label = (buf->format == D3DFMT_INDEX16) ? @"MetalIB" : @"MetalVB";
     buf->ring[slot] = mtl;
+    // P8: count the slot once (buf alias of it is never counted;
+    // Metal_BufferEnsureSlot early-returns when the slot exists).
+    buf->countedBufBytes += (uint64_t)mtl.allocatedSize;
+    buf->countedBufSlots += 1;
+    g_metalMemBufBytes.fetch_add((uint64_t)mtl.allocatedSize,
+                                 std::memory_order_relaxed);
+    g_metalMemBufCount.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -150,6 +157,12 @@ HRESULT Metal_BufferLock(MetalBuffer *buf, UINT offset, UINT size, void **data, 
         mtl.label = (buf->format == D3DFMT_INDEX16) ? @"MetalIB" : @"MetalVB";
         buf->buf = mtl;
         buf->ring[0] = mtl;
+        // P8: static buffer counted once (buf and ring[0] alias).
+        buf->countedBufBytes += (uint64_t)mtl.allocatedSize;
+        buf->countedBufSlots += 1;
+        g_metalMemBufBytes.fetch_add((uint64_t)mtl.allocatedSize,
+                                     std::memory_order_relaxed);
+        g_metalMemBufCount.fetch_add(1, std::memory_order_relaxed);
     }
     buf->lockPtr = (uint8_t *)[buf->buf contents] + offset;
     buf->lockOffset = offset;
@@ -247,3 +260,17 @@ HRESULT IDirect3DIndexBuffer9::GetDesc(D3DINDEXBUFFER_DESC *desc)
 }
 
 } // namespace kisak_d3d9
+
+// PROBES1 P8 (metalsum): counter subtraction only — lockPtr aliases
+// ring storage and the MTLBuffers are ARC-released with the struct,
+// exactly as before. Subtracts the counted fields, so the static
+// buf==ring[0] alias and dynamic buf aliases cannot double-subtract.
+MetalBuffer::~MetalBuffer()
+{
+    if (countedBufSlots) {
+        g_metalMemBufBytes.fetch_sub(countedBufBytes, std::memory_order_relaxed);
+        g_metalMemBufCount.fetch_sub(countedBufSlots, std::memory_order_relaxed);
+        countedBufBytes = 0;
+        countedBufSlots = 0;
+    }
+}

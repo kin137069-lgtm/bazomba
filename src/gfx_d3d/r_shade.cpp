@@ -9,6 +9,16 @@
 
 bool Use_R_SetVertexShaderConstantFromCode_New = true;
 
+// One-build archive fill (2026-12-11, FINDINGS §8.5/§9): the material
+// whose pass R_SetupPass most recently set up, for the Metal backend's
+// midgamebuild log line + descriptor journal (metal_device.mm reads
+// these via the externs in metal_internal.h; this .cpp cannot include
+// that header). Name is a borrowed pointer to material->info.name — no
+// string copy, render-thread writes and reads only.
+const char *g_metalCurrentMaterialName = nullptr;
+int g_metalCurrentTechType = -1;
+int g_metalCurrentPassIndex = -1;
+
 
 void __cdecl R_SetupPassPerPrimArgs(GfxCmdBufContext context)
 {
@@ -1048,6 +1058,11 @@ void __cdecl R_SetupPass(GfxCmdBufContext context, unsigned int passIndex)
     context.state->pass = pass;
     context.state->passIndex = passIndex;
     material = context.state->material;
+    // One-build archive fill (§8.5): name the current pass for the
+    // Metal midgamebuild log / descriptor journal. Pointer + ints only.
+    g_metalCurrentMaterialName = material ? material->info.name : nullptr;
+    g_metalCurrentTechType = (int)context.state->techType;
+    g_metalCurrentPassIndex = (int)passIndex;
     if ( material->stateBitsEntry[context.state->techType] >= (unsigned int)material->stateBitsCount
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_shade.cpp",

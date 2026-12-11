@@ -214,6 +214,39 @@ void IOS_DiagSummary(const char *category, const char *fmt, ...) {
     diagWrite(line);
 }
 
+// PROBES1 P8 (metalsum): Metal memory breakdown — the map-load climb
+// discriminator. Byte fields in MiB except archFile (bytes; -1 = no
+// archive file). resid = metal - (tex+rt+buf+const): what no counted
+// category explains (libraries/archive/driver/pool + uncounted
+// transients: const-overflow buffers, fallback textures, drawable,
+// probe staging). Read resid against lib/fnCache/archAdd: tracks lib
+// or fnCache = per-shader libraries; tracks archAdd with lib flat =
+// archive retention; jumps with all flat = pipelines/driver/pool.
+extern "C" void IOS_DiagMetalSum(const char *category) {
+    MetalMemStats ms;
+    Metal_GetMemStats(&ms);
+    uint64_t metalBytes = s_metalDevice
+        ? (uint64_t)[s_metalDevice currentAllocatedSize] : 0;
+    long long metalMiB = (long long)(metalBytes >> 20);
+    long long countedMiB = (long long)((ms.texBytes + ms.rtBytes +
+                                        ms.bufBytes + ms.constBytes) >> 20);
+    IOS_DiagSummary(category ? category : "metalsum",
+        "metalsum: t=%.1f metal=%lld tex=%llu/%u rt=%llu/%u buf=%llu/%u const=%llu pipe=%u evict=%u samp=%u lib=%u fnCache=%u archHit=%u archMiss=%u archAdd=%u archAddFail=%u archFile=%lld cpuShader=%llu staging=%llu resid=%lld",
+        diagNow() - s_t0, metalMiB,
+        (unsigned long long)(ms.texBytes >> 20), ms.texCount,
+        (unsigned long long)(ms.rtBytes >> 20), ms.rtCount,
+        (unsigned long long)(ms.bufBytes >> 20), ms.bufCount,
+        (unsigned long long)(ms.constBytes >> 20),
+        ms.pipeCount, ms.pipeEvicted, ms.samplerCount,
+        ms.libCount, ms.fnCacheCount,
+        ms.archiveHits, ms.archiveMisses,
+        ms.archiveAdds, ms.archiveAddFails,
+        ms.archiveFileBytes,
+        (unsigned long long)(ms.cpuShaderBytes >> 20),
+        (unsigned long long)(ms.stagingBytes >> 20),
+        metalMiB - countedMiB);
+}
+
 // fix-26: one-line memory snapshot with a tag (e.g. at edit-mode open),
 // so the log proves whether a momentary action spikes memory. Reads
 // task_info directly, main thread only like IOS_DiagTick; does NOT
@@ -704,6 +737,7 @@ void IOS_DiagTick(void) {
             (unsigned long long)footprintMB, grewMB,
             (unsigned long long)internalCompressedMB, cmprGrewMB,
             texMB, (unsigned long long)metalMB, (unsigned long long)availMB);
+        IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >

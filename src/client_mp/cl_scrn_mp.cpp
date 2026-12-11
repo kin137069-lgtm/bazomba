@@ -38,6 +38,8 @@
 #include <gfx_d3d/r_ui3d.h>
 #include <DW/dwLogOn_pc.h>
 #include <client/cl_cin.h>
+// PROBES1 P2 (blacktrans): engine-thread menu-stack sampler (ui_main.cpp).
+extern "C" void IOS_BlackTransSampleEngine(void);
 #include <cgame_mp/cg_newDraw_mp.h>
 #include <win32/win_shared.h>
 #include <ui/ui_utils.h>
@@ -784,6 +786,7 @@ void __cdecl SCR_DrawScreenField(int localClientNum, int refreshedUI)
 {
     connstate_t clcState; // [esp+8h] [ebp-4h]
 
+    IOS_BlackTransSampleEngine(); // PROBES1 P2: sample before any branch
     R_BeginSharedCmdList();
     R_AddCmdProjectionSet2D();
     R_UI3D_PerframeInit();

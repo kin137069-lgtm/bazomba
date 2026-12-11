@@ -26,6 +26,7 @@
 
 #include <windows.h>
 
+#include <chrono>
 #include <dispatch/dispatch.h>
 
 #include "metal_internal.h"
@@ -44,6 +45,23 @@ extern "C" void IOS_ScreenSize(int *width, int *height);
 void Metal_EndRenderPass(MetalDeviceState *state);
 
 namespace {
+
+// 1 FPS stall proof (FINDINGS-20261211-1fps-stall.md): presentDrawable /
+// commit and drawable acquisition were untimed, so a ~1 s block inside
+// either left no log signature. Time both here; log only >50 ms,
+// throttled to 1/s. NOTE: the usual nextDrawable site is
+// Metal_EnsureDrawableTexture in metal_device.mm — timing that call
+// itself is the integrator's line; the ensure call below covers the
+// no-draw/black-frame path where acquisition happens in Present.
+void Metal_LogSlowPresent(const char *what, double ms) {
+    if (ms <= 50.0) return;
+    static std::chrono::steady_clock::time_point s_lastLog{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - s_lastLog < std::chrono::seconds(1)) return;
+    s_lastLog = now;
+    Metal_Log("present: %s took %.0f ms frame=%u", what, ms,
+              Metal_GetFrameIndex());
+}
 
 // The one cached backbuffer placeholder surface (tex stays nil — see the
 // file header). The app creates one device, so one surface is enough;
@@ -129,7 +147,11 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
         return D3D_OK;
     // Acquire the drawable (waits for the frame slot first, if the
     // frame has not waited yet).
+    const auto ensureStart = std::chrono::steady_clock::now();
     id<MTLTexture> drawableTex = Metal_EnsureDrawableTexture(state);
+    Metal_LogSlowPresent("ensureDrawable",
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - ensureStart).count());
     const bool waited = Metal_FrameSlotWaited();
     if (!drawableTex || !state->drawable) {
         // No drawable: commit any encoded work so the frame-slot wait
@@ -169,8 +191,12 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
             Metal_SignalFrameSlot(state);
         }];
     }
+    const auto commitStart = std::chrono::steady_clock::now();
     [state->cmdBuf presentDrawable:state->drawable];
     [state->cmdBuf commit];
+    Metal_LogSlowPresent("commit",
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - commitStart).count());
     Metal_NotePresentCommit(); // drawdiag: command buffer committed
     state->cmdBuf = nil;
     state->drawable = nil;
