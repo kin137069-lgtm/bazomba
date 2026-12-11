@@ -673,16 +673,32 @@ void __cdecl RB_DrawFullScreenColoredQuad(
             gfxCmdBufSourceState.renderTargetHeight,
             vp.x, vp.y, vp.width, vp.height,
             (int)gfxCmdBufSourceState.viewportBehavior);
-      // GLOWOFF probe: glow still offset after magenta band cleared
-      // (logs-20261211-2119 bloomsum clean). Log every fullscreen
-      // quad's material + geometry inputs 1/s so the next log names
-      // which stage's rt/projVp/scissor/clip-lookup disagrees.
-      IOS_DiagSummary("glowprobe",
-          "glowprobe: mat=%s rt=%dx%d projVp=(%d,%d %dx%d) behavior=%d scEn=%d sc=(%d,%d %dx%d) clipScale=(%.4f,%.4f) clipOff=(%.4f,%.4f)",
+      // GLOWOFF2 (2026-12-11 round 2): glow still offset after
+      // scissor always-set. logs-2125 glowprobe showed clipScale/
+      // clipOff = FLT_MAX — that is the R_InitCmdBufSourceState
+      // sentinel (r_state_utils.cpp:33), logged here BEFORE
+      // RB_DrawTessSurface runs R_UpdateViewport on the dirty flag,
+      // so it does not prove the shader received FLT_MAX. But it
+      // does prove the clip-space lookup constants (72/73, used by
+      // post shaders to derive UV from clip position) are only
+      // refreshed as a side effect of the tess draw, after this
+      // point. Refresh them explicitly here, from the current
+      // projVp/RT pair, so every fullscreen quad's constants are
+      // current before material setup, and log AFTER the refresh,
+      // split by viewportBehavior so the apply pass (FOR_VIEW)
+      // is not starved by the downsample (FULL) in the 1/s throttle.
+      R_UpdateViewport(&gfxCmdBufSourceState, &vp);
+      IOS_DiagSummary(gfxCmdBufSourceState.viewportBehavior == GFX_USE_VIEWPORT_FULL
+                          ? "glowprobeFull" : "glowprobeView",
+          "glowprobe: mat=%s rt=%dx%d projVp=(%d,%d %dx%d) sceneVp=(%d,%d %dx%d) behavior=%d scEn=%d sc=(%d,%d %dx%d) clipScale=(%.4f,%.4f) clipOff=(%.4f,%.4f)",
           (material && material->info.name) ? material->info.name : "(null)",
           gfxCmdBufSourceState.renderTargetWidth,
           gfxCmdBufSourceState.renderTargetHeight,
           vp.x, vp.y, vp.width, vp.height,
+          gfxCmdBufSourceState.sceneViewport.x,
+          gfxCmdBufSourceState.sceneViewport.y,
+          gfxCmdBufSourceState.sceneViewport.width,
+          gfxCmdBufSourceState.sceneViewport.height,
           (int)gfxCmdBufSourceState.viewportBehavior,
           (int)gfxCmdBufSourceState.scissorEnabled,
           gfxCmdBufSourceState.scissorViewport.x,
