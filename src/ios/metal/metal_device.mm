@@ -437,6 +437,52 @@ MetalClearParams s_pendingClearParams;
 IDirect3DSurface9 *s_pendingClearRT = nullptr;
 IDirect3DSurface9 *s_pendingClearDS = nullptr;
 
+// BOUNDFIX (FINDINGS-20261211-1332 §6 + 1602 §2.2): every facade-pointer
+// bound-state slot holds an owning ref (AddRef on bind, Release on
+// replace), so a bound object cannot be freed under the slot and its
+// facade address cannot be reused while bound — equality fast-paths
+// become sound and dangling derefs impossible. Counters prove it on
+// device: boundSame >> boundRepl (hot path is one pointer compare, no
+// mutex), danglingTex must stay 0, pipeAba must stay 0.
+std::atomic<unsigned> s_boundReplace{0};
+std::atomic<unsigned> s_boundSame{0};
+std::atomic<unsigned> s_danglingTex{0};
+
+template <typename T>
+void Metal_BindSlot(T *&slot, T *next)
+{
+    if (slot == next) {
+        s_boundSame.fetch_add(1, std::memory_order_relaxed);
+        return; // sound: the slot's own ref keeps the address un-reused
+    }
+    if (next)
+        next->AddRef(); // ref first: next may alias old's owner chain
+    T *old = slot;
+    slot = next;
+    s_boundReplace.fetch_add(1, std::memory_order_relaxed);
+    if (old)
+        old->Release(); // after the store; may nxDestroy the old native
+}
+
+// BOUNDFIX pending-clear: the stored RT/DS hold refs (taken in Clear).
+// This helper owns valid-flag + releases; CALL TIMING carries the
+// ordering rule (1602 §2.2c): consumption sites call it only AFTER
+// Metal_BeginRenderPass has taken the textures into the descriptor
+// (EnsureRenderPass) or after the Begin+End pair (PresentPassSetup);
+// Reset and Clear-overwrite call it for the replaced pair.
+void Metal_ClearPendingClear()
+{
+    IDirect3DSurface9 *rt = s_pendingClearRT;
+    IDirect3DSurface9 *ds = s_pendingClearDS;
+    s_pendingClearValid = false;
+    s_pendingClearRT = nullptr;
+    s_pendingClearDS = nullptr;
+    if (rt)
+        rt->Release();
+    if (ds)
+        ds->Release();
+}
+
 // Frame bookkeeping (diag log every 60 frames).
 unsigned s_frameIndex = 0;
 unsigned s_frameDraws = 0;
@@ -480,6 +526,13 @@ bool s_bloomVpSet = false;
 unsigned s_bloomRtW = 0, s_bloomRtH = 0;
 float s_bloomVsC0[4] = {}, s_bloomVsC1[4] = {};
 unsigned s_bloomSamp0[5] = {}; // ADDRESSU, ADDRESSV, MAG, MIN, MIP filter
+// BLOOMPROBE delta (1432 §5 remainder): scissor + render-state words +
+// sampler0 lodBias/aniso + bound slot0 tex dims, same capture point.
+int s_bloomScissor[4] = {}; // left, top, right, bottom
+unsigned s_bloomScissorTest = 0;
+unsigned s_bloomRs[11] = {}; // ALPHABLEND/SRC/DEST/COLORWRITE/ZEN/ZFUNC/STENCIL/ATEST/AFUNC/AREF/CULL
+unsigned s_bloomLodBiasBits = 0, s_bloomMaxAniso = 0;
+unsigned s_bloomTex0W = 0, s_bloomTex0H = 0, s_bloomTex0Levels = 0, s_bloomTex0Fmt = 0;
 // PROBES1 P2/P3: last-ended-frame counters for IOS_MetalFrameSnapshot.
 unsigned s_snapFrame = 0, s_snapDraws = 0, s_snapBB = 0, s_snapOff = 0;
 unsigned s_snapHadBBPass = 0, s_snapPendClear = 0;
@@ -627,6 +680,30 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
         s_bloomSamp0[2] = (unsigned)state->samplerState[0][D3DSAMP_MAGFILTER];
         s_bloomSamp0[3] = (unsigned)state->samplerState[0][D3DSAMP_MINFILTER];
         s_bloomSamp0[4] = (unsigned)state->samplerState[0][D3DSAMP_MIPFILTER];
+        // BLOOMPROBE delta: log-only snapshot, no state touched.
+        s_bloomScissor[0] = (int)state->scissor.left;
+        s_bloomScissor[1] = (int)state->scissor.top;
+        s_bloomScissor[2] = (int)state->scissor.right;
+        s_bloomScissor[3] = (int)state->scissor.bottom;
+        s_bloomScissorTest = (unsigned)state->renderState[D3DRS_SCISSORTESTENABLE];
+        s_bloomRs[0] = (unsigned)state->renderState[D3DRS_ALPHABLENDENABLE];
+        s_bloomRs[1] = (unsigned)state->renderState[D3DRS_SRCBLEND];
+        s_bloomRs[2] = (unsigned)state->renderState[D3DRS_DESTBLEND];
+        s_bloomRs[3] = (unsigned)state->renderState[D3DRS_COLORWRITEENABLE];
+        s_bloomRs[4] = (unsigned)state->renderState[D3DRS_ZENABLE];
+        s_bloomRs[5] = (unsigned)state->renderState[D3DRS_ZFUNC];
+        s_bloomRs[6] = (unsigned)state->renderState[D3DRS_STENCILENABLE];
+        s_bloomRs[7] = (unsigned)state->renderState[D3DRS_ALPHATESTENABLE];
+        s_bloomRs[8] = (unsigned)state->renderState[D3DRS_ALPHAFUNC];
+        s_bloomRs[9] = (unsigned)state->renderState[D3DRS_ALPHAREF];
+        s_bloomRs[10] = (unsigned)state->renderState[D3DRS_CULLMODE];
+        s_bloomLodBiasBits = (unsigned)state->samplerState[0][D3DSAMP_MIPMAPLODBIAS];
+        s_bloomMaxAniso = (unsigned)state->samplerState[0][D3DSAMP_MAXANISOTROPY];
+        id<MTLTexture> tex0 = s_mip2DrawBoundTex[0];
+        s_bloomTex0W = tex0 ? (unsigned)tex0.width : 0;
+        s_bloomTex0H = tex0 ? (unsigned)tex0.height : 0;
+        s_bloomTex0Levels = tex0 ? (unsigned)tex0.mipmapLevelCount : 0;
+        s_bloomTex0Fmt = tex0 ? (unsigned)tex0.pixelFormat : 0;
     }
 }
 
@@ -912,12 +989,17 @@ void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline
 void Metal_DiagSessionTotalsImpl(void) {
     MetalShaderCompileStats st;
     Metal_GetShaderCompileStats(&st);
-    IOS_DiagNote("shadersum: session compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu pipeHit=%u pipeMiss=%u pipeNil=%u pipeAba=%u fnCacheHits=%u fnCacheEvicts=%u fnCacheSize=%u archiveAddMs=%.0f midgameBuilds=%u (totals so far)",
+    IOS_DiagNote("shadersum: session compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu pipeHit=%u pipeMiss=%u pipeNil=%u pipeAba=%u fnCacheHits=%u fnCacheEvicts=%u fnCacheSize=%u fnCacheVerifyFail=%u fnCachePeak=%u boundRepl=%u boundSame=%u danglingTex=%u archiveAddMs=%.0f midgameBuilds=%u (totals so far)",
                  s_shaderCompiled, st.archiveHits, st.archiveMisses, st.distinct, s_shaderFailed, s_shaderTotalMs,
                  s_shaderSlowestMs, s_shaderSlowestStage,
                  s_pipelineEvicted, s_pipelineCache.size(),
                  s_pipeHits, s_pipeMisses, s_pipeNilHits, s_pipeAbaGuard,
-                 st.fnCacheHits, st.fnCacheEvicts, st.fnCacheSize, st.archiveAddMs,
+                 st.fnCacheHits, st.fnCacheEvicts, st.fnCacheSize,
+                 st.fnCacheVerifyFails, st.fnCachePeak,
+                 s_boundReplace.load(std::memory_order_relaxed),
+                 s_boundSame.load(std::memory_order_relaxed),
+                 s_danglingTex.load(std::memory_order_relaxed),
+                 st.archiveAddMs,
                  Metal_MidgameBuildCount());
 }
 
@@ -1813,6 +1895,10 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
             live = Metal_TextureSet().count((const void *)handle) != 0;
         }
         if (!live) {
+            // BOUNDFIX proof counter: with AddRef-on-bind this must
+            // never fire for a bound slot; count every occurrence, not
+            // just the logged first-per-address.
+            s_danglingTex.fetch_add(1, std::memory_order_relaxed);
             static std::unordered_set<const void *> loggedDangling;
             if (loggedDangling.insert((const void *)handle).second) {
                 Metal_Log("render: DANGLING texture handle %p not in live set — fallback bound (was freed after SetTexture, no AddRef)",
@@ -2330,6 +2416,7 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
 {
     if (!state)
         return;
+    Metal_DrainDeferredReleases(); // BOUNDFIX: parent refs, once per frame
     // linefix2 (O): a null stored RT is ambiguous — a scene-RT clear
     // issued while the backend still held null (previous frame's
     // target) must not match the backbuffer pass (whose renderTarget
@@ -2341,15 +2428,17 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
         s_pendingClearRT == state->renderTarget &&
         s_pendingClearDS == state->depthStencil) {
         MetalClearParams params = s_pendingClearParams;
-        s_pendingClearValid = false;
         MetalSurface *bb = Metal_BackbufferSurface(state);
         if (!state->renderTarget ||
             (state->renderTarget && Metal_Unwrap<MetalSurface>(state->renderTarget) == bb)) {
-            if (!Metal_EnsureDrawableTexture(state))
+            if (!Metal_EnsureDrawableTexture(state)) {
+                Metal_ClearPendingClear(); // BOUNDFIX: dropped clear drops refs
                 return;
+            }
         }
         Metal_BeginRenderPass(state, &params);
         Metal_EndRenderPass(state);
+        Metal_ClearPendingClear(); // BOUNDFIX: release after Begin+End
         s_frameHadPass = true;
         return;
     }
@@ -2362,15 +2451,18 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
     // begin+end a pass, restore.
     if (s_pendingClearValid && s_pendingClearRT != nullptr) {
         MetalClearParams params = s_pendingClearParams;
-        s_pendingClearValid = false;
         IDirect3DSurface9 *savedRT = state->renderTarget;
         IDirect3DSurface9 *savedDS = state->depthStencil;
+        // BOUNDFIX (1602 §2.2c): direct swap, NOT BindSlot — the slot
+        // refs stay with savedRT/savedDS; the pending-clear refs cover
+        // the temporary targets until released after Begin+End below.
         state->renderTarget = s_pendingClearRT;
         state->depthStencil = s_pendingClearDS;
         Metal_BeginRenderPass(state, &params);
         Metal_EndRenderPass(state);
         state->renderTarget = savedRT;
         state->depthStencil = savedDS;
+        Metal_ClearPendingClear();
         s_frameHadPass = true;
         // Fall through: the black-drawable synthesis below still runs if
         // no backbuffer pass happened this frame.
@@ -2479,7 +2571,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -2520,7 +2612,7 @@ static IDirect3DSurface9 *Metal_BloomDiagDestSurface(MetalDeviceState *state)
     // No GPU texture: the dest is a readback container only.
     if (Metal_Wrap(native, &s_dest) != S_OK)
     {
-        delete native;
+        // BOUNDFIX sweep: Wrap already deleted native on failure.
         s_dest = nullptr;
         return nullptr;
     }
@@ -2537,9 +2629,16 @@ static IDirect3DSurface9 *Metal_BloomDiagDestSurface(MetalDeviceState *state)
 static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                                   float &meanR, float &meanG, float &meanB, float &maxV,
                                   unsigned &w, unsigned &h,
-                                  const char **failReason)
+                                  const char **failReason,
+                                  // BLOOMPROBE: nullable alpha/quadrant outs
+                                  float *alphaMean = nullptr,
+                                  float *alphaMax = nullptr,
+                                  float *quadMax = nullptr) // [TL,TR,BL,BR]
 {
     meanR = meanG = meanB = maxV = 0.0f;
+    if (alphaMean) *alphaMean = 0.0f;
+    if (alphaMax) *alphaMax = 0.0f;
+    if (quadMax) quadMax[0] = quadMax[1] = quadMax[2] = quadMax[3] = 0.0f;
     w = h = 0;
     if (failReason)
         *failReason = "none";
@@ -2585,6 +2684,7 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     const unsigned char *bits = (const unsigned char *)locked.pBits;
     const unsigned pitch = (unsigned)locked.Pitch;
     double sumR = 0.0, sumG = 0.0, sumB = 0.0, maxD = 0.0;
+    double sumA = 0.0, maxA = 0.0, quadD[4] = {0.0, 0.0, 0.0, 0.0}; // BLOOMPROBE
     const double count = (double)w * (double)h;
     for (unsigned y = 0; y < h; ++y)
     {
@@ -2593,10 +2693,15 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
         {
             const unsigned short *px = row + (size_t)x * 4; // R,G,B,A
             double r = px[0] / 65535.0, g = px[1] / 65535.0, b = px[2] / 65535.0;
-            sumR += r; sumG += g; sumB += b;
+            double a = px[3] / 65535.0; // BLOOMPROBE: alpha was unread
+            sumR += r; sumG += g; sumB += b; sumA += a;
             if (r > maxD) maxD = r;
             if (g > maxD) maxD = g;
             if (b > maxD) maxD = b;
+            if (a > maxA) maxA = a;
+            const unsigned quad = (y >= h / 2 ? 2u : 0u) + (x >= w / 2 ? 1u : 0u);
+            const double pxMax = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            if (pxMax > quadD[quad]) quadD[quad] = pxMax;
         }
     }
     destSurf->UnlockRect();
@@ -2604,6 +2709,10 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     meanG = (float)(sumG / count);
     meanB = (float)(sumB / count);
     maxV = (float)maxD;
+    if (alphaMean) *alphaMean = (float)(sumA / count);
+    if (alphaMax) *alphaMax = (float)maxA;
+    if (quadMax)
+        for (unsigned i = 0; i < 4; ++i) quadMax[i] = (float)quadD[i];
     return true;
 }
 
@@ -2688,7 +2797,7 @@ static bool Metal_LineProbe(MetalDeviceState *state, unsigned frame,
         native->device = state ? state->device : nil;
         native->usage = 0;
         if (Metal_Wrap(native, slot) != S_OK) {
-            delete native;
+            // BOUNDFIX sweep: Wrap already deleted native on failure.
             *slot = nullptr;
             return false;
         }
@@ -2788,7 +2897,7 @@ static bool Metal_ViewProbeMeanRT(MetalDeviceState *state, int rtId,
         native->device = state ? state->device : nil;
         native->usage = 0;
         if (Metal_Wrap(native, slot) != S_OK) {
-            delete native;
+            // BOUNDFIX sweep: Wrap already deleted native on failure.
             *slot = nullptr;
             return false;
         }
@@ -2874,7 +2983,7 @@ static bool Metal_ProbeMeanMaxRT(MetalDeviceState *state, int rtId,
         native->device = state ? state->device : nil;
         native->usage = 0;
         if (Metal_Wrap(native, slot) != S_OK) {
-            delete native;
+            // BOUNDFIX sweep: Wrap already deleted native on failure.
             *slot = nullptr;
             return false;
         }
@@ -3007,7 +3116,14 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             unsigned lmFmt[3] = {0, 0, 0}, lmW[3] = {0, 0, 0}, lmH[3] = {0, 0, 0};
             for (unsigned k = 0; k < 3; ++k) {
                 IDirect3DBaseTexture9 *handle = state ? state->boundTexture[12 + k] : nullptr;
-                MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
+                // BOUNDFIX defence: slot holds a ref now, but keep the
+                // live-set check before unwrapping in diagnostics.
+                bool live = false;
+                if (handle) {
+                    std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
+                    live = Metal_TextureSet().count((const void *)handle) != 0;
+                }
+                MetalTexture *mt = live ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
                 if (mt) { lmFmt[k] = unsigned(mt->format); lmW[k] = mt->width; lmH[k] = mt->height; }
             }
             bool lmChanged = s_texSumFirst;
@@ -3025,7 +3141,12 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                                             "binddiag %u:", s_frameIndex);
                 for (unsigned i = 0; i < 16 && state; ++i) {
                     IDirect3DBaseTexture9 *handle = state->boundTexture[i];
-                    MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
+                    bool live = false;
+                    if (handle) {
+                        std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
+                        live = Metal_TextureSet().count((const void *)handle) != 0;
+                    }
+                    MetalTexture *mt = live ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
                     if (!mt)
                         continue;
                     bindLen += (size_t)snprintf(bindBuf + bindLen, sizeof(bindBuf) - bindLen,
@@ -3094,8 +3215,10 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
               rsr = 0.0f, rsg = 0.0f, rsb = 0.0f, rsmax = 0.0f;
         unsigned m1w = 0, m1h = 0, m2w = 0, m2h = 0, rsw = 0, rsh = 0;
         const char *m1why = "none", *m2why = "none", *rswhy = "none";
-        bool m1ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP1, m1r, m1g, m1b, m1max, m1w, m1h, &m1why);
-        bool m2ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP2, m2r, m2g, m2b, m2max, m2w, m2h, &m2why);
+        float m1aMean = 0, m1aMax = 0, m1q[4] = {0, 0, 0, 0}; // BLOOMPROBE
+        float m2aMean = 0, m2aMax = 0, m2q[4] = {0, 0, 0, 0};
+        bool m1ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP1, m1r, m1g, m1b, m1max, m1w, m1h, &m1why, &m1aMean, &m1aMax, m1q);
+        bool m2ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP2, m2r, m2g, m2b, m2max, m2w, m2h, &m2why, &m2aMean, &m2aMax, m2q);
         bool rsok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsr, rsg, rsb, rsmax, rsw, rsh, &rswhy);
         // Phase 2 (bloomsum): one line joining all six RT reads +
         // the clamped constants + the stage verdict. A stage counts
@@ -3115,10 +3238,12 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             else if (strcmp(powhy, "none") != 0) readFail = powhy;
             else if (strcmp(rswhy, "none") != 0) readFail = rswhy;
             IOS_DiagSummary("bloom",
-                "bloomsum: frame=%u MIP1 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f MIP2 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f MIP3 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f PING %s mean=(%.3f,%.3f,%.3f) max=%.3f PONG %s mean=(%.3f,%.3f,%.3f) max=%.3f RESOLVED %s mean=(%.3f,%.3f,%.3f) max=%.3f bpClamped=(%.3f,%.3f,%.3f,%.3f) c123=%.3f c128=%.3f c129=%.3f streak=OFF verdict=%s readFail=%s",
+                "bloomsum: frame=%u MIP1 %s %ux%u mean=(%.5f,%.5f,%.5f) max=%.3f a1=(%.5f,%.3f) q1=(%.3f,%.3f,%.3f,%.3f) MIP2 %s %ux%u mean=(%.5f,%.5f,%.5f) max=%.3f a2=(%.5f,%.3f) q2=(%.3f,%.3f,%.3f,%.3f) MIP3 %s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f PING %s mean=(%.3f,%.3f,%.3f) max=%.3f PONG %s mean=(%.3f,%.3f,%.3f) max=%.3f RESOLVED %s mean=(%.3f,%.3f,%.3f) max=%.3f bpClamped=(%.3f,%.3f,%.3f,%.3f) c123=%.3f c128=%.3f c129=%.3f streak=OFF verdict=%s readFail=%s",
                 s_frameIndex,
                 m1ok ? "ok" : "FAIL", m1w, m1h, m1r, m1g, m1b, m1max,
+                m1aMean, m1aMax, m1q[0], m1q[1], m1q[2], m1q[3],
                 m2ok ? "ok" : "FAIL", m2w, m2h, m2r, m2g, m2b, m2max,
+                m2aMean, m2aMax, m2q[0], m2q[1], m2q[2], m2q[3],
                 m3ok ? "ok" : "FAIL", m3w, m3h, m3r, m3g, m3b, m3max,
                 pgok ? "ok" : "FAIL", pgr, pgg, pgb, pgmax,
                 pook ? "ok" : "FAIL", por, pog, pob, pomax,
@@ -3146,13 +3271,18 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 MetalShaderCompileStats st;
                 Metal_GetShaderCompileStats(&st);
                 IOS_DiagSummary("shader",
-                    "shadersum: compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu constOverflow=%u pipeHit=%u pipeMiss=%u pipeNil=%u pipeAba=%u fnCacheHits=%u fnCacheEvicts=%u fnCacheSize=%u archiveAddMs=%.0f midgameBuilds=%u",
+                    "shadersum: compiled=%u archive=%u miss=%u distinct=%u fail=%u totalMs=%.1f slowestMs=%.1f slowestStage=%s pipeEvict=%u pipelines=%zu constOverflow=%u pipeHit=%u pipeMiss=%u pipeNil=%u pipeAba=%u fnCacheHits=%u fnCacheEvicts=%u fnCacheSize=%u fnCacheVerifyFail=%u fnCachePeak=%u boundRepl=%u boundSame=%u danglingTex=%u archiveAddMs=%.0f midgameBuilds=%u",
                     s_shaderCompiled, st.archiveHits, st.archiveMisses, st.distinct, s_shaderFailed, s_shaderTotalMs,
                     s_shaderSlowestMs, s_shaderSlowestStage,
                     s_pipelineEvicted, s_pipelineCache.size(),
                     s_constOverflowCount,
                     s_pipeHits, s_pipeMisses, s_pipeNilHits, s_pipeAbaGuard,
-                    st.fnCacheHits, st.fnCacheEvicts, st.fnCacheSize, st.archiveAddMs,
+                    st.fnCacheHits, st.fnCacheEvicts, st.fnCacheSize,
+                    st.fnCacheVerifyFails, st.fnCachePeak,
+                    s_boundReplace.load(std::memory_order_relaxed),
+                    s_boundSame.load(std::memory_order_relaxed),
+                    s_danglingTex.load(std::memory_order_relaxed),
+                    st.archiveAddMs,
                     Metal_MidgameBuildCount());
             }
         }
@@ -3228,7 +3358,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             // is the binding check; vp/vsC encode the resample
             // geometry (expect MIP2-sized vp, not scene/MIP1-sized).
             IOS_DiagSummary("bloomdraw",
-                "bloomdraw: frame=%u draws=%u vp=(%u,%u %ux%u) vpSet=%d rt=%ux%u vsC0=(%.6f %.6f %.6f %.6f) vsC1=(%.6f %.6f %.6f %.6f) slot0=%p mip1img=%p same=%d samp0=addr%u/%u mag%u min%u mip%u",
+                "bloomdraw: frame=%u draws=%u vp=(%u,%u %ux%u) vpSet=%d rt=%ux%u vsC0=(%.6f %.6f %.6f %.6f) vsC1=(%.6f %.6f %.6f %.6f) slot0=%p mip1img=%p same=%d samp0=addr%u/%u mag%u min%u mip%u scissor=(%d,%d,%d,%d) scTest=%u rs=blend%u src%u dst%u cw%u zen%u zfunc%u sten%u atest%u afunc%u aref%u cull%u lodBiasBits=0x%08x maxAniso=%u tex0=%ux%u lv%u fmt%u",
                 s_frameIndex, s_bloomDrawCount,
                 s_bloomVp[0], s_bloomVp[1], s_bloomVp[2], s_bloomVp[3],
                 s_bloomVpSet ? 1 : 0, s_bloomRtW, s_bloomRtH,
@@ -3238,7 +3368,14 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 (__bridge const void *)mip1ImgTex,
                 (mip1ImgTex && s_mip2DrawSeen && s_mip2DrawBoundTex[0] == mip1ImgTex) ? 1 : 0,
                 s_bloomSamp0[0], s_bloomSamp0[1], s_bloomSamp0[2],
-                s_bloomSamp0[3], s_bloomSamp0[4]);
+                s_bloomSamp0[3], s_bloomSamp0[4],
+                s_bloomScissor[0], s_bloomScissor[1], s_bloomScissor[2],
+                s_bloomScissor[3], s_bloomScissorTest,
+                s_bloomRs[0], s_bloomRs[1], s_bloomRs[2], s_bloomRs[3],
+                s_bloomRs[4], s_bloomRs[5], s_bloomRs[6], s_bloomRs[7],
+                s_bloomRs[8], s_bloomRs[9], s_bloomRs[10],
+                s_bloomLodBiasBits, s_bloomMaxAniso,
+                s_bloomTex0W, s_bloomTex0H, s_bloomTex0Levels, s_bloomTex0Fmt);
         }
         // viewprobe (6h round, DIAGNOSTIC ONLY): per-view draw counts
         // (main view rt=3 vs missile-cam rt=22, counted in
@@ -3448,6 +3585,10 @@ void Metal_GetMemStats(MetalMemStats *out)
     out->samplerCount = g_metalMemSamplerCount.load(std::memory_order_relaxed);
     out->libCount = g_metalMemLibCount.load(std::memory_order_relaxed);
     out->fnCacheCount = g_metalMemFnCacheCount.load(std::memory_order_relaxed);
+    out->boundRepl = s_boundReplace.load(std::memory_order_relaxed); // BOUNDFIX
+    out->boundSame = s_boundSame.load(std::memory_order_relaxed);
+    out->danglingTex = s_danglingTex.load(std::memory_order_relaxed);
+    out->fnCacheVerifyFails = Metal_FnCacheVerifyFails(); // DEDUPHARDEN
     Metal_GetArchiveCounts(&out->archiveHits, &out->archiveMisses,
                            &out->archiveAdds, &out->archiveAddFails);
     out->archiveFileBytes = Metal_ShaderArchiveFileBytes();
@@ -3572,14 +3713,20 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
     // ambiguous and must not match (the backbuffer's renderTarget is
     // also null, so null == null would apply a scene-RT clear to the
     // backbuffer pass and suppress the black synthesis).
+    bool pendingMatched = false;
     if (s_pendingClearValid && s_pendingClearRT != nullptr &&
         s_pendingClearRT == state->renderTarget &&
         s_pendingClearDS == state->depthStencil) {
         params = s_pendingClearParams;
         clear = &params;
-        s_pendingClearValid = false;
+        pendingMatched = true;
     }
     Metal_BeginRenderPass(state, clear);
+    // BOUNDFIX: release only now — Begin has taken the attachment
+    // textures into the descriptor (or failed trying; clear is spent
+    // either way, matching the old valid=false-before-Begin drop).
+    if (pendingMatched)
+        Metal_ClearPendingClear();
     if (!state->encoder)
         return false;
     s_frameHadPass = true;
@@ -3833,7 +3980,7 @@ HRESULT IDirect3DDevice9::Reset(D3DPRESENT_PARAMETERS *pp)
     // screen, matching the DXVK behaviour.
     Metal_SetDrawableSize(state);
     Metal_InvalidatePipeline(state);
-    s_pendingClearValid = false;
+    Metal_ClearPendingClear(); // BOUNDFIX: drop pending refs too
     s_frameHadPass = false;
     s_frameWaitDone = false;
     s_vsOffsetValid = false;
@@ -3871,7 +4018,10 @@ HRESULT IDirect3DDevice9::GetSwapChain(UINT swapChainIndex, IDirect3DSwapChain9 
     s_swapChain->backbuffer.format = state->backBufferFormat;
     s_swapChain->backbuffer.width = state->backBufferWidth;
     s_swapChain->backbuffer.height = state->backBufferHeight;
-    return Metal_Wrap(s_swapChain, swapChain);
+    HRESULT hr = Metal_Wrap(s_swapChain, swapChain);
+    if (hr == S_OK)
+        Metal_TakeImmortalRefOnce(s_swapChain, *swapChain); // BOUNDFIX
+    return hr;
 }
 
 HRESULT IDirect3DDevice9::GetBackBuffer(UINT swapChainIndex, UINT backBuffer, D3DBACKBUFFER_TYPE type, IDirect3DSurface9 **surface)
@@ -3888,7 +4038,10 @@ HRESULT IDirect3DDevice9::GetBackBuffer(UINT swapChainIndex, UINT backBuffer, D3
     MetalSurface *native = Metal_BackbufferSurface(state);
     if (!native)
         return E_OUTOFMEMORY;
-    return Metal_Wrap(native, surface);
+    HRESULT hr = Metal_Wrap(native, surface);
+    if (hr == S_OK)
+        Metal_TakeImmortalRefOnce(native, *surface); // BOUNDFIX singleton
+    return hr;
 }
 
 void IDirect3DDevice9::SetGammaRamp(UINT swapChainIndex, DWORD flags, const D3DGAMMARAMP *ramp)
@@ -4220,7 +4373,10 @@ HRESULT IDirect3DDevice9::CreateQuery(D3DQUERYTYPE type, IDirect3DQuery9 **query
         }
     }
 #endif
-    return Metal_Wrap(native, query);
+    HRESULT hr = Metal_Wrap(native, query);
+    if (hr == S_OK)
+        native->facade = *query; // BOUNDFIX: open-query stack ref target
+    return hr;
 }
 
 // ---------------------------------------------------------------------------
@@ -4272,8 +4428,11 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD renderTargetIndex, IDirect3DSurf
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
-    if (state->renderTarget == renderTarget)
-        return D3D_OK; // No change — no pass split.
+    Metal_DrainDeferredReleases(); // BOUNDFIX
+    if (state->renderTarget == renderTarget) {
+        s_boundSame.fetch_add(1, std::memory_order_relaxed);
+        return D3D_OK; // No change — no pass split. Sound: slot holds a ref.
+    }
     // A GetSurfaceLevel surface whose parent texture was never uploaded
     // gets its GPU texture now (INTZ depth texture path).
     if (renderTarget) {
@@ -4281,12 +4440,20 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD renderTargetIndex, IDirect3DSurf
         if (surf && surf->parentTexture && !surf->tex)
             Metal_TextureEnsureGPU(surf->parentTexture);
     }
+    // BOUNDFIX: AddRef new, store, end pass, invalidate, Release old
+    // LAST (old must outlive EndRenderPass; not the plain BindSlot).
+    if (renderTarget)
+        renderTarget->AddRef();
+    IDirect3DSurface9 *oldRT = state->renderTarget;
     state->renderTarget = renderTarget;
+    s_boundReplace.fetch_add(1, std::memory_order_relaxed);
     // A render-pass change splits the frame (required by Metal): end the
     // current encoder; the next draw begins a new pass. The pipeline
     // depends on the RT format, so it is invalidated too.
     Metal_EndRenderPass(state);
     Metal_InvalidatePipeline(state);
+    if (oldRT)
+        oldRT->Release();
     return D3D_OK;
 }
 
@@ -4308,16 +4475,25 @@ HRESULT IDirect3DDevice9::SetDepthStencilSurface(IDirect3DSurface9 *depthStencil
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
-    if (state->depthStencil == depthStencil)
-        return D3D_OK; // No change — no pass split.
+    Metal_DrainDeferredReleases(); // BOUNDFIX
+    if (state->depthStencil == depthStencil) {
+        s_boundSame.fetch_add(1, std::memory_order_relaxed);
+        return D3D_OK; // No change — no pass split. Sound: slot holds a ref.
+    }
     if (depthStencil) {
         MetalSurface *surf = Metal_Unwrap<MetalSurface>(depthStencil);
         if (surf && surf->parentTexture && !surf->tex)
             Metal_TextureEnsureGPU(surf->parentTexture);
     }
+    if (depthStencil)
+        depthStencil->AddRef(); // BOUNDFIX: release old after EndRenderPass
+    IDirect3DSurface9 *oldDS = state->depthStencil;
     state->depthStencil = depthStencil;
+    s_boundReplace.fetch_add(1, std::memory_order_relaxed);
     Metal_EndRenderPass(state);
     Metal_InvalidatePipeline(state);
+    if (oldDS)
+        oldDS->Release();
     return D3D_OK;
 }
 
@@ -4379,8 +4555,19 @@ HRESULT IDirect3DDevice9::Clear(DWORD count, const D3DRECT *rects, DWORD flags, 
     s_pendingClearParams.clearDepthValue = z;
     s_pendingClearParams.clearStencil = (flags & D3DCLEAR_STENCIL) != 0;
     s_pendingClearParams.clearStencilValue = stencil;
-    s_pendingClearRT = state->renderTarget;
-    s_pendingClearDS = state->depthStencil;
+    // BOUNDFIX: pending pair holds refs. AddRef the new pair BEFORE
+    // releasing the replaced unconsumed pair (same-pointer re-Clear
+    // must not transiently drop to the slot ref alone... it would be
+    // safe, but this order is safe unconditionally).
+    IDirect3DSurface9 *newRT = state->renderTarget;
+    IDirect3DSurface9 *newDS = state->depthStencil;
+    if (newRT)
+        newRT->AddRef();
+    if (newDS)
+        newDS->AddRef();
+    Metal_ClearPendingClear();
+    s_pendingClearRT = newRT;
+    s_pendingClearDS = newDS;
     s_pendingClearValid = true;
     Metal_EndRenderPass(state);
     return D3D_OK;
@@ -4464,7 +4651,7 @@ HRESULT IDirect3DDevice9::SetTexture(DWORD stage, IDirect3DBaseTexture9 *texture
         return D3DERR_INVALIDCALL;
     const unsigned slot = Metal_TextureSlot(stage);
     if (slot < 20) {
-        s->boundTexture[slot] = texture;
+        Metal_BindSlot(s->boundTexture[slot], texture); // BOUNDFIX
         return D3D_OK;
     }
     static bool logged = false;
@@ -4767,9 +4954,14 @@ HRESULT IDirect3DDevice9::SetVertexDeclaration(IDirect3DVertexDeclaration9 *decl
         const uint64_t id = nd ? nd->contentHash : 0;
         if (s->vertexDecl != decl || s->declIdentity != id) {
             if (s->vertexDecl == decl && s->declIdentity != id) ++s_pipeAbaGuard;
-            s->vertexDecl = decl;
+            // BOUNDFIX+PIPEKEY merge (1602 §2.2b): BindSlot refs only on
+            // pointer change; identity capture + invalidate run exactly
+            // as before, never skipped by a same-pointer early return.
+            Metal_BindSlot(s->vertexDecl, decl);
             s->declIdentity = id;
             Metal_InvalidatePipeline(s);
+        } else {
+            s_boundSame.fetch_add(1, std::memory_order_relaxed);
         }
     }
     return D3D_OK;
@@ -4797,10 +4989,12 @@ HRESULT IDirect3DDevice9::SetVertexShader(IDirect3DVertexShader9 *shader)
                           (void *)shader, (unsigned long long)s->vsIdentity,
                           (unsigned long long)id);
             }
-            s->vertexShader = shader;
+            Metal_BindSlot(s->vertexShader, shader); // BOUNDFIX+PIPEKEY merge
             s->vsIdentity = id;
             s->vsCompiled = comp;
             Metal_InvalidatePipeline(s);
+        } else {
+            s_boundSame.fetch_add(1, std::memory_order_relaxed);
         }
     }
     return D3D_OK;
@@ -4842,10 +5036,12 @@ HRESULT IDirect3DDevice9::SetPixelShader(IDirect3DPixelShader9 *shader)
                           (void *)shader, (unsigned long long)s->psIdentity,
                           (unsigned long long)id);
             }
-            s->pixelShader = shader;
+            Metal_BindSlot(s->pixelShader, shader); // BOUNDFIX+PIPEKEY merge
             s->psIdentity = id;
             s->psCompiled = comp;
             Metal_InvalidatePipeline(s);
+        } else {
+            s_boundSame.fetch_add(1, std::memory_order_relaxed);
         }
     }
     return D3D_OK;
@@ -4876,7 +5072,7 @@ HRESULT IDirect3DDevice9::SetStreamSource(UINT streamNumber, IDirect3DVertexBuff
     if (!s)
         return D3DERR_INVALIDCALL;
     if (streamNumber < 4) {
-        s->streamSource[streamNumber] = vb;
+        Metal_BindSlot(s->streamSource[streamNumber], vb); // BOUNDFIX
         s->streamOffset[streamNumber] = offsetInBytes;
         s->streamStride[streamNumber] = stride;
     }
@@ -4888,7 +5084,7 @@ HRESULT IDirect3DDevice9::SetIndices(IDirect3DIndexBuffer9 *ib)
     MetalDeviceState *s = Metal_DeviceState(this);
     if (!s)
         return D3DERR_INVALIDCALL;
-    s->indexBuffer = ib;
+    Metal_BindSlot(s->indexBuffer, ib); // BOUNDFIX
     return D3D_OK;
 }
 

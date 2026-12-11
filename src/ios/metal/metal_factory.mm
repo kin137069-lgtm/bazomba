@@ -61,6 +61,68 @@ std::unordered_set<const void *> &Metal_TextureSet()
     return textures;
 }
 
+// BOUNDFIX deferred release: handles queued from nxDestroy / Wrap-OOM
+// (both under the registry mutex, where a nested Release would deadlock
+// on the non-recursive mutex). Own mutex; lock order is always
+// registry -> deferred (queue) and deferred released before any Release
+// (drain), so no reverse ordering exists.
+namespace {
+std::mutex &Metal_DeferredMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+std::vector<IUnknown9Like *> &Metal_DeferredQueue()
+{
+    static std::vector<IUnknown9Like *> queue;
+    return queue;
+}
+} // namespace
+
+void Metal_QueueDeferredRelease(IUnknown9Like *handle)
+{
+    if (!handle)
+        return;
+    std::lock_guard<std::mutex> lock(Metal_DeferredMutex());
+    Metal_DeferredQueue().push_back(handle);
+}
+
+void Metal_DrainDeferredReleases(void)
+{
+    // Loop: a drained Release can queue further handles (surface ->
+    // parent chain). Each Release strictly drops a refcount, so this
+    // terminates; the cap is a belt-and-braces bound, leftovers drain
+    // at the next call site.
+    for (unsigned round = 0; round < 64; ++round) {
+        std::vector<IUnknown9Like *> batch;
+        {
+            std::lock_guard<std::mutex> lock(Metal_DeferredMutex());
+            if (Metal_DeferredQueue().empty())
+                return;
+            batch.swap(Metal_DeferredQueue());
+        }
+        for (IUnknown9Like *handle : batch)
+            handle->Release();
+    }
+}
+
+// BOUNDFIX singleton immortal ref: exactly one extra AddRef per native,
+// ever (backbuffer placeholder + swap chain). The set is keyed by native
+// pointer and never erased — the natives themselves are immortal
+// file-statics, so the key can never be reused by another object.
+void Metal_TakeImmortalRefOnce(void *native, IUnknown9Like *handle)
+{
+    if (!native || !handle)
+        return;
+    static std::unordered_set<void *> immortal;
+    {
+        std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
+        if (!immortal.insert(native).second)
+            return;
+    }
+    handle->AddRef();
+}
+
 // ---------------------------------------------------------------------------
 // Logging (mirror the bridge's [nx-dxvk] prefix style, but [nx-metal]).
 // ---------------------------------------------------------------------------

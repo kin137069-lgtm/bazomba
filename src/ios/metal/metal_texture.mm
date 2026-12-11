@@ -980,6 +980,7 @@ HRESULT IDirect3DTexture9::GetSurfaceLevel(UINT level, IDirect3DSurface9 **surfa
     native->device = tex->device;
     native->usage = tex->usage;
     native->parentTexture = tex;
+    native->parentHandle = this; // BOUNDFIX: owning ref, see below
     native->parentLevel = level;
     native->parentFace = 0;
     // Link the surface to the texture's GPU texture. Level 0 shares the
@@ -1000,6 +1001,11 @@ HRESULT IDirect3DTexture9::GetSurfaceLevel(UINT level, IDirect3DSurface9 **surfa
                                                              slices:NSMakeRange(0, tex->faces)];
         }
     }
+    // BOUNDFIX: AddRef the parent BEFORE Wrap. On Wrap failure the native
+    // is deleted inside Wrap and its cleanup queues parentHandle for
+    // deferred release, so this ref is balanced either way — never
+    // Release it again here (double-release).
+    this->AddRef();
     return Metal_Wrap(native, surface);
 }
 
@@ -1093,6 +1099,7 @@ HRESULT IDirect3DCubeTexture9::GetCubeMapSurface(D3DCUBEMAP_FACES face, UINT lev
     native->device = tex->device;
     native->usage = tex->usage;
     native->parentTexture = tex;
+    native->parentHandle = this; // BOUNDFIX: owning ref, see below
     native->parentLevel = level;
     native->parentFace = (unsigned)face;
     if (!tex->tex)
@@ -1104,6 +1111,7 @@ HRESULT IDirect3DCubeTexture9::GetCubeMapSurface(D3DCUBEMAP_FACES face, UINT lev
                                                          levels:NSMakeRange(level, 1)
                                                          slices:NSMakeRange((unsigned)face, 1)];
     }
+    this->AddRef(); // BOUNDFIX: balanced by Wrap-OOM queue / nxDestroy queue
     return Metal_Wrap(native, surface);
 }
 

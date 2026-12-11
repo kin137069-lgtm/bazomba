@@ -231,14 +231,15 @@ extern "C" void IOS_DiagMetalSum(const char *category) {
     long long countedMiB = (long long)((ms.texBytes + ms.rtBytes +
                                         ms.bufBytes + ms.constBytes) >> 20);
     IOS_DiagSummary(category ? category : "metalsum",
-        "metalsum: t=%.1f metal=%lld tex=%llu/%u rt=%llu/%u buf=%llu/%u const=%llu pipe=%u evict=%u samp=%u lib=%u fnCache=%u archHit=%u archMiss=%u archAdd=%u archAddFail=%u archFile=%lld cpuShader=%llu staging=%llu resid=%lld",
+        "metalsum: t=%.1f metal=%lld tex=%llu/%u rt=%llu/%u buf=%llu/%u const=%llu pipe=%u evict=%u samp=%u libHolders=%u fnCache=%u fnCacheVerifyFail=%u boundRepl=%u boundSame=%u danglingTex=%u archHit=%u archMiss=%u archAdd=%u archAddFail=%u archFile=%lld cpuShader=%llu staging=%llu resid=%lld",
         diagNow() - s_t0, metalMiB,
         (unsigned long long)(ms.texBytes >> 20), ms.texCount,
         (unsigned long long)(ms.rtBytes >> 20), ms.rtCount,
         (unsigned long long)(ms.bufBytes >> 20), ms.bufCount,
         (unsigned long long)(ms.constBytes >> 20),
         ms.pipeCount, ms.pipeEvicted, ms.samplerCount,
-        ms.libCount, ms.fnCacheCount,
+        ms.libCount, ms.fnCacheCount, ms.fnCacheVerifyFails,
+        ms.boundRepl, ms.boundSame, ms.danglingTex,
         ms.archiveHits, ms.archiveMisses,
         ms.archiveAdds, ms.archiveAddFails,
         ms.archiveFileBytes,

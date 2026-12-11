@@ -57,6 +57,13 @@ bool Metal_RemoveOpenQuery(MetalDeviceState *state, MetalQuery *q)
         --state->openQueryDepth;
         state->openQuery[state->openQueryDepth] = nullptr;
         state->openQuerySlot[state->openQueryDepth] = 0;
+        // BOUNDFIX: balance the BEGIN AddRef. Release AFTER unlinking so
+        // a destroy (engine already released its ref) cannot leave the
+        // stack pointing at freed memory. q/facade are read before the
+        // Release; nothing touches q after it.
+        IDirect3DQuery9 *facade = q->facade;
+        if (facade)
+            facade->Release();
         return true;
     }
     return false;
@@ -125,6 +132,10 @@ HRESULT IDirect3DQuery9::Issue(DWORD issueFlags)
         // CPU->GPU pattern (const ring, VB/IB locks).
         ((uint64_t *)state->visBuffer.contents)[slot] = 0;
         q->slot = slot;
+        // BOUNDFIX: the stack holds a ref, so releasing an open query
+        // cannot free it under the stack (address-reuse END removal).
+        if (q->facade)
+            q->facade->AddRef();
         state->openQuery[state->openQueryDepth] = q;
         state->openQuerySlot[state->openQueryDepth] = slot;
         ++state->openQueryDepth;

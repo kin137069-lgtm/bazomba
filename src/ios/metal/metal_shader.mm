@@ -787,6 +787,19 @@ uint64_t Metal_Fnv1a(const void *data, size_t len, uint64_t h = 1469598103934665
     return h;
 }
 
+// DEDUPHARDEN: second independent hash for fnCache verify — FNV-1
+// (multiply-then-xor, different seed) over the same token stream +
+// stage, so a primary-hash collision does not also collide here.
+uint64_t Metal_FnHash2(const DWORD *tokens, unsigned tokenCount, bool isPixel) {
+    uint64_t h = 0x84222325cbf29ce4ull;
+    const uint8_t *p = (const uint8_t *)tokens;
+    const size_t len = (size_t)tokenCount * sizeof(DWORD);
+    for (size_t i = 0; i < len; ++i) { h *= 1099511628211ull; h ^= p[i]; }
+    h *= 1099511628211ull;
+    h ^= isPixel ? 0xA5ull : 0x5Aull;
+    return h ? h : 1; // 0 is the unverified sentinel
+}
+
 // Cache tag for the MSL source cache and the binary archive filename.
 // Bumped msl2 -> msl3 on 2026-12-09: the varying table gained TEXCOORD9-15
 // (the 00:05 device test failed 65 shaders with "no member named
@@ -1030,12 +1043,22 @@ struct MetalFnCacheEntry {
     id<MTLFunction> function = nil;
     MslShaderInfo info;
     std::list<uint64_t>::iterator lruIt;
+    // DEDUPHARDEN verify fields: a second independent hash of the token
+    // stream, its DWORD count, and the device the library was compiled
+    // on. hash2/tokenCount are 0 for precompile-inserted entries (no
+    // token stream there) — 0 = unverified, verify only when both sides
+    // are nonzero. device is always known at insert.
+    uint64_t hash2 = 0;
+    unsigned tokenCount = 0;
+    id<MTLDevice> device = nil;
 };
 const size_t kFnCacheCap = 3072;
 std::unordered_map<uint64_t, MetalFnCacheEntry> g_fnCache;
 std::list<uint64_t> g_fnCacheLru; // front = most recently used
 unsigned g_fnCacheHits = 0;
 unsigned g_fnCacheEvicts = 0;
+std::atomic<unsigned> g_fnCacheVerifyFails{0}; // DEDUPHARDEN (atomic: metalsum reads lock-free)
+unsigned g_fnCachePeak = 0;        // DEDUPHARDEN retention peak
 std::atomic<bool> g_fnCacheEvictPending{false}; // memory warning while mutex busy
 // ARCHIVEFIX2: PIPELINE archive counters (were per-shader function
 // lookups, which always missed — addFunction stored nothing).
@@ -1438,9 +1461,38 @@ void Metal_FnCacheApplyPendingEvictLocked() {
         Metal_FnCacheClearLocked("memory warning, deferred");
 }
 
-bool Metal_FnCacheLookupLocked(uint64_t hash, MetalFnCacheEntry *out) {
+// DEDUPHARDEN: verify hash2/tokenCount/device when both sides know
+// them (0/nil = unverified sentinel, from the precompile insert path).
+// A mismatch is a miss AND evicts the entry, so the correct compile
+// that follows can insert in its place instead of colliding forever.
+bool Metal_FnCacheLookupLocked(uint64_t hash, uint64_t hash2,
+                               unsigned tokenCount, id<MTLDevice> device,
+                               MetalFnCacheEntry *out) {
     auto it = g_fnCache.find(hash);
     if (it == g_fnCache.end()) return false;
+    const MetalFnCacheEntry &e = it->second;
+    const bool mismatch =
+        (hash2 && e.hash2 && hash2 != e.hash2) ||
+        (tokenCount && e.tokenCount && tokenCount != e.tokenCount) ||
+        (device && e.device && device != e.device);
+    if (mismatch) {
+        g_fnCacheVerifyFails.fetch_add(1, std::memory_order_relaxed);
+        ++g_fnCacheEvicts;
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Metal_Log("fncache: DEDUPHARDEN verify mismatch hash=%016llx hash2=%016llx/%016llx tokens=%u/%u device=%p/%p — entry evicted, treated as miss",
+                      (unsigned long long)hash,
+                      (unsigned long long)hash2, (unsigned long long)e.hash2,
+                      tokenCount, e.tokenCount,
+                      (__bridge const void *)device,
+                      (__bridge const void *)e.device);
+        }
+        g_fnCacheLru.erase(e.lruIt);
+        g_fnCache.erase(it);
+        g_metalMemFnCacheCount.fetch_sub(1, std::memory_order_relaxed); // P8
+        return false;
+    }
     g_fnCacheLru.erase(it->second.lruIt);
     g_fnCacheLru.push_front(hash);
     it->second.lruIt = g_fnCacheLru.begin();
@@ -1448,15 +1500,22 @@ bool Metal_FnCacheLookupLocked(uint64_t hash, MetalFnCacheEntry *out) {
     return true;
 }
 
-void Metal_FnCacheInsertLocked(uint64_t hash, id<MTLLibrary> library,
+void Metal_FnCacheInsertLocked(uint64_t hash, uint64_t hash2,
+                               unsigned tokenCount, id<MTLDevice> device,
+                               id<MTLLibrary> library,
                                id<MTLFunction> function, const MslShaderInfo &info) {
     if (!library || !function) return;
     auto it = g_fnCache.find(hash);
     if (it != g_fnCache.end()) {
+        // First writer wins; upgrade unverified fields when this writer
+        // knows them (precompile inserted first, compile verifies later).
+        if (!it->second.hash2 && hash2) it->second.hash2 = hash2;
+        if (!it->second.tokenCount && tokenCount) it->second.tokenCount = tokenCount;
+        if (!it->second.device && device) it->second.device = device;
         g_fnCacheLru.erase(it->second.lruIt);
         g_fnCacheLru.push_front(hash);
         it->second.lruIt = g_fnCacheLru.begin();
-        return; // first writer wins; identical hash = identical function
+        return;
     }
     g_fnCacheLru.push_front(hash);
     MetalFnCacheEntry entry;
@@ -1464,8 +1523,13 @@ void Metal_FnCacheInsertLocked(uint64_t hash, id<MTLLibrary> library,
     entry.function = function;
     entry.info = info;
     entry.lruIt = g_fnCacheLru.begin();
+    entry.hash2 = hash2;
+    entry.tokenCount = tokenCount;
+    entry.device = device;
     g_fnCache.emplace(hash, entry);
     g_metalMemFnCacheCount.fetch_add(1, std::memory_order_relaxed); // P8
+    if ((unsigned)g_fnCache.size() > g_fnCachePeak)
+        g_fnCachePeak = (unsigned)g_fnCache.size(); // DEDUPHARDEN retention
     while (g_fnCache.size() > kFnCacheCap) {
         const uint64_t victim = g_fnCacheLru.back();
         g_fnCacheLru.pop_back();
@@ -1646,8 +1710,9 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
         uint64_t hash = Metal_Fnv1a(sh->bytecode, tokenCount * sizeof(DWORD));
         uint8_t stage = sh->isPixel ? 1 : 0;
         hash = Metal_Fnv1a(&stage, 1, hash);
+        const uint64_t hash2 = Metal_FnHash2(sh->bytecode, tokenCount, sh->isPixel);
         MetalFnCacheEntry cached;
-        if (Metal_FnCacheLookupLocked(hash, &cached)) {
+        if (Metal_FnCacheLookupLocked(hash, hash2, tokenCount, device, &cached)) {
             ++g_fnCacheHits;
             if ((g_fnCacheHits % 5000) == 1)
                 Metal_Log("fncache: hit hash=%016llx stage=%s (hits=%u evicts=%u size=%zu) — source compile skipped",
@@ -1848,8 +1913,10 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
     g_shaderCompileHashes.insert(hash);
 
     // ONBUILD: publish to the dedup cache so the next material/zone with
-    // this hash skips the source compile entirely.
-    Metal_FnCacheInsertLocked(hash, lib, fn, info);
+    // this hash skips the source compile entirely. DEDUPHARDEN verify
+    // fields from the owned copy (still live here; freed just below).
+    Metal_FnCacheInsertLocked(hash, Metal_FnHash2(copy, tokenCount, sh->isPixel),
+                              tokenCount, device, lib, fn, info);
 
     // SHADERMEM (F5): dead CPU retention — mslSource + owned bytecode
     // are never re-read after success (compiled guard blocks re-entry).
@@ -1902,6 +1969,8 @@ void Metal_GetShaderCompileStats(MetalShaderCompileStats *out)
     out->fnCacheHits = g_fnCacheHits;
     out->fnCacheEvicts = g_fnCacheEvicts;
     out->fnCacheSize = (unsigned)g_fnCache.size();
+    out->fnCacheVerifyFails = g_fnCacheVerifyFails.load(std::memory_order_relaxed); // DEDUPHARDEN
+    out->fnCachePeak = g_fnCachePeak;               // DEDUPHARDEN
     out->archiveAddMs = (double)g_archiveAddUsTotal.load(std::memory_order_acquire) / 1000.0;
     out->archiveAddMaxMs = (double)g_archiveAddUsMax.load(std::memory_order_acquire) / 1000.0;
 }
@@ -1915,6 +1984,13 @@ void Metal_GetArchiveCounts(unsigned *hits, unsigned *misses,
     if (misses) *misses = g_pipelineArchiveMisses.load(std::memory_order_relaxed);
     if (adds) *adds = g_pipelineArchiveAdds.load(std::memory_order_relaxed);
     if (addFails) *addFails = g_pipelineArchiveAddFails.load(std::memory_order_relaxed);
+}
+
+// DEDUPHARDEN: lock-free verify-fail count for metalsum (never blocks
+// the diag/memory-warning path on g_shaderMutex).
+unsigned Metal_FnCacheVerifyFails(void)
+{
+    return g_fnCacheVerifyFails.load(std::memory_order_relaxed);
 }
 
 // PROBES1 P8 (metalsum): archive file size in bytes, both archive
@@ -2006,7 +2082,9 @@ bool Metal_PrecompileShaderHash(uint64_t hash, bool isPixel, id<MTLDevice> devic
         {
             std::lock_guard<std::mutex> lock(g_shaderMutex);
             Metal_FnCacheApplyPendingEvictLocked();
-            if (Metal_FnCacheLookupLocked(hash, nullptr)) return true;
+            // DEDUPHARDEN: no token stream here — hash2/tokenCount
+            // unverified (0), device still verified.
+            if (Metal_FnCacheLookupLocked(hash, 0, 0, device, nullptr)) return true;
         }
         char path[1024], infoPath[1024];
         Metal_CachePath(path, sizeof(path), hash, isPixel);
@@ -2042,7 +2120,7 @@ bool Metal_PrecompileShaderHash(uint64_t hash, bool isPixel, id<MTLDevice> devic
                                                    : (isPixel ? "fragment_main" : "vertex_main")]];
         if (!fn) return false;
         std::lock_guard<std::mutex> lock(g_shaderMutex);
-        Metal_FnCacheInsertLocked(hash, lib, fn, info);
+        Metal_FnCacheInsertLocked(hash, 0, 0, device, lib, fn, info);
         ++g_shaderCompileCount;
         ++g_shaderCompileHits; // source-cache hit by construction
         g_shaderCompileTotalMs += compileMs;
@@ -2057,7 +2135,7 @@ bool Metal_FunctionForHash(uint64_t hash, bool isPixel, id<MTLDevice> device,
     if (!Metal_PrecompileShaderHash(hash, isPixel, device)) return false;
     std::lock_guard<std::mutex> lock(g_shaderMutex);
     MetalFnCacheEntry entry;
-    if (!Metal_FnCacheLookupLocked(hash, &entry)) return false;
+    if (!Metal_FnCacheLookupLocked(hash, 0, 0, device, &entry)) return false;
     if (outFunction) *outFunction = entry.function;
     return entry.function != nil;
 }

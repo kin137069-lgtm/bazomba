@@ -236,6 +236,12 @@ struct MetalSurface {
     // UnlockRect uploads surface staging into the parent at this
     // level/face. Null for standalone surfaces.
     MetalTexture *parentTexture = nullptr;
+    // BOUNDFIX: owning ref on the parent texture FACADE (GetSurfaceLevel/
+    // GetCubeMapSurface AddRef `this`). Released via the deferred-release
+    // queue from nxDestroy/Wrap-OOM — never directly there, because both
+    // run under the registry mutex and Release re-takes it (deadlock).
+    // Null for standalone/diag/backbuffer surfaces.
+    IDirect3DBaseTexture9 *parentHandle = nullptr;
     unsigned parentLevel = 0, parentFace = 0;
     // Destructor frees readbackBits only; MTL objects are ARC-released.
     // Defined in metal_texture.mm.
@@ -335,6 +341,9 @@ struct MetalQuery {
     id<MTLCommandBuffer> queryCmdBuf = nil;  // OCCQ buffer holding END (retained)
     bool resultReady = false;                // OCCQ count latched in result
     double getDataFirstPollMs = 0;           // OCCQ bounded-spin clock
+    IDirect3DQuery9 *facade = nullptr;       // BOUNDFIX: set in CreateQuery;
+                                             // open-query stack AddRefs it
+                                             // on BEGIN, Releases on END-remove
 };
 
 // Swap chain: wraps the CAMetalLayer. The backbuffer surface is a
@@ -366,6 +375,18 @@ std::mutex &Metal_RegistryMutex();
 // destroy. Declared here (before Metal_Wrap) because the lambda uses it.
 void Metal_FreeShader(MetalShader *sh);
 
+// BOUNDFIX deferred release (metal_factory.mm): queue a facade handle for
+// Release OUTSIDE the registry mutex. nxDestroy and Metal_Wrap's OOM paths
+// run under that mutex, so a nested Release there would deadlock on the
+// non-recursive mutex. Drained at PresentPassSetup/SetRenderTarget/
+// SetDepthStencilSurface entry (render thread, no locks held).
+void Metal_QueueDeferredRelease(IUnknown9Like *handle);
+void Metal_DrainDeferredReleases(void);
+// BOUNDFIX singleton immortal ref (metal_factory.mm): one extra AddRef per
+// native, ever, so the backbuffer placeholder / swap chain facade can
+// never Release to zero and delete the native under its file-static.
+void Metal_TakeImmortalRefOnce(void *native, IUnknown9Like *handle);
+
 template <typename Native, typename Handle>
 inline HRESULT Metal_Wrap(Native *native, Handle **output)
 {
@@ -380,6 +401,17 @@ inline HRESULT Metal_Wrap(Native *native, Handle **output)
     Handle *handle = new(std::nothrow) Handle;
     if (!handle) {
         // No native Release exists (plain struct) — delete it outright.
+        // DEDUPHARDEN/BOUNDFIX: run the same owned-resource cleanup as
+        // nxDestroy first (shader bytecode/MSL + P8 counts; surface
+        // parent ref via the deferred queue — registry mutex is held).
+        if constexpr (std::is_same_v<Native, MetalShader>)
+            Metal_FreeShader(static_cast<MetalShader *>(native));
+        if constexpr (std::is_same_v<Native, MetalSurface>) {
+            auto *surf = static_cast<MetalSurface *>(native);
+            if (surf->parentHandle)
+                Metal_QueueDeferredRelease(surf->parentHandle);
+            surf->parentHandle = nullptr;
+        }
         delete native;
         return E_OUTOFMEMORY;
     }
@@ -392,6 +424,34 @@ inline HRESULT Metal_Wrap(Native *native, Handle **output)
         auto *h = static_cast<Handle *>(p);
         if constexpr (std::is_same_v<Native, MetalShader>)
             Metal_FreeShader(static_cast<MetalShader *>(h->nxNative));
+        if constexpr (std::is_same_v<Native, MetalSurface>) {
+            // BOUNDFIX: parent ref released deferred — nxDestroy runs
+            // under the registry mutex (Release), a direct parent
+            // Release here would re-take it and deadlock.
+            auto *surf = static_cast<MetalSurface *>(h->nxNative);
+            if (surf->parentHandle)
+                Metal_QueueDeferredRelease(surf->parentHandle);
+            surf->parentHandle = nullptr;
+        }
+        if constexpr (std::is_same_v<Native, MetalDeviceState>) {
+            // BOUNDFIX: slot refs (bound textures/streams/index/decl/
+            // shaders/RT/DS + open-query stack) released deferred for
+            // the same mutex reason; drained at next Present/Set.
+            auto *st = static_cast<MetalDeviceState *>(h->nxNative);
+            for (auto *t : st->boundTexture)
+                if (t) Metal_QueueDeferredRelease(t);
+            for (auto *vb : st->streamSource)
+                if (vb) Metal_QueueDeferredRelease(vb);
+            if (st->indexBuffer) Metal_QueueDeferredRelease(st->indexBuffer);
+            if (st->vertexDecl) Metal_QueueDeferredRelease(st->vertexDecl);
+            if (st->vertexShader) Metal_QueueDeferredRelease(st->vertexShader);
+            if (st->pixelShader) Metal_QueueDeferredRelease(st->pixelShader);
+            if (st->renderTarget) Metal_QueueDeferredRelease(st->renderTarget);
+            if (st->depthStencil) Metal_QueueDeferredRelease(st->depthStencil);
+            for (unsigned i = 0; i < st->openQueryDepth && i < 4; ++i)
+                if (st->openQuery[i] && st->openQuery[i]->facade)
+                    Metal_QueueDeferredRelease(st->openQuery[i]->facade);
+        }
         delete static_cast<Native *>(h->nxNative);
         delete h;
     };
@@ -407,6 +467,15 @@ inline HRESULT Metal_Wrap(Native *native, Handle **output)
     } catch (const std::bad_alloc &) {
         Metal_Registry().erase(native);
         delete handle;
+        // DEDUPHARDEN/BOUNDFIX: same cleanup as the handle-OOM path.
+        if constexpr (std::is_same_v<Native, MetalShader>)
+            Metal_FreeShader(static_cast<MetalShader *>(native));
+        if constexpr (std::is_same_v<Native, MetalSurface>) {
+            auto *surf = static_cast<MetalSurface *>(native);
+            if (surf->parentHandle)
+                Metal_QueueDeferredRelease(surf->parentHandle);
+            surf->parentHandle = nullptr;
+        }
         delete native;
         return E_OUTOFMEMORY;
     }
@@ -495,6 +564,8 @@ struct MetalShaderCompileStats {
     unsigned fnCacheHits = 0; // ONBUILD: hash->function dedup cache hits (source compile skipped)
     unsigned fnCacheEvicts = 0; // ONBUILD: dedup-cache evictions (LRU cap + memory-warning evict-all)
     unsigned fnCacheSize = 0; // ONBUILD: dedup-cache entries resident now (cap 3072)
+    unsigned fnCacheVerifyFails = 0; // DEDUPHARDEN: hash2/tokenCount/device mismatches (treated as miss, entry evicted)
+    unsigned fnCachePeak = 0; // DEDUPHARDEN: peak retained dedup-cache entries this session (retention counter)
     double archiveAddMs = 0.0; // ONBUILD: summed miss-path pipeline create+archive-add ms
     double archiveAddMaxMs = 0.0; // ONBUILD: slowest single miss-path create+add ms
 };
@@ -531,7 +602,9 @@ struct MetalMemStats {
     uint64_t bufBytes = 0;    unsigned bufCount = 0;
     uint64_t constBytes = 0;
     unsigned pipeCount = 0, pipeEvicted = 0, samplerCount = 0;
-    unsigned libCount = 0, fnCacheCount = 0;
+    unsigned libCount = 0, fnCacheCount = 0; // libCount = live shader HOLDERS of a library, not distinct libraries (DEDUPHARDEN annotation)
+    unsigned boundRepl = 0, boundSame = 0, danglingTex = 0; // BOUNDFIX slot counters
+    unsigned fnCacheVerifyFails = 0; // DEDUPHARDEN
     unsigned archiveHits = 0, archiveMisses = 0;
     unsigned archiveAdds = 0, archiveAddFails = 0;
     long long archiveFileBytes = -1; // bytes (both archive files); -1 = none
@@ -544,6 +617,7 @@ long long Metal_ShaderArchiveFileBytes(void);
 // Existing g_pipelineArchive* counters, read relaxed (metal_shader.mm).
 void Metal_GetArchiveCounts(unsigned *hits, unsigned *misses,
                             unsigned *adds, unsigned *addFails);
+unsigned Metal_FnCacheVerifyFails(void); // DEDUPHARDEN, lock-free
 
 // ONBUILD (2026-12-11, one-build-at-first-launch): hash->function dedup
 // cache controls + background precompile entry (metal_shader.mm).

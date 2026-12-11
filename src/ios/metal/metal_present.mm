@@ -240,7 +240,10 @@ HRESULT IDirect3DSwapChain9::GetBackBuffer(UINT backBuffer, D3DBACKBUFFER_TYPE t
     MetalSurface *native = Metal_BackbufferSurface(sc->state);
     if (!native)
         return E_OUTOFMEMORY;
-    return Metal_Wrap(native, surface);
+    HRESULT hr = Metal_Wrap(native, surface);
+    if (hr == S_OK)
+        Metal_TakeImmortalRefOnce(native, *surface); // BOUNDFIX singleton
+    return hr;
 }
 
 } // namespace kisak_d3d9
