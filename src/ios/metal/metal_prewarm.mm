@@ -5,8 +5,10 @@
 // Not every map alone not every campaign area alone the whole game."
 //
 // HOW IT WORKS
-//   Metal_PrewarmAllZones() runs once, on the engine thread, from the end
-//   of Com_Init (after CL_InitRenderer + Com_LoadFrontEnd). For every game
+//   Metal_PrewarmAllZones() runs once, on the engine thread, from Com_Init
+//   after CL_InitRenderer and BEFORE Com_LoadFrontEnd (AUTOBUILD: a fresh
+//   frontend load itself cold-compiles thousands of shaders, so building
+//   after it never gets reached in reasonable time). For every game
 //   zone it loads the zone synchronously (DB_LoadXAssets, sync=1), which
 //   loads the zone's materials — and material load creates the shaders
 //   EAGERLY: Load_CreateMaterialPixelShader/VertexShader
@@ -117,6 +119,7 @@
 #include <thread>
 #include <unordered_set>
 #include <sys/stat.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <sys/qos.h>
 #include <mach/mach.h>
@@ -1068,6 +1071,111 @@ void FillLoadPrecompileList() {
     fclose(f);
 }
 
+// AUTOBUILD (2026-12-11, Hamza's SideStore test): the building decision
+// must be based on the assets actually on disk, not markers alone. The
+// SideStore container was fresh (cache entries=2, archive=0) yet the
+// intro compiled 2,392 shaders on demand for 71 s because the prewarm
+// call sat AFTER Com_LoadFrontEnd: loading the frontend itself paid the
+// cold compiles before the sweep/fill gate was ever reached. The call
+// now runs before the frontend load (common.cpp), and this inventory
+// proves at startup what archive/source state the decision saw.
+// Thresholds are deliberately far below a completed build (fill DONE:
+// 25,970 pipelines, 42 MB archive; distinct shaders ~17.8k) and far
+// above a play-only session archive (110,816 bytes / 3 pipelines in the
+// SideStore log), so a tiny/corrupt archive or missing source cache can
+// never masquerade as built, while Hamza's real archive never re-fills.
+const long long kAutobuildArchiveMinBytes = 1000000;
+const unsigned kAutobuildSourceMinFiles = 1000;
+
+struct AutobuildInventory {
+    unsigned archiveFiles = 0;
+    long long archiveBytes = 0;
+    unsigned loadableFiles = 0;
+    long long loadableBytes = 0;
+    unsigned unloadableFiles = 0;
+    unsigned sourceFiles = 0;
+    unsigned infoFiles = 0;
+    bool validated = false;
+};
+
+AutobuildInventory AutobuildScan(bool validateArchives) {
+    AutobuildInventory inv;
+    const char *dir = Metal_CacheDir();
+    if (!dir || !*dir) return inv;
+    std::vector<std::string> archivePaths;
+    std::vector<long long> archiveSizes;
+    char archivePrefix[128], sourcePrefix[128];
+    snprintf(archivePrefix, sizeof(archivePrefix), "pipelines-%s", kPrewarmTag);
+    snprintf(sourcePrefix, sizeof(sourcePrefix), "%s-", kPrewarmTag);
+    const size_t archivePrefixLen = strlen(archivePrefix);
+    const size_t sourcePrefixLen = strlen(sourcePrefix);
+    const char *archiveSuffix = ".metallibarchive";
+    const size_t archiveSuffixLen = strlen(archiveSuffix);
+    if (DIR *d = opendir(dir)) {
+        while (dirent *e = readdir(d)) {
+            const char *name = e->d_name;
+            const size_t len = strlen(name);
+            if (strncmp(name, archivePrefix, archivePrefixLen) == 0 &&
+                len >= archivePrefixLen + archiveSuffixLen &&
+                strcmp(name + len - archiveSuffixLen, archiveSuffix) == 0) {
+                char full[1200];
+                snprintf(full, sizeof(full), "%s/%s", dir, name);
+                struct stat st;
+                if (stat(full, &st) == 0 && st.st_size > 0) {
+                    ++inv.archiveFiles;
+                    inv.archiveBytes += (long long)st.st_size;
+                    archivePaths.emplace_back(full);
+                    archiveSizes.push_back((long long)st.st_size);
+                }
+            } else if (strncmp(name, sourcePrefix, sourcePrefixLen) == 0 &&
+                       len > sourcePrefixLen + 6 &&
+                       strcmp(name + len - 6, ".metal") == 0) {
+                ++inv.sourceFiles;
+            } else if (strncmp(name, sourcePrefix, sourcePrefixLen) == 0 &&
+                       len > sourcePrefixLen + 5 &&
+                       strcmp(name + len - 5, ".info") == 0) {
+                ++inv.infoFiles;
+            }
+        }
+        closedir(d);
+    }
+    if (validateArchives && !archivePaths.empty()) {
+        inv.validated = true;
+        id<MTLDevice> device = FillDevice();
+        if (device) {
+            for (size_t i = 0; i < archivePaths.size(); ++i) {
+                @autoreleasepool {
+                    MTLBinaryArchiveDescriptor *desc =
+                        [[MTLBinaryArchiveDescriptor alloc] init];
+                    desc.url = [NSURL fileURLWithPath:
+                        [NSString stringWithUTF8String:archivePaths[i].c_str()]];
+                    NSError *err = nil;
+                    id<MTLBinaryArchive> archive =
+                        [device newBinaryArchiveWithDescriptor:desc error:&err];
+                    if (archive) {
+                        ++inv.loadableFiles;
+                        inv.loadableBytes += archiveSizes[i];
+                    } else {
+                        ++inv.unloadableFiles;
+                        Metal_Log("autobuild: archive unloadable path=%s bytes=%lld error=%s",
+                                  archivePaths[i].c_str(), archiveSizes[i],
+                                  err ? [[err localizedDescription] UTF8String] : "?");
+                    }
+                }
+            }
+        }
+    }
+    return inv;
+}
+
+bool AutobuildArchiveAdequate(const AutobuildInventory &inv) {
+    const long long bytes = inv.validated ? inv.loadableBytes : inv.archiveBytes;
+    return bytes >= kAutobuildArchiveMinBytes;
+}
+bool AutobuildSourceAdequate(const AutobuildInventory &inv) {
+    return inv.sourceFiles >= kAutobuildSourceMinFiles;
+}
+
 // Load fill state once per session: manifest (interrupted zones become
 // failed, never retried — same contract as the sweep), precompile list,
 // and journal replay FIRST (exact real variants, incl. non-material
@@ -1093,12 +1201,20 @@ void FillBegin() {
         // non-empty never takes this path: resume is untouched.
         char marker[1024];
         FillMarkerPath(marker, sizeof(marker));
-        if (g_fill.headerValid && PrewarmFileExists(marker) &&
-            Metal_ShaderArchiveFileBytes() <= 0) {
-            Metal_Log("archivefill: DONE marker present but pipeline archive missing/empty — resetting fill so zones re-fill");
-            IOS_DiagNote("archivefill: DONE marker present but pipeline archive missing/empty — resetting fill");
-            g_fill.status.assign(g_fill.zones.size(), 0);
+        const AutobuildInventory inv = AutobuildScan(false);
+        bool allTerminal = true;
+        for (int status : g_fill.status)
+            if (status != 1 && status != 4) allTerminal = false;
+        if (g_fill.headerValid &&
+            (PrewarmFileExists(marker) || allTerminal) &&
+            (!AutobuildArchiveAdequate(inv) || !AutobuildSourceAdequate(inv))) {
+            Metal_Log("archivefill: fill claimed done but archive/source inadequate (archiveBytes=%lld sourceFiles=%u) — resetting fill so zones re-fill",
+                      inv.archiveBytes, inv.sourceFiles);
+            IOS_DiagNote("archivefill: fill claimed done but archive/source inadequate — resetting fill");
+            for (int &status : g_fill.status)
+                if (status == 1) status = 0;
             remove(marker);
+            FillWriteManifest(g_fill);
         }
     }
     for (size_t i = 0; i < g_fill.zones.size(); ++i) {
@@ -1138,7 +1254,7 @@ bool FillMarkerValid() {
     // FILLHARDEN C: the marker only counts while the archive it vouches
     // for exists with size > 0 (primary + -b summed). FillBegin resets
     // statuses + removes the marker in that state so zones re-fill.
-    return Metal_ShaderArchiveFileBytes() > 0;
+    return Metal_ShaderArchiveFileBytes() >= kAutobuildArchiveMinBytes;
 }
 
 // Write the fill marker + DONE proof line once every zone is done/failed.
@@ -1797,36 +1913,108 @@ extern "C" void Metal_MaybeWarmupFrontend(void) {
 extern "C" void Metal_PrewarmAllZones(void) {
     const char *dir = Metal_CacheDir();
     if (!dir || !*dir) {
-        Metal_Log("prewarm: no cache dir — sweep aborted, game starts as today");
+        Metal_Log("autobuild: decision=skip reason=no-cache-dir archiveFiles=0 archiveBytes=0 sourceFiles=0");
+        IOS_DiagNote("autobuild: decision=skip reason=no-cache-dir");
         return;
     }
 
-    char markerPath[1024];
+    char markerPath[1024], fillMarkerPath[1024];
     PrewarmMarkerPath(markerPath, sizeof(markerPath));
+    FillMarkerPath(fillMarkerPath, sizeof(fillMarkerPath));
 
     PrewarmState st = PrewarmReadManifest();
-    if (!st.headerValid) {
-        // Stale manifest/marker from a tag bump or list change: drop
-        // the marker so a re-sweep is not skipped, then start fresh.
-        remove(markerPath);
-    } else if (PrewarmFileExists(markerPath)) {
-        IOS_DiagSummary("prewarm", "prewarm: skipped (marker valid) tag=%s zones=%u",
-                        kPrewarmTag, kPrewarmZoneCount);
-        // ONBUILD: sweep done. If the archive fill is also done, this
-        // launch is pure under-the-hood: background-precompile the
-        // frontend/common function set into the dedup cache, no overlay,
-        // menu interactive immediately. If fill is absent (existing
-        // install whose sweep predates fill), run the one visible fill
-        // pass now — same zone loop, source-cache hits only, resumable.
-        if (FillMarkerValid()) {
-            Metal_Log("archivefill: skipped (marker valid) — background precompile only");
-            StartBackgroundPrecompile();
-            return;
+    FillState fillSt = FillReadManifest();
+    const bool sweepMarker = PrewarmFileExists(markerPath);
+    const bool fillMarker = PrewarmFileExists(fillMarkerPath);
+    const bool sweepClaim = st.headerValid && sweepMarker;
+    const bool fillClaim = fillSt.headerValid && fillMarker;
+    // Validate archive loadability whenever a marker could make us skip
+    // or the bytes alone look adequate: a corrupt archive must build,
+    // not masquerade as done (same class as missing/empty).
+    AutobuildInventory inv = AutobuildScan(false);
+    if (sweepClaim || fillClaim ||
+        inv.archiveBytes >= kAutobuildArchiveMinBytes)
+        inv = AutobuildScan(true);
+    const bool archiveAdequate = AutobuildArchiveAdequate(inv);
+    const bool sourceAdequate = AutobuildSourceAdequate(inv);
+    const bool assetsAdequate = archiveAdequate && sourceAdequate;
+
+    unsigned sweepDone = 0, sweepFailed = 0, sweepPending = 0;
+    for (int status : st.status) {
+        if (status == 1) ++sweepDone;
+        else if (status == 2 || status == 4) ++sweepFailed;
+        else ++sweepPending;
+    }
+    unsigned fillDone = 0, fillFailed = 0, fillPending = 0;
+    for (int status : fillSt.status) {
+        if (status == 1) ++fillDone;
+        else if (status == 4) ++fillFailed;
+        else ++fillPending;
+    }
+    const bool sweepTerminal = sweepPending == 0;
+    const bool fillTerminal = fillPending == 0;
+
+    // Reset only the claims the on-disk assets contradict. A partial
+    // resume with adequate assets is untouched; Hamza's built archive +
+    // source cache take the skip path below and are never wiped.
+    bool resetSweep = false, resetFill = false;
+    if (!assetsAdequate) {
+        if ((sweepClaim && fillClaim) ||
+            (!sweepClaim && (sweepTerminal || !sourceAdequate))) {
+            for (int &status : st.status)
+                if (status == 1) { status = 0; resetSweep = true; }
+            if (sweepMarker) { remove(markerPath); resetSweep = true; }
+            if (resetSweep) PrewarmWriteManifest(st);
         }
+        if (fillClaim || fillTerminal || !archiveAdequate || !sourceAdequate) {
+            for (int &status : fillSt.status)
+                if (status == 1) { status = 0; resetFill = true; }
+            if (fillMarker) { remove(fillMarkerPath); resetFill = true; }
+            if (resetFill) FillWriteManifest(fillSt);
+        }
+    }
+    if (!st.headerValid) remove(markerPath);
+
+    const char *decision;
+    const char *reason;
+    if (sweepClaim && fillClaim && assetsAdequate) {
+        decision = "skip"; reason = "markers-valid-assets-adequate";
+    } else if (sweepClaim && !fillClaim) {
+        decision = "build-fill";
+        reason = assetsAdequate ? "fill-marker-absent" :
+                 !archiveAdequate ? "archive-inadequate" : "source-inadequate";
+    } else if (!sweepClaim && sweepTerminal && !assetsAdequate) {
+        decision = "build-sweep"; reason = "terminal-manifest-assets-inadequate";
+    } else if (!sweepClaim && inv.archiveFiles == 0 && inv.sourceFiles == 0) {
+        decision = "build-sweep"; reason = "fresh-install-empty-cache";
+    } else if (!sweepClaim) {
+        decision = "build-sweep"; reason = "sweep-marker-absent-or-invalid";
+    } else {
+        decision = "build-sweep"; reason = "assets-inadequate";
+    }
+    {
+        char line[1024];
+        snprintf(line, sizeof(line),
+                 "autobuild: decision=%s reason=%s archiveFiles=%u archiveBytes=%lld loadableFiles=%u loadableBytes=%lld unloadableFiles=%u sourceFiles=%u infoFiles=%u sweepMarker=%d sweepHeader=%d sweepDone=%u sweepFailed=%u sweepPending=%u fillMarker=%d fillHeader=%d fillDone=%u fillFailed=%u fillPending=%u resetSweep=%d resetFill=%d",
+                 decision, reason, inv.archiveFiles, inv.archiveBytes,
+                 inv.loadableFiles, inv.loadableBytes, inv.unloadableFiles,
+                 inv.sourceFiles, inv.infoFiles,
+                 sweepMarker ? 1 : 0, st.headerValid ? 1 : 0,
+                 sweepDone, sweepFailed, sweepPending,
+                 fillMarker ? 1 : 0, fillSt.headerValid ? 1 : 0,
+                 fillDone, fillFailed, fillPending,
+                 resetSweep ? 1 : 0, resetFill ? 1 : 0);
+        Metal_Log("%s", line);
+        IOS_DiagNote("%s", line);
+    }
+
+    if (strcmp(decision, "skip") == 0) {
+        StartBackgroundPrecompile();
+        return;
+    }
+    if (strcmp(decision, "build-fill") == 0) {
         RunArchiveFillPass(st);
         if (FillZoneStatus("frontend") != 1 && FillZoneStatus("frontend") != 4) {
-            // Frontend could not fill at Com_Init: retry its enumeration
-            // once the menu actually loads it (Metal_MaybeWarmupFrontend).
             s_warmupPending = true;
             s_warmupPendingSinceMs = Sys_Milliseconds();
             Metal_Log("archivefill: frontend fill deferred until the frontend loads");

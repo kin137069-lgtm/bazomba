@@ -1999,6 +1999,38 @@ void __cdecl Com_Init(char *commandLine)
     }
 #endif
 
+#if defined(KISAK_IOS) && defined(IOS_METAL)
+    // AUTOBUILD (2026-12-11, Hamza's SideStore test): decide/build BEFORE
+    // Com_LoadFrontEnd. The old call sat after it, but loading the
+    // frontend on a fresh container itself compiles thousands of shaders
+    // on demand (2,392 compiles / 71 s, menu 3-10 fps) before the sweep
+    // gate is ever reached — so first launch showed a 1 fps intro and no
+    // building screen. Renderer + hunk users are ready here; the sweep/
+    // fill loads shared + frontend zones itself, then Com_LoadFrontEnd
+    // reloads the frontend from the built source/archive caches.
+    {
+        const bool dedicated = IsDedicatedServer();
+        const bool renderer = cls.rendererStarted;
+        bool fastFile = useFastFile->current.enabled;
+        const bool error = *com_errorMessage != '\0';
+        if (!dedicated && renderer && !error && !fastFile) {
+            // bazomba data is fastfile/kbz only; a stale config disabling
+            // fastfiles would otherwise skip building and break zone loads.
+            Dvar_SetBool((dvar_s *)useFastFile, true);
+            fastFile = true;
+            printf("[ios-diag] autobuild gate: useFastFile forced on\n");
+            fflush(stdout);
+        }
+        const bool call = !dedicated && renderer && fastFile && !error;
+        printf("[ios-diag] autobuild gate: dedicated=%d renderer=%d useFastFile=%d error=%d decision=%s\n",
+               dedicated ? 1 : 0, renderer ? 1 : 0, fastFile ? 1 : 0,
+               error ? 1 : 0, call ? "call" : "skip");
+        fflush(stdout);
+        if (call)
+            Metal_PrewarmAllZones();
+    }
+#endif
+
 #ifdef KISAK_SP
     // SP retail divergence, RESOLVED (2026-08-06) -- a dedicated research pass plus independent
     // orchestrator re-verification of every address cited (see ORCHESTRATOR.md's "Intro-movie
@@ -2058,20 +2090,6 @@ void __cdecl Com_Init(char *commandLine)
         //BLOPS_NULLSUB();
         Com_LoadFrontEnd();
     }
-#endif
-
-#if defined(KISAK_IOS) && defined(IOS_METAL)
-    // Phase 3 (shader pre-warm): build every game shader now, on the
-    // first launch, and save the MSL source cache + manifest/marker for
-    // later launches. Runs after CL_InitRenderer (the Metal device
-    // exists) and Com_LoadFrontEnd (the menu is loaded; the intro Bink
-    // is only QUEUED — R_Cinematic_SetNextPlayback — and starts on the
-    // first Com_Frame, after this returns). The sweep is fail-open: any
-    // failure aborts it with no marker and the game starts exactly as
-    // today (shaders compile on demand). Guards: client only (not
-    // dedicated), renderer started, fastfiles on (zone loads need them).
-    if ( !IsDedicatedServer() && cls.rendererStarted && useFastFile->current.enabled )
-        Metal_PrewarmAllZones();
 #endif
 
     if (IsDedicatedServer())
