@@ -1758,7 +1758,7 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     RB_ClearBloomTarget(dstRt);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[srcRt].image);
 #ifdef KISAK_IOS
-    // GLOWSHIFT2 (2026-12-11, Hamza correction): glow of ALL lights
+    // GLOWSHIFT3 (2026-12-11, Hamza photo calibration): glow of ALL lights
     // is moved UP and LEFT vs the lights themselves (not up+right). In-buffer
     // centroids align with the scene (glowcent/PONG vs RESOLVED), so
     // the displacement enters at final bloom sampling/presentation,
@@ -1768,12 +1768,15 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     // magenta band). Correct at the last bloom stage: sample the
     // smooth quad at uv+(dx,-dy) with dx negative, shifting glow
     // content RIGHT by |dx| and DOWN by dy. Scene/UI untouched.
+    // Photo calibration (logs-2356 vs logs-2341): full magnitude
+    // (0.049/0.106) overshot — ghost silhouette exposed top-right,
+    // diff pos/neg centroids (0.59,0.34)/(0.81,0.30). Half magnitude.
     {
-        const float dx = -0.049f, dy = 0.106f;
+        const float dx = -0.025f, dy = 0.053f;
         static bool s_glowshiftLogged = false;
         if (!s_glowshiftLogged) {
             s_glowshiftLogged = true;
-            Com_Printf(14, "glowshift2: dx=%.3f dy=%.3f (glow moved right/down)\n", dx, dy);
+            Com_Printf(14, "glowshift3: dx=%.3f dy=%.3f (glow moved right/down, half magnitude)\n", dx, dy);
         }
         R_UpdateCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_VIEWPORT_DIMENSIONS, 0.0, 0.0, 1.0, 1.0);
         RB_DrawFullScreenColoredQuad(rgp.bloomSmoothA, dx, -dy, 1.0f + dx, 1.0f - dy, 0xFFFFFFFF);
