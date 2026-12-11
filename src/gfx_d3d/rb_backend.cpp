@@ -635,18 +635,33 @@ void __cdecl RB_DrawFullScreenColoredQuad(
   // size into quarter-size RTs (measured vp=2436x1125 rt=609x281):
   // only the top-left quadrant of each quad rasterised, each stage
   // cropped again, PING/PONG measured ~0 — bloom dead. Force the HW
-  // viewport to the current RT for every fullscreen quad (bloom
-  // stages, Gaussian/UI3D ping-pong, film/apply filters are all
-  // fullscreen-quad-into-RT by construction) and sync the cache.
+  // viewport for every fullscreen quad and sync the cache.
+  // MAGENTABAND fix (2026-12-11, menu photo + bloomsum): the force
+  // must use the PROJECTION viewport (R_GetViewport, what R_Set2D
+  // built the 2D projection from), not the RT size. For FULL
+  // targets (bloom mips/ping-pong) they are the same, so BLOOMVP is
+  // preserved. For FOR_VIEW targets (SCENE/FRAME_BUFFER/
+  // BLOOM_APPLIED/UI3D) the projection viewport is sceneViewport
+  // and the quad vertices are RT-sized: stock coverage is
+  // (RT/sceneViewport)*sceneViewport = full RT, but forcing HW
+  // viewport to RT size shrank coverage to RT*RT/sceneViewport,
+  // leaving a magenta band at the bottom/right of the menu
+  // (measured coverage ~95% x ~89.4%, PING/PONG mean R~0.10 G~0.01).
 #ifdef KISAK_IOS
   {
     GfxViewport vp;
-    vp.x = 0;
-    vp.y = 0;
-    vp.width = gfxCmdBufSourceState.renderTargetWidth;
-    vp.height = gfxCmdBufSourceState.renderTargetHeight;
+    R_GetViewport(&gfxCmdBufSourceState, &vp);
     if (vp.width > 0 && vp.height > 0 && gfxCmdBufState.prim.device)
     {
+      if (vp.width != gfxCmdBufSourceState.renderTargetWidth
+          || vp.height != gfxCmdBufSourceState.renderTargetHeight
+          || vp.x != 0 || vp.y != 0)
+        IOS_DiagSummary("quadvp",
+            "quadvp: rt=%dx%d projVp=(%d,%d %dx%d) behavior=%d",
+            gfxCmdBufSourceState.renderTargetWidth,
+            gfxCmdBufSourceState.renderTargetHeight,
+            vp.x, vp.y, vp.width, vp.height,
+            (int)gfxCmdBufSourceState.viewportBehavior);
       gfxCmdBufState.viewport = vp;
       R_HW_SetViewport(gfxCmdBufState.prim.device, &vp,
                        gfxCmdBufState.depthRangeNear,
