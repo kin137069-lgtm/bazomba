@@ -1370,26 +1370,60 @@ id<MTLBinaryArchive> Metal_GetArchiveB(id<MTLDevice> device) {
 // rework of < 512 adds. Midgame adds are journaled separately and
 // flushed on background. A failed serialize backs off for 60 s
 // (or another 512 dirty adds) so it cannot retry per add.
-void Metal_MaybeSerializeArchive(bool force) {
+// FILLHARDEN: returns true iff no dirty adds remain unpersisted after
+// the call. A non-forced call below the batch threshold, or any call
+// skipped by failure backoff, leaves dirty adds in memory -> false.
+bool Metal_MaybeSerializeArchive(bool force) {
     const unsigned dirtyA = g_archiveDirtyAdds.load(std::memory_order_acquire);
     const unsigned dirtyB = g_archiveBDirtyAdds.load(std::memory_order_acquire);
-    if ((!g_archive || dirtyA == 0) && (!g_archiveB || dirtyB == 0)) return;
     const unsigned dirtyTotal = dirtyA + dirtyB;
+    if (dirtyTotal == 0) return true;
     auto now = std::chrono::steady_clock::now();
-    if (!force) {
-        if (dirtyTotal < 512) return;
+    if (force) {
+        // FILLHARDEN F: a forced flush respects the failure backoff when
+        // nothing new was added since the failure — zone-end, background
+        // handler and background-pause flushes can no longer each retry
+        // the same multi-second failing serialize back-to-back. New
+        // dirty adds (dirty changed) or 15 s elapsed re-arm the attempt.
+        if (g_lastSerializeFailed &&
+            now - g_lastArchiveSerialize < std::chrono::seconds(15) &&
+            dirtyTotal == g_dirtyAtFailedSerialize) {
+            Metal_Log("shader cache: forced archive flush skipped (serialize failed <15s ago, dirty=%u unchanged) — adds still unpersisted",
+                      dirtyTotal);
+            return false;
+        }
+    } else {
+        if (dirtyTotal < 512) return false;
+        // FILLHARDEN H: serialize rewrites the WHOLE archive (~0.4 s/MB
+        // measured), so a fixed 512-add batch makes the serialize duty
+        // cycle grow with archive size. Scale the batch with the archive
+        // file size: threshold = clamp(archiveMB * 128, 512, 8192) dirty
+        // adds (9 MB -> ~1152, 25 MB -> 3200). Forced zone-end/background
+        // flushes still bound durability per zone. The stat only runs
+        // once dirty >= 512, never per add below that.
+        const long long archiveBytes = Metal_ShaderArchiveFileBytes();
+        const long long archiveMB = archiveBytes > 0
+            ? archiveBytes / (1024 * 1024) : 0;
+        long long threshold = archiveMB * 128;
+        if (threshold < 512) threshold = 512;
+        if (threshold > 8192) threshold = 8192;
+        if ((long long)dirtyTotal < threshold) return false;
         if (g_lastSerializeFailed &&
             now - g_lastArchiveSerialize < std::chrono::seconds(60) &&
             dirtyTotal < g_dirtyAtFailedSerialize + 512)
-            return;
+            return false;
     }
 
+    // FILLHARDEN A: failures since the last successful serialize of
+    // either archive, reported in the next success line (and reset).
+    static unsigned s_serializeFailsSinceSuccess = 0;
     // One archive file: serialize, count consecutive failures (primary
-    // only drives the split), log throttled. Returns true on success.
+    // only drives the split), log every failure. Returns true on success.
     auto serializeOne = [&](id<MTLBinaryArchive> archive, const char *path,
                             std::atomic<unsigned> &dirty, bool isPrimary) -> bool {
         const unsigned dirtyBefore = dirty.load(std::memory_order_acquire);
-        if (!archive || dirtyBefore == 0) return true;
+        if (dirtyBefore == 0) return true;
+        if (!archive) return false; // FILLHARDEN B: dirty but nowhere to persist
         const auto serializeStart = std::chrono::steady_clock::now();
         // FILLFIX (2026-12-11): serialize to a temp file, fsync, then
         // atomic rename over the archive. Before, serializeToURL wrote
@@ -1434,18 +1468,21 @@ void Metal_MaybeSerializeArchive(bool force) {
             remove(tmpPath);
         }
         if (!serialized) {
+            // FILLHARDEN A: log EVERY serialize failure with dirtyBefore
+            // + serializeMs. The old first + 1/60 s throttle hid failures
+            // 2..n, so the measured pattern (every write dirtyBefore=1024
+            // against a 512 threshold, implying a hidden failed attempt
+            // at 512 each cycle) could not be confirmed from the log.
             static unsigned s_serializeFailures = 0;
-            static std::chrono::steady_clock::time_point s_serializeFailLastLog =
-                std::chrono::steady_clock::time_point{};
             ++s_serializeFailures;
+            ++s_serializeFailsSinceSuccess;
             if (isPrimary) ++g_serializeConsecutiveFails;
-            if (s_serializeFailures == 1 ||
-                now - s_serializeFailLastLog >= std::chrono::seconds(60)) {
-                s_serializeFailLastLog = now;
-                Metal_Log("shader cache: archive serialize failed (%s) — %u failures this session (%u consecutive primary), retrying throttled",
-                          err ? [[err localizedDescription] UTF8String] : "unknown error",
-                          s_serializeFailures, g_serializeConsecutiveFails);
-            }
+            const double failMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - serializeStart).count();
+            Metal_Log("shader cache: archive serialize failed (%s) — %u failures this session (%u consecutive primary, %u since last success) path=%s dirtyBefore=%u serializeMs=%.0f",
+                      err ? [[err localizedDescription] UTF8String] : "unknown error",
+                      s_serializeFailures, g_serializeConsecutiveFails,
+                      s_serializeFailsSinceSuccess, path, dirtyBefore, failMs);
             // ONBUILD split: >=3 consecutive primary failures quarantines
             // the poisoned batch — subsequent adds go to the -b archive
             // (created lazily at the next add), both stay in
@@ -1468,13 +1505,14 @@ void Metal_MaybeSerializeArchive(bool force) {
         long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : -1;
         const double serializeMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - serializeStart).count();
-        Metal_Log("shader cache: pipeline archive serialized ok (%s, %u writes this session, %lld bytes, adds=%u addFails=%u hits=%u misses=%u dirtyBefore=%u serializeMs=%.0f)",
+        Metal_Log("shader cache: pipeline archive serialized ok (%s, %u writes this session, %lld bytes, adds=%u addFails=%u hits=%u misses=%u dirtyBefore=%u serializeMs=%.0f failsSinceLastSuccess=%u)",
                   path, s_archiveSerializeSuccesses, bytes,
                   g_pipelineArchiveAdds.load(std::memory_order_acquire),
                   g_pipelineArchiveAddFails.load(std::memory_order_acquire),
                   g_pipelineArchiveHits.load(std::memory_order_acquire),
                   g_pipelineArchiveMisses.load(std::memory_order_acquire),
-                  dirtyBefore, serializeMs);
+                  dirtyBefore, serializeMs, s_serializeFailsSinceSuccess);
+        s_serializeFailsSinceSuccess = 0;
         return true;
     };
 
@@ -1486,10 +1524,14 @@ void Metal_MaybeSerializeArchive(bool force) {
         Metal_ArchivePathB(pathB, sizeof(pathB));
         ok = serializeOne(g_archiveB, pathB, g_archiveBDirtyAdds, false) && ok;
     }
+    // FILLHARDEN B: dirty adds with no archive object to serialize them
+    // into are unpersisted, never a success.
+    if ((dirtyA > 0 && !g_archive) || (dirtyB > 0 && !g_archiveB)) ok = false;
     // FILLSPEED: attempt-end timestamp + failure backoff state.
     g_lastArchiveSerialize = std::chrono::steady_clock::now();
     g_lastSerializeFailed = !ok;
     if (!ok) g_dirtyAtFailedSerialize = dirtyTotal;
+    return ok;
 }
 
 // Fill MetalShader reflection from the translator info. samplerDim is
@@ -2020,11 +2062,11 @@ bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device)
 }
 
 // Force the session binary archive to disk now (e.g. on shutdown / zone
-// unload). Best-effort; a failure is logged and harmless.
-void Metal_FlushShaderCache(void)
+// unload). FILLHARDEN: true iff nothing dirty remains unpersisted.
+bool Metal_FlushShaderCache(void)
 {
     std::lock_guard<std::mutex> lock(g_archiveMutex);
-    Metal_MaybeSerializeArchive(true);
+    return Metal_MaybeSerializeArchive(true);
 }
 
 // Phase 3 (shader pre-warm): snapshot the cumulative compile counters
@@ -2049,6 +2091,8 @@ void Metal_GetShaderCompileStats(MetalShaderCompileStats *out)
     out->fnCacheSize = (unsigned)g_fnCache.size();
     out->fnCacheVerifyFails = g_fnCacheVerifyFails.load(std::memory_order_relaxed); // DEDUPHARDEN
     out->fnCachePeak = g_fnCachePeak;               // DEDUPHARDEN
+    out->archiveDirty = g_archiveDirtyAdds.load(std::memory_order_acquire) +
+                        g_archiveBDirtyAdds.load(std::memory_order_acquire); // FILLHARDEN E
     out->archiveAddMs = (double)g_archiveAddUsTotal.load(std::memory_order_acquire) / 1000.0;
     out->archiveAddMaxMs = (double)g_archiveAddUsMax.load(std::memory_order_acquire) / 1000.0;
 }

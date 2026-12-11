@@ -1076,6 +1076,25 @@ void FillBegin() {
         FillMarkerPath(marker, sizeof(marker));
         remove(marker); // stale fill from a tag/list change: re-fill once
     }
+    {
+        // FILLHARDEN C: a DONE marker over a missing/empty archive file
+        // (deleted, truncated, or dropped as unloadable by
+        // Metal_GetArchive) must not skip the fill forever — every
+        // pipeline would rebuild on demand, one-building silently
+        // un-done by one bad file. Reset all statuses + remove the
+        // marker so zones actually re-fill (statuses alone would skip
+        // them). Install-over with his built archive present and
+        // non-empty never takes this path: resume is untouched.
+        char marker[1024];
+        FillMarkerPath(marker, sizeof(marker));
+        if (g_fill.headerValid && PrewarmFileExists(marker) &&
+            Metal_ShaderArchiveFileBytes() <= 0) {
+            Metal_Log("archivefill: DONE marker present but pipeline archive missing/empty — resetting fill so zones re-fill");
+            IOS_DiagNote("archivefill: DONE marker present but pipeline archive missing/empty — resetting fill");
+            g_fill.status.assign(g_fill.zones.size(), 0);
+            remove(marker);
+        }
+    }
     for (size_t i = 0; i < g_fill.zones.size(); ++i) {
         if (g_fill.status[i] == 3) {
             // FILLFIX: interrupted zones are RETRIED, never excluded —
@@ -1109,16 +1128,39 @@ bool FillMarkerValid() {
     if (!st.headerValid) return false;
     char marker[1024];
     FillMarkerPath(marker, sizeof(marker));
-    return PrewarmFileExists(marker);
+    if (!PrewarmFileExists(marker)) return false;
+    // FILLHARDEN C: the marker only counts while the archive it vouches
+    // for exists with size > 0 (primary + -b summed). FillBegin resets
+    // statuses + removes the marker in that state so zones re-fill.
+    return Metal_ShaderArchiveFileBytes() > 0;
 }
 
 // Write the fill marker + DONE proof line once every zone is done/failed.
 bool FillFinishIfComplete() {
     unsigned done = 0, failed = 0;
+    unsigned pending = 0, retryable = 0, inProgress = 0;
     for (int s : g_fill.status) {
         if (s == 1) ++done;
         else if (s == 4) ++failed;
-        else return false; // pending/retryable/in-progress: not complete
+        else if (s == 2) ++retryable;
+        else if (s == 3) ++inProgress;
+        else ++pending;
+    }
+    if (pending || retryable || inProgress) {
+        // FILLHARDEN: incomplete fill was silent — indistinguishable in
+        // the log from DONE except by the DONE line's absence. Log it
+        // once per session; next launch refills the unfinished zones.
+        static bool s_incompleteLogged = false;
+        if (!s_incompleteLogged) {
+            s_incompleteLogged = true;
+            char line[384];
+            snprintf(line, sizeof(line),
+                     "archivefill: INCOMPLETE done=%u failedPermanent=%u pending=%u retryable=%u inProgress=%u — no marker written, unfinished zones refill next launch",
+                     done, failed, pending, retryable, inProgress);
+            Metal_Log("%s", line);
+            IOS_DiagNote("%s", line);
+        }
+        return false;
     }
     char marker[1024];
     FillMarkerPath(marker, sizeof(marker));
@@ -1147,7 +1189,7 @@ bool FillFinishIfComplete() {
         const double seconds = (double)(Sys_Milliseconds() - g_fillStartMs) / 1000.0;
         char line[512];
         snprintf(line, sizeof(line),
-                 "archivefill: DONE zones=%u done=%u failed=%u candidates=%u deduped=%u pipelines=%u built=%u hit=%u failedPipes=%u archiveBytes=%lld seconds=%.0f",
+                 "archivefill: DONE zones=%u done=%u failed=%u candidates=%u deduped=%u pipelines=%u built=%u hit=%u failedPipes=%u archiveBytes=%lld seconds=%.0f pipelinesScope=session-only",
                  (unsigned)g_fill.zones.size(), done, failed,
                  g_fillTotalCandidates, g_fillTotalDeduped,
                  g_fillTotalBuilt + g_fillTotalHit,
@@ -1195,6 +1237,7 @@ struct FillCtx {
     unsigned materials = 0, candidates = 0, deduped = 0;
     unsigned built = 0, failed = 0, skippedPasses = 0;
     unsigned sinceOverlay = 0;
+    unsigned sinceCandidateCheck = 0; // FILLHARDEN D: dedup-stretch cadence
     // FILLSPEED: rate proof. Progress logs are time-based (>= 10 s)
     // with elapsed + built/sec, so a slow fill is measurable from
     // the log alone (the old every-512-built log never fired when
@@ -1216,6 +1259,35 @@ uint64_t FillTupleHash(uint64_t vs, uint64_t ps, uint64_t decl,
     uint64_t h = 14695981039346656037ull;
     for (uint64_t v : vals) h = PrewarmFnv1a(&v, sizeof(v), h);
     return h;
+}
+
+// FILLHARDEN D+E: shared progress cadence for the built branch (every
+// 64 built) and the candidate branch (every 4096 candidates, dedup
+// stretches included): background pause + the 10 s progress log. The
+// log now carries deduped/hits/adds/dirty/footprintMB — without them
+// total time, total pipelines and jetsam headroom during the fill were
+// unforecastable from logs (18:02 audit).
+void FillProgressCadence(FillCtx *ctx) {
+    FillWaitWhileBackgrounded(ctx->zone);
+    const unsigned nowMs = Sys_Milliseconds();
+    if (nowMs - ctx->lastProgressLogMs < 10000) return;
+    FillShowProgress(ctx->zone);
+    const double windowSec =
+        (double)(nowMs - ctx->lastProgressLogMs) / 1000.0;
+    const double rate = windowSec > 0
+        ? (double)(ctx->built - ctx->lastProgressBuilt) / windowSec
+        : 0.0;
+    MetalShaderCompileStats stats;
+    Metal_GetShaderCompileStats(&stats);
+    Metal_Log("archivefill: zone=%s progress built=%u candidates=%u deduped=%u materials=%u pipelinesTotal=%u hits=%u adds=%u dirty=%u footprintMB=%lld zoneElapsedSec=%.0f builtPerSec=%.1f",
+              ctx->zone, ctx->built, ctx->candidates, ctx->deduped,
+              ctx->materials,
+              g_fillLivePipelines.load(std::memory_order_acquire),
+              stats.archiveHits, stats.archiveAdds, stats.archiveDirty,
+              FillFootprintMB(),
+              (double)(nowMs - ctx->startMs) / 1000.0, rate);
+    ctx->lastProgressLogMs = nowMs;
+    ctx->lastProgressBuilt = ctx->built;
 }
 
 // Per-material enumeration callback. The DB enumerator builds the
@@ -1303,6 +1375,16 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                     if (!decl || !decl->vertexDesc) continue;
                     for (unsigned f = 0; f < pairCount; ++f) {
                         ++ctx->candidates;
+                        // FILLHARDEN D: background pause + progress also
+                        // every 4096 candidates. Before, both ran only
+                        // every 64 BUILT, so a dedup-only stretch (the
+                        // expected norm in later zones) never checked
+                        // background and kept enumerating while
+                        // backgrounded until the next 64 builds.
+                        if (++ctx->sinceCandidateCheck >= 4096) {
+                            ctx->sinceCandidateCheck = 0;
+                            FillProgressCadence(ctx);
+                        }
                         const uint64_t tuple = FillTupleHash(
                             vs->contentHash, ps->contentHash, decl->contentHash,
                             rows[r].strides, pairs[f].color, pairs[f].depth,
@@ -1326,24 +1408,8 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                         pipe = nil; // release immediately, no LRU insert
                         if (++ctx->sinceOverlay >= 64) {
                             ctx->sinceOverlay = 0;
-                            FillWaitWhileBackgrounded(ctx->zone);
                             FillShowProgress(ctx->zone);
-                            const unsigned nowMs = Sys_Milliseconds();
-                            if (nowMs - ctx->lastProgressLogMs >= 10000) {
-                                const double windowSec =
-                                    (double)(nowMs - ctx->lastProgressLogMs) / 1000.0;
-                                const double rate = windowSec > 0
-                                    ? (double)(ctx->built - ctx->lastProgressBuilt) / windowSec
-                                    : 0.0;
-                                Metal_Log("archivefill: zone=%s progress built=%u candidates=%u materials=%u pipelinesTotal=%u zoneElapsedSec=%.0f builtPerSec=%.1f",
-                                          ctx->zone, ctx->built, ctx->candidates,
-                                          ctx->materials,
-                                          g_fillLivePipelines.load(std::memory_order_acquire),
-                                          (double)(nowMs - ctx->startMs) / 1000.0,
-                                          rate);
-                                ctx->lastProgressLogMs = nowMs;
-                                ctx->lastProgressBuilt = ctx->built;
-                            }
+                            FillProgressCadence(ctx);
                         }
                     }
                 }
@@ -1356,7 +1422,11 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
 // Enumeration is global (every registered material), so zones loaded
 // earlier contribute again — the tuple dedup set makes repeats cheap
 // and the per-zone deduped= count is the honest new work.
-void FillEnumerateZone(const char *zone, bool collectPrecompile) {
+// FILLHARDEN B: returns true only when the zone's work is durable —
+// the zone-end flush persisted (or nothing was dirty) AND no pipeline
+// build failed. Callers mark status 2 (retryable) instead of 1 on
+// false; the existing prior==2 -> permanent logic bounds retries.
+bool FillEnumerateZone(const char *zone, bool collectPrecompile) {
     FillCtx ctx;
     ctx.device = FillDevice();
     ctx.zone = zone;
@@ -1373,7 +1443,7 @@ void FillEnumerateZone(const char *zone, bool collectPrecompile) {
     FillShowProgress(zone);
     const unsigned enumerated = DB_EnumerateMaterialsForArchiveFill(
         &FillMaterialCallback, &ctx);
-    Metal_FlushShaderCache(); // serialize flush per zone
+    const bool flushed = Metal_FlushShaderCache(); // serialize flush per zone
     Metal_GetShaderCompileStats(&after);
     const unsigned hit = after.archiveHits - before.archiveHits;
     // built counts every created pipeline; archive hits are the subset
@@ -1395,7 +1465,11 @@ void FillEnumerateZone(const char *zone, bool collectPrecompile) {
              zoneSec, zoneSec > 0 ? (double)ctx.built / zoneSec : 0.0);
     Metal_Log("%s", line);
     IOS_DiagNote("%s", line);
+    if (!flushed || ctx.failed > 0)
+        Metal_Log("archivefill: zone=%s NOT durable (flushed=%d failedPipes=%u) — marking retryable, not done",
+                  zone, flushed ? 1 : 0, ctx.failed);
     if (collectPrecompile) FillWritePrecompileList();
+    return flushed && ctx.failed == 0;
 }
 
 bool FillCollectsPrecompile(const char *zone) {
@@ -1408,8 +1482,8 @@ bool FillCollectsPrecompile(const char *zone) {
 // Returns 1 done, 0 failed-retryable, -1 failed-permanent (no .ff).
 int FillLoadAndEnumerateZone(const char *zone) {
     if (DB_IsZoneLoaded(zone)) {
-        FillEnumerateZone(zone, FillCollectsPrecompile(zone));
-        return 1; // resident (shared/frontend): never unload here
+        // resident (shared/frontend): never unload here
+        return FillEnumerateZone(zone, FillCollectsPrecompile(zone)) ? 1 : 0;
     }
     if (!PrewarmZoneFileExists(zone)) {
         Metal_Log("archivefill: zone=%s has no .ff on disk — skipping permanently", zone);
@@ -1432,9 +1506,10 @@ int FillLoadAndEnumerateZone(const char *zone) {
         PrewarmUnloadSweepZone(zone);
         return 0;
     }
-    FillEnumerateZone(zone, FillCollectsPrecompile(zone));
+    const bool durable =
+        FillEnumerateZone(zone, FillCollectsPrecompile(zone));
     PrewarmUnloadSweepZone(zone); // shared zones skip inside; frontend unloads
-    return 1;
+    return durable ? 1 : 0;
 }
 
 // Fill-only pass (existing install: sweep marker valid, fill absent).
@@ -1459,13 +1534,11 @@ void RunArchiveFillPass(PrewarmState &sweepSt) {
             FillMarkZone(zone.c_str(), 3);
             int ok;
             if (zone == "builtins") {
-                FillEnumerateZone("builtins", true);
-                ok = 1;
+                ok = FillEnumerateZone("builtins", true) ? 1 : 0;
             } else if (zone == "common" || zone == "common_zombie" ||
                        zone == "patch") {
                 if (DB_IsZoneLoaded(zone.c_str())) {
-                    FillEnumerateZone(zone.c_str(), FillCollectsPrecompile(zone.c_str()));
-                    ok = 1;
+                    ok = FillEnumerateZone(zone.c_str(), FillCollectsPrecompile(zone.c_str())) ? 1 : 0;
                 } else {
                     ok = FillLoadAndEnumerateZone(zone.c_str());
                 }
@@ -1501,13 +1574,11 @@ void FillFusedPreZones() {
         FillMarkZone(zone, 3);
         int ok;
         if (strcmp(zone, "builtins") == 0) {
-            FillEnumerateZone(zone, true);
-            ok = 1;
+            ok = FillEnumerateZone(zone, true) ? 1 : 0;
         } else if (strcmp(zone, "frontend") == 0) {
             ok = FillLoadAndEnumerateZone(zone);
         } else if (DB_IsZoneLoaded(zone)) {
-            FillEnumerateZone(zone, FillCollectsPrecompile(zone));
-            ok = 1;
+            ok = FillEnumerateZone(zone, FillCollectsPrecompile(zone)) ? 1 : 0;
         } else {
             ok = FillLoadAndEnumerateZone(zone);
         }
@@ -1517,10 +1588,13 @@ void FillFusedPreZones() {
 
 void FillFusedZone(const char *zone) {
     if (!g_fillLoaded || FillMarkerValid()) return;
-    if (FillZoneStatus(zone) == 1 || FillZoneStatus(zone) == 4) return;
+    const int prior = FillZoneStatus(zone);
+    if (prior == 1 || prior == 4) return;
     FillMarkZone(zone, 3);
-    FillEnumerateZone(zone, FillCollectsPrecompile(zone));
-    FillMarkZone(zone, 1);
+    const bool durable = FillEnumerateZone(zone, FillCollectsPrecompile(zone));
+    // FILLHARDEN B: same bound as the fill pass — failed once retries
+    // next launch, failed on the retry (prior==2) goes permanent.
+    FillMarkZone(zone, durable ? 1 : (prior == 2 ? 4 : 2));
 }
 
 // Launch background precompile (§5.2): walk the recorded frontend/
@@ -1601,7 +1675,11 @@ int Metal_ReplayJournalTuples(void) {
                 (MTLPixelFormat)t.colorFmt, (MTLPixelFormat)t.depthFmt,
                 t.blendEnable, t.srcRGB, t.dstRGB, t.opRGB,
                 t.srcA, t.dstA, t.opA, t.writeMask);
-            if (!g_fillSeen.insert(tuple).second) { ++skipped; continue; }
+            // FILLHARDEN G: check seen here, insert only after a
+            // successful build below — a failed tuple stays eligible
+            // for enumeration later this session instead of being
+            // skipped until next launch.
+            if (g_fillSeen.count(tuple)) { ++skipped; continue; }
             id<MTLFunction> vsFn = nil, psFn = nil;
             if (!Metal_FunctionForHash(t.vsHash, false, device, &vsFn) ||
                 !Metal_FunctionForHash(t.psHash, true, device, &psFn)) {
@@ -1619,7 +1697,8 @@ int Metal_ReplayJournalTuples(void) {
             NSError *err = nil;
             id<MTLRenderPipelineState> pipe =
                 Metal_CreateRenderPipeline(device, desc, &err);
-            if (pipe) ++built; else ++failed;
+            if (pipe) { ++built; g_fillSeen.insert(tuple); }
+            else ++failed;
             pipe = nil;
         }
     }
@@ -1660,10 +1739,13 @@ extern "C" void Metal_MaybeWarmupFrontend(void) {
     }
     Metal_Log("archivefill: deferred frontend fill running (%u technique sets registered)", sets);
     Metal_SetArchiveFillActive(true);
+    const int prior = FillZoneStatus("frontend");
     FillMarkZone("frontend", 3);
     FillShowProgress("frontend");
-    FillEnumerateZone("frontend", true);
-    FillMarkZone("frontend", 1);
+    const bool durable = FillEnumerateZone("frontend", true);
+    // FILLHARDEN B: retryable on flush failure / failed builds, bounded
+    // by prior==2 -> permanent like every other done-marking site.
+    FillMarkZone("frontend", durable ? 1 : (prior == 2 ? 4 : 2));
     IOS_PrewarmOverlay(nullptr);
     FillFinishIfComplete();
     Metal_SetArchiveFillActive(false);

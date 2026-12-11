@@ -534,10 +534,12 @@ void Metal_NotePresentCommit(void);
 const char *Metal_CacheDir(void);
 
 // Force the session binary archive to disk now (metal_shader.mm).
-// Best-effort; a failure is logged and harmless. The shader pre-warm
-// (phase 3) calls this after every zone so the archive survives even
-// if the app is killed mid-sweep.
-void Metal_FlushShaderCache(void);
+// FILLHARDEN: returns true iff nothing is dirty afterwards (serialize
+// succeeded, or there was nothing to write); false when dirty adds are
+// still only in memory (serialize failed, or a forced flush was skipped
+// by the failure backoff). Zone done-marking gates on this so a zone is
+// never marked done over unpersisted pipelines.
+bool Metal_FlushShaderCache(void);
 
 // Phase 3 (shader pre-warm): cumulative Metal_CompileShader counters
 // (metal_shader.mm). `compiled` counts every compile call (source-cache
@@ -566,6 +568,7 @@ struct MetalShaderCompileStats {
     unsigned fnCacheSize = 0; // ONBUILD: dedup-cache entries resident now (cap 3072)
     unsigned fnCacheVerifyFails = 0; // DEDUPHARDEN: hash2/tokenCount/device mismatches (treated as miss, entry evicted)
     unsigned fnCachePeak = 0; // DEDUPHARDEN: peak retained dedup-cache entries this session (retention counter)
+    unsigned archiveDirty = 0; // FILLHARDEN: adds not yet serialized (primary + -b)
     double archiveAddMs = 0.0; // ONBUILD: summed miss-path pipeline create+archive-add ms
     double archiveAddMaxMs = 0.0; // ONBUILD: slowest single miss-path create+add ms
 };
