@@ -21,6 +21,7 @@ float RB_ProbeBlurAlpha(void); // PROBES1 P3 (rb_backend.cpp)
 #endif
 
 static void RB_BlurScreen(const GfxViewInfo *viewInfo, float blurRadius, bool sceneAlreadyResolved);
+static void RB_ClearBloomTarget(GfxRenderTargetId targetId); // MAGENTA2 fwd decl (def below, uses above)
 
 bool __cdecl RB_UsingDepthOfFieldFX(const GfxViewInfo *viewInfo)
 {
