@@ -2899,7 +2899,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -2974,7 +2974,8 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                                   // means) for RESOLVED-vs-SCENE diff
                                   // centroid (glow-only pixels).
                                   unsigned *fmtOut = nullptr,
-                                  float *lumaGrid = nullptr)
+                                  float *lumaGrid = nullptr,
+                                  bool centSweep = false) // GLOWSWEEP: centBBox[6..13]
 {
     meanR = meanG = meanB = maxV = 0.0f;
     if (alphaMean) *alphaMean = 0.0f;
@@ -3048,6 +3049,7 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     double sumA = 0.0, maxA = 0.0, quadD[4] = {0.0, 0.0, 0.0, 0.0}; // BLOOMPROBE
     double centW = 0.0, centX = 0.0, centY = 0.0; // GLOWCENT
     double centTW = 0.0, centTX = 0.0, centTY = 0.0; // GLOWCENT2
+    double swW[4]={0,0,0,0}, swX[4]={0,0,0,0}, swY[4]={0,0,0,0}; // GLOWSWEEP thr .005/.01/.04/.08
     unsigned bboxX = 0, bboxY = 0;
     const double count = (double)w * (double)h;
     if (lumaGrid) memset(lumaGrid, 0, 128 * 64 * sizeof(float));
@@ -3096,6 +3098,8 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                 centW += luma;
                 centX += luma * (x + 0.5);
                 centY += luma * (y + 0.5);
+                if (centSweep) { const double th[4]={0.005,0.01,0.04,0.08};
+                    for (int ti=0;ti<4;++ti) if (luma>th[ti]){swW[ti]+=luma;swX[ti]+=luma*(x+0.5);swY[ti]+=luma*(y+0.5);} }
                 if (luma > 0.02) {
                     if (x > bboxX) bboxX = x;
                     if (y > bboxY) bboxY = y;
@@ -3123,6 +3127,10 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
         if (centTW > 0.0) {
             centBBox[4] = (float)(centTX / centTW / w);
             centBBox[5] = (float)(centTY / centTW / h);
+        }
+        if (centSweep) for (int ti=0;ti<4;++ti) if (swW[ti]>0.0) {
+            centBBox[6+ti*2]=(float)(swX[ti]/swW[ti]/w);
+            centBBox[7+ti*2]=(float)(swY[ti]/swW[ti]/h);
         }
     }
     if (lumaGrid) { // block sums -> block means (approx edge blocks)
@@ -3610,11 +3618,11 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         // raw vision bp), and a stage verdict. Two lines/session-second
         // become one; no numbers are lost.
         const char *m3why = "none", *pgwhy = "none", *powhy = "none";
-        float m3cPre[6] = {0,0,0,0,0,0}; float m3q[4] = {0,0,0,0}; bool m3ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3, m3r, m3g, m3b, m3max, m3w, m3h, &m3why, nullptr, nullptr, m3q, m3cPre);
+        float m3cPre[14] = {}; float m3q[4] = {0,0,0,0}; bool m3ok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3, m3r, m3g, m3b, m3max, m3w, m3h, &m3why, nullptr, nullptr, m3q, m3cPre, nullptr, nullptr, true);
         float pgq[4] = {0, 0, 0, 0}; // MAGENTA2 bandprobe
-        float pgc[6] = {0,0,0,0,0,0}, poc[6] = {0,0,0,0,0,0}; // GLOWCENT
-        bool pgok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PING, pgr, pgg, pgb, pgmax, pgw, pgh, &pgwhy, nullptr, nullptr, pgq, pgc);
-        bool pook = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PONG, por, pog, pob, pomax, pow, poh, &powhy, nullptr, nullptr, nullptr, poc);
+        float pgc[14] = {}, poc[14] = {}; // GLOWCENT
+        bool pgok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PING, pgr, pgg, pgb, pgmax, pgw, pgh, &pgwhy, nullptr, nullptr, pgq, pgc, nullptr, nullptr, true);
+        bool pook = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_MIP3_PONG, por, pog, pob, pomax, pow, poh, &powhy, nullptr, nullptr, nullptr, poc, nullptr, nullptr, true);
         float bpClamped[4] = {0, 0, 0, 0}, bc123 = 0, bc128 = 0, bc129 = 0;
         RB_GetBloomDiagConsts(bpClamped, &bc123, &bc128, &bc129);
         // Build V (bloomdiag2): the bloom buffer is ~0.001 (no glow) even
@@ -3697,14 +3705,18 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             // toward top-left is where the glow shift enters; equal
             // ratios across stages put the shift in apply/composite.
             IOS_DiagSummary("glowcent",
-                "glowcent: frame=%u MIP1 cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) MIP2 cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) MIP3 %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) q3=(%.3f,%.3f,%.3f,%.3f) PING %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) PONG %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f)",
+                "glowcent: frame=%u MIP1 cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) MIP2 cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) MIP3 %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) q3=(%.3f,%.3f,%.3f,%.3f) PING %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) PONG %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) sweepY005_01_02_04_08 MIP3=(%.3f,%.3f,%.3f,%.3f,%.3f) PING=(%.3f,%.3f,%.3f,%.3f,%.3f) PONG=(%.3f,%.3f,%.3f,%.3f,%.3f) sweepX MIP3=(%.3f,%.3f,%.3f) PING=(%.3f,%.3f,%.3f)",
                 s_frameIndex,
                 m1c[0], m1c[1], m1c[4], m1c[5], m1c[2], m1c[3],
                 m2c[0], m2c[1], m2c[4], m2c[5], m2c[2], m2c[3],
                 m3w, m3h, m3cPre[0], m3cPre[1], m3cPre[4], m3cPre[5], m3cPre[2], m3cPre[3],
                 m3q[0], m3q[1], m3q[2], m3q[3],
                 pgw, pgh, pgc[0], pgc[1], pgc[4], pgc[5], pgc[2], pgc[3],
-                pow, poh, poc[0], poc[1], poc[4], poc[5], poc[2], poc[3]);
+                pow, poh, poc[0], poc[1], poc[4], poc[5], poc[2], poc[3],
+                m3cPre[7], m3cPre[9], m3cPre[5], m3cPre[11], m3cPre[13],
+                pgc[7], pgc[9], pgc[5], pgc[11], pgc[13],
+                poc[7], poc[9], poc[5], poc[11], poc[13],
+                m3cPre[6], m3cPre[10], m3cPre[12], pgc[6], pgc[10], pgc[12]);
             // GLOWAPPLY (glow round 6): every bloom constant verified
             // stock-consistent in logs-2202 (blur taps symmetric per
             // axis, smooth diagonal symmetric, remap formulas exact,
@@ -5402,9 +5414,13 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
     // batch into the same DIP, primCount>=4; the logged 1024x1024
     // UI3D quad was a menu quad). Gate >=2; rt dims/primCount in the
     // line separate veil (backbuffer rt) from menu UI3D.
+    // HITVEIL5: logged draws were menu UI3D (rt 1024x1024), never
+    // veil. Veil is HUD 2D onto backbuffer: require RT identity.
     if (g_metalCurrentTechType == 4 && g_metalCurrentMaterialName
         && !strcmp(g_metalCurrentMaterialName, "white")
         && primCount >= 2
+        && (!state->renderTarget
+            || Metal_Unwrap<MetalSurface>(state->renderTarget) == Metal_BackbufferSurface(state))
         && state->viewportSet
         && state->viewport.Width * 2 >= state->backBufferWidth) {
         static double s_hitveil2LastEmit = 0;
@@ -5459,7 +5475,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                 }
             }
             IOS_DiagSummary("hitveil4",
-                "hitveil4: frame=%u prims=%u declCount=%u colStream=%d colOff=%d colType=%d colIdx=%d vsColorIn=%d vsColorOut=%d psColorIn=%d stride0=%u vbCol=0x%08x cw=0x%x drawsFrame=%u",
+                "hitveil5: frame=%u prims=%u declCount=%u colStream=%d colOff=%d colType=%d colIdx=%d vsColorIn=%d vsColorOut=%d psColorIn=%d stride0=%u vbCol=0x%08x cw=0x%x drawsFrame=%u",
                 s_frameIndex, (unsigned)primCount, hvDecl ? hvDecl->count : 0u,
                 hvColStream, hvColOff, hvColType, hvColIdx,
                 (hvVs && hvVs->colorIn) ? 1 : 0,

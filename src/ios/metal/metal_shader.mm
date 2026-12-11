@@ -1647,6 +1647,15 @@ bool Metal_MaybeSerializeArchive(bool force) {
 // Fill MetalShader reflection from the translator info. samplerDim is
 // mapped from the translator's D3DSTT values (2=2D, 3=cube, 4=volume) to
 // the header's encoding (1=2D, 2=cube, 3=volume) — see the file header.
+// HITVEIL5: colorIn/colorOut filled existing tail padding (sizeof
+// unchanged 84), so old .info files pass size check and zeros persist.
+// Override from loaded MSL usage forms; no cache invalidation.
+static void Metal_ScanColorPlumbing(const char *msl, bool isPixel, MslShaderInfo *info) {
+    if (!msl || !info) return;
+    if (isPixel) info->colorIn = strstr(msl,"v.v_COLOR0") || strstr(msl,"v.v_COLOR1");
+    else { info->colorIn = strstr(msl,"vin.aColor0") || strstr(msl,"vin.aColor1");
+           info->colorOut = strstr(msl,"out.v_COLOR0") || strstr(msl,"out.v_COLOR1"); }
+}
 void Metal_FillReflection(MetalShader *sh, const MslShaderInfo *info) {
     memcpy(sh->constMask, info->constMask, sizeof(sh->constMask));
     sh->samplerMask = info->samplerMask;
@@ -2080,6 +2089,7 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
     free(sh->mslSource);
     sh->mslSource = msl;
     Metal_SyncShaderCpuCountLocked(sh); // P8: source counted (post-rename size)
+    Metal_ScanColorPlumbing(msl, sh->isPixel, &info); // HITVEIL5
     Metal_FillReflection(sh, &info);
     Metal_LogShaderWarnings(hash, sh, &info);
 
@@ -2361,6 +2371,7 @@ bool Metal_PrecompileShaderHash(uint64_t hash, bool isPixel, id<MTLDevice> devic
         id<MTLLibrary> lib = [device newLibraryWithSource:src options:opts error:&err];
         const double compileMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - compileStart).count();
+        Metal_ScanColorPlumbing(msl, isPixel, &info); // HITVEIL5
         free(msl);
         if (!lib) {
             Metal_Log("precompile: hash=%016llx stage=%s failed (%s) — compiles on demand",
