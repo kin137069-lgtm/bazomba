@@ -311,6 +311,12 @@ struct MetalShader {
     unsigned samplerDim[20] = {};            // 0=unknown, 1=2D, 2=cube, 3=volume
     unsigned maxConst = 0;                   // highest const register referenced
     bool usesRelativeAddressing = false;
+    // HITVEIL4: colour plumbing captured at translate time (mslSource
+    // is freed after compile by SHADERMEM, so draw-time strstr probes
+    // always read 0 — hitveil3 was blind). VS: reads COLOR attr /
+    // writes COLOR varying; PS: reads COLOR varying.
+    bool colorIn = false;
+    bool colorOut = false;
     unsigned unknownOps = 0;                 // skipped opcodes (correctness canary)
     bool compiled = false;
     bool compileFailed = false;

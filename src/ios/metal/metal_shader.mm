@@ -245,6 +245,8 @@ struct MslShaderInfo {
     bool texlddInVS = false;            // texldd in a vertex shader (gradients dropped)
     bool usedFace = false;              // vFace referenced
     bool usedVPos = false;              // vPos referenced
+    bool colorIn = false;               // HITVEIL4: COLOR input declared+read
+    bool colorOut = false;              // HITVEIL4: COLOR output declared+written (VS)
 };
 
 struct Ctx {
@@ -263,6 +265,8 @@ struct Ctx {
     bool usedDepth = false;   // oDepth: nxDepth.x goes to out.depth
     bool usedFace  = false;   // vFace: needs bool frontFacing [[front_facing]]
     bool usedVPos  = false;   // vPos: reads v.position (fragment coordinate)
+    bool colorIn = false;     // HITVEIL4
+    bool colorOut = false;    // HITVEIL4
     bool derivInVS = false;
     bool texkillInVS = false;
     bool texlddInVS = false;
@@ -359,6 +363,7 @@ std::string regName(Ctx &c, const Operand &o, bool isDest) {
             { std::ostringstream s; s << c.cArr() << "[" << o.reg << "]"; return s.str(); }
         case RT_INPUT:
             if (c.isPixel) { auto it = c.inputs.find(o.reg);
+                             if (it != c.inputs.end() && it->second.first == D3DDECLUSAGE_COLOR) c.colorIn = true;
                              return it != c.inputs.end() ? "v." + varyingName(it->second.first, it->second.second) : "float4(0.0)"; }
             else { auto it = c.inputs.find(o.reg);
                    if (it == c.inputs.end()) return "float4(0.0, 0.0, 0.0, 1.0)"; // undeclared input
@@ -372,12 +377,15 @@ std::string regName(Ctx &c, const Operand &o, bool isDest) {
                    // single point every color read flows through (regName).
                    // The PS reads the already-corrected varying, so it needs
                    // no change. (Coordinator fix, draws-agent report 2026-12-08.)
-                   if (it->second.first == D3DDECLUSAGE_COLOR)
+                   if (it->second.first == D3DDECLUSAGE_COLOR) {
+                       c.colorIn = true;
                        return "vin." + attribName(it->second.first, it->second.second) + ".bgra";
+                   }
                    return "vin." + attribName(it->second.first, it->second.second); }
         case RT_OUTPUT: {
             auto it = c.outputs.find(o.reg);
             if (it != c.outputs.end()) {
+                if (it->second.first == D3DDECLUSAGE_COLOR) c.colorOut = true;
                 if (it->second.first == D3DDECLUSAGE_POSITION || it->second.first == D3DDECLUSAGE_POSITIONT)
                     return "out.position";
                 return "out." + varyingName(it->second.first, it->second.second);
@@ -772,6 +780,8 @@ char *Metal_TranslateD3D9ShaderToMSL(const DWORD *tok, unsigned tokenCount, MslS
         info->texlddInVS = c.texlddInVS;
         info->usedFace = c.usedFace;
         info->usedVPos = c.usedVPos;
+        info->colorIn = c.colorIn;
+        info->colorOut = c.colorOut;
         memcpy(info->constMask, c.constMask, sizeof(info->constMask));
     }
     std::string out = o.str();
@@ -1647,6 +1657,8 @@ void Metal_FillReflection(MetalShader *sh, const MslShaderInfo *info) {
     }
     sh->maxConst = info->maxConst;
     sh->usesRelativeAddressing = info->usesRelativeAddressing;
+    sh->colorIn = info->colorIn;
+    sh->colorOut = info->colorOut;
     sh->unknownOps = info->unknownOps;
 }
 

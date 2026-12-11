@@ -2899,7 +2899,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -2968,7 +2968,13 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                                   // luma > 0.02, centT = centroid of only
                                   // luma > 0.02 pixels (separates remap
                                   // thresholding from geometry shift).
-                                  float *centBBox = nullptr)
+                                  float *centBBox = nullptr,
+                                  // GLOWAPPLY2: D3D format out + optional
+                                  // 128x64 normalized luma grid (block
+                                  // means) for RESOLVED-vs-SCENE diff
+                                  // centroid (glow-only pixels).
+                                  unsigned *fmtOut = nullptr,
+                                  float *lumaGrid = nullptr)
 {
     meanR = meanG = meanB = maxV = 0.0f;
     if (alphaMean) *alphaMean = 0.0f;
@@ -2992,14 +2998,33 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
         if (failReason) *failReason = "NULL_TEX";
         return false;
     }
-    w = srcSurf->width;
-    h = srcSurf->height;
+    // GLOWAPPLY2: tex dims win — SCENE's surface is the backbuffer
+    // placeholder (1624x750 fields, drawable-sized tex); reading the
+    // field dims would crop the presented image top-left.
+    w = srcSurf->tex ? (unsigned)srcSurf->tex.width : srcSurf->width;
+    h = srcSurf->tex ? (unsigned)srcSurf->tex.height : srcSurf->height;
+    if (fmtOut) *fmtOut = (unsigned)srcSurf->format;
     if (w == 0 || h == 0) {
         if (failReason) *failReason = "ZERO_SIZE";
         return false;
     }
-    // Only the UNORM16 bloom format is supported by the probe.
-    if (srcSurf->format != D3DFMT_A16B16G16R16) {
+    // GLOWAPPLY2: RESOLVED/SCENE are 8-bit (backbuffer format), not
+    // A16 — the A16-only gate made glowapply blind (logs-2207
+    // UNSUPPORTED_FMT). GetRenderTargetData is format-agnostic
+    // (staging copy in source format); decode by kind here.
+    // 0=A16 unorm RGBA16, 1=A16F half RGBA16F, 2=BGRA8, 3=RGBA8
+    // (byte orders per Metal_PixelFormatForD3D).
+    int fmtKind = -1;
+    switch (srcSurf->format) {
+    case D3DFMT_A16B16G16R16:  fmtKind = 0; break;
+    case D3DFMT_A16B16G16R16F: fmtKind = 1; break;
+    case D3DFMT_A8R8G8B8:
+    case D3DFMT_X8R8G8B8:      fmtKind = 2; break;
+    case D3DFMT_A8B8G8R8:
+    case D3DFMT_X8B8G8R8:      fmtKind = 3; break;
+    default: break;
+    }
+    if (fmtKind < 0) {
         if (failReason) *failReason = "UNSUPPORTED_FMT";
         return false;
     }
@@ -3025,14 +3050,39 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     double centTW = 0.0, centTX = 0.0, centTY = 0.0; // GLOWCENT2
     unsigned bboxX = 0, bboxY = 0;
     const double count = (double)w * (double)h;
+    if (lumaGrid) memset(lumaGrid, 0, 128 * 64 * sizeof(float));
+    auto halfToFloat = [](unsigned short v) -> double {
+        unsigned sign = (v >> 15) & 1, exp = (v >> 10) & 0x1F, frac = v & 0x3FF;
+        double f = exp == 0 ? (frac / 1024.0) * 0.00006103515625
+                 : exp == 31 ? (frac ? 0.0 : 65504.0)
+                 : (1.0 + frac / 1024.0) * exp2((double)((int)exp - 15));
+        return sign ? -f : f;
+    };
     for (unsigned y = 0; y < h; ++y)
     {
-        const unsigned short *row = (const unsigned short *)(bits + (size_t)y * pitch);
+        const unsigned char *rowB = bits + (size_t)y * pitch;
         for (unsigned x = 0; x < w; ++x)
         {
-            const unsigned short *px = row + (size_t)x * 4; // R,G,B,A
-            double r = px[0] / 65535.0, g = px[1] / 65535.0, b = px[2] / 65535.0;
-            double a = px[3] / 65535.0; // BLOOMPROBE: alpha was unread
+            double r, g, b, a;
+            if (fmtKind <= 1) {
+                const unsigned short *px = (const unsigned short *)rowB + (size_t)x * 4;
+                if (fmtKind == 0) {
+                    r = px[0] / 65535.0; g = px[1] / 65535.0;
+                    b = px[2] / 65535.0; a = px[3] / 65535.0;
+                } else {
+                    r = halfToFloat(px[0]); g = halfToFloat(px[1]);
+                    b = halfToFloat(px[2]); a = halfToFloat(px[3]);
+                }
+            } else {
+                const unsigned char *px = rowB + (size_t)x * 4;
+                if (fmtKind == 2) { b = px[0] / 255.0; g = px[1] / 255.0; r = px[2] / 255.0; }
+                else              { r = px[0] / 255.0; g = px[1] / 255.0; b = px[2] / 255.0; }
+                a = px[3] / 255.0;
+            }
+            if (lumaGrid) {
+                unsigned gx = (unsigned)((uint64_t)x * 128 / w), gy = (unsigned)((uint64_t)y * 64 / h);
+                lumaGrid[gy * 128 + gx] += (float)(0.299 * r + 0.587 * g + 0.114 * b);
+            }
             sumR += r; sumG += g; sumB += b; sumA += a;
             if (r > maxD) maxD = r;
             if (g > maxD) maxD = g;
@@ -3074,6 +3124,10 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
             centBBox[4] = (float)(centTX / centTW / w);
             centBBox[5] = (float)(centTY / centTW / h);
         }
+    }
+    if (lumaGrid) { // block sums -> block means (approx edge blocks)
+        double per = count / (128.0 * 64.0);
+        if (per > 0) for (int i = 0; i < 128 * 64; ++i) lumaGrid[i] = (float)(lumaGrid[i] / per);
     }
     return true;
 }
@@ -3587,8 +3641,27 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         float rsc[6] = {0,0,0,0,0,0}, bac[6] = {0,0,0,0,0,0}; // GLOWAPPLY
         float bar = 0, bag = 0, bab = 0, bamax = 0; unsigned baw = 0, bah = 0;
         const char *bawhy = "none";
-        bool rsok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsr, rsg, rsb, rsmax, rsw, rsh, &rswhy, nullptr, nullptr, nullptr, rsc);
-        bool baok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_BLOOM_APPLIED, bar, bag, bab, bamax, baw, bah, &bawhy, nullptr, nullptr, nullptr, bac);
+        // GLOWAPPLY2: BLOOM_APPLIED is NX-only (creation + renderBloom-
+        // ToTexture both #ifdef KISAK_NX; iOS defines KISAK_IOS) — it
+        // is always NULL here and apply writes to SCENE. Read SCENE
+        // (presented drawable contents) + luma grids for the diff
+        // centroid: glow-only pixels = SCENE-RESOLVED > 0.02.
+        static float s_rsGrid[128 * 64], s_scGrid[128 * 64];
+        unsigned rsFmt = 0, scFmt = 0;
+        bool rsok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsr, rsg, rsb, rsmax, rsw, rsh, &rswhy, nullptr, nullptr, nullptr, rsc, &rsFmt, s_rsGrid);
+        bool baok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, bar, bag, bab, bamax, baw, bah, &bawhy, nullptr, nullptr, nullptr, bac, &scFmt, s_scGrid);
+        float diffCentX = 0, diffCentY = 0, diffMean = 0;
+        if (rsok && baok) {
+            double dw = 0, dx = 0, dy = 0, dsum = 0;
+            for (int gy = 0; gy < 64; ++gy)
+                for (int gx = 0; gx < 128; ++gx) {
+                    double d = (double)s_scGrid[gy * 128 + gx] - s_rsGrid[gy * 128 + gx];
+                    dsum += d;
+                    if (d > 0.02) { dw += d; dx += d * (gx + 0.5) / 128.0; dy += d * (gy + 0.5) / 64.0; }
+                }
+            diffMean = (float)(dsum / (128.0 * 64.0));
+            if (dw > 0) { diffCentX = (float)(dx / dw); diffCentY = (float)(dy / dw); }
+        }
         // Phase 2 (bloomsum): one line joining all six RT reads +
         // the clamped constants + the stage verdict. A stage counts
         // as black only when its read SUCCEEDED and max < 0.005; an
@@ -3640,11 +3713,19 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             // scene truth; BLOOM_APPLIED centroid after apply. Equal
             // centT => shift is present/perception; jumped centT =>
             // apply sampling.
+            // GLOWAPPLY2 reading (one menu log decides): RESOLVED
+            // centT = bright-scene truth; PONG centT (glowcent line)
+            // shifted vs it => shift inside bloom chain; PONG aligned
+            // but diffCent (glow-only pixels in presented SCENE)
+            // shifted => apply sampling; diffCent aligned with PONG
+            // => present/perception. SCENE mean ~ RESOLVED mean
+            // validates the presented-drawable read.
             IOS_DiagSummary("glowapply",
-                "glowapply: frame=%u RESOLVED %s %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) APPLIED %s %ux%u cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) why=%s/%s",
+                "glowapply2: frame=%u RESOLVED %s %ux%u fmt=%u mean=(%.3f,%.3f,%.3f) cent=(%.4f,%.4f) centT=(%.4f,%.4f) bbox=(%.4f,%.4f) SCENE %s %ux%u fmt=%u mean=(%.3f,%.3f,%.3f) cent=(%.4f,%.4f) centT=(%.4f,%.4f) diffCent=(%.4f,%.4f) diffMean=%.4f pongCentT=(%.4f,%.4f) why=%s/%s",
                 s_frameIndex,
-                rsok ? "ok" : "FAIL", rsw, rsh, rsc[0], rsc[1], rsc[4], rsc[5], rsc[2], rsc[3],
-                baok ? "ok" : "FAIL", baw, bah, bac[0], bac[1], bac[4], bac[5], bac[2], bac[3],
+                rsok ? "ok" : "FAIL", rsw, rsh, rsFmt, rsr, rsg, rsb, rsc[0], rsc[1], rsc[4], rsc[5], rsc[2], rsc[3],
+                baok ? "ok" : "FAIL", baw, bah, scFmt, bar, bag, bab, bac[0], bac[1], bac[4], bac[5],
+                diffCentX, diffCentY, diffMean, poc[4], poc[5],
                 rswhy, bawhy);
             // Phase 2 (blacksum): the black-screen verdict — resolve
             // ran + draws happened + scene mean ~0 means BLACK. The
@@ -5175,6 +5256,31 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
                                baseVertex:0
                                baseInstance:0];
     ++s_frameDraws;
+    // HITVEIL4 sweep (same class): decl carries COLOR but the bound
+    // VS never reads it (reflection) — colour silently dropped.
+    // Once per material+tech, capped set; log-only.
+    {
+        MetalVertexDecl *swDecl = state->vertexDecl
+            ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
+        MetalShader *swVs = state->vertexShader
+            ? Metal_Unwrap<MetalShader>(state->vertexShader) : nullptr;
+        if (swDecl && swVs && swVs->compiled && !swVs->colorIn
+            && g_metalCurrentMaterialName) {
+            bool declHasColor = false;
+            for (unsigned i = 0; i < swDecl->count && i < 64; ++i)
+                if (swDecl->elements[i].Usage == D3DDECLUSAGE_COLOR) { declHasColor = true; break; }
+            if (declHasColor) {
+                static std::unordered_set<uint64_t> s_colorDropSeen;
+                uint64_t key = Metal_Fnv1a(g_metalCurrentMaterialName,
+                                           strlen(g_metalCurrentMaterialName));
+                key = Metal_Fnv1a(&g_metalCurrentTechType, sizeof(g_metalCurrentTechType), key);
+                if (s_colorDropSeen.size() < 256 && s_colorDropSeen.insert(key).second)
+                    IOS_DiagSummary("colordrop",
+                        "colordrop: mat=%s tech=%d declHasColor=1 vsColorIn=0 frame=%u",
+                        g_metalCurrentMaterialName, g_metalCurrentTechType, s_frameIndex);
+            }
+        }
+    }
     Metal_NoteDrawTarget(state);
     return D3D_OK;
 }
@@ -5292,9 +5398,13 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
     // actually bound in s0. s0 != 1x1 $white => stale-slot binding is
     // the gray-veil cause; s0 == 1x1 => binding exonerated, loss is
     // varying/post. 1/s. No behaviour change.
+    // HITVEIL4: primCount==2 never saw the veil (flashprobe squares
+    // batch into the same DIP, primCount>=4; the logged 1024x1024
+    // UI3D quad was a menu quad). Gate >=2; rt dims/primCount in the
+    // line separate veil (backbuffer rt) from menu UI3D.
     if (g_metalCurrentTechType == 4 && g_metalCurrentMaterialName
         && !strcmp(g_metalCurrentMaterialName, "white")
-        && primCount == 2
+        && primCount >= 2
         && state->viewportSet
         && state->viewport.Width * 2 >= state->backBufferWidth) {
         static double s_hitveil2LastEmit = 0;
@@ -5327,14 +5437,37 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                     }
                 }
             }
-            IOS_DiagSummary("hitveil3",
-                "hitveil3: frame=%u declCount=%u colStream=%d colOff=%d colType=%d colIdx=%d vsHasAColor=%d vsHasBgra=%d psHasColor=%d stride0=%u",
-                s_frameIndex, hvDecl ? hvDecl->count : 0u,
+            // HITVEIL4: hitveil3 read mslSource, freed after compile
+            // (SHADERMEM) — always 0, blind. Reflection flags are
+            // captured at translate time instead. vbCol = actual
+            // vertex-buffer colour dword at the colour attribute
+            // (tess->VB proof); cw = colour write mask; drawsFrame
+            // counts white-tech4 fullscreen draws this frame
+            // (double-apply check).
+            static unsigned s_hvFrame = 0, s_hvDraws = 0;
+            if (s_hvFrame != s_frameIndex) { s_hvFrame = s_frameIndex; s_hvDraws = 0; }
+            ++s_hvDraws;
+            unsigned vbCol = 0xDEADBEEF;
+            if (hvColOff >= 0 && state->streamSource[0]) {
+                MetalBuffer *vb = Metal_Unwrap<MetalBuffer>(state->streamSource[0]);
+                if (vb && vb->buf && vb->buf.contents) {
+                    size_t off = (size_t)state->streamOffset[0]
+                        + (size_t)(baseVertexIndex > 0 ? baseVertexIndex : 0) * state->streamStride[0]
+                        + (size_t)hvColOff;
+                    if (off + 4 <= vb->buf.length)
+                        memcpy(&vbCol, (const char *)vb->buf.contents + off, 4);
+                }
+            }
+            IOS_DiagSummary("hitveil4",
+                "hitveil4: frame=%u prims=%u declCount=%u colStream=%d colOff=%d colType=%d colIdx=%d vsColorIn=%d vsColorOut=%d psColorIn=%d stride0=%u vbCol=0x%08x cw=0x%x drawsFrame=%u",
+                s_frameIndex, (unsigned)primCount, hvDecl ? hvDecl->count : 0u,
                 hvColStream, hvColOff, hvColType, hvColIdx,
-                (hvVs && hvVs->mslSource && strstr(hvVs->mslSource, "aColor")) ? 1 : 0,
-                (hvVs && hvVs->mslSource && strstr(hvVs->mslSource, ".bgra")) ? 1 : 0,
-                (hvPs && hvPs->mslSource && strstr(hvPs->mslSource, "COLOR")) ? 1 : 0,
-                state->streamStride[0]);
+                (hvVs && hvVs->colorIn) ? 1 : 0,
+                (hvVs && hvVs->colorOut) ? 1 : 0,
+                (hvPs && hvPs->colorIn) ? 1 : 0,
+                state->streamStride[0], vbCol,
+                (unsigned)state->renderState[D3DRS_COLORWRITEENABLE],
+                s_hvDraws);
             IOS_DiagSummary("hitveil2",
                 "hitveil2: frame=%u s0=%p s0tex=%p %lux%lu fmt=%u type=%u lv=%u rt=%p %ux%u fmt=%u blendEn=%u src%u/dst%u vsId=%llu psId=%llu vp=%lux%lu",
                 s_frameIndex,
