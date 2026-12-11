@@ -1168,6 +1168,13 @@ struct FillCtx {
     unsigned materials = 0, candidates = 0, deduped = 0;
     unsigned built = 0, failed = 0, skippedPasses = 0;
     unsigned sinceOverlay = 0;
+    // FILLSPEED: rate proof. Progress logs are time-based (>= 10 s)
+    // with elapsed + built/sec, so a slow fill is measurable from
+    // the log alone (the old every-512-built log never fired when
+    // the fill crawled at ~5 s per pipeline).
+    unsigned startMs = 0;
+    unsigned lastProgressLogMs = 0;
+    unsigned lastProgressBuilt = 0;
 };
 
 uint64_t FillTupleHash(uint64_t vs, uint64_t ps, uint64_t decl,
@@ -1294,11 +1301,22 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                             ctx->sinceOverlay = 0;
                             FillWaitWhileBackgrounded(ctx->zone);
                             FillShowProgress(ctx->zone);
-                            if ((ctx->built % 512) < 64)
-                                Metal_Log("archivefill: zone=%s progress built=%u candidates=%u materials=%u pipelinesTotal=%u",
+                            const unsigned nowMs = Sys_Milliseconds();
+                            if (nowMs - ctx->lastProgressLogMs >= 10000) {
+                                const double windowSec =
+                                    (double)(nowMs - ctx->lastProgressLogMs) / 1000.0;
+                                const double rate = windowSec > 0
+                                    ? (double)(ctx->built - ctx->lastProgressBuilt) / windowSec
+                                    : 0.0;
+                                Metal_Log("archivefill: zone=%s progress built=%u candidates=%u materials=%u pipelinesTotal=%u zoneElapsedSec=%.0f builtPerSec=%.1f",
                                           ctx->zone, ctx->built, ctx->candidates,
                                           ctx->materials,
-                                          g_fillLivePipelines.load(std::memory_order_acquire));
+                                          g_fillLivePipelines.load(std::memory_order_acquire),
+                                          (double)(nowMs - ctx->startMs) / 1000.0,
+                                          rate);
+                                ctx->lastProgressLogMs = nowMs;
+                                ctx->lastProgressBuilt = ctx->built;
+                            }
                         }
                     }
                 }
@@ -1316,6 +1334,8 @@ void FillEnumerateZone(const char *zone, bool collectPrecompile) {
     ctx.device = FillDevice();
     ctx.zone = zone;
     ctx.collectPrecompile = collectPrecompile;
+    ctx.startMs = Sys_Milliseconds();
+    ctx.lastProgressLogMs = ctx.startMs;
     MetalShaderCompileStats before, after;
     Metal_GetShaderCompileStats(&before);
     g_fillZoneBuilt.store(0, std::memory_order_release);
@@ -1337,12 +1357,15 @@ void FillEnumerateZone(const char *zone, bool collectPrecompile) {
     g_fillTotalBuilt += newBuilt;
     g_fillTotalHit += hit;
     g_fillTotalFailed += ctx.failed;
-    char line[512];
+    const double zoneSec =
+        (double)(Sys_Milliseconds() - ctx.startMs) / 1000.0;
+    char line[640];
     snprintf(line, sizeof(line),
-             "archivefill: zone=%s materials=%u enumerated=%u candidates=%u deduped=%u built=%u hit=%u failed=%u skippedPasses=%u addMs=%.0f footprint=%lld",
+             "archivefill: zone=%s materials=%u enumerated=%u candidates=%u deduped=%u built=%u hit=%u failed=%u skippedPasses=%u addMs=%.0f footprint=%lld zoneElapsedSec=%.0f builtPerSec=%.1f",
              zone, ctx.materials, enumerated, ctx.candidates, ctx.deduped,
              newBuilt, hit, ctx.failed, ctx.skippedPasses,
-             after.archiveAddMs - before.archiveAddMs, FillFootprintMB());
+             after.archiveAddMs - before.archiveAddMs, FillFootprintMB(),
+             zoneSec, zoneSec > 0 ? (double)ctx.built / zoneSec : 0.0);
     Metal_Log("%s", line);
     IOS_DiagNote("%s", line);
     if (collectPrecompile) FillWritePrecompileList();

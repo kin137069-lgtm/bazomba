@@ -1008,9 +1008,16 @@ std::chrono::steady_clock::time_point g_lastArchiveSerialize =
     // ARCHIVEFIX: was time_point::min() — `now - min()` OVERFLOWS int64
     // nanoseconds and wraps negative, so the throttle never opened and
     // the archive was never serialized via the throttled path. Epoch
-    // init makes `now - epoch` = uptime (> 5 s), so the first
-    // serialize runs. Guarded by g_archiveMutex.
+    // init makes `now - epoch` = uptime, so the first serialize runs.
+    // FILLSPEED: this is the END of the last serialize attempt, and the
+    // non-forced path batches by dirty-add count (see
+    // Metal_MaybeSerializeArchive). Guarded by g_archiveMutex.
     std::chrono::steady_clock::time_point{};
+// FILLSPEED: failure backoff state. A failed serialize leaves dirty
+// adds in place; without backoff every later add would retry a
+// multi-second failing serialize. Guarded by g_archiveMutex.
+bool g_lastSerializeFailed = false;
+unsigned g_dirtyAtFailedSerialize = 0;
 
 // One mutex for the whole compile path: the owned-bytecode set and the
 // compile counters are session-global. Shader creation is
@@ -1338,27 +1345,52 @@ id<MTLBinaryArchive> Metal_GetArchiveB(id<MTLDevice> device) {
     return g_archiveB;
 }
 
-// Serialize the session archive to disk, throttled to one write per 5 s
-// unless forced (Metal_FlushShaderCache). Caller holds g_archiveMutex.
+// Serialize the session archive to disk. Caller holds g_archiveMutex.
 // Best-effort: a failure is logged (throttled) and the source cache
-// still works. ARCHIVEFIX2: the throttle timestamp updates on FAILURE
-// too — before, a failing serialize retried on every compile (2,748
-// "Nothing to serialize" lines in one log). And with zero adds since
-// the last serialize there is nothing to write, so it is skipped
-// outright instead of asking Metal to serialize an empty archive.
+// still works. With zero adds since the last serialize there is
+// nothing to write, so it is skipped outright instead of asking Metal
+// to serialize an empty archive.
+//
+// FILLSPEED (2026-12-11, Hamza's FILLFIX test): serialize rewrites the
+// WHOLE archive, and at ~11 MB that takes >= 5 s on his phone —
+// longer than the old 5 s throttle, whose timestamp was taken at
+// serialize START. The throttle therefore never batched: every add
+// serialized (log proof: writes=33, adds=33, 11 adds per >= 60 s
+// log interval; the previous build decayed the same way once its
+// archive reached ~12 MB: writes 9->20 while adds went 3547->3558).
+// The fill crawled at ~5 s per pipeline.
+//
+// Fix: batch by count. The non-forced path serializes only once
+// >= 512 adds are dirty. Forced flushes (zone end, background pause,
+// shutdown) still write immediately, so a completed zone is always
+// durable and a kill mid-zone loses at most the < 512 unserialized
+// adds of the interrupted zone — which FillBegin retries and
+// re-enumerates, re-adding the tail (already-serialized pipelines
+// are archive hits). No pipeline is lost permanently; the bound is
+// rework of < 512 adds. Midgame adds are journaled separately and
+// flushed on background. A failed serialize backs off for 60 s
+// (or another 512 dirty adds) so it cannot retry per add.
 void Metal_MaybeSerializeArchive(bool force) {
     const unsigned dirtyA = g_archiveDirtyAdds.load(std::memory_order_acquire);
     const unsigned dirtyB = g_archiveBDirtyAdds.load(std::memory_order_acquire);
     if ((!g_archive || dirtyA == 0) && (!g_archiveB || dirtyB == 0)) return;
+    const unsigned dirtyTotal = dirtyA + dirtyB;
     auto now = std::chrono::steady_clock::now();
-    if (!force && now - g_lastArchiveSerialize < std::chrono::seconds(5)) return;
-    g_lastArchiveSerialize = now; // success or failure: back off either way
+    if (!force) {
+        if (dirtyTotal < 512) return;
+        if (g_lastSerializeFailed &&
+            now - g_lastArchiveSerialize < std::chrono::seconds(60) &&
+            dirtyTotal < g_dirtyAtFailedSerialize + 512)
+            return;
+    }
 
     // One archive file: serialize, count consecutive failures (primary
     // only drives the split), log throttled. Returns true on success.
     auto serializeOne = [&](id<MTLBinaryArchive> archive, const char *path,
                             std::atomic<unsigned> &dirty, bool isPrimary) -> bool {
-        if (!archive || dirty.load(std::memory_order_acquire) == 0) return true;
+        const unsigned dirtyBefore = dirty.load(std::memory_order_acquire);
+        if (!archive || dirtyBefore == 0) return true;
+        const auto serializeStart = std::chrono::steady_clock::now();
         // FILLFIX (2026-12-11): serialize to a temp file, fsync, then
         // atomic rename over the archive. Before, serializeToURL wrote
         // the live archive file in place — a kill mid-serialize (the
@@ -1428,32 +1460,36 @@ void Metal_MaybeSerializeArchive(bool force) {
         dirty.store(0, std::memory_order_release);
         if (isPrimary) g_serializeConsecutiveFails = 0;
         static unsigned s_archiveSerializeSuccesses = 0;
-        static std::chrono::steady_clock::time_point s_archiveSerializeLastLog =
-            std::chrono::steady_clock::time_point{};
         ++s_archiveSerializeSuccesses;
-        if (s_archiveSerializeSuccesses == 1 ||
-            now - s_archiveSerializeLastLog >= std::chrono::seconds(60)) {
-            s_archiveSerializeLastLog = now;
-            struct stat st;
-            long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : -1;
-            Metal_Log("shader cache: pipeline archive serialized ok (%s, %u writes this session, %lld bytes, adds=%u addFails=%u hits=%u misses=%u)",
-                      path, s_archiveSerializeSuccesses, bytes,
-                      g_pipelineArchiveAdds.load(std::memory_order_acquire),
-                      g_pipelineArchiveAddFails.load(std::memory_order_acquire),
-                      g_pipelineArchiveHits.load(std::memory_order_acquire),
-                      g_pipelineArchiveMisses.load(std::memory_order_acquire));
-        }
+        // FILLSPEED: writes are batched now (every >= 512 adds or a
+        // forced flush), so log every write with its duration — the
+        // next log proves serialize cost and batch size directly.
+        struct stat st;
+        long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : -1;
+        const double serializeMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - serializeStart).count();
+        Metal_Log("shader cache: pipeline archive serialized ok (%s, %u writes this session, %lld bytes, adds=%u addFails=%u hits=%u misses=%u dirtyBefore=%u serializeMs=%.0f)",
+                  path, s_archiveSerializeSuccesses, bytes,
+                  g_pipelineArchiveAdds.load(std::memory_order_acquire),
+                  g_pipelineArchiveAddFails.load(std::memory_order_acquire),
+                  g_pipelineArchiveHits.load(std::memory_order_acquire),
+                  g_pipelineArchiveMisses.load(std::memory_order_acquire),
+                  dirtyBefore, serializeMs);
         return true;
     };
 
     char path[1024];
     Metal_ArchivePath(path, sizeof(path));
-    serializeOne(g_archive, path, g_archiveDirtyAdds, true);
+    bool ok = serializeOne(g_archive, path, g_archiveDirtyAdds, true);
     if (g_archiveB) {
         char pathB[1024];
         Metal_ArchivePathB(pathB, sizeof(pathB));
-        serializeOne(g_archiveB, pathB, g_archiveBDirtyAdds, false);
+        ok = serializeOne(g_archiveB, pathB, g_archiveBDirtyAdds, false) && ok;
     }
+    // FILLSPEED: attempt-end timestamp + failure backoff state.
+    g_lastArchiveSerialize = std::chrono::steady_clock::now();
+    g_lastSerializeFailed = !ok;
+    if (!ok) g_dirtyAtFailedSerialize = dirtyTotal;
 }
 
 // Fill MetalShader reflection from the translator info. samplerDim is
