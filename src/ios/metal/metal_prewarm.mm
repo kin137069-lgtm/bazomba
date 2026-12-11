@@ -210,6 +210,12 @@ extern "C" void IOS_PrewarmOverlay(const char *text);
 // bar (fraction < 0 hides the bar). text == NULL hides. Sweep-owned:
 // the on-demand compile overlay can never override or hide it.
 extern "C" void IOS_ShaderProgress(const char *text, float fraction);
+// FILLFIX (2026-12-11): true while the app is backgrounded (ios_main.mm).
+// The fill runs on the engine thread, which the frame-loop pause does
+// NOT stop — it kept doing Metal compiles in the background and iOS
+// killed the app (Hamza's 17:26 test: backgrounded during fill, app
+// gone on return, no crash entry). The fill now pauses itself.
+extern "C" int IOS_AppInBackground(void);
 
 namespace {
 
@@ -385,7 +391,8 @@ PrewarmState PrewarmReadManifest() {
         if (line[0] == '\0' || line[0] == '#') continue;
         const char *name = line;
         int status = 1;
-        if (name[0] == '!') { status = 2; ++name; }
+        if (name[0] == '!' && name[1] == '!') { status = 4; name += 2; }
+        else if (name[0] == '!') { status = 2; ++name; }
         else if (name[0] == '~') { status = 3; ++name; }
         for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
             if (strcmp(name, kPrewarmZones[i]) == 0) {
@@ -792,7 +799,7 @@ struct FillState {
     uint64_t zonesHash = 0;
     bool headerValid = false;
     std::vector<std::string> zones;
-    std::vector<int> status; // 0 pending, 1 done, 2 failed, 3 in progress
+    std::vector<int> status; // 0 pending, 1 done, 2 failed-retryable, 3 in progress, 4 failed-permanent
 };
 
 uint64_t FillZoneListHash(const std::vector<std::string> &zones) {
@@ -815,6 +822,7 @@ void FillWriteManifest(const FillState &st) {
     text += header;
     for (size_t i = 0; i < st.zones.size(); ++i) {
         if (st.status[i] == 1) { text += st.zones[i]; text += "\n"; }
+        else if (st.status[i] == 4) { text += "!!"; text += st.zones[i]; text += "\n"; }
         else if (st.status[i] == 2) { text += "!"; text += st.zones[i]; text += "\n"; }
         else if (st.status[i] == 3) { text += "~"; text += st.zones[i]; text += "\n"; }
     }
@@ -879,6 +887,17 @@ bool g_fillDoneLogged = false;
 unsigned g_fillStartMs = 0;
 unsigned g_fillTotalCandidates = 0, g_fillTotalDeduped = 0;
 unsigned g_fillTotalBuilt = 0, g_fillTotalHit = 0, g_fillTotalFailed = 0;
+// FILLFIX: live progress. The overlay used to read g_fillTotalBuilt+Hit,
+// which only update AFTER a whole zone finishes enumerating — and the
+// first zone (builtins) enumerates every resident material, so the
+// screen sat at "Zone 1/40: builtins — 0 pipelines built" for minutes
+// while thousands of pipelines built underneath (17:26 log: adds=3558).
+// These atomics move per pipeline and are read by the 1 s ticker.
+std::atomic<unsigned> g_fillLivePipelines{0}; // this session, incl. journal
+std::atomic<unsigned> g_fillZoneBuilt{0};     // current zone only
+std::atomic<unsigned> g_fillZonesDone{0};     // done+permanent, for ticker
+std::atomic<const char *> g_fillTickZone{nullptr};
+std::atomic<bool> g_fillTickStop{false};
 std::unordered_set<uint64_t> g_fillSeen;       // tuple dedup, across zones
 std::unordered_set<uint64_t> g_precompileVs;   // frontend/common hashes
 std::unordered_set<uint64_t> g_precompilePs;
@@ -896,6 +915,9 @@ void FillMarkZone(const char *zone, int status) {
     int i = FillZoneIndex(zone);
     if (i < 0) return;
     g_fill.status[i] = status;
+    unsigned done = 0;
+    for (int s : g_fill.status) if (s == 1 || s == 4) ++done;
+    g_fillZonesDone.store(done, std::memory_order_release);
     FillWriteManifest(g_fill);
 }
 
@@ -915,16 +937,67 @@ long long FillFootprintMB() {
 
 void FillShowProgress(const char *zone) {
     if (g_fillFused) return; // sweep ticker owns the overlay text
-    unsigned done = 0;
-    for (int s : g_fill.status) if (s == 1 || s == 2) ++done;
+    const unsigned done = g_fillZonesDone.load(std::memory_order_acquire);
+    const unsigned total = (unsigned)g_fill.zones.size();
+    const unsigned zoneBuilt = g_fillZoneBuilt.load(std::memory_order_acquire);
+    // Within-zone fraction is an estimate (zone pipeline total is not
+    // known until enumeration ends): asymptotic so the bar always moves
+    // and never claims the zone is finished early.
+    const float zoneFrac = (float)zoneBuilt / ((float)zoneBuilt + 2000.0f);
     char text[512];
     snprintf(text, sizeof(text),
              "Building all shaders — first launch only, may take several minutes\n"
              "Zone %u/%u: %s — %u pipelines built so far",
-             done + 1, (unsigned)g_fill.zones.size(), zone,
-             g_fillTotalBuilt + g_fillTotalHit);
-    IOS_ShaderProgress(text, g_fill.zones.empty() ? -1.0f
-                       : (float)done / (float)g_fill.zones.size());
+             done + 1 <= total ? done + 1 : total, total, zone,
+             g_fillLivePipelines.load(std::memory_order_acquire));
+    IOS_ShaderProgress(text, total ? ((float)done + zoneFrac) / (float)total
+                                   : -1.0f);
+}
+
+// FILLFIX ticker: repaint the fill overlay every second from live
+// counters, including while a zone load blocks the engine thread (the
+// fill-only pass had no ticker; only the sweep did).
+void FillTickerLoop() {
+    while (!g_fillTickStop.load(std::memory_order_acquire)) {
+        @autoreleasepool {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (g_fillTickStop.load(std::memory_order_acquire)) break;
+        const char *zone = g_fillTickZone.load(std::memory_order_acquire);
+        if (zone) FillShowProgress(zone);
+        }
+    }
+}
+struct FillTickerGuard {
+    std::thread th;
+    FillTickerGuard() {
+        g_fillTickStop.store(false, std::memory_order_release);
+        th = std::thread(FillTickerLoop);
+    }
+    ~FillTickerGuard() {
+        g_fillTickStop.store(true, std::memory_order_release);
+        g_fillTickZone.store(nullptr, std::memory_order_release);
+        if (th.joinable()) th.join();
+    }
+    FillTickerGuard(const FillTickerGuard &) = delete;
+    FillTickerGuard &operator=(const FillTickerGuard &) = delete;
+};
+
+// FILLFIX: pause the fill while backgrounded. Metal compile work in the
+// background gets the app killed by iOS; sleeping here keeps the zone
+// resident and resumes exactly where it stopped on return. Flush first
+// so completed adds are on disk even if iOS kills us anyway.
+void FillWaitWhileBackgrounded(const char *zone) {
+    if (!IOS_AppInBackground()) return;
+    Metal_FlushShaderCache();
+    Metal_Log("archivefill: paused (app backgrounded) zone=%s pipelines=%u — resuming on return",
+              zone, g_fillLivePipelines.load(std::memory_order_acquire));
+    IOS_DiagNote("archivefill: paused (app backgrounded) zone=%s", zone);
+    while (IOS_AppInBackground())
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    Metal_Log("archivefill: resumed (app foregrounded) zone=%s pipelines=%u",
+              zone, g_fillLivePipelines.load(std::memory_order_acquire));
+    IOS_DiagNote("archivefill: resumed (app foregrounded) zone=%s", zone);
+    FillShowProgress(zone);
 }
 
 // Precompile hash list (frontend/common/common_zombie/builtins shader
@@ -978,15 +1051,28 @@ void FillBegin() {
     }
     for (size_t i = 0; i < g_fill.zones.size(); ++i) {
         if (g_fill.status[i] == 3) {
-            g_fill.status[i] = 2;
-            Metal_Log("archivefill: zone %s was interrupted last run — skipping permanently (its pipelines build on demand + journal)",
+            // FILLFIX: interrupted zones are RETRIED, never excluded —
+            // permanent skip broke one-building (builtins, 17:30 log).
+            g_fill.status[i] = 0;
+            Metal_Log("archivefill: zone %s was interrupted last run — retrying it this run",
+                      g_fill.zones[i].c_str());
+        } else if (g_fill.status[i] == 2) {
+            Metal_Log("archivefill: zone %s failed last run — retrying it this run",
                       g_fill.zones[i].c_str());
         }
+    }
+    {
+        unsigned done = 0;
+        for (int s : g_fill.status) if (s == 1 || s == 4) ++done;
+        g_fillZonesDone.store(done, std::memory_order_release);
     }
     FillLoadPrecompileList();
     if (!g_fillJournalReplayed) {
         g_fillJournalReplayed = true;
         const int replayed = Metal_ReplayJournalTuples();
+        if (replayed > 0)
+            g_fillLivePipelines.fetch_add((unsigned)replayed,
+                                          std::memory_order_acq_rel);
         Metal_Log("archivefill: journal replay built %d pipelines", replayed);
     }
 }
@@ -1004,8 +1090,8 @@ bool FillFinishIfComplete() {
     unsigned done = 0, failed = 0;
     for (int s : g_fill.status) {
         if (s == 1) ++done;
-        else if (s == 2) ++failed;
-        else return false;
+        else if (s == 4) ++failed;
+        else return false; // pending/retryable/in-progress: not complete
     }
     char marker[1024];
     FillMarkerPath(marker, sizeof(marker));
@@ -1198,12 +1284,21 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                         NSError *err = nil;
                         id<MTLRenderPipelineState> pipe =
                             Metal_CreateRenderPipeline(ctx->device, desc, &err);
-                        if (pipe) ++ctx->built;
-                        else ++ctx->failed;
+                        if (pipe) {
+                            ++ctx->built;
+                            g_fillLivePipelines.fetch_add(1, std::memory_order_acq_rel);
+                            g_fillZoneBuilt.fetch_add(1, std::memory_order_acq_rel);
+                        } else ++ctx->failed;
                         pipe = nil; // release immediately, no LRU insert
-                        if (++ctx->sinceOverlay >= 512) {
+                        if (++ctx->sinceOverlay >= 64) {
                             ctx->sinceOverlay = 0;
+                            FillWaitWhileBackgrounded(ctx->zone);
                             FillShowProgress(ctx->zone);
+                            if ((ctx->built % 512) < 64)
+                                Metal_Log("archivefill: zone=%s progress built=%u candidates=%u materials=%u pipelinesTotal=%u",
+                                          ctx->zone, ctx->built, ctx->candidates,
+                                          ctx->materials,
+                                          g_fillLivePipelines.load(std::memory_order_acquire));
                         }
                     }
                 }
@@ -1223,6 +1318,11 @@ void FillEnumerateZone(const char *zone, bool collectPrecompile) {
     ctx.collectPrecompile = collectPrecompile;
     MetalShaderCompileStats before, after;
     Metal_GetShaderCompileStats(&before);
+    g_fillZoneBuilt.store(0, std::memory_order_release);
+    g_fillTickZone.store(zone, std::memory_order_release);
+    FillWaitWhileBackgrounded(zone);
+    Metal_Log("archivefill: zone=%s enumerate=start pipelinesTotal=%u",
+              zone, g_fillLivePipelines.load(std::memory_order_acquire));
     FillShowProgress(zone);
     const unsigned enumerated = DB_EnumerateMaterialsForArchiveFill(
         &FillMaterialCallback, &ctx);
@@ -1255,16 +1355,18 @@ bool FillCollectsPrecompile(const char *zone) {
 
 // Load one fill zone at the sweep tier and enumerate it. Returns false
 // when the zone cannot load (missing .ff / not resident after load).
-bool FillLoadAndEnumerateZone(const char *zone) {
+// Returns 1 done, 0 failed-retryable, -1 failed-permanent (no .ff).
+int FillLoadAndEnumerateZone(const char *zone) {
     if (DB_IsZoneLoaded(zone)) {
         FillEnumerateZone(zone, FillCollectsPrecompile(zone));
-        return true; // resident (shared/frontend): never unload here
+        return 1; // resident (shared/frontend): never unload here
     }
     if (!PrewarmZoneFileExists(zone)) {
         Metal_Log("archivefill: zone=%s has no .ff on disk — skipping permanently", zone);
         IOS_DiagNote("archivefill: zone=%s has no .ff on disk — skipping permanently", zone);
-        return false;
+        return -1;
     }
+    FillWaitWhileBackgrounded(zone);
     FillShowProgress(zone);
     Metal_Log("archivefill: zone=%s load=start", zone);
     XZoneInfo zi;
@@ -1278,11 +1380,11 @@ bool FillLoadAndEnumerateZone(const char *zone) {
         IOS_DiagNote("archivefill: zone=%s load returned but zone not resident — marking failed", zone);
         Metal_FlushShaderCache();
         PrewarmUnloadSweepZone(zone);
-        return false;
+        return 0;
     }
     FillEnumerateZone(zone, FillCollectsPrecompile(zone));
     PrewarmUnloadSweepZone(zone); // shared zones skip inside; frontend unloads
-    return true;
+    return 1;
 }
 
 // Fill-only pass (existing install: sweep marker valid, fill absent).
@@ -1296,31 +1398,35 @@ void RunArchiveFillPass(PrewarmState &sweepSt) {
     try {
         PrewarmSweepFlagGuard sweepFlag;
         PrewarmWorldGuard worldGuard;
+        FillTickerGuard ticker;
+        g_fillTickZone.store("shared zones", std::memory_order_release);
         FillShowProgress("shared zones");
         PrewarmLoadSharedZones(sweepSt);
         for (size_t i = 0; i < g_fill.zones.size(); ++i) {
             const std::string &zone = g_fill.zones[i];
-            if (g_fill.status[i] == 1 || g_fill.status[i] == 2) continue;
+            if (g_fill.status[i] == 1 || g_fill.status[i] == 4) continue;
+            const int prior = g_fill.status[i];
             FillMarkZone(zone.c_str(), 3);
-            bool ok;
+            int ok;
             if (zone == "builtins") {
-                // Currently-loaded materials (code_post_gfx builtins +
-                // whatever else is resident): enumerate, no load.
                 FillEnumerateZone("builtins", true);
-                ok = true;
+                ok = 1;
             } else if (zone == "common" || zone == "common_zombie" ||
                        zone == "patch") {
-                // Shared zones were loaded above and stay resident.
                 if (DB_IsZoneLoaded(zone.c_str())) {
                     FillEnumerateZone(zone.c_str(), FillCollectsPrecompile(zone.c_str()));
-                    ok = true;
+                    ok = 1;
                 } else {
                     ok = FillLoadAndEnumerateZone(zone.c_str());
                 }
             } else {
                 ok = FillLoadAndEnumerateZone(zone.c_str());
             }
-            FillMarkZone(zone.c_str(), ok ? 1 : 2);
+            // Failed once -> retry next launch; failed on the retry (or
+            // no .ff) -> permanent. Interrupted (kill) -> status stays
+            // 3 in the manifest and FillBegin retries it.
+            FillMarkZone(zone.c_str(),
+                         ok == 1 ? 1 : (ok < 0 || prior == 2) ? 4 : 2);
         }
     } catch (...) {
         Metal_Log("archivefill: C++ exception during fill — aborting, no marker written");
@@ -1340,27 +1446,28 @@ void FillFusedPreZones() {
     if (FillMarkerValid()) return;
     const char *pre[] = {"builtins", "common", "common_zombie", "patch", "frontend"};
     for (const char *zone : pre) {
-        if (FillZoneStatus(zone) == 1 || FillZoneStatus(zone) == 2) continue;
+        const int prior = FillZoneStatus(zone);
+        if (prior == 1 || prior == 4) continue;
         FillMarkZone(zone, 3);
-        bool ok;
+        int ok;
         if (strcmp(zone, "builtins") == 0) {
             FillEnumerateZone(zone, true);
-            ok = true;
+            ok = 1;
         } else if (strcmp(zone, "frontend") == 0) {
             ok = FillLoadAndEnumerateZone(zone);
         } else if (DB_IsZoneLoaded(zone)) {
             FillEnumerateZone(zone, FillCollectsPrecompile(zone));
-            ok = true;
+            ok = 1;
         } else {
             ok = FillLoadAndEnumerateZone(zone);
         }
-        FillMarkZone(zone, ok ? 1 : 2);
+        FillMarkZone(zone, ok == 1 ? 1 : (ok < 0 || prior == 2) ? 4 : 2);
     }
 }
 
 void FillFusedZone(const char *zone) {
     if (!g_fillLoaded || FillMarkerValid()) return;
-    if (FillZoneStatus(zone) == 1 || FillZoneStatus(zone) == 2) return;
+    if (FillZoneStatus(zone) == 1 || FillZoneStatus(zone) == 4) return;
     FillMarkZone(zone, 3);
     FillEnumerateZone(zone, FillCollectsPrecompile(zone));
     FillMarkZone(zone, 1);
@@ -1542,7 +1649,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
             return;
         }
         RunArchiveFillPass(st);
-        if (FillZoneStatus("frontend") == 2) {
+        if (FillZoneStatus("frontend") != 1 && FillZoneStatus("frontend") != 4) {
             // Frontend could not fill at Com_Init: retry its enumeration
             // once the menu actually loads it (Metal_MaybeWarmupFrontend).
             s_warmupPending = true;
@@ -1636,9 +1743,9 @@ extern "C" void Metal_PrewarmAllZones(void) {
             const bool isSharedZone = strcmp(zone, "common") == 0 ||
                 strcmp(zone, "common_zombie") == 0 || strcmp(zone, "patch") == 0;
             const bool fillPending = !isSharedZone &&
-                FillZoneStatus(zone) != 1 && FillZoneStatus(zone) != 2;
+                FillZoneStatus(zone) != 1 && FillZoneStatus(zone) != 4;
             if (st.status[i] == 2 && fillPending)
-                FillMarkZone(zone, 2); // sweep failed it: fill cannot load it either
+                FillMarkZone(zone, 4); // sweep failed it permanently: fill cannot load it either
             if ((st.status[i] == 1 || st.status[i] == 2) && !fillPending)
             {
                 // Shared zones must stay resident (their assets are
@@ -1720,7 +1827,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 // is the log that survives to be read.
                 IOS_DiagNote("prewarm: zone %s has no .ff on disk — skipping permanently",
                              zone);
-                if (FillZoneStatus(zone) != 1) FillMarkZone(zone, 2);
+                if (FillZoneStatus(zone) != 1) FillMarkZone(zone, 4);
                 PrewarmWriteManifest(st);
                 continue;
             }
@@ -1790,7 +1897,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 IOS_DiagNote("prewarm: zone %s load returned but zone not resident — "
                              "marking failed (compiled=%u in this zone)",
                              zone, after.compiled - before.compiled);
-                if (FillZoneStatus(zone) != 1) FillMarkZone(zone, 2);
+                if (FillZoneStatus(zone) != 1) FillMarkZone(zone, 4);
                 PrewarmWriteManifest(st);
                 continue;
             }
@@ -1927,7 +2034,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
     g_fillFused = false;
     FillFinishIfComplete();
     Metal_SetArchiveFillActive(false);
-    if (FillZoneStatus("frontend") == 2) {
+    if (FillZoneStatus("frontend") != 1 && FillZoneStatus("frontend") != 4) {
         s_warmupPending = true;
         s_warmupPendingSinceMs = Sys_Milliseconds();
         Metal_Log("archivefill: frontend fill deferred until the frontend loads");

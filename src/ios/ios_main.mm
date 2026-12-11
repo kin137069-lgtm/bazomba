@@ -13,6 +13,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <AVFoundation/AVFoundation.h> // build Q: AVAudioSessionInterruptionNotification
 #include <stdio.h>
+#include <atomic>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -3295,8 +3296,17 @@ static void BO1UpdateHideButton(void) {
 // states, and on activation touches memory + re-activates input.
 // Declared here (same signature as the header) so this ObjC++ file
 // does not have to pull in <Windows.h>.
+// FILLFIX (2026-12-11): background state for the archive fill, which
+// runs on the engine thread and must pause itself while backgrounded
+// (Metal work in background = iOS kills the app; 17:26 test).
+static std::atomic<int> s_appInBackground{0};
+extern "C" int IOS_AppInBackground(void) {
+    return s_appInBackground.load(std::memory_order_acquire);
+}
+
 - (void)applicationDidEnterBackground:(UIApplication *)application {
     (void)application;
+    s_appInBackground.store(1, std::memory_order_release);
     void VID_AppActivate(unsigned int activeState, int minimize);
     VID_AppActivate(0, 1); // inactive + minimized: the frame loop pauses
     // ARCHIVEFIX: flush the shader binary archive to disk now, so the
@@ -3346,6 +3356,7 @@ static void BO1UpdateHideButton(void) {
     IOS_DiagNote("lifecycle: resignActive (notif-center/overlay?) isMinimized=0");
 }
 - (void)applicationDidBecomeActive:(UIApplication *)application {
+    s_appInBackground.store(0, std::memory_order_release);
     // Build Q (L3): run the same re-pin sequence as
     // applicationWillEnterForeground — layoutIfNeeded, drop any stale
     // drawable, resume audio — plus the lifecycle log lines.

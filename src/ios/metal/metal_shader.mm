@@ -140,6 +140,8 @@
 #include <sstream>
 #include <string>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -1357,9 +1359,49 @@ void Metal_MaybeSerializeArchive(bool force) {
     auto serializeOne = [&](id<MTLBinaryArchive> archive, const char *path,
                             std::atomic<unsigned> &dirty, bool isPrimary) -> bool {
         if (!archive || dirty.load(std::memory_order_acquire) == 0) return true;
-        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        // FILLFIX (2026-12-11): serialize to a temp file, fsync, then
+        // atomic rename over the archive. Before, serializeToURL wrote
+        // the live archive file in place — a kill mid-serialize (the
+        // 17:26 background kill during fill) could leave it truncated,
+        // losing already-built pipelines. The rename means the file on
+        // disk is always either the previous complete archive or the
+        // new complete one, never a partial write.
+        char tmpPath[1200];
+        {
+            const char *suffix = ".metallibarchive";
+            const size_t plen = strlen(path), slen = strlen(suffix);
+            if (plen > slen && strcmp(path + plen - slen, suffix) == 0)
+                snprintf(tmpPath, sizeof(tmpPath), "%.*s.tmp%s",
+                         (int)(plen - slen), path, suffix);
+            else
+                snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", path);
+        }
+        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmpPath]];
         NSError *err = nil;
-        if (![archive serializeToURL:url error:&err]) {
+        bool serialized = [archive serializeToURL:url error:&err];
+        if (serialized) {
+            int fd = open(tmpPath, O_RDONLY);
+            if (fd >= 0) { fsync(fd); close(fd); }
+            if (rename(tmpPath, path) != 0) {
+                serialized = false;
+                Metal_Log("shader cache: archive rename failed (%s -> %s) — previous archive kept",
+                          tmpPath, path);
+                remove(tmpPath);
+            } else {
+                // fsync the directory so the rename itself is durable.
+                char dirPath[1200];
+                snprintf(dirPath, sizeof(dirPath), "%s", path);
+                char *slash = strrchr(dirPath, '/');
+                if (slash) {
+                    *slash = '\0';
+                    int dfd = open(dirPath, O_RDONLY);
+                    if (dfd >= 0) { fsync(dfd); close(dfd); }
+                }
+            }
+        } else {
+            remove(tmpPath);
+        }
+        if (!serialized) {
             static unsigned s_serializeFailures = 0;
             static std::chrono::steady_clock::time_point s_serializeFailLastLog =
                 std::chrono::steady_clock::time_point{};
