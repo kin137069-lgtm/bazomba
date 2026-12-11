@@ -7,6 +7,7 @@
 #include "r_state.h"
 #include "rb_imagefilter.h"
 #ifdef KISAK_IOS
+#include <cstdio> // UI3DWIN per-window probe line
 #include <ios/ios_diag.h> // UI3DSUM probe (item 13 Online tab)
 extern "C" void IOS_MetalHWViewport(unsigned *x, unsigned *y,
                                     unsigned *w, unsigned *h);
@@ -461,6 +462,32 @@ void __cdecl RB_UI3D_RenderToTexture(const void *cmds, const GfxUI3DBackend *rbU
           vpBounds.height = v3 - vpBounds.y;
           memset(clearColor, 0, sizeof(clearColor));
           R_ClearScreen(gfxCmdBufState.prim.device, 1u, clearColor, 1.0, 0, &vpBounds);
+          // UI3DWIN probe (item 13 Online, log-only): capture the HW
+          // viewport per window INSIDE the loop. The old UI3DSUM line
+          // logged after the loop, so hwVp was the LAST window's and
+          // could not judge win0 (proven probe defect, findings
+          // 2026-12-11 22:02 §3). R_SetViewportStruct only stores
+          // sceneViewport + viewportIsDirty=1 (r_state.cpp); the HW
+          // viewport is issued later by the first draw that sees the
+          // dirty flag (RB_DrawTessSurface), so hwB (read right after
+          // R_SetViewportStruct/R_Set2D) is the PREVIOUS window's HW
+          // viewport by construction and hwA (read after this
+          // window's execute loop) is the last HW viewport issued
+          // while rendering THIS window. match=1 (hwA == window
+          // rect) + dirtyAfter=0 proves the window's viewport reached
+          // Metal; hwA==hwB + dirtyAfter=1 proves no draw issued it.
+          // All windows join ONE line: IOS_DiagSummary throttles
+          // 1/s per category, so one call per window would suppress
+          // every window after the first. Open-menu name is NOT
+          // logged here: the menu stack is engine-thread owned and
+          // the blacktrans snapshot reader keeps main-thread static
+          // state — correlate with the blacktrans line instead.
+#ifdef KISAK_IOS
+          unsigned ui3dHwB[6][4] = {};
+          unsigned ui3dHwA[6][4] = {};
+          int ui3dDirtyAfter[6] = {};
+          int ui3dBehavior[6] = {};
+#endif
           for ( i = 0; i < validWindowsCount; ++i )
           {
             ui3dTextureWindow = validWindows[i];
@@ -477,27 +504,59 @@ void __cdecl RB_UI3D_RenderToTexture(const void *cmds, const GfxUI3DBackend *rbU
               viewport->height);
             R_SetViewportStruct(&gfxCmdBufSourceState, viewport);
             R_Set2D(&gfxCmdBufSourceState);
+#ifdef KISAK_IOS
+            if ( i < 6 )
+            {
+              IOS_MetalHWViewport(&ui3dHwB[i][0], &ui3dHwB[i][1],
+                                  &ui3dHwB[i][2], &ui3dHwB[i][3]);
+              ui3dBehavior[i] = (int)gfxCmdBufSourceState.viewportBehavior;
+            }
+#endif
             RB_ExecuteRenderCommandsLoop(cmds, &ui3dTextureWindow);
+#ifdef KISAK_IOS
+            if ( i < 6 )
+            {
+              IOS_MetalHWViewport(&ui3dHwA[i][0], &ui3dHwA[i][1],
+                                  &ui3dHwA[i][2], &ui3dHwA[i][3]);
+              ui3dDirtyAfter[i] = gfxCmdBufSourceState.viewportIsDirty ? 1 : 0;
+            }
+#endif
           }
 #ifdef KISAK_IOS
-            // UI3DSUM probe (item 13, log-only): Online renders into
-            // this UI3D RT. Per-window viewport vs HW viewport
-            // actually issued — mismatch = the viewport-dedupe class
-            // proven under bloom (BLOOMVP) cropping/scaling text.
             {
-                unsigned hx = 0, hy = 0, hw = 0, hh = 0;
-                IOS_MetalHWViewport(&hx, &hy, &hw, &hh);
+                char winBuf[640];
+                int used = 0;
+                winBuf[0] = 0;
+                for ( i = 0; i < validWindowsCount && i < 6; ++i )
+                {
+                    const GfxViewport *wv = &rbUI3D->viewport[validWindows[i]];
+                    int match = ((int)ui3dHwA[i][0] == wv->x
+                              && (int)ui3dHwA[i][1] == wv->y
+                              && (int)ui3dHwA[i][2] == wv->width
+                              && (int)ui3dHwA[i][3] == wv->height) ? 1 : 0;
+                    int n = snprintf(winBuf + used, sizeof(winBuf) - (size_t)used,
+                        " win%d[%d]=(%d,%d %dx%d) cmds=%d beh=%d hwB=(%u,%u %ux%u) hwA=(%u,%u %ux%u) match=%d dirtyAfter=%d",
+                        i, validWindows[i], wv->x, wv->y, wv->width, wv->height,
+                        rbUI3D->renderCmdCount[validWindows[i]], ui3dBehavior[i],
+                        ui3dHwB[i][0], ui3dHwB[i][1], ui3dHwB[i][2], ui3dHwB[i][3],
+                        ui3dHwA[i][0], ui3dHwA[i][1], ui3dHwA[i][2], ui3dHwA[i][3],
+                        match, ui3dDirtyAfter[i]);
+                    if ( n < 0 )
+                        break;
+                    used += n;
+                    if ( used >= (int)sizeof(winBuf) )
+                    {
+                        used = (int)sizeof(winBuf) - 1;
+                        break;
+                    }
+                }
                 IOS_DiagSummary("ui3dsum",
-                    "ui3dsum: rt=%dx%d blurRadius=%.2f validWindows=%d win0=(%d,%d %dx%d) hwVp=(%u,%u %ux%u) vpBounds=(%d,%d %dx%d)",
+                    "ui3dsum: rt=%dx%d blurRadius=%.2f validWindows=%d vpBounds=(%d,%d %dx%d)%s",
                     gfxRenderTargets[R_RENDERTARGET_UI3D].width,
                     gfxRenderTargets[R_RENDERTARGET_UI3D].height,
                     rbUI3D->blurRadius, validWindowsCount,
-                    validWindowsCount ? rbUI3D->viewport[validWindows[0]].x : -1,
-                    validWindowsCount ? rbUI3D->viewport[validWindows[0]].y : -1,
-                    validWindowsCount ? rbUI3D->viewport[validWindows[0]].width : -1,
-                    validWindowsCount ? rbUI3D->viewport[validWindows[0]].height : -1,
-                    hx, hy, hw, hh,
-                    vpBounds.x, vpBounds.y, vpBounds.width, vpBounds.height);
+                    vpBounds.x, vpBounds.y, vpBounds.width, vpBounds.height,
+                    winBuf);
             }
 #endif
           R_HW_DisableScissor(gfxCmdBufContext.state->prim.device);

@@ -2899,7 +2899,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -3140,6 +3140,57 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     return true;
 }
 
+// READBACK2: shared format kind for the probe readers below, same set
+// Metal_BloomDiagReadRT decodes since GLOWAPPLY2 (0=A16 unorm,
+// 1=A16F half, 2=BGRA8 A8/X8R8G8B8, 3=RGBA8 A8/X8B8G8R8; -1 =
+// unsupported). Metal_LineProbe / Metal_ViewProbeMeanRT /
+// Metal_ProbeMeanMaxRT each gated on A16+A8R8G8B8 only, so an X8 or
+// ABGR or A16F target read as UNREADABLE/FAIL while bloomsum read the
+// same RT fine — same blindness class, narrower gate. Log-only.
+static int Metal_ProbeFmtKind(D3DFORMAT fmt)
+{
+    switch (fmt) {
+    case D3DFMT_A16B16G16R16:  return 0;
+    case D3DFMT_A16B16G16R16F: return 1;
+    case D3DFMT_A8R8G8B8:
+    case D3DFMT_X8R8G8B8:      return 2;
+    case D3DFMT_A8B8G8R8:
+    case D3DFMT_X8B8G8R8:      return 3;
+    default:                   return -1;
+    }
+}
+
+static double Metal_ProbeHalfToFloat(unsigned short v)
+{
+    unsigned sign = (v >> 15) & 1, exp = (v >> 10) & 0x1F, frac = v & 0x3FF;
+    double f = exp == 0 ? (frac / 1024.0) * 0.00006103515625
+             : exp == 31 ? (frac ? 0.0 : 65504.0)
+             : (1.0 + frac / 1024.0) * exp2((double)((int)exp - 15));
+    return sign ? -f : f;
+}
+
+// Decode one probe pixel (kind from Metal_ProbeFmtKind) to RGB 0-1.
+static void Metal_ProbeDecodeRGB(int kind, const unsigned char *bits,
+                                 unsigned pitch, unsigned x, unsigned y,
+                                 double &r, double &g, double &b)
+{
+    if (kind <= 1) {
+        const unsigned short *row = (const unsigned short *)(bits + (size_t)y * pitch);
+        const unsigned short *px = row + (size_t)x * 4;
+        if (kind == 0) {
+            r = px[0] / 65535.0; g = px[1] / 65535.0; b = px[2] / 65535.0;
+        } else {
+            r = Metal_ProbeHalfToFloat(px[0]);
+            g = Metal_ProbeHalfToFloat(px[1]);
+            b = Metal_ProbeHalfToFloat(px[2]);
+        }
+    } else {
+        const unsigned char *px = bits + (size_t)y * pitch + (size_t)x * 4;
+        if (kind == 2) { b = px[0] / 255.0; g = px[1] / 255.0; r = px[2] / 255.0; }
+        else           { r = px[0] / 255.0; g = px[1] / 255.0; b = px[2] / 255.0; }
+    }
+}
+
 // Build Q (lineprobe, L12): read the SCENE (frame-buffer) RT's last row +
 // last column and the ADJACENT row/col (h-2 / w-2) controls, as luma, and
 // log the verdict. The edge that is stale lives in the composited source
@@ -3173,9 +3224,11 @@ static bool Metal_LineProbe(MetalDeviceState *state, unsigned frame,
     // the next log names the exact reason instead of failing silently.
     IDirect3DSurface9 *rtSurf = gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color;
     MetalSurface *srcSurf = rtSurf ? Metal_Unwrap<MetalSurface>(rtSurf) : nullptr;
+    // READBACK2: tex dims win (GLOWAPPLY2: SCENE field dims crop the
+    // drawable-sized tex) and the format gate is the shared probe set.
     bool sceneUsable = rtSurf && srcSurf && srcSurf->tex
-        && srcSurf->width >= 8 && srcSurf->height >= 8
-        && (srcSurf->format == D3DFMT_A16B16G16R16 || srcSurf->format == D3DFMT_A8R8G8B8);
+        && srcSurf->tex.width >= 8 && srcSurf->tex.height >= 8
+        && Metal_ProbeFmtKind(srcSurf->format) >= 0;
     if (!sceneUsable)
     {
         static double s_lineprobeFailLastSec = 0.0;
@@ -3193,23 +3246,21 @@ static bool Metal_LineProbe(MetalDeviceState *state, unsigned frame,
         srcSurf = rtSurf ? Metal_Unwrap<MetalSurface>(rtSurf) : nullptr;
         if (!rtSurf || !srcSurf || !srcSurf->tex)
             return false;
-        if (srcSurf->width < 8 || srcSurf->height < 8)
+        if (srcSurf->tex.width < 8 || srcSurf->tex.height < 8)
             return false;
-        if (srcSurf->format != D3DFMT_A16B16G16R16 && srcSurf->format != D3DFMT_A8R8G8B8)
+        if (Metal_ProbeFmtKind(srcSurf->format) < 0)
             return false;
         usedResolved = true;
     }
-    w = srcSurf->width;
-    h = srcSurf->height;
-    // Dest surface matching the source format (created once, cached).
-    static IDirect3DSurface9 *s_dest8 = nullptr;   // A8R8G8B8
-    static IDirect3DSurface9 *s_dest16 = nullptr;  // A16B16G16R16
+    w = (unsigned)srcSurf->tex.width;
+    h = (unsigned)srcSurf->tex.height;
+    // Dest surface per format kind (created once, cached).
+    static IDirect3DSurface9 *s_destByKind[4] = {};
     IDirect3DSurface9 *destSurf = nullptr;
-    bool is16 = (srcSurf->format == D3DFMT_A16B16G16R16);
-    bool is8 = (srcSurf->format == D3DFMT_A8R8G8B8);
-    if (!is16 && !is8)
+    int fmtKind = Metal_ProbeFmtKind(srcSurf->format);
+    if (fmtKind < 0)
         return false;
-    IDirect3DSurface9 **slot = is16 ? &s_dest16 : &s_dest8;
+    IDirect3DSurface9 **slot = &s_destByKind[fmtKind];
     if (!*slot) {
         MetalSurface *native = new(std::nothrow) MetalSurface;
         if (!native)
@@ -3234,18 +3285,11 @@ static bool Metal_LineProbe(MetalDeviceState *state, unsigned frame,
         return false;
     const unsigned char *bits = (const unsigned char *)locked.pBits;
     const unsigned pitch = (unsigned)locked.Pitch;
-    // Luma of a pixel at (x,y). 8-bit: BGRA order; 16-bit: RGBA order.
+    // Luma of a pixel at (x,y), decoded by format kind (READBACK2).
     auto lumaAt = [&](unsigned x, unsigned y) -> double {
-        if (is16) {
-            const unsigned short *row = (const unsigned short *)(bits + (size_t)y * pitch);
-            const unsigned short *px = row + (size_t)x * 4;
-            double r = px[0] / 65535.0, g = px[1] / 65535.0, b = px[2] / 65535.0;
-            return 0.299 * r + 0.587 * g + 0.114 * b;
-        } else {
-            const unsigned char *px = bits + (size_t)y * pitch + (size_t)x * 4;
-            double b = px[0] / 255.0, g = px[1] / 255.0, r = px[2] / 255.0;
-            return 0.299 * r + 0.587 * g + 0.114 * b;
-        }
+        double r, g, b;
+        Metal_ProbeDecodeRGB(fmtKind, bits, pitch, x, y, r, g, b);
+        return 0.299 * r + 0.587 * g + 0.114 * b;
     };
     // Controls are the ADJACENT row/col (h-2 / w-2), not row/col 3: a 1px
     // edge defect is invisible against a row 3px away when the scene has
@@ -3297,19 +3341,17 @@ static bool Metal_ViewProbeMeanRT(MetalDeviceState *state, int rtId,
     MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(rtSurf);
     if (!srcSurf || !srcSurf->tex)
         return false;
-    w = srcSurf->width;
-    h = srcSurf->height;
+    w = (unsigned)srcSurf->tex.width;   // READBACK2: tex dims win
+    h = (unsigned)srcSurf->tex.height;
     if (w == 0 || h == 0)
         return false;
-    bool is16 = (srcSurf->format == D3DFMT_A16B16G16R16);
-    bool is8 = (srcSurf->format == D3DFMT_A8R8G8B8);
-    if (!is16 && !is8)
+    int fmtKind = Metal_ProbeFmtKind(srcSurf->format);
+    if (fmtKind < 0)
         return false;
-    // Dest surface matching the source format (created once, cached).
+    // Dest surface per format kind (created once, cached).
     // Separate statics from the lineprobe's — same pattern, own slots.
-    static IDirect3DSurface9 *s_vpDest8 = nullptr;   // A8R8G8B8
-    static IDirect3DSurface9 *s_vpDest16 = nullptr;  // A16B16G16R16
-    IDirect3DSurface9 **slot = is16 ? &s_vpDest16 : &s_vpDest8;
+    static IDirect3DSurface9 *s_vpDestByKind[4] = {};
+    IDirect3DSurface9 **slot = &s_vpDestByKind[fmtKind];
     if (!*slot) {
         MetalSurface *native = new(std::nothrow) MetalSurface;
         if (!native)
@@ -3337,22 +3379,10 @@ static bool Metal_ViewProbeMeanRT(MetalDeviceState *state, int rtId,
     double sumR = 0.0, sumG = 0.0, sumB = 0.0;
     const double count = (double)w * (double)h;
     for (unsigned y = 0; y < h; ++y) {
-        if (is16) {
-            const unsigned short *row = (const unsigned short *)(bits + (size_t)y * pitch);
-            for (unsigned x = 0; x < w; ++x) {
-                const unsigned short *px = row + (size_t)x * 4; // R,G,B,A
-                sumR += px[0] / 65535.0;
-                sumG += px[1] / 65535.0;
-                sumB += px[2] / 65535.0;
-            }
-        } else {
-            const unsigned char *row = bits + (size_t)y * pitch;
-            for (unsigned x = 0; x < w; ++x) {
-                const unsigned char *px = row + (size_t)x * 4; // B,G,R,A
-                sumB += px[0] / 255.0;
-                sumG += px[1] / 255.0;
-                sumR += px[2] / 255.0;
-            }
+        for (unsigned x = 0; x < w; ++x) {
+            double r, g, b;
+            Metal_ProbeDecodeRGB(fmtKind, bits, pitch, x, y, r, g, b);
+            sumR += r; sumG += g; sumB += b;
         }
     }
     destSurf->UnlockRect();
@@ -3385,17 +3415,15 @@ static bool Metal_ProbeMeanMaxRT(MetalDeviceState *state, int rtId,
     MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(rtSurf);
     if (!srcSurf || !srcSurf->tex)
         return false;
-    w = srcSurf->width;
-    h = srcSurf->height;
+    w = (unsigned)srcSurf->tex.width;   // READBACK2: tex dims win
+    h = (unsigned)srcSurf->tex.height;
     if (w == 0 || h == 0)
         return false;
-    bool is16 = (srcSurf->format == D3DFMT_A16B16G16R16);
-    bool is8 = (srcSurf->format == D3DFMT_A8R8G8B8);
-    if (!is16 && !is8)
+    int fmtKind = Metal_ProbeFmtKind(srcSurf->format);
+    if (fmtKind < 0)
         return false;
-    static IDirect3DSurface9 *s_pmDest8 = nullptr;   // A8R8G8B8
-    static IDirect3DSurface9 *s_pmDest16 = nullptr;  // A16B16G16R16
-    IDirect3DSurface9 **slot = is16 ? &s_pmDest16 : &s_pmDest8;
+    static IDirect3DSurface9 *s_pmDestByKind[4] = {};
+    IDirect3DSurface9 **slot = &s_pmDestByKind[fmtKind];
     if (!*slot) {
         MetalSurface *native = new(std::nothrow) MetalSurface;
         if (!native)
@@ -3423,34 +3451,13 @@ static bool Metal_ProbeMeanMaxRT(MetalDeviceState *state, int rtId,
     double sumR = 0.0, sumG = 0.0, sumB = 0.0, maxL = 0.0;
     const double count = (double)w * (double)h;
     for (unsigned y = 0; y < h; ++y) {
-        if (is16) {
-            const unsigned short *row = (const unsigned short *)(bits + (size_t)y * pitch);
-            for (unsigned x = 0; x < w; ++x) {
-                const unsigned short *px = row + (size_t)x * 4; // R,G,B,A
-                double r = px[0] / 65535.0;
-                double g = px[1] / 65535.0;
-                double b = px[2] / 65535.0;
-                sumR += r;
-                sumG += g;
-                sumB += b;
-                double luma = 0.299 * r + 0.587 * g + 0.114 * b;
-                if (luma > maxL)
-                    maxL = luma;
-            }
-        } else {
-            const unsigned char *row = bits + (size_t)y * pitch;
-            for (unsigned x = 0; x < w; ++x) {
-                const unsigned char *px = row + (size_t)x * 4; // B,G,R,A
-                double b = px[0] / 255.0;
-                double g = px[1] / 255.0;
-                double r = px[2] / 255.0;
-                sumB += b;
-                sumG += g;
-                sumR += r;
-                double luma = 0.299 * r + 0.587 * g + 0.114 * b;
-                if (luma > maxL)
-                    maxL = luma;
-            }
+        for (unsigned x = 0; x < w; ++x) {
+            double r, g, b;
+            Metal_ProbeDecodeRGB(fmtKind, bits, pitch, x, y, r, g, b);
+            sumR += r; sumG += g; sumB += b;
+            double luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            if (luma > maxL)
+                maxL = luma;
         }
     }
     destSurf->UnlockRect();
@@ -3675,11 +3682,15 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         // as black only when its read SUCCEEDED and max < 0.005; an
         // unreadable RT is a readFail, never a black stage.
         {
+            // READBACK2: BLOOM_OK must never pose on a failed read —
+            // the old default did exactly that (findings 2026-12-11
+            // 22:02 §6: 264 UNSUPPORTED_FMT lines, verdict vacuous).
             const char *verdict = "BLOOM_OK";
             if (m1ok && m1max < 0.005f) verdict = "STAGE_MIP1";
             else if (m2ok && m2max < 0.005f) verdict = "STAGE_MIP2";
             else if (m3ok && m3max < 0.005f) verdict = "STAGE_MIP3";
             else if (m1ok && m2ok && m3ok && m3max < 0.01f) verdict = "BLOOM_DEAD";
+            else if (!m1ok || !m2ok || !m3ok) verdict = "READFAIL";
             const char *readFail = "none";
             if (strcmp(m1why, "none") != 0) readFail = m1why;
             else if (strcmp(m2why, "none") != 0) readFail = m2why;
@@ -3745,10 +3756,14 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             // above; draws is this frame's draw count (reset at the
             // end of this function, so still live here).
             float sceneMean = (rsr + rsg + rsb) / 3.0f;
+            // READBACK2: !rsok logged verdict=OK on sceneMean=0 —
+            // a failed read posing as a healthy scene. READFAIL +
+            // why names it; OK/BLACK now require a real read.
             IOS_DiagSummary("black",
-                "blacksum: frame=%u sceneMean=%.3f draws=%u resolve=%d verdict=%s",
+                "blacksum: frame=%u sceneMean=%.3f draws=%u resolve=%d verdict=%s why=%s",
                 s_frameIndex, sceneMean, s_frameDraws, rsok ? 1 : 0,
-                (rsok && sceneMean < 0.001f) ? "BLACK" : "OK");
+                !rsok ? "READFAIL" : (sceneMean < 0.001f ? "BLACK" : "OK"),
+                rswhy);
             // Phase 2 (shadersum): per-second compile totals from the
             // call-site counters (see s_shaderCompiled). Hit/miss and
             // slowest-hash are not visible at the call sites — see the
