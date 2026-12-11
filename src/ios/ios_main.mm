@@ -313,6 +313,144 @@ extern "C" void IOS_PrewarmOverlay(const char *text) {
     IOS_ShaderProgress(text, -1.0f);
 }
 
+// DATAINV+ERRPOP (2026-12-11, Hamza order): startup data inventory
+// from stat/readdir only (no guessing) + in-app error popup instead
+// of a crash when required data is missing. Runs on the engine
+// thread before WinMain; while required files are missing the game
+// waits on the popup and re-checks every 2 s, so copying the files
+// in (Files app / LiveContainer) unblocks it without a relaunch.
+static bool BO1FindCaseInsensitive(const char *dir, const char *name,
+                                   char *out, size_t outSize, long long *sizeOut) {
+    char trial[1200];
+    snprintf(trial, sizeof(trial), "%s/%s", dir, name);
+    struct stat st;
+    if (stat(trial, &st) == 0) {
+        snprintf(out, outSize, "%s", trial);
+        if (sizeOut) *sizeOut = (long long)st.st_size;
+        return true;
+    }
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    bool found = false;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcasecmp(ent->d_name, name) == 0) {
+            snprintf(out, outSize, "%s/%s", dir, ent->d_name);
+            if (sizeOut) *sizeOut = (stat(out, &st) == 0) ? (long long)st.st_size : -1;
+            found = true;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+static void BO1InventoryDir(const char *gameDir, const char *rel,
+                            unsigned *filesOut, long long *bytesOut) {
+    char dir[1200], found[1200];
+    // resolve each component case-insensitively (zone/English etc.)
+    snprintf(dir, sizeof(dir), "%s", gameDir);
+    char relCopy[256]; snprintf(relCopy, sizeof(relCopy), "%s", rel);
+    for (char *tok = strtok(relCopy, "/"); tok; tok = strtok(NULL, "/")) {
+        if (!BO1FindCaseInsensitive(dir, tok, found, sizeof(found), NULL)) {
+            printf("[ios-diag] datainv: dir=%s exists=0\n", rel); fflush(stdout);
+            IOS_DiagNote("datainv: dir=%s exists=0", rel);
+            *filesOut = 0; *bytesOut = 0;
+            return;
+        }
+        snprintf(dir, sizeof(dir), "%s", found);
+    }
+    unsigned files = 0; long long bytes = 0;
+    DIR *d = opendir(dir);
+    if (d) {
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (ent->d_name[0] == '.') continue;
+            char fp[1400]; snprintf(fp, sizeof(fp), "%s/%s", dir, ent->d_name);
+            struct stat st;
+            if (stat(fp, &st) == 0 && S_ISREG(st.st_mode)) { ++files; bytes += (long long)st.st_size; }
+        }
+        closedir(d);
+    }
+    printf("[ios-diag] datainv: dir=%s exists=1 files=%u bytes=%lld path=%s\n", rel, files, bytes, dir);
+    fflush(stdout);
+    IOS_DiagNote("datainv: dir=%s exists=1 files=%u bytes=%lld", rel, files, bytes);
+    *filesOut = files; *bytesOut = bytes;
+}
+static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t missingSize) {
+    missing[0] = 0;
+    int missingCount = 0;
+    printf("[ios-diag] datainv: gameDir=%s\n", gameDir); fflush(stdout);
+    IOS_DiagNote("datainv: gameDir=%s", gameDir);
+    unsigned f; long long b;
+    BO1InventoryDir(gameDir, "main", &f, &b);
+    if (f == 0) { ++missingCount; strncat(missing, "main/ (.iwd files)\n", missingSize - strlen(missing) - 1); }
+    BO1InventoryDir(gameDir, "kbz", &f, &b);
+    if (f == 0) { ++missingCount; strncat(missing, "kbz/ (.kbz files)\n", missingSize - strlen(missing) - 1); }
+    BO1InventoryDir(gameDir, "zone/Common", &f, &b);
+    if (f == 0) { ++missingCount; strncat(missing, "zone/Common/ (.ff files)\n", missingSize - strlen(missing) - 1); }
+    BO1InventoryDir(gameDir, "zone/English", &f, &b);
+    if (f == 0) { ++missingCount; strncat(missing, "zone/English/ (.ff files)\n", missingSize - strlen(missing) - 1); }
+    BO1InventoryDir(gameDir, "metal", &f, &b); // informational: shader cache state
+    static const char *keyFiles[] = {
+        "localization.txt", "main/fileSysCheck.cfg",
+        "zone/Common/code_pre_gfx.ff", "zone/Common/code_post_gfx.ff",
+        "zone/Common/common.ff", "zone/Common/patch.ff", "zone/Common/frontend.ff",
+        "zone/English/en_code_pre_gfx.ff", "zone/English/en_code_post_gfx.ff",
+        "zone/English/en_common.ff", "zone/English/en_patch.ff",
+        "zone/English/en_frontend.ff",
+    };
+    for (size_t i = 0; i < sizeof(keyFiles) / sizeof(keyFiles[0]); ++i) {
+        char dir[1200], found[1200];
+        snprintf(dir, sizeof(dir), "%s", gameDir);
+        char relCopy[256]; snprintf(relCopy, sizeof(relCopy), "%s", keyFiles[i]);
+        char *slash = strrchr(relCopy, '/');
+        const char *leaf = slash ? slash + 1 : relCopy;
+        bool ok = true;
+        if (slash) {
+            *slash = 0;
+            for (char *tok = strtok(relCopy, "/"); tok; tok = strtok(NULL, "/")) {
+                if (!BO1FindCaseInsensitive(dir, tok, found, sizeof(found), NULL)) { ok = false; break; }
+                snprintf(dir, sizeof(dir), "%s", found);
+            }
+        }
+        long long sz = -1;
+        if (ok) ok = BO1FindCaseInsensitive(dir, leaf, found, sizeof(found), &sz) && sz > 0;
+        printf("[ios-diag] datainv: file=%s exists=%d bytes=%lld\n", keyFiles[i], ok ? 1 : 0, sz);
+        fflush(stdout);
+        IOS_DiagNote("datainv: file=%s exists=%d bytes=%lld", keyFiles[i], ok ? 1 : 0, sz);
+        if (!ok) {
+            ++missingCount;
+            strncat(missing, keyFiles[i], missingSize - strlen(missing) - 1);
+            strncat(missing, "\n", missingSize - strlen(missing) - 1);
+        }
+    }
+    printf("[ios-diag] datainv: missing=%d\n", missingCount); fflush(stdout);
+    IOS_DiagNote("datainv: missing=%d", missingCount);
+    return missingCount;
+}
+extern "C" void IOS_DataInventoryGate(const char *gameDir) {
+    for (;;) {
+        char missing[1024];
+        if (BO1DataInventoryCheck(gameDir, missing, sizeof(missing)) == 0) {
+            IOS_ShaderProgress(nullptr, -1.0f);
+            return;
+        }
+        char text[1600];
+        snprintf(text, sizeof(text),
+                 "Game files missing — the game cannot start yet.\n\n"
+                 "Missing from Documents/BO1/:\n%s\n"
+                 "Copy the full BO1 folder into this app's Documents "
+                 "(in LiveContainer: open this app's Documents), keeping "
+                 "main/, kbz/, zone/Common/, zone/English/ and "
+                 "localization.txt inside BO1.\n\n"
+                 "Waiting — this screen clears by itself when the files arrive.",
+                 missing);
+        IOS_ShaderProgress(text, -1.0f);
+        IOS_DiagNote("errpop: waiting for missing data");
+        sleep(2);
+    }
+}
+
 @implementation BO1View
 // fix-27 (RUN does not work in LiveContainer): the touch currently held
 // on the RUN button's frame via the game-view fallback (see touchesBegan
@@ -3252,6 +3390,7 @@ static void BO1UpdateHideButton(void) {
     // WinMain never returns (infinite Com_Frame loop), on a background
     // thread so UIKit keeps pumping touch / lifecycle events.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        IOS_DataInventoryGate(s_gameDir);
         WinMain((HINSTANCE__ *)1, NULL, cmdline, 1);
     });
     return YES;
