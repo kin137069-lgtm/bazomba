@@ -14,6 +14,7 @@
 #import <AVFoundation/AVFoundation.h> // build Q: AVAudioSessionInterruptionNotification
 #include <stdio.h>
 #include <atomic>
+#include <mutex>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -259,13 +260,51 @@ static void BO1ShowShaderProgress(NSString *text, float fraction) {
     }
 }
 
+// FILLPAINT (2026-12-11): proven main-queue freeze during the fill.
+// The fill enumerates materials via DB_EnumXAssets_FastFile, which
+// holds CRITSECT_DBHASH for the WHOLE enumeration while the callback
+// builds pipelines (minutes per zone). The 2 s main-runloop timer's
+// IOS_DiagTick -> IOS_TexMemSummary -> R_GetImageList ->
+// DB_EnumXAssets waits on that same critical section, so the main
+// thread parked inside the diag tick (log: tick line at t=10.1, then
+// no texmem/vm/paint lines while the ticker kept dispatching) and
+// every dispatched overlay paint queued behind it — screen frozen at
+// 387 pipelines / 3 s while the fill reached 5376. Fix: while the
+// shader overlay is up, the main-thread timers skip every call that
+// enumerates the DB or reads engine state (buttons are under the
+// opaque overlay anyway; visibility resumes when it hides), and
+// overlay dispatches coalesce to the latest text so the queue can
+// never flood. The fill itself stays on the engine thread; zone
+// load/unload, enumeration and Metal calls keep their thread.
+static std::atomic<int> s_shaderProgressActive{0};
+static std::mutex s_overlayPendingMutex;
+static NSString *s_overlayPendingText = nil;
+static float s_overlayPendingFraction = -1.0f;
+static bool s_overlayDispatchPending = false;
+
 // Sweep/fill progress with a 0..1 fraction (fraction < 0 = spinner).
 // text == NULL hides. First-launch building only — nothing in menu,
 // loading or game may call this.
 extern "C" void IOS_ShaderProgress(const char *text, float fraction) {
     NSString *nsText = text ? [NSString stringWithUTF8String:text] : nil;
+    s_shaderProgressActive.store(text ? 1 : 0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(s_overlayPendingMutex);
+        s_overlayPendingText = nsText;
+        s_overlayPendingFraction = fraction;
+        if (s_overlayDispatchPending) return; // latest wins, one block queued
+        s_overlayDispatchPending = true;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
-        BO1ShowShaderProgress(nsText, fraction);
+        NSString *latestText;
+        float latestFraction;
+        {
+            std::lock_guard<std::mutex> lock(s_overlayPendingMutex);
+            latestText = s_overlayPendingText;
+            latestFraction = s_overlayPendingFraction;
+            s_overlayDispatchPending = false;
+        }
+        BO1ShowShaderProgress(latestText, latestFraction);
     });
 }
 
@@ -3012,6 +3051,19 @@ static void BO1UpdateHideButton(void) {
     });
     [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) {
         (void)t;
+        // FILLPAINT: while the shader-building overlay is up, skip the
+        // diag tick + visibility entirely — IOS_DiagTick enumerates
+        // images under CRITSECT_DBHASH, which the fill holds for a
+        // whole zone, parking the main thread and freezing the
+        // overlay paint (proven 2026-12-11). Heartbeat line instead,
+        // so the log proves the main runloop is alive during the fill.
+        if (s_shaderProgressActive.load(std::memory_order_acquire)) {
+            static unsigned s_fillHeartbeat = 0;
+            if ((++s_fillHeartbeat % 5) == 1)
+                IOS_DiagNote("overlay: main heartbeat=%u (diag/visibility gated during shader building)",
+                             s_fillHeartbeat);
+            return;
+        }
         IOS_DiagTick();
         IOS_UpdateButtonVisibility(0);
         BO1SyncRunZone(); // keep the sprint zone on the Run button
@@ -3026,6 +3078,9 @@ static void BO1UpdateHideButton(void) {
     // function no-ops when nothing changed, so this costs nothing.
     [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) {
         (void)t;
+        // FILLPAINT: no engine-state reads from the main thread while
+        // the fill/sweep owns the engine + DB hash lock (see above).
+        if (s_shaderProgressActive.load(std::memory_order_acquire)) return;
         IOS_UpdateButtonVisibility(0);
     }];
     // Baseline sample right away: the app has been dying in under 10 s,
