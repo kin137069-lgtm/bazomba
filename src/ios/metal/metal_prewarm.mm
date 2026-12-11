@@ -867,7 +867,11 @@ FillState FillReadManifest() {
         if (line[0] == '\0' || line[0] == '#') continue;
         const char *name = line;
         int status = 1;
-        if (name[0] == '!') { status = 2; ++name; }
+        // FILLSPEED: FILLFIX writes "!!zone" for failed-permanent but
+        // this reader only stripped one '!', so the name never matched
+        // and permanent zones silently became pending again.
+        if (name[0] == '!' && name[1] == '!') { status = 4; name += 2; }
+        else if (name[0] == '!') { status = 2; ++name; }
         else if (name[0] == '~') { status = 3; ++name; }
         for (size_t i = 0; i < st.zones.size(); ++i)
             if (st.zones[i] == name) { st.status[i] = status; break; }
@@ -944,12 +948,20 @@ void FillShowProgress(const char *zone) {
     // known until enumeration ends): asymptotic so the bar always moves
     // and never claims the zone is finished early.
     const float zoneFrac = (float)zoneBuilt / ((float)zoneBuilt + 2000.0f);
+    // FILLSPEED: elapsed seconds tick every second via the ticker, so
+    // the screen visibly moves even while a zone's pipeline count is
+    // slow (Hamza watched FILLFIX in the foreground and the count
+    // appeared frozen at 6 while adds reached 33 in the log).
+    const unsigned elapsedSec = g_fillStartMs
+        ? (Sys_Milliseconds() - g_fillStartMs) / 1000 : 0;
     char text[512];
     snprintf(text, sizeof(text),
              "Building all shaders — first launch only, may take several minutes\n"
-             "Zone %u/%u: %s — %u pipelines built so far",
+             "Zone %u/%u: %s — %u pipelines built so far\n"
+             "%u seconds elapsed — keep the app open",
              done + 1 <= total ? done + 1 : total, total, zone,
-             g_fillLivePipelines.load(std::memory_order_acquire));
+             g_fillLivePipelines.load(std::memory_order_acquire),
+             elapsedSec);
     IOS_ShaderProgress(text, total ? ((float)done + zoneFrac) / (float)total
                                    : -1.0f);
 }
@@ -958,12 +970,27 @@ void FillShowProgress(const char *zone) {
 // counters, including while a zone load blocks the engine thread (the
 // fill-only pass had no ticker; only the sweep did).
 void FillTickerLoop() {
+    unsigned ticks = 0;
     while (!g_fillTickStop.load(std::memory_order_acquire)) {
         @autoreleasepool {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         if (g_fillTickStop.load(std::memory_order_acquire)) break;
         const char *zone = g_fillTickZone.load(std::memory_order_acquire);
         if (zone) FillShowProgress(zone);
+        // FILLSPEED proof: every 10 s log exactly what the ticker
+        // dispatched to the overlay. Paired with the main-queue paint
+        // counter in ios_main.mm, the next log separates "ticker
+        // stopped" from "main queue not painting" from "painting but
+        // count slow" without Hamza describing the screen.
+        if (++ticks % 10 == 0) {
+            Metal_Log("archivefill: overlay tick=%u zone=%s pipelines=%u zonesDone=%u zonesTotal=%u elapsedSec=%u",
+                      ticks, zone ? zone : "(none)",
+                      g_fillLivePipelines.load(std::memory_order_acquire),
+                      g_fillZonesDone.load(std::memory_order_acquire),
+                      (unsigned)g_fill.zones.size(),
+                      g_fillStartMs
+                          ? (Sys_Milliseconds() - g_fillStartMs) / 1000 : 0);
+        }
         }
     }
 }

@@ -191,6 +191,15 @@ static UIActivityIndicatorView *s_shaderProgressSpinner = nil;
 
 // Main queue only. text == nil hides + removes the overlay.
 static void BO1ShowShaderProgress(NSString *text, float fraction) {
+    // FILLSPEED proof: count actual main-queue paints. Hamza watched
+    // the FILLFIX fill in the foreground and the count appeared frozen
+    // at 6 while the log reached adds=33 — paired with the ticker's
+    // "archivefill: overlay tick=" lines, this separates ticker-dead
+    // from main-queue-not-painting in the next log.
+    static unsigned s_overlayPaints = 0;
+    if (text && (++s_overlayPaints % 10) == 0)
+        IOS_DiagNote("overlay: paint=%u fraction=%.3f", s_overlayPaints,
+                     (double)fraction);
     if (!text) {
         [s_shaderProgressView removeFromSuperview];
         s_shaderProgressView = nil;
