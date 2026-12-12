@@ -10582,8 +10582,7 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                         parent->disableColor[0], parent->disableColor[1], parent->disableColor[2], parent->disableColor[3],
                         Dvar_GetString("ui_gametype"), Dvar_GetBool("zombiemode") ? 1 : 0, s_seenCount);
                     IOS_DiagNote("%s", zline);
-                    Com_Printf(14, "%s
-", line);
+                    Com_Printf(14, "%s\n", zline);
                 }
             }
             // Transition timeline + colours + light capacity (log only).
@@ -10622,16 +10621,14 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                     Dvar_GetFloat("r_lightTweakSunLight"), Dvar_GetFloat("r_lightTweakAmbient"),
                     Dvar_GetString("ui_gametype"), Dvar_GetBool("zombiemode") ? 1 : 0);
                 IOS_DiagNote("%s", zline);
-                Com_Printf(14, "%s
-", line);
+                Com_Printf(14, "%s\n", zline);
                 if (s_timeline == 1 || (s_timeline % 25) == 0) {
                     char vline[512];
                     snprintf(vline, sizeof(vline),
                         "verdict: item=15 name=zombie-tab result=ARMED evidence=censusItems=%d censusMenus=%d timelineSamples=%d lightCap=sm_maxLights:%d build=ZOMCENSUS",
                         s_seenCount, censusMenus, s_timeline, Dvar_GetInt("sm_maxLights"));
                     IOS_DiagNote("%s", vline);
-                    Com_Printf(14, "%s
-", vline);
+                    Com_Printf(14, "%s\n", vline);
                 }
             }
         }
