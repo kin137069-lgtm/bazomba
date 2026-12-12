@@ -449,10 +449,13 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
         snprintf(text, sizeof(text),
                  "Game files missing — the game cannot start yet.\n\n"
                  "Missing from %s:\n%s\n"
-                 "Copy the full BO1 folder into this app's Documents "
-                 "(in LiveContainer: open this app's Documents), keeping "
-                 "main/, kbz/, zone/Common/, zone/English/ and "
-                 "localization.txt inside BO1.\n\n"
+                 "Put the game files in this app's Documents folder, "
+                 "exactly like this:\n"
+                 "Documents/BO1/main/  (.iwd files + fileSysCheck.cfg)\n"
+                 "Documents/BO1/kbz/  (.kbz files)\n"
+                 "Documents/BO1/zone/Common/ and zone/English/  (.ff files)\n"
+                 "Documents/BO1/localization.txt\n"
+                 "(In LiveContainer, open this app's Documents.)\n\n"
                  "Waiting — this screen clears by itself when the files arrive.",
                  gameDir, missing);
         IOS_ShaderProgress(text, -1.0f);
