@@ -1880,8 +1880,8 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     // the fix. The soft bloom glow comes from the blur (PING/PONG),
     // not the streak, so skipping it removes the lines without
     // removing the glow.
-    bool streakSkipped = false; /*RUN first, strings next*/
-    RB_BloomStreak(viewInfo, &srcRt, &dstRt);
+    bool streakSkipped = true; /*STREAK4 strings still there pics1653 ZOMCOLOUR streak stock; photo decides, revert if remain*/
+    /*RB_BloomStreak(viewInfo, &srcRt, &dstRt);*/
     // (RB_BloomStreak not called — the streak is off everywhere.)
     // Phase 2: streakskip retired from 1/s to once-per-session —
     // skipped=1 always since build T, so the per-second line proved
