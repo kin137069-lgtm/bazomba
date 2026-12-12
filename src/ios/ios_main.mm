@@ -89,7 +89,7 @@ static BO1ActionButton *s_escButton; // fix-12: ESC (pause / back), always visib
 static BO1ActionButton *s_aimButton;
 static BO1ActionButton *s_changeGunButton;
 static BO1ActionButton *s_grenadeButton;
-static BO1ActionButton *s_extraButtons[6]; /*CROUCH TACT SLOTup/down/left/right*/
+static BO1ActionButton *s_extraButtons[1]; /*CROUCH TACT SLOTup/down/left/right*/
 // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
 // tap-to-click did nothing (the engine ignores the synthetic mouse
 // event), so menus are navigated with real arrow/Enter keys instead.
@@ -1521,7 +1521,7 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (s_aimButton) s_aimButton.hidden = !inGame || BO1ButtonHidden(@"BO1Aim");
     if (s_changeGunButton) s_changeGunButton.hidden = !inGame || inCar || BO1ButtonHidden(@"BO1ChangeGun");
     if (s_grenadeButton) s_grenadeButton.hidden = !inGame || inCar || BO1ButtonHidden(@"BO1Grenade");
-    for(int i=0;i<6;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=!inGame||inCar;
+    for(int i=0;i<1;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=!inGame||inCar;
     // Re-apply the AIM button's appearance (bright while the
     // "scope with fire" mode is ON, dim while OFF) whenever
     // visibility is refreshed.
@@ -1839,8 +1839,8 @@ static void BO1SaveButtonLayout(void) {
         BO1SaveOneButton(d, @"BO1Grenade", s_grenadeButton, 1);
         [d setFloat:(float)s_grenadeButton.alpha forKey:@"BO1GrenadeOpacity"];
     }
-    { const char *names[6]={"BO1Crouch","BO1Tact","BO1SlotUp","BO1SlotDown","BO1SlotLeft","BO1SlotRight"};
-      for(int i=0;i<6;++i) if(s_extraButtons[i]){ NSString *pf=[NSString stringWithUTF8String:names[i]]; BO1SaveOneButton(d,pf,s_extraButtons[i],i<2?0:1); [d setFloat:(float)s_extraButtons[i].alpha forKey:[pf stringByAppendingString:@"Opacity"]]; } }
+    { const char *names[1]={"BO1Crouch"};
+      for(int i=0;i<1;++i) if(s_extraButtons[i]){ NSString *pf=[NSString stringWithUTF8String:names[i]]; BO1SaveOneButton(d,pf,s_extraButtons[i],i<2?0:1); [d setFloat:(float)s_extraButtons[i].alpha forKey:[pf stringByAppendingString:@"Opacity"]]; } }
     // fix-16: menu nav buttons (arrows + Enter) — rect version, so the
     // ENTER pill keeps its 120x60 shape. Each gets its own opacity too.
     if (s_menuUpButton) {
@@ -2152,7 +2152,7 @@ static void BO1SetEditTab(int menu) {
     if (s_aimButton) s_aimButton.hidden = showMenu;
     if (s_changeGunButton) s_changeGunButton.hidden = showMenu;
     if (s_grenadeButton) s_grenadeButton.hidden = showMenu;
-    for(int i=0;i<6;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=showMenu;
+    for(int i=0;i<1;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=showMenu;
     // fix-23 (no stick): on the Gameplay tab the stick must be visible
     // AND on top — the edit panel sits at the bottom and can cover it,
     // and a stale hidden flag from gameplay can leave it hidden even
@@ -2226,9 +2226,9 @@ static void BO1SetEditModeUI(int on) {
     // fix-16: the menu nav buttons get a yellow border in edit mode
     // too, so it is obvious they can be moved.
     UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton,
-                          s_aimButton, s_changeGunButton, s_grenadeButton, s_extraButtons[0],s_extraButtons[1],s_extraButtons[2],s_extraButtons[3],s_extraButtons[4],s_extraButtons[5],
+                          s_aimButton, s_changeGunButton, s_grenadeButton, s_extraButtons[0],
                           s_menuUpButton, s_menuDownButton, s_menuLeftButton, s_menuRightButton, s_menuEnterButton };
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < 15; ++i) {
         UIView *b = buttons[i];
         if (!b) continue;
         b.layer.borderColor = border.CGColor;
@@ -2625,7 +2625,7 @@ static void BO1UpdateHideButton(void) {
     CGRect aimFrame = CGRectMake(
         screen.size.width - 277, screen.size.height - 193, 100, 100);
     CGRect changeGunFrame = CGRectMake(
-        screen.size.width - 305, screen.size.height - 379, 90, 90);
+        screen.size.width - 365, screen.size.height - 379, 150, 64);
     CGRect grenadeFrame = CGRectMake(
         300, screen.size.height - 391, 130, 130);
     // fix-16: menu nav button defaults (same frames as fix-15); the
@@ -2758,9 +2758,10 @@ static void BO1UpdateHideButton(void) {
     // grenade, gamepad right shoulder). Tap buttons — held while the
     // finger is on them, like Knife/Use/Run.
     BO1ActionButton *changeGun = [[BO1ActionButton alloc] initWithFrame:changeGunFrame
-        title:@"GUN" color:[UIColor brownColor] held:^(BOOL held) { IOS_SetButtonChangeGun(held ? 1 : 0); }];
+        title:@"WEAPON SWAP" color:[UIColor brownColor] held:^(BOOL held) { IOS_SetButtonChangeGun(held ? 1 : 0); }];
     changeGun.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
-    [changeGun setEditName:@"GUN"];
+    [changeGun setEditName:@"WEAPON SWAP"]
+    changeGun.layer.cornerRadius=12; { CGRect f=changeGun.frame; f.origin.x+=f.size.width-150; f.origin.y+=f.size.height-64; f.size=CGSizeMake(150,64); changeGun.frame=f; } /*rectangle*/;
     [root addSubview:changeGun];
     s_changeGunButton = changeGun;
     BO1ApplySavedOpacity(changeGun, layoutDefaults, @"BO1ChangeGun");
@@ -2772,14 +2773,9 @@ static void BO1UpdateHideButton(void) {
     s_grenadeButton = grenade;
     BO1ApplySavedOpacity(grenade, layoutDefaults, @"BO1Grenade");
     { /*EXTRA defaults in Hamza layout, saved layout overrides per-button*/
-      struct { const char *name; const char *title; unsigned short bit; CGRect frame; UIColor *color; int anchorRight; } ex[6]={
-        {"BO1Crouch","CROUCH",0x2000,CGRectMake(112,screen.size.height-160,85,85),[UIColor systemIndigoColor],0},
-        {"BO1Tact","TACT",0x0100,CGRectMake(440,screen.size.height-391,90,90),[UIColor systemGreenColor],0},
-        {"BO1SlotUp","SLOT\u25b2",0x0001,CGRectMake(screen.size.width-760,screen.size.height-355,56,56),[UIColor darkGrayColor],1},
-        {"BO1SlotDown","SLOT\u25bc",0x0002,CGRectMake(screen.size.width-696,screen.size.height-355,56,56),[UIColor darkGrayColor],1},
-        {"BO1SlotLeft","SLOT\u25c0",0x0004,CGRectMake(screen.size.width-632,screen.size.height-355,56,56),[UIColor darkGrayColor],1},
-        {"BO1SlotRight","SLOT\u25b6",0x0008,CGRectMake(screen.size.width-568,screen.size.height-355,56,56),[UIColor darkGrayColor],1}};
-      for(int i=0;i<6;++i){ CGRect f=ex[i].frame; NSString *pf=[NSString stringWithUTF8String:ex[i].name];
+      struct { const char *name; const char *title; unsigned short bit; CGRect frame; UIColor *color; int anchorRight; } ex[1]={
+        {"BO1Crouch","CROUCH",0x2000,CGRectMake(112,screen.size.height-160,85,85),[UIColor systemIndigoColor],0},};
+      for(int i=0;i<1;++i){ CGRect f=ex[i].frame; NSString *pf=[NSString stringWithUTF8String:ex[i].name];
         BO1LoadOneButton(layoutDefaults,pf,screen.size.width,screen.size.height,&f,ex[i].anchorRight);
         unsigned short bit=ex[i].bit;
         BO1ActionButton *b=[[BO1ActionButton alloc] initWithFrame:f title:[NSString stringWithUTF8String:ex[i].title] color:ex[i].color held:^(BOOL held){ IOS_SetExtraButton(bit,held?1:0); }];
@@ -2869,7 +2865,7 @@ static void BO1UpdateHideButton(void) {
     s_aimButton.hidden = YES;
     s_changeGunButton.hidden = YES;
     s_grenadeButton.hidden = YES;
-    for(int i=0;i<6;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=YES;
+    for(int i=0;i<1;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=YES;
     s_menuUpButton.hidden = YES;
     s_menuDownButton.hidden = YES;
     s_menuLeftButton.hidden = YES;

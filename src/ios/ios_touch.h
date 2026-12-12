@@ -143,6 +143,7 @@ void IOS_SetAimButtonHeld(int held);
 // while the finger is on them, read by XInput like Knife/Use/Run.
 void IOS_SetButtonChangeGun(int held);
 int IOS_ChangeGunHeld(void);
+int IOS_TactHeld(void);
 void IOS_SetButtonGrenade(int held);
 int IOS_GrenadeHeld(void);
 /*EXTRA buttons bitmask XInput bits: CROUCH B, TACT LB, SLOT dpad*/

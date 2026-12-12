@@ -211,8 +211,11 @@ extern "C" int IOS_RunButtonHeld(void) { return s_buttonRunHeld; }
 // while the finger is on them, read by XInput like Knife/Use/Run.
 static int s_buttonChangeGunHeld = 0;
 static int s_buttonGrenadeHeld = 0;
-extern "C" void IOS_SetButtonChangeGun(int held) { s_buttonChangeGunHeld = held ? 1 : 0; }
-extern "C" int IOS_ChangeGunHeld(void) { return s_buttonChangeGunHeld; }
+/*WEAPON SWAP tap=Y swap, hold>=300ms=LB second bomb monkey/flash, no separate slot4*/
+static unsigned int s_gunPressMs=0; static int s_gunTapPulse=0;
+extern "C" void IOS_SetButtonChangeGun(int held){ if(held&&!s_buttonChangeGunHeld)s_gunPressMs=Sys_Milliseconds(); else if(!held&&s_buttonChangeGunHeld&&Sys_Milliseconds()-s_gunPressMs<300)s_gunTapPulse=1; s_buttonChangeGunHeld=held?1:0; printf("verdict: item=extra-buttons name=weapon-swap result=ARMED evidence=held=%d tapPulse=%d\n",held,s_gunTapPulse); fflush(stdout); }
+extern "C" int IOS_ChangeGunHeld(void){ if(s_gunTapPulse){s_gunTapPulse=0;return 1;} return 0; }
+extern "C" int IOS_TactHeld(void){ return (s_buttonChangeGunHeld&&Sys_Milliseconds()-s_gunPressMs>=300)?1:0; }
 extern "C" void IOS_SetButtonGrenade(int held) { s_buttonGrenadeHeld = held ? 1 : 0; }
 extern "C" int IOS_GrenadeHeld(void) { return s_buttonGrenadeHeld; }
 static unsigned short s_extraButtons=0;
