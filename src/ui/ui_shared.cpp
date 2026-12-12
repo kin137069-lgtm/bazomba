@@ -17,6 +17,13 @@
 
 #include <string.h>
 extern "C" void IOS_DiagNote(const char*,...); // COMPAREPROBE2 dual-emit
+// ZOMTRANS: zombie-menu transition comparative probe (log-only).
+// ui_shared sets active while a zombie-menu transition samples;
+// Metal EndFrameBookkeeping sets presented SCENE mean/RGB + time.
+int g_iosZomtransActive = 0;
+int g_iosZomtransPresOk = 0;
+float g_iosZomtransPresR = 0, g_iosZomtransPresG = 0, g_iosZomtransPresB = 0;
+int g_iosZomtransPresMs = 0;
 #include <gfx_d3d/r_material.h>
 #include <universal/com_expressions_eval.h>
 #include <win32/win_shared.h>
@@ -10585,48 +10592,64 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                     Com_Printf(14, "%s\n", zline);
                 }
             }
-            // Transition timeline + colours + light capacity (log only).
+            // ZOMTRANS transition timeline (log-only, Hamza correction:
+            // zombie menu transition+colours, NOT white strings; streak
+            // back to stock). Sample every 100ms while fade/slide age
+            // <2500ms or stack changed; stack change resets t0 (relMs).
+            // Cap 600 samples. Presented mean/RGB from Metal SCENE
+            // readback globals (presOk/presAgeMs honest; na if stale).
             const int nowMs = Sys_Milliseconds();
             unsigned stackHash = (unsigned)dc->openMenuCount * 2654435761u;
             for (int i = 0; i < dc->openMenuCount && i < 16; ++i)
                 stackHash = stackHash * 33u + (unsigned)(size_t)(void *)dc->menuStack[i].menu;
-            if (s_timeline < 300 && (stackHash != s_lastStackHash || nowMs - s_lastTimelineMs >= 200)) {
-                s_lastStackHash = stackHash; s_lastTimelineMs = nowMs; s_timeline++;
+            static int s_transT0 = 0;
+            const bool stackChanged = (stackHash != s_lastStackHash);
+            if (stackChanged) { s_lastStackHash = stackHash; s_transT0 = nowMs; }
+            const int fadeAge = nowMs - parent->fadeTimeCounter;
+            const int slideAge = nowMs - parent->slideTimeCounter;
+            const bool inTransition = stackChanged
+                || (fadeAge >= 0 && fadeAge < 2500)
+                || (slideAge >= 0 && slideAge < 2500);
+            g_iosZomtransActive = inTransition ? 1 : 0;
+            if (inTransition && s_timeline < 600
+                && (stackChanged || nowMs - s_lastTimelineMs >= 100)) {
+                s_lastTimelineMs = nowMs; s_timeline++;
                 char stack[512]; size_t used = 0; stack[0] = 0;
                 for (int i = 0; i < dc->openMenuCount && i < 16 && used + 70 < sizeof(stack); ++i) {
                     const menuDef_t *m = dc->menuStack[i].menu;
                     used += snprintf(stack + used, sizeof(stack) - used, "%s%s",
                                      i ? ">" : "", (m && m->window.name) ? m->window.name : "?");
                 }
-                int censusMenus = 0;
-                for (int i = 0; i < s_seenCount; ++i) {
-                    bool dup = false;
-                    for (int j = 0; j < i && !dup; ++j) dup = s_seen[j].parent == s_seen[i].parent;
-                    if (!dup) censusMenus++;
-                }
-                char zline[1536];
+                const int presAgeMs = g_iosZomtransPresMs ? (nowMs - g_iosZomtransPresMs) : -1;
+                const int presOk = (g_iosZomtransPresOk && presAgeMs >= 0 && presAgeMs < 1000) ? 1 : 0;
+                const float presMean = (g_iosZomtransPresR + g_iosZomtransPresG + g_iosZomtransPresB) / 3.0f;
+                char zline[1792];
                 snprintf(zline, sizeof(zline),
-                    "zomcensus-timeline: build=ZOMCENSUS t=%d sample=%d stack=[%s] openCount=%d menu=%s itemCount=%d cursor=%d fade=(amount=%.3f,in=%.3f,clamp=%.3f,cycle=%d,openMs=%d,closeMs=%d,fadeAgeMs=%d) slide=(openSpeed=%d,closeSpeed=%d,ageMs=%d) parentFore=(%.3f,%.3f,%.3f,%.3f) parentBack=(%.3f,%.3f,%.3f,%.3f) focusColor=(%.3f,%.3f,%.3f,%.3f) disableColor=(%.3f,%.3f,%.3f,%.3f) censusItems=%d censusMenus=%d lightCap=(sm_maxLights=%d,sm_enable=%d,sm_sunEnable=%d,sm_spotEnable=%d,sunLight=%.3f,ambient=%.3f,spotShadowCap=4,dlightCap=4) presMean=na gametype=%s zombiemode=%d",
-                    nowMs, s_timeline, stack, dc->openMenuCount, mnm, parent->itemCount, parent->cursorItem[0],
+                    "zomtrans-timeline: build=ZOMTRANS relMs=%d t=%d sample=%d stack=[%s] openCount=%d menu=%s itemCount=%d cursor=%d fade=(amount=%.3f,in=%.3f,clamp=%.3f,cycle=%d,openMs=%d,closeMs=%d,fadeAgeMs=%d) slide=(openSpeed=%d,closeSpeed=%d,ageMs=%d) parentFore=(%.3f,%.3f,%.3f,%.3f) parentBack=(%.3f,%.3f,%.3f,%.3f) focusColor=(%.3f,%.3f,%.3f,%.3f) disableColor=(%.3f,%.3f,%.3f,%.3f) censusItems=%d lightCap=(sm_maxLights=%d,sm_enable=%d,sm_sunEnable=%d,sm_spotEnable=%d,sunLight=%.3f,ambient=%.3f,spotShadowCap=4,dlightCap=4) presOk=%d presAgeMs=%d presMean=%.4f presRGB=(%.4f,%.4f,%.4f) gametype=%s zombiemode=%d",
+                    nowMs - s_transT0, nowMs, s_timeline, stack, dc->openMenuCount, mnm, parent->itemCount, parent->cursorItem[0],
                     parent->fadeAmount, parent->fadeInAmount, parent->fadeClamp, parent->fadeCycle,
-                    parent->openFadingTime, parent->closeFadingTime, nowMs - parent->fadeTimeCounter,
-                    parent->openSlideSpeed, parent->closeSlideSpeed, nowMs - parent->slideTimeCounter,
+                    parent->openFadingTime, parent->closeFadingTime, fadeAge,
+                    parent->openSlideSpeed, parent->closeSlideSpeed, slideAge,
                     parent->window.foreColor[0], parent->window.foreColor[1], parent->window.foreColor[2], parent->window.foreColor[3],
                     parent->window.backColor[0], parent->window.backColor[1], parent->window.backColor[2], parent->window.backColor[3],
                     parent->focusColor[0], parent->focusColor[1], parent->focusColor[2], parent->focusColor[3],
                     parent->disableColor[0], parent->disableColor[1], parent->disableColor[2], parent->disableColor[3],
-                    s_seenCount, censusMenus,
+                    s_seenCount,
                     Dvar_GetInt("sm_maxLights"), Dvar_GetBool("sm_enable") ? 1 : 0,
                     Dvar_GetBool("sm_sunEnable") ? 1 : 0, Dvar_GetBool("sm_spotEnable") ? 1 : 0,
                     Dvar_GetFloat("r_lightTweakSunLight"), Dvar_GetFloat("r_lightTweakAmbient"),
+                    presOk, presAgeMs, presOk ? presMean : -1.0f,
+                    presOk ? g_iosZomtransPresR : -1.0f,
+                    presOk ? g_iosZomtransPresG : -1.0f,
+                    presOk ? g_iosZomtransPresB : -1.0f,
                     Dvar_GetString("ui_gametype"), Dvar_GetBool("zombiemode") ? 1 : 0);
                 IOS_DiagNote("%s", zline);
                 Com_Printf(14, "%s\n", zline);
                 if (s_timeline == 1 || (s_timeline % 25) == 0) {
                     char vline[512];
                     snprintf(vline, sizeof(vline),
-                        "verdict: item=15 name=zombie-tab result=ARMED evidence=censusItems=%d censusMenus=%d timelineSamples=%d lightCap=sm_maxLights:%d build=ZOMCENSUS",
-                        s_seenCount, censusMenus, s_timeline, Dvar_GetInt("sm_maxLights"));
+                        "verdict: item=15 name=zombie-tab result=ARMED evidence=transSamples=%d censusItems=%d relMs=%d presOk=%d lightCap=sm_maxLights:%d build=ZOMTRANS",
+                        s_timeline, s_seenCount, nowMs - s_transT0, presOk, Dvar_GetInt("sm_maxLights"));
                     IOS_DiagNote("%s", vline);
                     Com_Printf(14, "%s\n", vline);
                 }

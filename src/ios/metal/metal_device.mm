@@ -64,6 +64,9 @@
 #include <ios/ios_diag.h> // Phase 2: IOS_DiagSummary (both-log 1/s summaries)
 
 #include <gfx_d3d/r_rendertarget.h> // gfxRenderTargets (bloomdiag MIP3 dump)
+unsigned int Sys_Milliseconds(); // ZOMTRANS pres timestamp (win_shared.h decl, C++ linkage)
+extern int g_iosZomtransActive, g_iosZomtransPresOk, g_iosZomtransPresMs;
+extern float g_iosZomtransPresR, g_iosZomtransPresG, g_iosZomtransPresB;
 #include <sys/stat.h>
 
 namespace kisak_d3d9 {
@@ -3072,7 +3075,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL+HITCENSUS+HITCENSUS2+HITALL+HITFBKILL+FLASHGATE+COMPAREPROBE2+FLASHCINE+ONLINESINGLE+ZOMCENSUS+ZOMSETTLED+STREAKSKIP2";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL+HITCENSUS+HITCENSUS2+HITALL+HITFBKILL+FLASHGATE+COMPAREPROBE2+FLASHCINE+ONLINESINGLE+ZOMCENSUS+ZOMSETTLED+STREAKSKIP2+ZOMTRANS";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -3700,6 +3703,28 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     s_psOffsetValid = false;
     s_uniformsOffsetValid = false;
     ++s_frameIndex;
+    // ZOMTRANS: presented SCENE readback while zombie-menu transition
+    // active (flag from ui_shared), throttled 100ms, log-only globals.
+    // Guard: >15s continuous active (stale flag after leaving menu)
+    // pauses readback until flag toggles off/on; presAge stays honest.
+    {
+        static int s_zomLastMs = 0, s_zomActiveSinceMs = 0;
+        if (!g_iosZomtransActive) s_zomActiveSinceMs = 0;
+        else {
+        const int zomNow = (int)Sys_Milliseconds();
+        if (!s_zomActiveSinceMs) s_zomActiveSinceMs = zomNow;
+        if (zomNow - s_zomActiveSinceMs < 15000 && zomNow - s_zomLastMs >= 100) {
+            s_zomLastMs = zomNow;
+            float zr = 0, zg = 0, zb = 0, zmax = 0; unsigned zw = 0, zh = 0;
+            const char *zwhy = "none";
+            const bool zok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE,
+                                                   zr, zg, zb, zmax, zw, zh, &zwhy);
+            g_iosZomtransPresOk = zok ? 1 : 0;
+            if (zok) { g_iosZomtransPresR = zr; g_iosZomtransPresG = zg; g_iosZomtransPresB = zb; }
+            g_iosZomtransPresMs = zomNow;
+        }
+        }
+    }
     if (s_frameIndex % 60 == 0) {
         Metal_Log("frame %u: draws=%u skipped=%u pipelines=%zu constOverflow=%u",
                   s_frameIndex, s_frameDraws, s_frameSkipped,
@@ -4017,9 +4042,11 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                     s_lastSkyVerdictFrame = s_frameIndex;
                     extern int g_iosGlowShiftOn, g_iosGlowTuneOn;
                     float offX = diffCentX - poc[4], offY = diffCentY - poc[5];
-                    const char *res = "ARMED"; /*STREAKSKIP2 photo decides, no log PASS*/
+                    const char *res = (!baok || !rsok) ? "FAIL"
+                        : (diffMean <= 0.0005f ? "ARMED"
+                        : (fabsf(offX) <= 0.01f && fabsf(offY) <= 0.01f && !g_iosGlowShiftOn && !g_iosGlowTuneOn) ? "PASS" : "FAIL");
                     IOS_Verdict(3, "white-sky", res,
-                        "map=%s context=%s streakSkipped=1 glowshift=%s glowtune=%s presentedWhiteFrac=%.4f sceneMean=(%.3f,%.3f,%.3f) resolvedMean=(%.3f,%.3f,%.3f) diffMean=%.4f diffCent=(%.4f,%.4f) pongCentT=(%.4f,%.4f) glowOffset=(%.4f,%.4f) pingMean=%.4f photoStreaks=pending why=%s/%s",
+                        "map=%s context=%s glowshift=%s glowtune=%s presentedWhiteFrac=%.4f sceneMean=(%.3f,%.3f,%.3f) resolvedMean=(%.3f,%.3f,%.3f) diffMean=%.4f diffCent=(%.4f,%.4f) pongCentT=(%.4f,%.4f) glowOffset=(%.4f,%.4f) pingMean=%.4f photoStreaks=pending why=%s/%s",
                         smap2, sctx2, g_iosGlowShiftOn ? "frontend" : "off",
                         g_iosGlowTuneOn ? "frontend" : "off", baWhite, bar, bag, bab,
                         rsr, rsg, rsb, diffMean, diffCentX, diffCentY, poc[4], poc[5],
