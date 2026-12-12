@@ -663,6 +663,7 @@ void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
     const float zoneFrac = (float)zoneBuilt / ((float)zoneBuilt + 2000.0f);
     char text[512];
     snprintf(text, sizeof(text),
+             "It may look stuck but it is not\n"
              "Building all shaders — first launch only, may take several minutes\n"
              "Zone %u/%u: %s — %u shaders, %u pipelines built so far\n"
              "%u seconds elapsed — keep the app open",
@@ -989,6 +990,7 @@ void FillShowProgress(const char *zone) {
         ? (Sys_Milliseconds() - g_fillStartMs) / 1000 : 0;
     char text[512];
     snprintf(text, sizeof(text),
+             "It may look stuck but it is not\n"
              "Building all shaders — first launch only, may take several minutes\n"
              "Zone %u/%u: %s — %u pipelines built so far\n"
              "%u seconds elapsed — keep the app open",
