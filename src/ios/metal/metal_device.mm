@@ -6076,8 +6076,9 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
         return D3D_OK;
     // The single funnel (R_DrawSurfs -> R_DrawIndexedPrimitive): always
     // TRIANGLELIST, 16-bit indices.
-    bool hitAdd = false; // HITHEALTH: additive dst reverted to stock INVSRCALPHA (failed Hamza eyes)
-    (void)Metal_HitVeilSignature;
+    // HITKILL (Hamza DOF-kill order): disable fullscreen damage
+    // veil draw itself; stock values untouched.
+    bool hitKill = Metal_HitVeilSignature(state, baseVertexIndex, startIndex, primCount);
     if (!Metal_SetupDrawState(state))
         return D3D_OK;
     if (!Metal_BindVertexBuffers(state, 0)) {
