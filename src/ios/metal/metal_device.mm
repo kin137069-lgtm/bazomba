@@ -1173,6 +1173,8 @@ void Metal_CopyJournalName(char *dst, size_t dstSize, const char *src)
 // ios_diag.mm: mapname dvar empty/"?"/"frontend" (or a Bink movie
 // playing over the menu) = menu; map set but no entities yet =
 // loading; otherwise game. There is no context global to read.
+} // namespace (FIXALL: exported)
+extern "C"
 void Metal_CurrentMapAndContext(char *mapOut, size_t mapOutSize, const char **contextOut)
 {
     const char *map = "?";
@@ -1193,6 +1195,7 @@ void Metal_CurrentMapAndContext(char *mapOut, size_t mapOutSize, const char **co
     IOS_DiagEntityCounts(&totalEnt, &actors);
     *contextOut = (totalEnt <= 0) ? "loading" : "game";
 }
+namespace {
 
 // --- Descriptor journal (§5.3) -------------------------------------------
 // Line format documented in metal_internal.h. Dedup set is loaded from

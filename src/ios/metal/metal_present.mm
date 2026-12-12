@@ -200,7 +200,7 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
     // without present; the completion handler still signals the
     // frame slot, so pacing stays balanced.
     if (IOS_AppInBackground()) {
-        { void IOS_BgCounterInc(int); IOS_BgCounterInc(3); }
+        { IOS_BgCounterInc(3); }
         static bool s_bgPresentLogged = false;
         if (!s_bgPresentLogged) {
             s_bgPresentLogged = true;

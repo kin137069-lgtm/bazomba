@@ -1080,8 +1080,6 @@ double __cdecl CG_DrawFPS(int localClientNum, const ScreenPlacement *scrPlace, f
 #ifdef KISAK_IOS
     { // FIXALL item6 counter verdict, 1/5s + first after bg
         static unsigned s_lastVerdictMs = 0; static int s_wasBg = 0;
-        int IOS_AppInBackground(void);
-        void IOS_Verdict(int,const char*,const char*,const char*,...);
         int bg = IOS_AppInBackground(); unsigned nowMs = Sys_Milliseconds();
         if (!bg && (s_wasBg || nowMs - s_lastVerdictMs >= 5000)) {
             int afterBg = s_wasBg; s_lastVerdictMs = nowMs;

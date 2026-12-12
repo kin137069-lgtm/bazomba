@@ -3024,7 +3024,7 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
               // measured logs-2301 (zeros until frame 420 %30==0).
               // Force fresh reads for the first 6 frames.
               IOS_ProbeRequestSavedRead(6);
-              { void IOS_ProbeRequestPresentedRead(int,int);
+              { 
                 IOS_ProbeRequestPresentedRead(12, 4); } // FIXALL item4 flashframe
           }
           s_shockWasOn = shockOn;

@@ -24,6 +24,7 @@
 #include "ios_texmem.h"
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
+extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
 
 // fix-12 (perk songs): the music dvars. Jingles are SND_CATEGORY_MUSIC,
 // so their volume is (snd_menu_music)^2 * (snd_menu_master)^2. Both
@@ -753,7 +754,6 @@ void IOS_DiagTick(void) {
                 double thresh = g_diagFpsBefore * 0.5; if (thresh > 10.0) thresh = 10.0;
                 unsigned ndSlow = IOS_NextDrawableSlowCount();
                 char mapBuf[64] = "?"; const char *ctx = "menu";
-                void Metal_CurrentMapAndContext(char *, size_t, const char **);
                 Metal_CurrentMapAndContext(mapBuf, sizeof(mapBuf), &ctx);
                 IOS_Verdict(1, "bg-return",
                     (s_bgTick1Present >= thresh && presentFps >= thresh && ndSlow == 0) ? "PASS" : "FAIL",

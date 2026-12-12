@@ -737,12 +737,10 @@ void __cdecl RB_DrawFullScreenColoredQuad(
               && (vp.width != gfxCmdBufSourceState.renderTargetWidth
                   || vp.height != gfxCmdBufSourceState.renderTargetHeight || vp.x || vp.y)) ++s_bqNe;
           if ((s_bq % 10) == 0) { // sampled HW readback after R_HW_SetViewport
-              void IOS_MetalHWViewport(unsigned*,unsigned*,unsigned*,unsigned*);
               unsigned hx=0,hy=0,hw=0,hh=0; IOS_MetalHWViewport(&hx,&hy,&hw,&hh);
               if ((int)hx!=vp.x||(int)hy!=vp.y||(int)hw!=vp.width||(int)hh!=vp.height) ++s_bqHwMis;
           }
           if (s_bq >= 60 && !s_bqVerdict) { s_bqVerdict = 1;
-              void IOS_Verdict(int,const char*,const char*,const char*,...);
               IOS_Verdict(11, "bloom-viewport", (s_bqNe==0 && s_bqHwMis==0) ? "PASS" : "FAIL",
                   "bloomQuads=%u,projVpNeRtFull=%u,hwVpMismatch=%u", s_bq, s_bqNe, s_bqHwMis); }
       }

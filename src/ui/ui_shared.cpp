@@ -11059,7 +11059,6 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
 #endif
 #ifdef KISAK_IOS
             { // FIXALL item16 textitem: once per distinct UI3D text+branch
-                void IOS_Verdict(int,const char*,const char*,const char*,...);
                 if (item->parent && item->parent->ui3dWindowId >= 0 && textPtr) {
                     static char s_seen[64][48]; static int s_seenN = 0;
                     const char *branch = subtitle ? "subtitle" : (glowAlpha == 0.0 ? "sharp" : "glow-routed-plain");
