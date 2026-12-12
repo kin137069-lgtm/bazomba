@@ -1931,13 +1931,18 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
         // bloom copy ~41x40px off the lamp = detached white blobs.
         // Frontend-only; gameplay dx=dy=0 (stock sampling).
         g_iosGlowShiftOn = IOS_IsFrontendMap() ? 1 : 0;
-        const float dx = g_iosGlowShiftOn ? -0.025f : 0.0f;
+        // GLOWALIGN (2026-12-12 fire reference, logs-0421): flame core
+        // centroid x=0.482, halo x=0.464 — glow sits 0.018 left in
+        // gameplay where shift was off. Gameplay dx=-0.018 aligns it;
+        // frontend keeps proven GLOWSHIFT3. If Hamza pic says not
+        // fixed, gameplay dx returns to 0 (revert rule).
+        const float dx = g_iosGlowShiftOn ? -0.025f : -0.018f;
         const float dy = g_iosGlowShiftOn ? 0.053f : 0.0f;
         static char s_gsMap[64] = ""; static int s_gsOn = -1;
         const char *gsMap = Dvar_GetString("mapname"); if (!gsMap) gsMap = "?";
         if (strcmp(s_gsMap, gsMap) || s_gsOn != g_iosGlowShiftOn) {
             snprintf(s_gsMap, sizeof(s_gsMap), "%s", gsMap); s_gsOn = g_iosGlowShiftOn;
-            Com_Printf(14, "glowgate: glowshift=%s map=%s dx=%.3f dy=%.3f\n",
+            Com_Printf(14, "glowgate: glowshift=%s map=%s dx=%.3f dy=%.3f verdict=item30-glowalign fireCoreX=0.482 haloX=0.464\n",
                        g_iosGlowShiftOn ? "frontend" : "off", gsMap, dx, dy);
         }
         R_UpdateCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_VIEWPORT_DIMENSIONS, 0.0, 0.0, 1.0, 1.0);
