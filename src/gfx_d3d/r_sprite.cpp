@@ -58,7 +58,7 @@ void __cdecl R_BuildQuadStampCodeMeshVerts(
       float uu=up[0]*up[0]+up[1]*up[1]+up[2]*up[2];
       ++s_n; if(ll>s_maxL){s_maxL=ll; s_mat=(material&&material->info.name)?material->info.name:"?";}
       if(uu>s_maxU)s_maxU=uu;
-      if(s_n>=600){ printf("stringsprobe: sprites=%u maxLeft=%.1f maxUp=%.1f widestMat=%s corona=stock streak=stock verdict=item2-white-strings build=GLOWDOWN\n",s_n,sqrtf(s_maxL),sqrtf(s_maxU),s_mat); fflush(stdout); s_n=0;s_maxL=0;s_maxU=0; } }
+      if(s_n>=600){ Com_Printf(14, "stringsprobe: sprites=%u maxLeft=%.1f maxUp=%.1f widestMat=%s corona=stock streak=stock verdict=item2-white-strings build=STRINGTAN tangent=normalized\n",s_n,sqrtf(s_maxL),sqrtf(s_maxU),s_mat); s_n=0;s_maxL=0;s_maxU=0; } }
 #endif
     if ( R_ReserveCodeMeshVerts(4, &baseVertex) && R_ReserveCodeMeshIndices(6, &indices) )
     {
@@ -96,9 +96,10 @@ void __cdecl R_BuildQuadStampCodeMeshVerts(
         v30.array[1] = (int)(float)((float)((-((*viewAxis)[1])) * 127.0) + 127.5);
         v30.array[2] = (int)(float)((float)((-((*viewAxis)[2])) * 127.0) + 127.5);
         v30.array[3] = 63;
-        v29.array[0] = (int)(float)((float)((-*(int *)left) * 127.0) + 127.5);
-        v29.array[1] = (int)(float)((float)((-*((int *)left + 1)) * 127.0) + 127.5);
-        v29.array[2] = (int)(float)((float)((-*((int *)left + 2)) * 127.0) + 127.5);
+        { float il=sqrtf(left[0]*left[0]+left[1]*left[1]+left[2]*left[2]); il=il>0.0001f?1.0f/il:0.0f; /*STRINGTAN unit tangent, was float-bits-as-int garbage*/
+      v29.array[0]=(int)(float)((-left[0]*il)*127.0f+127.5f);
+      v29.array[1]=(int)(float)((-left[1]*il)*127.0f+127.5f);
+      v29.array[2]=(int)(float)((-left[2]*il)*127.0f+127.5f); }
         v29.array[3] = 63;
         verts = R_GetCodeMeshVerts(baseVertex);
         verts->xyz[0] = *origin + leftUp[0];

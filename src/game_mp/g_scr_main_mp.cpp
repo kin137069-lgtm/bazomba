@@ -20953,6 +20953,7 @@ static void GScr_ReloadPlayer_SP()
     const int delay = g_deathDelay->current.integer;
     s_spChangeLevel.deathReloadTime = Sys_Milliseconds() + static_cast<unsigned int>(delay) + 1000u;
     const dvar_t *quote = Dvar_FindVar("ui_deadquote");
+    Com_Printf(14, "deathprobe: stage=reload delay=%d quoteExists=%d quote=%s map=%s verdict=item12-death build=STRINGTAN\n", delay, quote?1:0, quote&&quote->current.string?quote->current.string:"(null)", Dvar_GetString("mapname"));
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("%c 0 %i", 0x71, delay));
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("%c 0 0 0 0", 0x41));
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("%c %i %f %i %i", 0x41, delay, 32.0, 1, 2));

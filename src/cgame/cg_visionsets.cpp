@@ -1841,6 +1841,7 @@ void CG_DeathQuoteVision_SP(int localClientNum)
 {
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     const int enabled = atoi(Cmd_Argv(1));
+    Com_Printf(14, "deathprobe: stage=vision enabled=%d quote=%s cgTime=%d deathQuoteTime=%d timescale=%.3f gametype=%s map=%s verdict=item12-death build=STRINGTAN\n", enabled, Cmd_Argv(2)?Cmd_Argv(2):"(null)", cg->time, cg->deathQuoteTime, Com_GetTimeScale(), ui_gametype?ui_gametype->current.string:"?", Dvar_GetString("mapname"));
     if (enabled)
     {
         cg->deathQuoteTime = cg->time;
