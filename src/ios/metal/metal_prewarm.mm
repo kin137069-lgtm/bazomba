@@ -2037,9 +2037,36 @@ extern "C" void Metal_PrewarmAllZones(void) {
     }
     if (!st.headerValid) remove(markerPath);
 
+    // SHADERSKIP (2026-12-12, logs-2218): a strong loadable archive +
+    // source cache proves the build already happened even when the
+    // markers/manifests were lost (15.1 MB archive, 2,422 sources,
+    // sweepDone=3/pending=35 — decision was build-sweep and Hamza sat
+    // in building again, paused at 7.9% on background). Skip and heal
+    // the markers so later launches take the normal skip path. The
+    // thresholds sit far above a partial first build.
+    const bool strongAdequate =
+        inv.loadableBytes >= 8000000 && inv.unloadableFiles == 0 &&
+        inv.sourceFiles >= 2000 && inv.infoFiles >= 2000;
+    bool healedMarkers = false;
+    if (strongAdequate && !(sweepClaim && fillClaim && sweepTerminal && fillTerminal)) {
+        for (int &status : st.status) if (status == 0 || status == 3) status = 1;
+        for (int &status : fillSt.status) if (status == 0 || status == 2 || status == 3) status = 1;
+        PrewarmWriteManifest(st);
+        FillWriteManifest(fillSt);
+        FILE *mf = fopen(markerPath, "wb");
+        if (mf) { fprintf(mf, "healed=strong-archive\n"); fclose(mf); }
+        FILE *ff = fopen(fillMarkerPath, "wb");
+        if (ff) { fprintf(ff, "healed=strong-archive\n"); fclose(ff); }
+        healedMarkers = true;
+        Metal_Log("autobuild: healed markers from strong archive loadableBytes=%lld sourceFiles=%u infoFiles=%u",
+                  inv.loadableBytes, inv.sourceFiles, inv.infoFiles);
+    }
+
     const char *decision;
     const char *reason;
-    if (sweepClaim && fillClaim && assetsAdequate && sweepTerminal && fillTerminal) {
+    if (strongAdequate) {
+        decision = "skip"; reason = healedMarkers ? "strong-archive-healed-markers" : "strong-archive";
+    } else if (sweepClaim && fillClaim && assetsAdequate && sweepTerminal && fillTerminal) {
         decision = "skip"; reason = "markers-valid-assets-adequate";
     } else if (sweepClaim && fillClaim && assetsAdequate) {
         decision = fillTerminal ? "build-sweep" : "build-fill"; reason = "marker-manifest-mismatch";
@@ -2072,7 +2099,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
         IOS_DiagNote("%s", line);
     }
     { // FIXALL items 13 + fillverdict 28/46 every launch
-        bool consistent = !(strcmp(decision,"skip")==0 && (!assetsAdequate || !sweepTerminal || !fillTerminal));
+        bool consistent = !(strcmp(decision,"skip")==0 && !strongAdequate && (!assetsAdequate || !sweepTerminal || !fillTerminal));
         IOS_Verdict(13, "empty-archive-skip", consistent ? "PASS" : "FAIL",
             "decision=%s reason=%s loadableBytes=%lld unloadableFiles=%u sourceFiles=%u infoFiles=%u sourceBytes=%lld sweepPending=%u fillPending=%u",
             decision, reason, inv.loadableBytes, inv.unloadableFiles, inv.sourceFiles, inv.infoFiles, inv.sourceBytes, sweepPending, fillPending);
