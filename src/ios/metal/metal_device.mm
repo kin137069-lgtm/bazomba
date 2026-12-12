@@ -637,7 +637,9 @@ void Metal_HitVerdictTrigger(const char *endReason) {
 // VIDFIX1 white-flash envelope episode (vidA): authored fullscreen
 // white fade held alpha=1 for up to ~3.8s; FLASHSLEW capped rate only.
 struct FlashEpisode {
-    bool active = false, spent = false, readOk = false;
+    bool active = false, spent = false, readOk = false, cine = false;
+    float presMeanPrev = -1, presMeanFirst = -1, presJumpMax = 0, presMeanMax = 0;
+    unsigned presSamples = 0;
     double start = 0, lastSeen = 0, lastUpdate = 0, holdStart = 0;
     double fullWhiteMs = 0, authoredHoldMs = 0;
     float presented = 0, target = 0, coverage = 0, peak = 0, maxWhiteFrac = 0;
@@ -649,12 +651,21 @@ FlashEpisode s_flash;
 void Metal_FlashEmitVerdict(const char *endReason) {
     if (!s_flash.active) return;
     double now = CFAbsoluteTimeGetCurrent();
-    bool pass = s_flash.readOk && s_flash.fullWhiteMs <= 400.0 && s_flash.maxConsecWhite <= 15;
+    // FLASHCINE strict presented: flash = abrupt jump. Old build
+    // presented 0.877 at cuba loading start (black backing ->
+    // authored y=230 cinematic frame, no fade-in). PASS needs
+    // sampled presented frames, first mean <=0.35, no jump >0.25.
+    bool pass = s_flash.readOk && s_flash.presSamples >= 10
+        && s_flash.presMeanFirst >= 0 && s_flash.presMeanFirst <= 0.35f
+        && s_flash.presJumpMax <= 0.25f
+        && (s_flash.cine || (s_flash.fullWhiteMs <= 400.0 && s_flash.maxConsecWhite <= 15));
     IOS_Verdict(4, "white-flash", pass ? "PASS" : "FAIL",
-        "map=%s context=%s coverage=%.3f episodeMs=%.0f fullWhiteMs=%.0f maxWhiteFrac=%.3f consecWhiteFrames=%u peakPresented=%.3f authoredHoldMs=%.0f frames=%u end=%s readRt=%s readOk=%d why=%s",
-        s_flash.map, s_flash.ctx, s_flash.coverage,
+        "map=%s context=%s cine=%d coverage=%.3f episodeMs=%.0f fullWhiteMs=%.0f maxWhiteFrac=%.3f consecWhiteFrames=%u peakPresented=%.3f authoredHoldMs=%.0f frames=%u presSamples=%u presFirst=%.3f presMax=%.3f presJumpMax=%.3f end=%s readRt=%s readOk=%d why=%s",
+        s_flash.map, s_flash.ctx, s_flash.cine ? 1 : 0, s_flash.coverage,
         (now - s_flash.start) * 1000.0, s_flash.fullWhiteMs, s_flash.maxWhiteFrac,
         s_flash.maxConsecWhite, s_flash.peak, s_flash.authoredHoldMs, s_flash.frames,
+        s_flash.presSamples, s_flash.presMeanFirst, s_flash.presMeanMax,
+        s_flash.presJumpMax,
         endReason, s_flash.readRt, s_flash.readOk ? 1 : 0, s_flash.readWhy);
     s_flash = FlashEpisode();
 }
@@ -3061,7 +3072,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL+HITCENSUS+HITCENSUS2+HITALL+HITFBKILL+FLASHGATE";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL+HITCENSUS+HITCENSUS2+HITALL+HITFBKILL+FLASHGATE+COMPAREPROBE2+FLASHCINE";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -4208,18 +4219,30 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     if (s_flash.active) {
         float fr=0,fg=0,fb=0,fmax=0,fwhite=0; unsigned fw=0,fh=0;
         const char *fwhy = "none";
-        bool fok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_FRAME_BUFFER, fr,fg,fb,fmax,fw,fh,&fwhy,
+        // FLASHCINE: sample presented only first 2s of cine episode
+        // (flash window); end checks below run regardless.
+        bool sampleDue = !s_flash.cine || CFAbsoluteTimeGetCurrent() - s_flash.start <= 2.0;
+        bool fok = sampleDue && Metal_BloomDiagReadRT(state, R_RENDERTARGET_FRAME_BUFFER, fr,fg,fb,fmax,fw,fh,&fwhy,
                                          nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,false,&fwhite);
         const char *rtUsed = "FRAME_BUFFER";
-        if (!fok) {
+        if (sampleDue && !fok) {
             fok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, fr,fg,fb,fmax,fw,fh,&fwhy,
                                         nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,false,&fwhite);
             rtUsed = "SCENE-presented";
         }
-        s_flash.readOk = fok;
+        if (fok) s_flash.readOk = true; // sticky: one good read proves sampling
         snprintf(s_flash.readWhy, sizeof(s_flash.readWhy), "%s", fwhy ? fwhy : "?");
         snprintf(s_flash.readRt, sizeof(s_flash.readRt), "%s", rtUsed);
         if (fok) {
+            float fmean = (fr + fg + fb) / 3.0f;
+            if (s_flash.presMeanFirst < 0) s_flash.presMeanFirst = fmean;
+            if (s_flash.presMeanPrev >= 0) {
+                float jump = fabsf(fmean - s_flash.presMeanPrev);
+                if (jump > s_flash.presJumpMax) s_flash.presJumpMax = jump;
+            }
+            s_flash.presMeanPrev = fmean;
+            if (fmean > s_flash.presMeanMax) s_flash.presMeanMax = fmean;
+            ++s_flash.presSamples;
             if (fwhite > s_flash.maxWhiteFrac) s_flash.maxWhiteFrac = fwhite;
             if (fwhite > 0.8f) { if (++s_flash.consecWhite > s_flash.maxConsecWhite) s_flash.maxConsecWhite = s_flash.consecWhite; }
             else s_flash.consecWhite = 0;
@@ -5872,8 +5895,19 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
 // dynamic VB never mutated. Called BEFORE drawIndexedPrimitives.
 static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIndex,
                                        UINT startIndex, UINT primCount) {
+    // FLASHCINE (logs-1428 proven): white flash is NOT a white fade
+    // quad (zero flashenv, compareprobe only cinematic) nor clear:
+    // cuba_load frame1 yMean=230 neutral, cinematic quad fullscreen
+    // tech4 blend src5/dst6 over black backing, presented 0.877 vs
+    // resolved 0.185 draws=6 -- authored near-white first frame
+    // appearing in one frame after black/fallback planes = flash.
+    // Fix: same envelope, cinematic quad alpha ramps in 3/s
+    // (~333ms fade-in), then stays authored. Revert rule: if eyes
+    // still flash, remove cinematic from this gate, no stacking.
+    const bool isCine = g_metalCurrentMaterialName
+        && strcmp(g_metalCurrentMaterialName, "cinematic") == 0;
     if (g_metalCurrentTechType != 4 || !g_metalCurrentMaterialName
-        || strcmp(g_metalCurrentMaterialName, "white") != 0
+        || (!isCine && strcmp(g_metalCurrentMaterialName, "white") != 0)
         || primCount < 2 || primCount > 4
         || (state->renderTarget
             && Metal_Unwrap<MetalSurface>(state->renderTarget) != Metal_BackbufferSurface(state))
@@ -5959,7 +5993,8 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
         Metal_FlashEmitVerdict("absent>1.5s-before-new");
     if (!s_flash.active) {
         s_flash = FlashEpisode();
-        s_flash.active = true; s_flash.start = now; s_flash.lastUpdate = now;
+        s_flash.active = true; s_flash.cine = isCine;
+        s_flash.start = now; s_flash.lastUpdate = now;
         const char *ctx = "menu";
         Metal_CurrentMapAndContext(s_flash.map, sizeof(s_flash.map), &ctx);
         snprintf(s_flash.ctx, sizeof(s_flash.ctx), "%s", ctx);
@@ -5969,7 +6004,11 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
     if (s_flash.presented >= 0.99f) s_flash.fullWhiteMs += dt * 1000.0;
     if (target > 0.5f) s_flash.authoredHoldMs += dt * 1000.0;
     float peakTarget = fminf(target, 1.0f);
-    if (target < 0.05f) {
+    if (isCine) {
+        // Ramp-in only: never decay/spent (would black the video).
+        s_flash.presented = fminf(peakTarget, s_flash.presented + 3.0f * (float)dt);
+        s_flash.phase = s_flash.presented >= peakTarget - 0.0001f ? 1 : 0;
+    } else if (target < 0.05f) {
         s_flash.presented = fminf(s_flash.presented, target);
         s_flash.spent = false; s_flash.phase = 0;
     } else if (s_flash.spent) {
@@ -5990,8 +6029,8 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
     if (s_flash.presented > s_flash.peak) s_flash.peak = s_flash.presented;
     s_flash.target = target; s_flash.coverage = coverage;
     s_flash.lastSeen = now; s_flash.lastUpdate = now; ++s_flash.frames;
-    IOS_DiagNote("flashenv: frame=%u target=%.3f presented=%.3f coverage=%.3f phase=%d spent=%d fullWhiteMs=%.0f",
-                 s_frameIndex, target, s_flash.presented, coverage, s_flash.phase,
+    IOS_DiagNote("flashenv: frame=%u cine=%d target=%.3f presented=%.3f coverage=%.3f phase=%d spent=%d fullWhiteMs=%.0f",
+                 s_frameIndex, isCine ? 1 : 0, target, s_flash.presented, coverage, s_flash.phase,
                  s_flash.spent ? 1 : 0, s_flash.fullWhiteMs);
     unsigned presentedA = (unsigned)(s_flash.presented * 255.0f + 0.5f);
     if (presentedA == ((whiteCol >> 24) & 0xff)) return;
