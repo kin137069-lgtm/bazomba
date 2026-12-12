@@ -11077,16 +11077,21 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
             else if ( glowAlpha == 0.0 )
             {
 #ifdef KISAK_IOS
-                // Item 13: UI3D menu items ship outlineColor=(0,0,0,0),
-                // so the glow pass never runs and the style-6 black
-                // shadow is the only halo — into the transparent-black
-                // UI3D RT it darkens the premultiplied highlight bar
-                // into a dark outline (consumer opaque ONE/ZERO).
-                // Give UI3D text the additive glow pass, light warm.
-                static const float ui3dGlowColor[4] = { 1.0f, 0.82f, 0.55f, 0.9f };
+                // Item 13 (2026-12-12, Hamza pics): ONLINEGLOW overshot.
+                // The glow pass draws 4 enlarged (1.75x wide) offset
+                // copies per glyph (rb_backend passIdx==1), so menu text
+                // went blurry-haloed, and style 6 still drew its black
+                // shadow at +2*scale underneath — Online read doubled.
+                // PC ref text is sharp, single, small shadow. UI3D text:
+                // plain draw, no glow pass, style 6 -> 3 (shadow offset
+                // 1*scale instead of 2*scale).
                 if ( item->window.rotation == 0.0 && item->parent
                      && item->parent->ui3dWindowId >= 0 )
-                    UI_DrawTextWithGlow(
+                {
+                    static bool s_textsharpLogged = false;
+                    if ( !s_textsharpLogged ) { s_textsharpLogged = true;
+                        Com_Printf(14, "textsharp: UI3D text plain draw, no glow pass, style6->3\n"); }
+                    UI_DrawText(
                         &scrPlaceView[dc->contextIndex],
                         textPtr,
                         0x7FFFFFFF,
@@ -11097,10 +11102,8 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                         rect->vertAlign,
                         textDefPtr->textscale,
                         color,
-                        textDefPtr->textStyle,
-                        ui3dGlowColor,
-                        0,
-                        cinematic);
+                        textDefPtr->textStyle == 6 ? 3 : textDefPtr->textStyle);
+                }
                 else
 #endif
                 if ( item->window.rotation == 0.0 )

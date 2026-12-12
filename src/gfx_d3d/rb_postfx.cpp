@@ -1372,7 +1372,9 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     // PC ref). Film contrast 1.5 offset -0.25 crushes darks to black.
     // Menu vision only (cs<0.5, bp>=1, same gate as glowtune2): cap
     // contrast 1.15 and lift offset +0.06. Campaign/temple untouched.
-    float filmContrastEff[3] = { filmContrastEff[0], filmContrastEff[1], filmContrastEff[2] };
+    float filmContrastEff[3] = { viewInfo->film.filmContrast[0],
+                                   viewInfo->film.filmContrast[1],
+                                   viewInfo->film.filmContrast[2] };
     float filmLift = 0.0f;
     if ( viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
          && viewInfo->bloom.bloomColorScale[0] < 0.5f
