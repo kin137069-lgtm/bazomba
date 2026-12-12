@@ -205,12 +205,19 @@ int IOS_GetBgFlushOk(void){ return s_bgFlushOk; }
 unsigned IOS_NextDrawableSlowCount(void){ return s_ndSlow; }
 void IOS_NoteNextDrawableSlow(void){ __sync_fetch_and_add(&s_ndSlow,1); }
 void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
+// HITONLY: one shared build tag + session epoch on EVERY verdict
+// line. ios-diag.log is append-only across installs; untagged stale
+// FAILs from a previous build read as current (FINDINGS-0312 s1).
+static const char *kVerdictBuildTag = "HITONLY";
+static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
     char ev[768]; va_list ap; va_start(ap, evidenceFmt);
     vsnprintf(ev, sizeof(ev), evidenceFmt ? evidenceFmt : "", ap); va_end(ap);
-    char line[1024];
-    snprintf(line, sizeof(line), "verdict: item=%d name=%s result=%s evidence=%s",
-             item, name ? name : "?", result ? result : "ARMED", ev);
+    if (!s_verdictSessEpoch) s_verdictSessEpoch = (long long)time(NULL);
+    char line[1280];
+    snprintf(line, sizeof(line), "verdict: item=%d name=%s result=%s evidence=%s build=%s sess=%lld",
+             item, name ? name : "?", result ? result : "ARMED", ev,
+             kVerdictBuildTag, s_verdictSessEpoch);
     printf("%s\n", line); fflush(stdout); diagWrite(line);
 }
 void IOS_VerdictArmedAll(void) {
@@ -222,7 +229,7 @@ void IOS_VerdictArmedAll(void) {
       "bink-seam","online-black","intro-wash","gamma-film","exposure",
       "interrogation-dark","menu-shafts"};
     for (int i = 0; i < 28; ++i)
-        IOS_Verdict(i + 1, names[i], "ARMED", "wired=1 event=pending build=VIDFIX3");
+        IOS_Verdict(i + 1, names[i], "ARMED", "wired=1 event=pending"); // build/sess appended by IOS_Verdict
 }
 
 // Phase 2 (ultimate log system): one throttled summary line per
@@ -458,6 +465,7 @@ void IOS_DiagInit(const char *gameDir) {
         fclose(m);
     }
     diagWrite("diag tool started (ios-diag.log, append-only)");
+    s_verdictSessEpoch = (long long)time(NULL); // HITONLY session tag
     IOS_VerdictArmedAll();
     // INSTALLDET: install method on every launch, early, before the
     // pre-warm starts — LiveContainer vs direct sideload (SideStore).

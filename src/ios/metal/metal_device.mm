@@ -581,7 +581,26 @@ extern "C" int g_iosVisionChannel;
 float s_presentedMaxWhite = 0, s_presentedMaxMean = 0;
 unsigned s_hitSigDraws = 0, s_hitVbCol = 0; char s_hitMap[64] = "?";
 unsigned s_hitBlendEn = 0, s_hitBlendSrc = 0, s_hitBlendDst = 0; // measured at veil DIP
-bool s_hitPeakDone = false; // VIDFIX1: one verdict per flash, at peak
+// HITONLY (FINDINGS-0312 s3/s4.2): track peak sigAlpha/vbCol per
+// flash; verdict at flash END (alpha<0.05 after any alpha>=0.10, so
+// weak hits verdict too) or 1s after peak. Veil colour/cap in
+// cg_draw_indicators.cpp untouched: (0.85,0.05,0.05) cap 0.28.
+bool s_hitActive = false;
+float s_hitPeakAlpha = 0; unsigned s_hitPeakVbCol = 0;
+unsigned s_hitPeakSigDraws = 0, s_hitPeakBlendEn = 0, s_hitPeakBlendSrc = 0, s_hitPeakBlendDst = 0;
+char s_hitPeakMap[64] = "?"; double s_hitPeakTime = 0; unsigned s_hitPeakFrame = 0;
+float s_hitVerdictPeakAlpha = 0; const char *s_hitVerdictEnd = "?";
+extern "C" void IOS_ProbeRequestPresentedRead(int frames, int item);
+void Metal_HitVerdictTrigger(const char *endReason) {
+    if (!s_hitActive) return;
+    s_hitSigDraws = s_hitPeakSigDraws; s_hitVbCol = s_hitPeakVbCol;
+    s_hitBlendEn = s_hitPeakBlendEn; s_hitBlendSrc = s_hitPeakBlendSrc;
+    s_hitBlendDst = s_hitPeakBlendDst;
+    snprintf(s_hitMap, sizeof(s_hitMap), "%s", s_hitPeakMap);
+    s_hitVerdictPeakAlpha = s_hitPeakAlpha; s_hitVerdictEnd = endReason;
+    s_hitActive = false; s_hitPeakAlpha = 0; s_hitPeakVbCol = 0;
+    IOS_ProbeRequestPresentedRead(1, 14); // scene read + verdict next bookkeeping
+}
 // VIDFIX1 white-flash envelope episode (vidA): authored fullscreen
 // white fade held alpha=1 for up to ~3.8s; FLASHSLEW capped rate only.
 struct FlashEpisode {
@@ -3009,7 +3028,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -4181,6 +4200,10 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                  && fnow - s_flash.lastSeen > 0.5)
             Metal_FlashEmitVerdict("envelope-spent");
     }
+    // HITONLY: flash never drew a decay tail below 0.05 (or damage
+    // sustained) -> verdict 1s after peak instead of never.
+    if (s_hitActive && CFAbsoluteTimeGetCurrent() - s_hitPeakTime >= 1.0)
+        Metal_HitVerdictTrigger("peak+1s");
     // FIXALL presented probe: flashframe (shock, log-only) / hit RB (item14)
     if (s_presentedDue > 0) {
         --s_presentedDue; ++s_presentedReadFrames;
@@ -4211,9 +4234,12 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                     s_presentedReadFrames, s_presentedMaxWhite, s_presentedMaxMean,
                     s_savedMean[0],s_savedMean[1],s_savedMean[2],pwhy);
             else if (s_presentedItem == 14) {
-                // VIDFIX1 hit verdict (vidC): peak-only, translucency
-                // criteria, R range pattern (0xa5 exact was off-by-one
-                // FAIL x29), measured blend from veil DIP (not literal).
+                // HITONLY hit verdict: flash-end, peak alpha (weak
+                // hits included), translucency criteria, R range
+                // pattern, measured blend from veil DIP (not literal).
+                // predRB is evidence ONLY: scene read is AFTER the
+                // veil blended, so pred double-counts it (FINDINGS
+                // s3) and could FAIL a correct veil on a red scene.
                 float va = ((s_hitVbCol>>24)&0xff)/255.0f;
                 float vr = ((s_hitVbCol>>16)&0xff)/255.0f;
                 float vg = ((s_hitVbCol>>8)&0xff)/255.0f;
@@ -4224,11 +4250,11 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 int pattern = (rB >= 0xd0 && rB <= 0xda && gB >= 0x08 && gB <= 0x12 && bB >= 0x08 && bB <= 0x12);
                 float retained = 1.0f - va;
                 int pass = pok && s_hitSigDraws==1 && pattern && va <= 0.30f
-                           && retained >= 0.70f && predRB >= 2.5f && predRB <= 7.0f
+                           && retained >= 0.70f
                            && s_hitBlendEn && s_hitBlendSrc == 5 && s_hitBlendDst == 6;
                 IOS_Verdict(14, "hit-veil", pass ? "PASS" : "FAIL",
-                    "map=%s vbCol=0x%08x alpha=%.3f retained=%.3f sigDrawsFrame=%u blendEn=%u blend=src%u/dst%u pattern=%d sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f why=%s",
-                    s_hitMap, s_hitVbCol, va, retained, s_hitSigDraws,
+                    "map=%s vbCol=0x%08x alpha=%.3f peakAlpha=%.3f end=%s retained=%.3f sigDrawsFrame=%u blendEn=%u blend=src%u/dst%u pattern=%d sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f why=%s",
+                    s_hitMap, s_hitVbCol, va, s_hitVerdictPeakAlpha, s_hitVerdictEnd, retained, s_hitSigDraws,
                     s_hitBlendEn, s_hitBlendSrc, s_hitBlendDst, pattern,
                     pr,pg,pb,predR,predG,predB,predRB,pwhy);
             }
@@ -6112,16 +6138,25 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                         ++s_hv6Draws;
                         { char hmap[64]; const char *hctx="menu"; Metal_CurrentMapAndContext(hmap,sizeof(hmap),&hctx);
                           float sigAlpha = ((sigCol>>24)&0xff)/255.0f;
-                          if (sigAlpha < 0.05f) s_hitPeakDone = false;
-                          if (strcmp(hmap,"frontend")!=0 && strcmp(hmap,"?")!=0
-                              && sigAlpha >= 0.252f && !s_hitPeakDone) { // peak >=0.9*cap, once
-                              s_hitPeakDone = true;
-                              s_hitSigDraws = s_hv6Draws; s_hitVbCol = sigCol;
-                              s_hitBlendEn = unsigned(state->renderState[D3DRS_ALPHABLENDENABLE]);
-                              s_hitBlendSrc = unsigned(state->renderState[D3DRS_SRCBLEND]);
-                              s_hitBlendDst = unsigned(state->renderState[D3DRS_DESTBLEND]);
-                              snprintf(s_hitMap, sizeof(s_hitMap), "%s", hmap);
-                              IOS_ProbeRequestPresentedRead(1, 14);
+                          // HITONLY: arm at alpha>=0.10 (weak hits
+                          // too), keep the peak frame's evidence,
+                          // verdict when alpha falls below 0.05.
+                          if (strcmp(hmap,"frontend")!=0 && strcmp(hmap,"?")!=0) {
+                              if (sigAlpha >= 0.10f && (!s_hitActive || sigAlpha > s_hitPeakAlpha)) {
+                                  s_hitActive = true;
+                                  s_hitPeakAlpha = sigAlpha; s_hitPeakVbCol = sigCol;
+                                  s_hitPeakSigDraws = s_hv6Draws;
+                                  s_hitPeakBlendEn = unsigned(state->renderState[D3DRS_ALPHABLENDENABLE]);
+                                  s_hitPeakBlendSrc = unsigned(state->renderState[D3DRS_SRCBLEND]);
+                                  s_hitPeakBlendDst = unsigned(state->renderState[D3DRS_DESTBLEND]);
+                                  snprintf(s_hitPeakMap, sizeof(s_hitPeakMap), "%s", hmap);
+                                  s_hitPeakTime = CFAbsoluteTimeGetCurrent();
+                                  s_hitPeakFrame = s_frameIndex;
+                              } else if (s_hitActive && s_frameIndex == s_hitPeakFrame) {
+                                  s_hitPeakSigDraws = s_hv6Draws; // 2nd sig draw same peak frame counts
+                              } else if (sigAlpha < 0.05f && s_hitActive) {
+                                  Metal_HitVerdictTrigger("flash-end");
+                              }
                           } }
                         IOS_DiagSummary("hitveil6",
                             "hitveil7: frame=%u prims=%u veilVert=%d sigVerts=%u vbCol=0x%08x drawsFrame=%u cw=0x%x blendEn=%u src%u/dst%u",
