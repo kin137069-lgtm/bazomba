@@ -1,3 +1,4 @@
+extern "C" char g_sessionArchivePath[1024] = {0};
 extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
 // metal_shader.mm — DXBC -> MSL translator + on-device compile + persistent
 // cache for the native Metal backend.
@@ -1022,7 +1023,6 @@ unsigned g_serializeConsecutiveFails = 0; // session archive, guarded by g_archi
 // log line — journal replay covers their residue). Hamza's built
 // 42 MB archive is never rewritten or wiped.
 id<MTLBinaryArchive> g_archiveSession = nil;
-char g_sessionArchivePath[1024] = {0};
 unsigned g_serFailures=0,g_serFailuresLogged=0,g_forcedFlushSkips=0;
 long long g_lastThreshold=512,g_lastArchiveMB=0; unsigned g_lastBatchDirty=0; double g_lastSerializeMs=0;
 extern "C" void Metal_FillVerdictStats(unsigned*,unsigned*,unsigned*,long long*,long long*,unsigned*,double*);
