@@ -2038,51 +2038,6 @@ extern "C" void Metal_PrewarmAllZones(void) {
         IOS_DiagNote("autobuild: decision=skip reason=no-cache-dir");
         return;
     }
-    // SHADERWIPE tool build (Hamza, 2026-12-12): ONE launch deletes the
-    // old prebuilt shader pipelines (archives + markers + manifests +
-    // journal + precompile list) so he starts over clean. The source
-    // cache (.metal/.info) is KEPT, so SHADERSTUCK BUILDSTART means
-    // building then starts and runs with live progress. Game data (main/kbz/zone/players) is never touched. The
-    // wipe-done file makes it once-only; the fix-only build has no wipe.
-    {
-        char donePath[1200];
-        snprintf(donePath, sizeof(donePath), "%s/shaderwipe-20261212e.done", dir);
-        if (!PrewarmFileExists(donePath)) {
-            unsigned removed = 0; long long removedBytes = 0;
-            if (DIR *d = opendir(dir)) {
-                while (dirent *e = readdir(d)) {
-                    const char *name = e->d_name;
-                    const size_t len = strlen(name);
-                    const bool isArchive =
-                        strncmp(name, "pipelines-", 10) == 0 &&
-                        len > 16 &&
-                        (strcmp(name + len - 16, ".metallibarchive") == 0 ||
-                         strstr(name, ".tmp.metallibarchive") != nullptr);
-                    const bool isState =
-                        strncmp(name, "prewarm-", 8) == 0 ||
-                        strncmp(name, "archivefill-", 12) == 0 ||
-                        strncmp(name, "precompile-", 11) == 0 ||
-                        strncmp(name, "journal", 7) == 0 ||
-                        strcmp(name, "session-archive-marker.txt") == 0;
-                    if (!isArchive && !isState) continue;
-                    char full[1200];
-                    snprintf(full, sizeof(full), "%s/%s", dir, name);
-                    struct stat st;
-                    if (stat(full, &st) == 0) removedBytes += (long long)st.st_size;
-                    if (remove(full) == 0) ++removed;
-                }
-                closedir(d);
-            }
-            FILE *df = fopen(donePath, "wb");
-            if (df) { fprintf(df, "wiped=%u bytes=%lld\n", removed, removedBytes); fclose(df); }
-            Metal_Log("shaderwipe: deleted old prebuilt shaders once removed=%u bytes=%lld sourceCacheKept=1",
-                      removed, removedBytes);
-            IOS_DiagNote("shaderwipe: deleted old prebuilt shaders once removed=%u bytes=%lld sourceCacheKept=1",
-                         removed, removedBytes);
-            IOS_Verdict(23, "shaderwipe", "ARMED",
-                        "removed=%u bytes=%lld sourceCacheKept=1 onceOnly=1", removed, removedBytes);
-        }
-    }
 
     char markerPath[1024], fillMarkerPath[1024];
     PrewarmMarkerPath(markerPath, sizeof(markerPath));
