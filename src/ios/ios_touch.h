@@ -145,6 +145,9 @@ void IOS_SetButtonChangeGun(int held);
 int IOS_ChangeGunHeld(void);
 void IOS_SetButtonGrenade(int held);
 int IOS_GrenadeHeld(void);
+/*EXTRA buttons bitmask XInput bits: CROUCH B, TACT LB, SLOT dpad*/
+void IOS_SetExtraButton(unsigned short bit,int held);
+unsigned short IOS_ExtraButtons(void);
 
 // Queue one key press+release into the engine event queue (SE_KEY ->
 // Com_EventLoop -> CL_KeyEvent). Used by tap-anywhere (Enter, 0xD, to get

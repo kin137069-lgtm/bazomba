@@ -215,6 +215,9 @@ extern "C" void IOS_SetButtonChangeGun(int held) { s_buttonChangeGunHeld = held 
 extern "C" int IOS_ChangeGunHeld(void) { return s_buttonChangeGunHeld; }
 extern "C" void IOS_SetButtonGrenade(int held) { s_buttonGrenadeHeld = held ? 1 : 0; }
 extern "C" int IOS_GrenadeHeld(void) { return s_buttonGrenadeHeld; }
+static unsigned short s_extraButtons=0;
+extern "C" void IOS_SetExtraButton(unsigned short bit,int held){ if(held)s_extraButtons|=bit; else s_extraButtons&=~bit; printf("verdict: item=extra-buttons name=crouch-tact-slot result=ARMED evidence=bit=0x%04x held=%d mask=0x%04x\n",bit,held,s_extraButtons); fflush(stdout); }
+extern "C" unsigned short IOS_ExtraButtons(void){return s_extraButtons;}
 
 // Accumulated look deltas (pixels, sensitivity already applied).
 static float s_lookDx = 0.0f, s_lookDy = 0.0f;

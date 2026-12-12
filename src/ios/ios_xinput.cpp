@@ -83,6 +83,7 @@ extern "C" DWORD XInputGetState(DWORD /*userIndex*/, XINPUT_STATE *state) {
     // gamepad right shoulder). Same pattern as Knife/Use/Run.
     if (IOS_ChangeGunHeld()) buttons |= XINPUT_GAMEPAD_Y;
     if (IOS_GrenadeHeld()) buttons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
+    buttons |= IOS_ExtraButtons(); /*CROUCH B hold prone, TACT LB, SLOT dpad equipment*/
     state->Gamepad.wButtons = buttons;
     // fix-17: AIM toggle (aim down sights / scope) drives the left
     // trigger — it was hardcoded to 0, so there was no way to aim at
