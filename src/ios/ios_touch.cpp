@@ -260,7 +260,7 @@ static float s_viewLastX = 0, s_viewLastY = 0; // last touch position
 // radius as the drawn base (see IOS_SetMoveStickRadius).
 static float s_moveRadius = 70.0f; // stick radius (px); deflection -1..1
 static void IOS_LatchSprint(const char *source) {
-    (void)source; return; /*AUDITREVERT RUN latch unverified, Campaign RUN still broken -> zone/press only (confirmed 00:19 behaviour)*/
+    /*RUNLATCH2 latch re-enabled: zone transits <=100ms, forwardmove gate; revert if RUN still fails*/
     if (s_sprintLatched) return;
     s_sprintLatched = 1;
     s_sprintLatchMs = Sys_Milliseconds();
