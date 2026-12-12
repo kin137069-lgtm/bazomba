@@ -454,21 +454,18 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
             return;
         }
         char text[1600];
+        // POPUPPATH (2026-12-12, Hamza): simple wording only — no
+        // Documents/BO1 path, no extension detail. In the Files app
+        // the app folder shows as ON MY IPHONE/BO1, and the game
+        // data folder inside it is BO1.
         snprintf(text, sizeof(text),
                  "Game files missing — the game cannot start yet.\n\n"
-                 "Missing from %s:\n%s\n"
-                 "Put the game files in this app's Documents folder, "
-                 "exactly like this:\n"
-                 "Documents/BO1/main/  (.iwd files + fileSysCheck.cfg)\n"
-                 "Documents/BO1/kbz/  (.kbz files)\n"
-                 "Documents/BO1/zone/Common/ and zone/English/  (.ff files)\n"
-                 "Documents/BO1/localization.txt\n"
-                 "(In LiveContainer, open this app's Documents.)\n\n"
-                 "Waiting — this screen clears by itself when the files arrive.",
-                 gameDir, missing);
+                 "Put the BO1 folder here:\n"
+                 "ON MY IPHONE/BO1/BO1\n\n"
+                 "Waiting — this screen clears by itself when the files arrive.");
         IOS_ShaderProgress(text, -1.0f);
         IOS_DiagNote("errpop: waiting for missing data missing=%d waitedSec=%d", miss, waitedSec);
-        IOS_Verdict(15, "missing-popup", "ARMED", "waiting=1 missing=%d waitedSec=%d gameDir=%s", miss, waitedSec, gameDir);
+        IOS_Verdict(15, "missing-popup", "ARMED", "waiting=1 missing=%d waitedSec=%d gameDir=%s path=ON-MY-IPHONE/BO1/BO1 build=POPUPPATH", miss, waitedSec, gameDir);
         sleep(2); waitedSec += 2;
     }
 }
