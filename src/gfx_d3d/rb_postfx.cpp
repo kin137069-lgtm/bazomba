@@ -1950,13 +1950,13 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
         // dx -0.018->-0.024 (little right), dy 0->+0.030 (down).
         // Frontend GLOWSHIFT3 unchanged. Pic judges; if worse,
         // revert to dx=-0.018 dy=0 exactly, no stacking.
-        const float dx = g_iosGlowShiftOn ? -0.025f : -0.024f;
-        const float dy = g_iosGlowShiftOn ? 0.053f : 0.030f;
+        const float dx = g_iosGlowShiftOn ? -0.025f : 0.0f; // STRINGSHIFT gameplay stock: shifted bloom copy = detached strings (VIDFIX1 proven)
+        const float dy = g_iosGlowShiftOn ? 0.053f : 0.0f;
         static char s_gsMap[64] = ""; static int s_gsOn = -1;
         const char *gsMap = Dvar_GetString("mapname"); if (!gsMap) gsMap = "?";
         if (strcmp(s_gsMap, gsMap) || s_gsOn != g_iosGlowShiftOn) {
             snprintf(s_gsMap, sizeof(s_gsMap), "%s", gsMap); s_gsOn = g_iosGlowShiftOn;
-            Com_Printf(14, "glowgate: glowshift=%s map=%s dx=%.3f dy=%.3f verdict=item30-glowdown build=GLOWDOWN core=(0.495,0.412) halo=(0.489,0.339)\n",
+            Com_Printf(14, "glowgate: glowshift=%s map=%s dx=%.3f dy=%.3f verdict=item2-white-strings build=STRINGSHIFT core=(0.495,0.412) halo=(0.489,0.339)\n",
                        g_iosGlowShiftOn ? "frontend" : "off", gsMap, dx, dy);
         }
         R_UpdateCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_VIEWPORT_DIMENSIONS, 0.0, 0.0, 1.0, 1.0);
