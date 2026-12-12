@@ -3045,7 +3045,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -4282,13 +4282,13 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 float predRB = predB > 0.001f ? predR/predB : 0.0f;
                 unsigned rB = (s_hitVbCol>>16)&0xff, gB = (s_hitVbCol>>8)&0xff, bB = s_hitVbCol&0xff;
                 int pattern = (rB >= 0x28 && rB <= 0x40 && gB <= 0x08 && bB <= 0x08); // stock (0.2,0,0)
-                float retained = 1.0f - va;
+                float retained = 1.0f; // HITADD additive: scene retained 100%
                 // HITSTOCK: PASS is presented-frame based. Stock veil
                 // alpha up to 0.70 is authored; FAIL only if a
                 // presented frame during the hit went near-black
                 // (mean<0.05) or no presented sample could be read.
                 int pass = pok && s_hitSigDraws==1 && pattern
-                           && s_hitBlendEn && s_hitBlendSrc == 5 && s_hitBlendDst == 6
+                           && s_hitBlendEn && s_hitBlendSrc == 5 && s_hitBlendDst == 2
                            && s_hitVerdictPresSamples > 0
                            && s_hitVerdictPresDark == 0
                            && s_hitVerdictPresMin >= 0.05f;
@@ -6005,6 +6005,54 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
     [state->encoder setVertexBuffer:s_scratch[slot] offset:0 atIndex:0];
 }
 
+// HITADD (logs-0421 presented frame): stock veil alpha 0.702,
+// SRCALPHA/INVSRCALPHA deletes 70% of scene; presented min RGB
+// (0.167,0.026,0.028) = dark red/black, cannot see. Alpha caps
+// failed Hamza eyes and were reverted. Single change: veil draw
+// blend dst INVSRCALPHA -> ONE (additive): adds alpha*0.2 red,
+// scene retained 100%, never darkens. If his eyes say not fixed,
+// dst returns to INVSRCALPHA (revert rule).
+static bool Metal_HitVeilSignature(MetalDeviceState *state, INT baseVertexIndex,
+                                   UINT startIndex, UINT primCount) {
+    if (g_metalCurrentTechType != 4 || !g_metalCurrentMaterialName
+        || strcmp(g_metalCurrentMaterialName, "white") != 0
+        || primCount < 2 || primCount > 4
+        || (state->renderTarget
+            && Metal_Unwrap<MetalSurface>(state->renderTarget) != Metal_BackbufferSurface(state))
+        || !state->viewportSet
+        || state->viewport.Width * 2 < state->backBufferWidth)
+        return false;
+    if (state->renderState[D3DRS_SRCBLEND] != D3DBLEND_SRCALPHA
+        || state->renderState[D3DRS_DESTBLEND] != D3DBLEND_INVSRCALPHA)
+        return false;
+    MetalVertexDecl *decl = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
+    int colOff = -1;
+    if (decl) for (unsigned i = 0; i < decl->count && i < 64; ++i)
+        if (decl->elements[i].Usage == D3DDECLUSAGE_COLOR) { colOff = decl->elements[i].Offset; break; }
+    if (colOff < 0 || !state->streamSource[0] || !state->streamStride[0]) return false;
+    MetalBuffer *vb = Metal_Unwrap<MetalBuffer>(state->streamSource[0]);
+    if (!vb || !vb->buf || !vb->buf.contents) return false;
+    MetalBuffer *ib = state->indexBuffer ? Metal_Unwrap<MetalBuffer>(state->indexBuffer) : nullptr;
+    unsigned sig = 0;
+    for (unsigned vi = 0; vi < primCount * 3; ++vi) {
+        unsigned vertIdx = vi;
+        if (ib && ib->buf && ib->buf.contents) {
+            size_t ioff = ((size_t)startIndex + vi) * 2;
+            if (ioff + 2 > ib->buf.length) break;
+            unsigned short idx; memcpy(&idx, (const char*)ib->buf.contents + ioff, 2);
+            vertIdx = idx;
+        }
+        size_t off = (size_t)state->streamOffset[0]
+            + (size_t)((baseVertexIndex > 0 ? baseVertexIndex : 0) + vertIdx) * state->streamStride[0]
+            + (size_t)colOff;
+        if (off + 4 > vb->buf.length) break;
+        unsigned c; memcpy(&c, (const char *)vb->buf.contents + off, 4);
+        unsigned A=(c>>24)&0xff, R=(c>>16)&0xff, G=(c>>8)&0xff, B=c&0xff;
+        if (A > 0 && R >= 0x28 && R <= 0x40 && G <= 0x08 && B <= 0x08) ++sig;
+    }
+    return sig >= 3;
+}
+
 HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVertexIndex, UINT minVertexIndex,
                                                UINT numVertices, UINT startIndex, UINT primCount)
 {
@@ -6025,8 +6073,13 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
         return D3D_OK;
     // The single funnel (R_DrawSurfs -> R_DrawIndexedPrimitive): always
     // TRIANGLELIST, 16-bit indices.
-    if (!Metal_SetupDrawState(state))
+    bool hitAdd = Metal_HitVeilSignature(state, baseVertexIndex, startIndex, primCount);
+    DWORD savedDstBlend = state->renderState[D3DRS_DESTBLEND];
+    if (hitAdd) state->renderState[D3DRS_DESTBLEND] = D3DBLEND_ONE;
+    if (!Metal_SetupDrawState(state)) {
+        if (hitAdd) state->renderState[D3DRS_DESTBLEND] = savedDstBlend;
         return D3D_OK;
+    }
     if (!Metal_BindVertexBuffers(state, 0)) {
         ++s_frameSkipped;
         return D3D_OK;
@@ -6051,6 +6104,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                                baseVertex:(NSInteger)baseVertexIndex
                                baseInstance:0];
     ++s_frameDraws;
+    if (hitAdd) state->renderState[D3DRS_DESTBLEND] = savedDstBlend;
     // PROBES1 P7 (skydraw): consume an armed skybox probe on the
     // first DIP after the arm, same frame only. <=1/s. Log-only.
     if (s_skyArmed) {
@@ -6195,7 +6249,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                                   s_hitPeakSigDraws = s_hv6Draws;
                                   s_hitPeakBlendEn = unsigned(state->renderState[D3DRS_ALPHABLENDENABLE]);
                                   s_hitPeakBlendSrc = unsigned(state->renderState[D3DRS_SRCBLEND]);
-                                  s_hitPeakBlendDst = unsigned(state->renderState[D3DRS_DESTBLEND]);
+                                  s_hitPeakBlendDst = hitAdd ? (unsigned)D3DBLEND_ONE : unsigned(state->renderState[D3DRS_DESTBLEND]); // HITADD actual dst
                                   snprintf(s_hitPeakMap, sizeof(s_hitPeakMap), "%s", hmap);
                                   s_hitPeakTime = CFAbsoluteTimeGetCurrent();
                                   s_hitPeakFrame = s_frameIndex;
