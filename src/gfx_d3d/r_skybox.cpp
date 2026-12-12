@@ -2,6 +2,8 @@
 #include <xanim/xmodel.h>
 #include "r_init.h"
 #include "r_model.h"
+#include <universal/dvar.h>
+#include <stdio.h>
 
 XModel *g_skyboxModel;
 unsigned __int16 myhandle;
@@ -24,6 +26,14 @@ void __cdecl R_AddSkyboxModel(const float *eyePos)
 {
     GfxScaledPlacement placement; // [esp+4h] [ebp-20h] BYREF
 
+    // SKYDISC: kill-switch discriminator for white strings (item3).
+    // Default off; bazomba_sky_kill 1 skips skybox draw only.
+    if ( g_skyboxModel && Dvar_GetBool("bazomba_sky_kill") )
+    {
+        static int s_skyKillLogged = 0;
+        if (!s_skyKillLogged) { s_skyKillLogged = 1; printf("skydisc: kill=1\n"); fflush(stdout); }
+        return;
+    }
     if ( g_skyboxModel )
     {
         placement.scale = 1.0f;

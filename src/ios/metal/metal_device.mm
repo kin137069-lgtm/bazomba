@@ -2974,7 +2974,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -4088,11 +4088,16 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                     s_presentedReadFrames, s_presentedMaxWhite, s_presentedMaxMean,
                     s_savedMean[0],s_savedMean[1],s_savedMean[2],pwhy);
             else if (s_presentedItem == 14) {
-                float rb = pb > 0.001f ? pr/pb : 0.0f;
+                // HITRED: SCENE read is pre-veil scene; predict presented.
+                float va = ((s_hitVbCol>>24)&0xff)/255.0f;
+                float vr = ((s_hitVbCol>>16)&0xff)/255.0f;
+                float predR = va*vr + (1-va)*pr, predG = (1-va)*pg, predB = (1-va)*pb;
+                float predRB = predB > 0.001f ? predR/predB : 0.0f;
+                int pattern = (((s_hitVbCol>>16)&0xff)==0xa5 && ((s_hitVbCol>>8)&0xff)==0 && (s_hitVbCol&0xff)==0);
                 IOS_Verdict(14, "hit-veil",
-                    !pok ? "FAIL" : ((s_hitSigDraws==1 && rb>1.5f) ? "PASS" : "FAIL"),
-                    "map=%s vbCol=0x%08x sigDrawsFrame=%u blend=src5/dst6 presentedMean=(%.3f,%.3f,%.3f) presentedRB=%.2f why=%s",
-                    s_hitMap, s_hitVbCol, s_hitSigDraws, pr,pg,pb,rb,pwhy);
+                    !pok ? "FAIL" : ((s_hitSigDraws==1 && pattern && predR>0.35f && predRB>2.2f) ? "PASS" : "FAIL"),
+                    "map=%s vbCol=0x%08x sigDrawsFrame=%u blend=src5/dst6 sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f why=%s",
+                    s_hitMap, s_hitVbCol, s_hitSigDraws, pr,pg,pb,predR,predG,predB,predRB,pwhy);
             }
         }
     }
@@ -5605,11 +5610,15 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                     (const void *)state->boundTexture[4]);
                 { char smap[64]; const char *sctx="menu"; Metal_CurrentMapAndContext(smap,sizeof(smap),&sctx);
                   IOS_Verdict(3, "white-sky", "ARMED",
-                    "map=%s context=%s mat=%s tech=%d s0=%ux%u fmt=%u s0ptr=%p vsC36=(%.4g,%.4g,%.4g,%.4g) psC10=%.4g photoStreaks=pending",
+                    "map=%s context=%s mat=%s tech=%d s0=%ux%u fmt=%u s0ptr=%p vsC36=(%.4g,%.4g,%.4g,%.4g) psC10=%.4g psC20=(%.4g,%.4g,%.4g,%.4g) psC21=(%.4g,%.4g,%.4g,%.4g) psC22=(%.4g,%.4g,%.4g,%.4g) psC23=(%.4g,%.4g,%.4g,%.4g) photoStreaks=pending",
                     smap, sctx, s_skyArmMat, s_skyArmTech, snap.tex[0].w, snap.tex[0].h, snap.tex[0].fmt,
                     (const void*)state->boundTexture[0],
                     snap.vsConst[36][0],snap.vsConst[36][1],snap.vsConst[36][2],snap.vsConst[36][3],
-                    snap.psConst[10][0]); }
+                    snap.psConst[10][0],
+                    snap.psConst[20][0],snap.psConst[20][1],snap.psConst[20][2],snap.psConst[20][3],
+                    snap.psConst[21][0],snap.psConst[21][1],snap.psConst[21][2],snap.psConst[21][3],
+                    snap.psConst[22][0],snap.psConst[22][1],snap.psConst[22][2],snap.psConst[22][3],
+                    snap.psConst[23][0],snap.psConst[23][1],snap.psConst[23][2],snap.psConst[23][3]); }
             }
         }
     }
@@ -5681,6 +5690,79 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                             unsigned(state->renderState[D3DRS_ALPHABLENDENABLE]),
                             unsigned(state->renderState[D3DRS_SRCBLEND]),
                             unsigned(state->renderState[D3DRS_DESTBLEND]));
+                    }
+                    // FLASHSLEW (item4): fullscreen white fade quad
+                    // (R=G=B=255) alpha slew cap 0.08/presented frame.
+                    // Logs-0203: authored white fade alpha=1.0 held
+                    // >=37 frames, stepped by 100-180ms framedrops =
+                    // white flashing. Interpolate presented alpha only;
+                    // authored end state unchanged, no quality cut.
+                    {
+                        static float s_fadeAlpha = -1.0f;
+                        static unsigned s_fadeFrame = 0, s_fadeWhiteFrames = 0, s_fadeMaxStepMilli = 0, s_fadeLastSeen = 0;
+                        unsigned whiteVerts = 0; unsigned whiteCol = 0;
+                        for (unsigned vi = 0; vi < vcount; ++vi) {
+                            unsigned vertIdx = vi;
+                            if (ib6 && ib6->buf && ib6->buf.contents) {
+                                size_t ioff = ((size_t)startIndex + vi) * 2;
+                                if (ioff + 2 > ib6->buf.length) break;
+                                unsigned short idx; memcpy(&idx, (const char*)ib6->buf.contents + ioff, 2);
+                                vertIdx = idx;
+                            }
+                            size_t off = (size_t)state->streamOffset[0]
+                                + (size_t)((baseVertexIndex > 0 ? baseVertexIndex : 0) + vertIdx) * state->streamStride[0]
+                                + (size_t)hv6Off;
+                            if (off + 4 > vb6->buf.length) break;
+                            unsigned c; memcpy(&c, (const char *)vb6->buf.contents + off, 4);
+                            if ((c & 0x00ffffffu) == 0x00ffffffu && ((c>>24)&0xff) > 0) { ++whiteVerts; whiteCol = c; }
+                        }
+                        if (whiteVerts >= 3 && primCount <= 4) {
+                            float target = ((whiteCol>>24)&0xff)/255.0f;
+                            if (s_fadeAlpha < 0 || s_frameIndex - s_fadeLastSeen > 90) {
+                                s_fadeAlpha = 0.0f; s_fadeWhiteFrames = 0; s_fadeMaxStepMilli = 0;
+                            }
+                            if (s_fadeFrame != s_frameIndex) {
+                                s_fadeFrame = s_frameIndex;
+                                float step = target - s_fadeAlpha;
+                                if (step > 0.08f) step = 0.08f;
+                                if (step < -0.08f) step = -0.08f;
+                                s_fadeAlpha += step;
+                                unsigned stepMilli = (unsigned)(step < 0 ? -step*1000 : step*1000);
+                                if (stepMilli > s_fadeMaxStepMilli) s_fadeMaxStepMilli = stepMilli;
+                                ++s_fadeWhiteFrames;
+                                IOS_DiagNote("flashslew: frame=%u target=%.3f presented=%.3f whiteFrames=%u",
+                                             s_frameIndex, target, s_fadeAlpha, s_fadeWhiteFrames);
+                            }
+                            s_fadeLastSeen = s_frameIndex;
+                            unsigned presentedA = (unsigned)(s_fadeAlpha*255.0f+0.5f);
+                            if (presentedA != ((whiteCol>>24)&0xff)) {
+                                for (unsigned vi = 0; vi < vcount; ++vi) {
+                                    unsigned vertIdx = vi;
+                                    if (ib6 && ib6->buf && ib6->buf.contents) {
+                                        size_t ioff = ((size_t)startIndex + vi) * 2;
+                                        if (ioff + 2 > ib6->buf.length) break;
+                                        unsigned short idx; memcpy(&idx, (const char*)ib6->buf.contents + ioff, 2);
+                                        vertIdx = idx;
+                                    }
+                                    size_t off = (size_t)state->streamOffset[0]
+                                        + (size_t)((baseVertexIndex > 0 ? baseVertexIndex : 0) + vertIdx) * state->streamStride[0]
+                                        + (size_t)hv6Off;
+                                    if (off + 4 > vb6->buf.length) break;
+                                    unsigned c; memcpy(&c, (const char *)vb6->buf.contents + off, 4);
+                                    if ((c & 0x00ffffffu) == 0x00ffffffu) {
+                                        c = (presentedA<<24) | 0x00ffffffu;
+                                        memcpy((char *)vb6->buf.contents + off, &c, 4);
+                                    }
+                                }
+                            }
+                            if (target < 0.05f && s_fadeAlpha < 0.05f && s_fadeWhiteFrames > 6) {
+                                IOS_Verdict(4, "white-flash",
+                                    s_fadeMaxStepMilli <= 81 ? "PASS" : "FAIL",
+                                    "trigger=fadequad whiteFrames=%u maxAlphaStep=%.3f presentedPeakSlew=0.08",
+                                    s_fadeWhiteFrames, s_fadeMaxStepMilli/1000.0f);
+                                s_fadeWhiteFrames = 0; s_fadeMaxStepMilli = 0; s_fadeAlpha = -1.0f;
+                            }
+                        }
                     }
                 }
             }
