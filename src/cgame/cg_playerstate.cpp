@@ -206,6 +206,34 @@ void __cdecl CG_DamageFeedback(int localClientNum, int yawByte, int pitchByte, i
                cgameGlob->refdef.visionset.bloom.bloomColorScale[0],
                cgameGlob->refdef.visionset.bloom.bloomColorScale[1],
                cgameGlob->refdef.visionset.bloom.bloomColorScale[2]);
+    // HITALL (Hamza order): EVERYTHING triggered after a hit, each
+    // value vs ORIGINAL pre-Metal/authored default, DIFF flagged.
+    {
+        float rf = cgameGlob->v_dmg_pitch < 0 ? -cgameGlob->v_dmg_pitch : cgameGlob->v_dmg_pitch;
+        if (rf > 5.0f) rf = 5.0f;
+        Com_Printf(14, "hitall: dmg=%d kick=%.2f orig=dmg*0.2clamp[0.5,90] %s | v_dmg_pitch=%.2f v_dmg_roll=%.2f orig=-kick*frac | v_dmg_window=%dms orig=500 %s | redFlash=%.2f orig=min(5,|pitch|) | veil=(0.20,0,0,%.3f) orig=(0.20,0,0,(rf/5)*0.70) %s\n",
+            damage, kick, "DIFF=none-formula", cgameGlob->v_dmg_pitch, cgameGlob->v_dmg_roll,
+            cgameGlob->v_dmg_time - cgameGlob->time, (cgameGlob->v_dmg_time - cgameGlob->time)==500?"same":"DIFF",
+            rf, (rf/5.0f)*0.70f, "same");
+        Com_Printf(14, "hitall: bg_viewKickScale=%.3f orig=0.2 %s bg_viewKickMin=%.2f orig=0.5 %s bg_viewKickMax=%.1f orig=90 %s perk_damageKickReduction=%.2f orig=0.2 %s\n",
+            bg_viewKickScale->current.value, bg_viewKickScale->current.value==0.2f?"same":"DIFF",
+            bg_viewKickMin->current.value, bg_viewKickMin->current.value==0.5f?"same":"DIFF",
+            bg_viewKickMax->current.value, bg_viewKickMax->current.value==90.0f?"same":"DIFF",
+            perk_damageKickReduction->current.value, perk_damageKickReduction->current.value==0.2f?"same":"DIFF");
+        Com_Printf(14, "hitall: iconW=%.0f orig=128 %s iconH=%.0f orig=64 %s iconOffset=%.0f orig=128 %s iconTime=%d orig=2000 %s iconInScope=%d orig=0 %s health=%d vis=%s filmEn=%d bloomCs=%.3g/%.3g/%.3g shellshockSaved=%d sensitivity=%.2f\n",
+            cg_hudDamageIconWidth->current.value, cg_hudDamageIconWidth->current.value==128.0f?"same":"DIFF",
+            cg_hudDamageIconHeight->current.value, cg_hudDamageIconHeight->current.value==64.0f?"same":"DIFF",
+            cg_hudDamageIconOffset->current.value, cg_hudDamageIconOffset->current.value==128.0f?"same":"DIFF",
+            cg_hudDamageIconTime->current.integer, cg_hudDamageIconTime->current.integer==2000?"same":"DIFF",
+            cg_hudDamageIconInScope->current.enabled?1:0, !cg_hudDamageIconInScope->current.enabled?"same":"DIFF",
+            cgameGlob->predictedPlayerState.stats[STAT_HEALTH],
+            cgameGlob->visionSetCurrent[VISIONSETMODE_NAKED].name,
+            cgameGlob->refdef.visionset.film.enabled?1:0,
+            cgameGlob->refdef.visionset.bloom.bloomColorScale[0],
+            cgameGlob->refdef.visionset.bloom.bloomColorScale[1],
+            cgameGlob->refdef.visionset.bloom.bloomColorScale[2],
+            cgameGlob->shellshock.hasSavedScreen, cgameGlob->shellshock.sensitivity);
+    }
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
     // Guest damage uses the same kick/indicator state, without activating the
     // host-owned menu context or assuming a second full CG/UI initialization.
