@@ -601,7 +601,7 @@ unsigned s_hitPresSamples = 0, s_hitPresDarkFrames = 0;
 float s_hitVerdictPresMin = -1, s_hitVerdictPresRGB[3] = {0,0,0};
 unsigned s_hitVerdictPresSamples = 0, s_hitVerdictPresDark = 0;
 // HITCENSUS: deduped small-backbuffer-draw census for hit window.
-struct HitCensusEntry { char mat[48]; int tech; unsigned prims; unsigned blendEn, src, dst, cw, vbCol, vpW, vpH, count, firstFrame; int path; };
+struct HitCensusEntry { char mat[48]; int tech; unsigned prims; unsigned blendEn, src, dst, cw, vbCol, vpW, vpH, count, firstFrame; int path; float cov, bx0, by0, bx1, by1; };
 HitCensusEntry s_hitCensus[48]; unsigned s_hitCensusCount = 0, s_hitCensusOverflow = 0;
 float s_hitCensusBlackA = 0;
 void Metal_HitCensusNote(MetalDeviceState*, int, unsigned, unsigned, int);
@@ -623,10 +623,13 @@ void Metal_HitVerdictTrigger(const char *endReason) {
     s_hitActive = false; s_hitPeakAlpha = 0; s_hitPeakVbCol = 0;
     for (unsigned ci = 0; ci < s_hitCensusCount; ++ci) {
         HitCensusEntry &e = s_hitCensus[ci];
-        IOS_DiagNote("hitcensus: mat=%s tech=%d path=%d prims=%u count=%u firstFrame=%u blendEn=%u src%u/dst%u cw=0x%x vbCol=0x%08x vp=%ux%u",
-                     e.mat, e.tech, e.path, e.prims, e.count, e.firstFrame, e.blendEn, e.src, e.dst, e.cw, e.vbCol, e.vpW, e.vpH);
+        IOS_DiagNote("hitcensus: mat=%s tech=%d path=%d prims=%u count=%u firstFrame=%u blendEn=%u src%u/dst%u cw=0x%x vbCol=0x%08x vp=%ux%u cov=%.3f bbox=(%.1f,%.1f)-(%.1f,%.1f)",
+                     e.mat, e.tech, e.path, e.prims, e.count, e.firstFrame, e.blendEn, e.src, e.dst, e.cw, e.vbCol, e.vpW, e.vpH, e.cov, e.bx0, e.by0, e.bx1, e.by1);
+        printf("hitcensus: mat=%s tech=%d path=%d prims=%u count=%u blendEn=%u src%u/dst%u vbCol=0x%08x cov=%.3f bbox=(%.1f,%.1f)-(%.1f,%.1f)\n",
+               e.mat, e.tech, e.path, e.prims, e.count, e.blendEn, e.src, e.dst, e.vbCol, e.cov, e.bx0, e.by0, e.bx1, e.by1); fflush(stdout);
     }
     IOS_DiagNote("hitcensus: total=%u overflow=%u blackAlphaMax=%.3f", s_hitCensusCount, s_hitCensusOverflow, s_hitCensusBlackA);
+    printf("hitcensus: total=%u overflow=%u blackAlphaMax=%.3f\n", s_hitCensusCount, s_hitCensusOverflow, s_hitCensusBlackA); fflush(stdout);
     IOS_ProbeRequestPresentedRead(1, 14); // scene read + verdict next bookkeeping
 }
 // VIDFIX1 white-flash envelope episode (vidA): authored fullscreen
@@ -3056,7 +3059,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL+HITCENSUS";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL+HITCENSUS+HITCENSUS2";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -6107,7 +6110,52 @@ void Metal_HitCensusNote(MetalDeviceState *state, INT baseVertexIndex,
             }
         }
     }
+    // HITCENSUS2 (logs-1322): census DID run (ios-diag 98 lines) but
+    // prims<=8 captured world geometry, 48-cap filled before HUD,
+    // veil never listed, overflow 1358. Filter to fullscreen-ish
+    // coverage via POSITION bbox; keep hit mats regardless.
+    float cov = 0, bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+    if (path == 0) {
+        MetalVertexDecl *decl2 = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
+        int posOff = -1;
+        if (decl2) for (unsigned i = 0; i < decl2->count && i < 64; ++i)
+            if (decl2->elements[i].Usage == D3DDECLUSAGE_POSITION) { posOff = decl2->elements[i].Offset; break; }
+        if (posOff >= 0 && state->streamSource[0] && state->streamStride[0]) {
+            MetalBuffer *vb2 = Metal_Unwrap<MetalBuffer>(state->streamSource[0]);
+            MetalBuffer *ib2 = state->indexBuffer ? Metal_Unwrap<MetalBuffer>(state->indexBuffer) : nullptr;
+            if (vb2 && vb2->buf && vb2->buf.contents) {
+                bool first = true;
+                unsigned nv = primCount * 3; if (nv > 24) nv = 24;
+                for (unsigned vi = 0; vi < nv; ++vi) {
+                    unsigned vertIdx = vi;
+                    if (ib2 && ib2->buf && ib2->buf.contents) {
+                        size_t ioff = ((size_t)startIndex + vi) * 2;
+                        if (ioff + 2 > ib2->buf.length) break;
+                        unsigned short idx; memcpy(&idx, (const char*)ib2->buf.contents + ioff, 2);
+                        vertIdx = idx;
+                    }
+                    size_t off = (size_t)state->streamOffset[0]
+                        + (size_t)((baseVertexIndex > 0 ? baseVertexIndex : 0) + vertIdx) * state->streamStride[0]
+                        + (size_t)posOff;
+                    if (off + 8 > vb2->buf.length) break;
+                    float xy[2]; memcpy(xy, (const char*)vb2->buf.contents + off, 8);
+                    if (first) { bx0 = bx1 = xy[0]; by0 = by1 = xy[1]; first = false; }
+                    else { if (xy[0]<bx0)bx0=xy[0]; if (xy[0]>bx1)bx1=xy[0]; if (xy[1]<by0)by0=xy[1]; if (xy[1]>by1)by1=xy[1]; }
+                }
+                float vw = state->viewportSet ? (float)state->viewport.Width : 0;
+                float vh = state->viewportSet ? (float)state->viewport.Height : 0;
+                if (vw > 0 && vh > 0) {
+                    float bw = bx1 - bx0, bh = by1 - by0;
+                    if (bw <= 4.0f && bh <= 4.0f) cov = (bw * 0.5f) * (bh * 0.5f); // NDC
+                    else cov = (bw / vw) * (bh / vh); // screen coords
+                }
+            }
+        }
+    }
     const char *mat = g_metalCurrentMaterialName ? g_metalCurrentMaterialName : "?";
+    bool hitMat = !strcmp(mat, "white") || !strcmp(mat, "hit_direction");
+    if (path == 0 && cov < 0.20f && !hitMat) return;
+    if (path != 0 && g_metalCurrentTechType != 4 && !hitMat) return;
     unsigned src = unsigned(state->renderState[D3DRS_SRCBLEND]);
     unsigned dst = unsigned(state->renderState[D3DRS_DESTBLEND]);
     for (unsigned i = 0; i < s_hitCensusCount; ++i) {
@@ -6127,7 +6175,7 @@ void Metal_HitCensusNote(MetalDeviceState *state, INT baseVertexIndex,
     e.vbCol = vbCol;
     e.vpW = state->viewportSet ? (unsigned)state->viewport.Width : 0;
     e.vpH = state->viewportSet ? (unsigned)state->viewport.Height : 0;
-    e.count = 1; e.firstFrame = s_frameIndex;
+    e.count = 1; e.firstFrame = s_frameIndex; e.cov = cov; e.bx0 = bx0; e.by0 = by0; e.bx1 = bx1; e.by1 = by1;
     unsigned A=(vbCol>>24)&0xff, R=(vbCol>>16)&0xff, G=(vbCol>>8)&0xff, B=vbCol&0xff;
     if (vbCol != 0xDEADBEEF && R <= 0x10 && G <= 0x10 && B <= 0x10 && A > 0) {
         float a = A / 255.0f;
