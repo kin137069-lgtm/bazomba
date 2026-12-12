@@ -272,6 +272,12 @@ extern "C" int IOS_SprintHeld(void) {
     if (s_sprintLatched && !s_latchSawForward && !s_buttonRunHeld && !s_runZoneActive
         && Sys_Milliseconds() - s_sprintLatchMs > 2000)
         IOS_ClearSprintLatch("stale-no-forward");
+    /*SHARE1 RUN pulse: PM_EndSprint sets sprintButtonUpRequired while
+      bit1 held; latch never went up, so sprint never restarted (logs2051
+      kb30/cmd/forward126, sprintBit0). Drop bit1 150ms at latch+450ms
+      and every 3s after to clear it, then reassert. Latch/floor kept.*/
+    if (s_sprintLatched) { unsigned age=Sys_Milliseconds()-s_sprintLatchMs;
+      if ((age>=450&&age<600)||(age>=3450&&((age-3450)%3000)<150)) return 0; }
     return (s_sprintLatched || s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
 }
 extern "C" void IOS_SprintLatchInfo(unsigned *latchMs, int *latched, const char **source,

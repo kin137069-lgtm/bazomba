@@ -2611,28 +2611,19 @@ static void BO1UpdateHideButton(void) {
     // left/bottom distances + size) and opacity if the player moved /
     // resized the buttons before; otherwise use these defaults.
     CGRect screen = self.window.bounds;
-    CGRect fireFrame = CGRectMake(
-        screen.size.width - 186, screen.size.height - 184, 120, 120);
-    CGRect skipFrame = CGRectMake(
-        screen.size.width - 268, screen.size.height - 96, 90, 90);
-    CGRect knifeFrame = CGRectMake(
-        screen.size.width - 125, screen.size.height - 254, 95, 95);
-    CGRect useFrame = CGRectMake(
-        screen.size.width - 210, screen.size.height - 254, 95, 95);
-    CGRect runFrame = CGRectMake(
-        112, screen.size.height - 256, 85, 85);
-    CGRect escFrame = CGRectMake(
-        screen.size.width - 89, screen.size.height - 370, 80, 80);
+    CGRect fireFrame = CGRectMake(screen.size.width-198, screen.size.height-168, 130, 130); /*SHARE1 pic2051*/
+    CGRect skipFrame = CGRectMake(screen.size.width-275, screen.size.height-66, 76, 76); /*JUMP pic2051*/
+    CGRect knifeFrame = CGRectMake(screen.size.width-160, screen.size.height-237, 104, 104);
+    CGRect useFrame = CGRectMake(screen.size.width-249, screen.size.height-237, 104, 104);
+    CGRect runFrame = CGRectMake(122, screen.size.height-309, 76, 76);
+    CGRect escFrame = CGRectMake(screen.size.width-85, screen.size.height-366, 76, 76);
     // fix-17: AIM toggle (446,165, bottom row left of A), Change gun
     // (446,45, top row left of USE), Grenade (170,105, left side right
     // of RUN). All 110 pt like the other action buttons (Grenade 100
     // like RUN). Draggable/resizable in edit mode like the rest.
-    CGRect aimFrame = CGRectMake(
-        screen.size.width - 277, screen.size.height - 193, 100, 100);
-    CGRect changeGunFrame = CGRectMake(
-        screen.size.width - 365, screen.size.height - 379, 150, 64);
-    CGRect grenadeFrame = CGRectMake(
-        screen.size.width - 250, 84, 90, 90); /*GRENADEVIS: was y=sh-391 offscreen*/
+    CGRect aimFrame = CGRectMake(screen.size.width-289, screen.size.height-155, 104, 104);
+    CGRect changeGunFrame = CGRectMake(screen.size.width-481, screen.size.height-375, 150, 64);
+    CGRect grenadeFrame = CGRectMake(208, screen.size.height-309, 76, 76); /*pic2051*/
     // fix-16: menu nav button defaults (same frames as fix-15); the
     // saved layout overrides them when the player moved them.
     CGRect menuUpFrame = CGRectMake(screen.size.width - 202, screen.size.height - 315, 80, 80);
@@ -2662,7 +2653,8 @@ static void BO1UpdateHideButton(void) {
     // its own saved key (BO1FireOpacity etc.), default 1.0. The old
     // single savedOpacity / global apply is gone.
     NSUserDefaults *layoutDefaults = [NSUserDefaults standardUserDefaults];
-    BO1LoadButtonLayout(&fireFrame, &skipFrame,
+    int shareLayout = ([layoutDefaults integerForKey:@"BO1LayoutVersion"] < 2);
+    if (!shareLayout) BO1LoadButtonLayout(&fireFrame, &skipFrame,
                         &knifeFrame, &useFrame, &runFrame,
                         &escFrame,
                         &aimFrame, &changeGunFrame, &grenadeFrame,
@@ -2672,7 +2664,7 @@ static void BO1UpdateHideButton(void) {
                         screen.size.width, screen.size.height);
     BO1ClampFrameToScreen(&grenadeFrame, screen.size.width, screen.size.height, "GRENADE"); /*saved offscreen clamp*/
     /*LAYOUTEXPORT: exact layout in log for export/bake; saved user layout already applied above, defaults only first launch/no saved keys.*/
-    printf("layoutexport: screen=%.0fx%.0f fire=%.0f,%.0f,%.0f skip=%.0f,%.0f,%.0f knife=%.0f,%.0f,%.0f use=%.0f,%.0f,%.0f run=%.0f,%.0f,%.0f esc=%.0f,%.0f,%.0f aim=%.0f,%.0f,%.0f gun=%.0f,%.0f,%.0f nade=%.0f,%.0f,%.0f stickDefault=171,270\n",
+    printf("layoutexport: screen=%.0fx%.0f fire=%.0f,%.0f,%.0f skip=%.0f,%.0f,%.0f knife=%.0f,%.0f,%.0f use=%.0f,%.0f,%.0f run=%.0f,%.0f,%.0f esc=%.0f,%.0f,%.0f aim=%.0f,%.0f,%.0f gun=%.0f,%.0f,%.0f nade=%.0f,%.0f,%.0f stickDefault=188,272,124\n",
       screen.size.width,screen.size.height,fireFrame.origin.x,fireFrame.origin.y,fireFrame.size.width,skipFrame.origin.x,skipFrame.origin.y,skipFrame.size.width,knifeFrame.origin.x,knifeFrame.origin.y,knifeFrame.size.width,useFrame.origin.x,useFrame.origin.y,useFrame.size.width,runFrame.origin.x,runFrame.origin.y,runFrame.size.width,escFrame.origin.x,escFrame.origin.y,escFrame.size.width,aimFrame.origin.x,aimFrame.origin.y,aimFrame.size.width,changeGunFrame.origin.x,changeGunFrame.origin.y,changeGunFrame.size.width,grenadeFrame.origin.x,grenadeFrame.origin.y,grenadeFrame.size.width);
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:fireFrame];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
@@ -2756,16 +2748,16 @@ static void BO1UpdateHideButton(void) {
     BO1ApplySavedOpacity(changeGun, layoutDefaults, @"BO1ChangeGun");
     BO1ActionButton *grenade = [[BO1ActionButton alloc] initWithFrame:grenadeFrame
         title:@"GRENADE" color:[UIColor systemGreenColor] held:^(BOOL held) { IOS_SetButtonGrenade(held ? 1 : 0); }];
-    grenade.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
+    grenade.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin; /*SHARE1 save anchorRight matches mask, was drifting*/
     [grenade setEditName:@"GRENADE"];
     [root addSubview:grenade];
     s_grenadeButton = grenade;
     BO1ApplySavedOpacity(grenade, layoutDefaults, @"BO1Grenade");
     { /*EXTRA defaults in Hamza layout, saved layout overrides per-button*/
       struct { const char *name; const char *title; unsigned short bit; CGRect frame; UIColor *color; int anchorRight; } ex[1]={
-        {"BO1Crouch","CROUCH",0x2000,CGRectMake(screen.size.width-100,screen.size.height-100,85,85),[UIColor systemIndigoColor],1},};
+        {"BO1Crouch","CROUCH",0x2000,CGRectMake(screen.size.width-90,screen.size.height-66,76,76),[UIColor systemIndigoColor],1},};
       for(int i=0;i<1;++i){ CGRect f=ex[i].frame; NSString *pf=[NSString stringWithUTF8String:ex[i].name];
-        BO1LoadOneButton(layoutDefaults,pf,screen.size.width,screen.size.height,&f,ex[i].anchorRight);
+        if(!shareLayout) BO1LoadOneButton(layoutDefaults,pf,screen.size.width,screen.size.height,&f,ex[i].anchorRight);
         unsigned short bit=ex[i].bit;
         BO1ActionButton *b=[[BO1ActionButton alloc] initWithFrame:f title:[NSString stringWithUTF8String:ex[i].title] color:ex[i].color held:^(BOOL held){ IOS_SetExtraButton(bit,held?1:0); }];
         b.autoresizingMask=ex[i].anchorRight?(UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleTopMargin):(UIViewAutoresizingFlexibleRightMargin|UIViewAutoresizingFlexibleTopMargin);
@@ -2833,8 +2825,8 @@ static void BO1UpdateHideButton(void) {
     // layer's radius is set to match, so the deflection mapping
     // follows the drawn base.
     CGFloat stickSize = [layoutDefaults floatForKey:@"BO1MoveStickSize"];
-    if (stickSize < 60 || stickSize > 220) stickSize = 140;
-    CGRect stickFrame = CGRectMake(40, screen.size.height - 180, stickSize, stickSize);
+    if (shareLayout || stickSize < 60 || stickSize > 220) stickSize = 124;
+    CGRect stickFrame = CGRectMake(188-stickSize/2, screen.size.height-103-stickSize/2, stickSize, stickSize); /*centre188,272 pic2051*/
     BO1MoveStickView *stick = [[BO1MoveStickView alloc] initWithFrame:stickFrame];
     stick.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:stick];
@@ -2867,7 +2859,7 @@ static void BO1UpdateHideButton(void) {
         NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
         float mcx = [d floatForKey:@"BO1MoveStickCenterX"];
         float mcy = [d floatForKey:@"BO1MoveStickCenterY"];
-        if (mcx > 0 && mcy > 0) {
+        if (!shareLayout && mcx > 0 && mcy > 0) {
             // fix-25 (stick STILL missing in fix-23): the saved centre
             // is in LANDSCAPE coords, and the app launches DIRECTLY in
             // landscape (812x375 — every ios-diag log shows that at
@@ -2913,7 +2905,7 @@ static void BO1UpdateHideButton(void) {
             stick.center = CGPointMake(px, py);
             IOS_SetMoveStickCenter((float)px, (float)py);
         } else {
-            IOS_SetMoveStickCenter(171.0f, 270.0f) /*LAYOUTEXPORT Hamza pic default, saved centre overrides*/;
+            stick.center = CGPointMake(188, screen.size.height-103); IOS_SetMoveStickCenter(188.0f, 272.0f); /*SHARE1 analog returned pic2051*/
         }
         if ([d objectForKey:@"BO1MoveStickVisible"])
             IOS_SetMoveStickVisible([d boolForKey:@"BO1MoveStickVisible"] ? 1 : 0);
@@ -2935,6 +2927,9 @@ static void BO1UpdateHideButton(void) {
         // moves its zone with it.
         dispatch_async(dispatch_get_main_queue(), ^{ BO1SyncRunZone(); });
     }
+    if (shareLayout) { BO1SaveButtonLayout();
+      [layoutDefaults setInteger:2 forKey:@"BO1LayoutVersion"]; [layoutDefaults synchronize];
+      printf("verdict: item=13 name=stick-layout result=ARMED evidence=layoutVersion=2 stick=188,272,124 source=pic2051 firstLaunchDefault=pic2051 build=SHARE1\n"); fflush(stdout); }
     // EDITMOVE: the EDIT button is gone from the game screen. A small
     // gear (top-left) opens the normal settings screen
     // (BO1SettingsViewController), where Edit Controls lives as a
