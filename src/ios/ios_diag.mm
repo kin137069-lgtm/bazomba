@@ -214,14 +214,15 @@ void IOS_Verdict(int item, const char *name, const char *result, const char *evi
     printf("%s\n", line); fflush(stdout); diagWrite(line);
 }
 void IOS_VerdictArmedAll(void) {
-    static const char *names[24] = {"bg-return","bloom-pc","white-sky","white-flash",
+    static const char *names[28] = {"bg-return","bloom-pc","white-sky","white-flash",
       "fill-crash-fresh","counter-inf","background-clean","session-archive",
       "journal-replay","fill-format-pairs","bloom-viewport","logsys",
       "empty-archive-skip","hit-veil","missing-popup","online-single",
       "menuview","menugrade","run-sprint","shader-overlay","buttons-loading",
-      "bink-seam","online-black","intro-wash"};
-    for (int i = 0; i < 24; ++i)
-        IOS_Verdict(i + 1, names[i], "ARMED", "wired=1 event=pending build=SAFE2");
+      "bink-seam","online-black","intro-wash","gamma-film","exposure",
+      "interrogation-dark","menu-shafts"};
+    for (int i = 0; i < 28; ++i)
+        IOS_Verdict(i + 1, names[i], "ARMED", "wired=1 event=pending build=VIDFIX3");
 }
 
 // Phase 2 (ultimate log system): one throttled summary line per

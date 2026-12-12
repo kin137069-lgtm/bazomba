@@ -17,6 +17,11 @@
 // '\' as a filename character on POSIX -> ENOENT. This fails identically on
 // the DXVK build (fix18->fix33 logs) — the fix helps both renderers.
 extern "C" void ios_normalize_open_path(const char *in, char *out, size_t outSize);
+// VIDFIX3 bink colour probe (FINDINGS-0302-binkseam s4/s5): last
+// decoded movie's range state, read by ui_atoms item24 verdict.
+extern "C" int g_iosBinkColorRange = -1;
+extern "C" int g_iosBinkConverted = 0;
+extern "C" int g_iosBinkFrameFmt = -1;
 #endif
 
 extern "C" {
@@ -125,6 +130,7 @@ struct Movie : BINK
     unsigned tag = 0, videoFlags = 0;
     BinkAudioQueue audio;
     bool audioAttached = false, started = false, paused = false, rewind = false;
+    int probeLogged = 0; // VIDFIX3: binkprobe lines emitted for this movie
     uint64_t sequence = 0, epoch = 0, pausedAt = 0, loopSample = 0;
 
     Movie() : BINK{} {}
@@ -554,6 +560,46 @@ S32 RADEXPLINK BinkDoFrame(HBINK bink)
                 && copyPlane(output.cRPlane, m.frame->data[2], m.frame->linesize[2], (m.Width + 1) / 2, (m.Height + 1) / 2, fullRange ? 224 : 0);
             if (ok && output.APlane.Allocate)
                 ok = copyPlane(output.APlane, m.frame->data[3], m.frame->linesize[3], m.Width, m.Height);
+#ifdef KISAK_IOS
+            if (ok) {
+                // VIDFIX3 (log-only): range conversion is the one
+                // colour suspect (full->limited lift/cap = washed);
+                // plane half-means decide upload-side half defect vs
+                // shader. First frame + frame ~90 (past logo fade).
+                g_iosBinkColorRange = (int)m.frame->color_range;
+                g_iosBinkConverted = fullRange ? 1 : 0;
+                g_iosBinkFrameFmt = (int)m.frame->format;
+                if (m.probeLogged < 2 && (m.FrameNum <= 2 || m.FrameNum >= 90)) {
+                    ++m.probeLogged;
+                    auto halfMeans = [](const BINKPLANE &pl, unsigned w, unsigned h,
+                                        double &mean, double &meanL, double &meanR) {
+                        double s = 0, sl = 0, sr = 0; unsigned n = 0, nl = 0, nr = 0;
+                        if (pl.Buffer) for (unsigned y = 0; y < h; y += 2) {
+                            const uint8_t *row = (const uint8_t *)pl.Buffer + (size_t)y * pl.BufferPitch;
+                            for (unsigned x = 0; x < w; x += 2) {
+                                s += row[x]; ++n;
+                                if (x < w / 2) { sl += row[x]; ++nl; } else { sr += row[x]; ++nr; }
+                            }
+                        }
+                        mean = n ? s / n : -1; meanL = nl ? sl / nl : -1; meanR = nr ? sr / nr : -1;
+                    };
+                    double yM,yL,yR,crM,crL,crR,cbM,cbL,cbR;
+                    halfMeans(output.YPlane, m.Width, m.Height, yM, yL, yR);
+                    halfMeans(output.cRPlane, (m.Width + 1) / 2, (m.Height + 1) / 2, crM, crL, crR);
+                    halfMeans(output.cBPlane, (m.Width + 1) / 2, (m.Height + 1) / 2, cbM, cbL, cbR);
+                    std::fprintf(stderr,
+                        "binkprobe: frame=%u dims=%ux%u colorRange=%d converted=%d frameFmt=%d "
+                        "linesize=(%d,%d,%d) pitch=(%u,%u,%u) yMean=%.1f yL=%.1f yR=%.1f "
+                        "crMean=%.1f crL=%.1f crR=%.1f cbMean=%.1f cbL=%.1f cbR=%.1f\n",
+                        m.FrameNum, m.Width, m.Height, (int)m.frame->color_range,
+                        fullRange ? 1 : 0, (int)m.frame->format,
+                        m.frame->linesize[0], m.frame->linesize[2], m.frame->linesize[1],
+                        output.YPlane.BufferPitch, output.cRPlane.BufferPitch,
+                        output.cBPlane.BufferPitch,
+                        yM, yL, yR, crM, crL, crR, cbM, cbL, cbR);
+                }
+            }
+#endif
             if (ok)
                 buffers->FrameNum = slot;
         }

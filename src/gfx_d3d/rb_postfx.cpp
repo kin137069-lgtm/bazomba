@@ -88,6 +88,38 @@ bool __cdecl RB_UsingGenericFilter(const GfxViewInfo *viewInfo)
     {
         __debugbreak();
     }
+#ifdef KISAK_IOS
+    // VIDFIX3 menu generic-filter census (colour2 s6d): teal shafts
+    // candidate (b) — script generic-filter passes. Frontend only,
+    // log on signature change; item28 ARMED (photo decides PASS).
+    if (IOS_IsFrontendMap()) {
+        static char s_gfSig[512] = "";
+        char sig[512]; int off = 0, enabled = 0;
+        float maxOcc = 0.0f;
+        sig[0] = 0;
+        for (int f = 0; f < 3; ++f) for (int p = 0; p < 16; ++p) {
+            if (!viewInfo->genericFilter.passEnabled[f][p]) continue;
+            ++enabled;
+            const Material *gm = viewInfo->genericFilter.passMaterial[f][p];
+            float occ = viewInfo->genericFilter.passFlareOcclusion[f][p];
+            if (occ > maxOcc) maxOcc = occ;
+            if (off < 440)
+                off += snprintf(sig + off, sizeof(sig) - off, "%d/%d:%s:q%d:o%.2f;",
+                                f, p, (gm && gm->info.name) ? gm->info.name : "(null)",
+                                viewInfo->genericFilter.passQuads[f][p], occ);
+        }
+        if (strcmp(sig, s_gfSig) != 0) {
+            snprintf(s_gfSig, sizeof(s_gfSig), "%s", sig);
+            Com_Printf(14, "gfcensus: gfPasses=%d gfMats=%s superflareOcc=%.3f superFlareEnable=%d genericFilterEnable=%d\n",
+                       enabled, sig[0] ? sig : "(none)", maxOcc,
+                       r_superFlare_enable->current.enabled ? 1 : 0,
+                       r_genericFilter_enable->current.enabled ? 1 : 0);
+            IOS_Verdict(28, "menu-shafts", "ARMED",
+                "gfPasses=%d gfMats=%s superflareOcc=%.3f note=photo-shaft-zone-vs-pc0.177-decides",
+                enabled, sig[0] ? sig : "(none)", maxOcc);
+        }
+    }
+#endif
     for ( iFilter = 0; iFilter < 3; ++iFilter )
     {
         for ( iPass = 0; iPass < 16; ++iPass )
@@ -124,6 +156,15 @@ static float s_bloomDiagC130[4]={0,0,0,0}, s_bloomDiagC135[4]={0,0,0,0}, s_bloom
 int g_iosGradeApplied = 0; unsigned g_iosGradeFrames=0, g_iosGradeAppliedFrames=0;
 // VIDFIX1: grade latch + frontend-only counters; glow gate state for verdicts.
 int g_iosGradeLatched = 0, g_iosGlowShiftOn = 0, g_iosGlowTuneOn = 0;
+// VIDFIX3 exposure probe (FINDINGS-0302-colour2 s6b): stashed by
+// R_UpdateExposureValue (r_scene.cpp) + CG_InitExposure
+// (cg_visionsets.cpp), read by filmsum + item26 verdict.
+extern "C" float g_iosExposure = 0.0f, g_iosExposureTarget = 0.0f;
+extern "C" int g_iosExposureVolume = -2, g_iosXpoLoaded = -1;
+extern "C" char g_iosXpoMap[64] = "";
+extern "C" char g_iosVisionName[64];
+extern "C" int g_iosVisionChannel, g_iosVisionFilmEn;
+extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
 unsigned g_iosGradeFrontendFrames=0, g_iosGradeFrontendApplied=0;
 void RB_GetBloomDiagConsts2(float *c130,float *c135,float *c136){
   for(int i=0;i<4;i++){ if(c130)c130[i]=s_bloomDiagC130[i]; if(c135)c135[i]=s_bloomDiagC135[i]; if(c136)c136[i]=s_bloomDiagC136[i]; } }
@@ -1377,7 +1418,7 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
         float lightRB = (filmSum->filmLightTint[2] != 0.0f)
             ? filmSum->filmLightTint[0] / filmSum->filmLightTint[2] : 0.0f;
         IOS_DiagSummary("film",
-            "filmsum: t=%.1f map=%s cs=(%.3f,%.3f,%.3f) bp=%.3f latched=%d temp=(%.0f,%.0f,%.0f) darkT_RB=%.2f midT_RB=%.2f lightT_RB=%.2f contrast=%.2f sat=%.2f filmEn=%d gradeApplied=%d grade=(0.88,1.22,1.18) gradeFracFrontend=%.3f gradeFrontend=%u/%u",
+            "filmsum: t=%.1f map=%s cs=(%.3f,%.3f,%.3f) bp=%.3f latched=%d temp=(%.0f,%.0f,%.0f) darkT_RB=%.2f midT_RB=%.2f lightT_RB=%.2f contrast=%.2f sat=%.2f filmEn=%d gradeApplied=%d grade=(0.88,1.22,1.18) gradeFracFrontend=%.3f gradeFrontend=%u/%u hue=(%.2f,%.2f,%.2f) bleach=(%.2f,%.2f,%.2f) lut=%.1f sCurve=%.0f/%.2f/%.2f/%.2f mid=%.2f-%.2f feather=%.2f/%.2f postEmissive=%.3f vision=%s channel=%d exposure=%.3f expTarget=%.3f expVolume=%d remapMul=%.4f xpoLoaded=%d xpoMap=%s",
             (double)Sys_Milliseconds() / 1000.0,
             Dvar_GetString("mapname") ? Dvar_GetString("mapname") : "?",
             viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1],
@@ -1389,7 +1430,19 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
             filmSum->enabled ? 1 : 0,
             g_iosGradeApplied,
             g_iosGradeFrontendFrames ? (float)g_iosGradeFrontendApplied / (float)g_iosGradeFrontendFrames : 0.0f,
-            g_iosGradeFrontendApplied, g_iosGradeFrontendFrames);
+            g_iosGradeFrontendApplied, g_iosGradeFrontendFrames,
+            filmSum->filmHue[0], filmSum->filmHue[1], filmSum->filmHue[2],
+            filmSum->filmBleach[0], filmSum->filmBleach[1], filmSum->filmBleach[2],
+            filmSum->filmLut, filmSum->sCurveEnable,
+            filmSum->sCurveShoulderStrength, filmSum->sCurveLinearStrength,
+            filmSum->sCurveToeStrength,
+            filmSum->filmMidStart, filmSum->filmMidEnd,
+            filmSum->filmDarkFeather, filmSum->filmLightFeather,
+            viewInfo->postEmissiveBrightening,
+            g_iosVisionName[0] ? g_iosVisionName : "(none)", g_iosVisionChannel,
+            g_iosExposure, g_iosExposureTarget, g_iosExposureVolume,
+            viewInfo->exposureRemap.remapMul[0],
+            g_iosXpoLoaded, g_iosXpoMap[0] ? g_iosXpoMap : "(none)");
     }
     float filmMidEnd; // xmm0_4
     float v3; // xmm0_4

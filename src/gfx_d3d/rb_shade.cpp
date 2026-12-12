@@ -452,6 +452,80 @@ void RB_DrawTessSurface()
 // exhaust the cap before the Online page; other surfaces cap at 8.
 // Dedup uses the light blend accessor; the full snapshot (texture
 // resolves) is taken only on emit. Log-only, <=34 lines/session.
+#ifdef KISAK_IOS
+extern "C" unsigned g_iosCineDrawCount; // ui_atoms cinematic heartbeat
+// VIDFIX3 briefing draw census (FINDINGS-0302-binkseam s5.2/s5.3):
+// while a cinematic item is drawing (briefing/intro), one line per
+// distinct draw with vp/scissor/bbox/UV — the seam owner shows a
+// 512/1024 edge in one of them. Cinematic draw also dumps code-image
+// ptrs+dims (Y/Cr/Cb/A: movie planes vs black/gray fallback) and
+// consts[170]/[171] (cinematicBlurBox, hard-zeroed upstream).
+// Log-only, cap 12 distinct draws per briefing episode.
+static void RB_ProbeBriefingDraw(GfxCmdBufContext context, const GfxDrawPrimArgs *args)
+{
+    static unsigned s_calls = 0, s_lastCineCount = 0, s_briefingUntil = 0;
+    static const void *s_seenMat[12]; static unsigned s_seenBits[12];
+    static int s_seenVpW[12]; static unsigned s_seenCount = 0;
+    ++s_calls;
+    if (g_iosCineDrawCount != s_lastCineCount) {
+        if (s_calls > s_briefingUntil + 2000) s_seenCount = 0; // new episode
+        s_lastCineCount = g_iosCineDrawCount;
+        s_briefingUntil = s_calls + 2000;
+    }
+    if (s_calls > s_briefingUntil || s_seenCount >= 12) return;
+    const Material *mat = context.state->material;
+    const char *name = (mat && mat->info.name) ? mat->info.name : "(null)";
+    GfxViewport vp = {}, sc = {};
+    R_GetViewport(&gfxCmdBufSourceState, &vp);
+    int scOn = R_GetScissor(&gfxCmdBufSourceState, &sc) ? 1 : 0;
+    const unsigned bits0 = context.state->refStateBits[0];
+    for (unsigned i = 0; i < s_seenCount; ++i)
+        if (s_seenMat[i] == (const void *)mat && s_seenBits[i] == bits0
+            && s_seenVpW[i] == vp.width) return;
+    s_seenMat[s_seenCount] = (const void *)mat;
+    s_seenBits[s_seenCount] = bits0;
+    s_seenVpW[s_seenCount] = vp.width;
+    ++s_seenCount;
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    float u0 = 1e9f, v0 = 1e9f, u1 = -1e9f, v1 = -1e9f;
+    int nv = tess.vertexCount; if (nv > 5450) nv = 5450;
+    for (int i = 0; i < nv; ++i) {
+        const GfxVertex &vt = tess.verts[i];
+        if (vt.xyzw[0] < bx0) bx0 = vt.xyzw[0];
+        if (vt.xyzw[0] > bx1) bx1 = vt.xyzw[0];
+        if (vt.xyzw[1] < by0) by0 = vt.xyzw[1];
+        if (vt.xyzw[1] > by1) by1 = vt.xyzw[1];
+        if (vt.texCoord[0] < u0) u0 = vt.texCoord[0];
+        if (vt.texCoord[0] > u1) u1 = vt.texCoord[0];
+        if (vt.texCoord[1] < v0) v0 = vt.texCoord[1];
+        if (vt.texCoord[1] > v1) v1 = vt.texCoord[1];
+    }
+    IOS_DiagNote("briefdraw: mat=%s vp=(%d,%d,%d,%d) scissorOn=%d scissor=(%d,%d,%d,%d) prims=%u verts=%d bbox=(%.3f,%.3f,%.3f,%.3f) uv=(%.3f,%.3f,%.3f,%.3f) stateBits0=0x%08X",
+                 name, vp.x, vp.y, vp.width, vp.height, scOn,
+                 sc.x, sc.y, sc.width, sc.height,
+                 args ? args->triCount : 0, tess.vertexCount,
+                 bx0, by0, bx1, by1, u0, v0, u1, v1, bits0);
+    if (!strcmp(name, "cinematic")) {
+        const GfxImage *ci[4] = { gfxCmdBufInput.codeImages[0x17],
+                                  gfxCmdBufInput.codeImages[0x18],
+                                  gfxCmdBufInput.codeImages[0x19],
+                                  gfxCmdBufInput.codeImages[0x1A] };
+        IOS_DiagNote("cinedraw: Y=%p %ux%u Cr=%p %ux%u Cb=%p %ux%u A=%p %ux%u const170=(%.3f,%.3f,%.3f,%.3f) const171=(%.3f,%.3f,%.3f,%.3f)",
+                     (const void *)ci[0], ci[0] ? ci[0]->width : 0, ci[0] ? ci[0]->height : 0,
+                     (const void *)ci[1], ci[1] ? ci[1]->width : 0, ci[1] ? ci[1]->height : 0,
+                     (const void *)ci[2], ci[2] ? ci[2]->width : 0, ci[2] ? ci[2]->height : 0,
+                     (const void *)ci[3], ci[3] ? ci[3]->width : 0, ci[3] ? ci[3]->height : 0,
+                     gfxCmdBufSourceState.input.consts[170][0],
+                     gfxCmdBufSourceState.input.consts[170][1],
+                     gfxCmdBufSourceState.input.consts[170][2],
+                     gfxCmdBufSourceState.input.consts[170][3],
+                     gfxCmdBufSourceState.input.consts[171][0],
+                     gfxCmdBufSourceState.input.consts[171][1],
+                     gfxCmdBufSourceState.input.consts[171][2],
+                     gfxCmdBufSourceState.input.consts[171][3]);
+    }
+}
+#endif
 static void RB_ProbeMenuDraw(GfxCmdBufContext context, unsigned int passIndex)
 {
     const Material *mat = context.state->material;
@@ -572,6 +646,9 @@ void __cdecl R_DrawTessTechnique(GfxCmdBufContext context, const GfxDrawPrimArgs
         R_SetStreamSource(&context.state->prim, vb, vertexOffset, 0x20u);
         R_SetupPassPerObjectArgs(context);
         R_SetupPassPerPrimArgs(context);
+#ifdef KISAK_IOS
+        RB_ProbeBriefingDraw(context, args); // VIDFIX3 census
+#endif
         RB_ProbeMenuDraw(context, passIndex); // PROBES1 P6
         R_DrawIndexedPrimitive(&context.state->prim, args);
     }

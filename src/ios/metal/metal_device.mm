@@ -569,6 +569,15 @@ unsigned s_savedFrame = 0;
 int s_savedReadDue = 0; // FLASHPROBE2: forced saved-screen reads left
 // FIXALL presented probe (items 4 flash / 14 hit)
 int s_presentedDue = 0, s_presentedItem = 0, s_presentedReadFrames = 0;
+// VIDFIX3 probe globals (ui_atoms / rb_postfx / cg_visionsets)
+extern "C" unsigned g_iosCineDrawCount;
+extern "C" int g_iosCineQuadFull;
+extern "C" float g_iosCineQuadW, g_iosCineQuadH;
+extern "C" float g_iosExposure, g_iosExposureTarget;
+extern "C" int g_iosExposureVolume, g_iosXpoLoaded;
+extern "C" char g_iosXpoMap[64];
+extern "C" char g_iosVisionName[64];
+extern "C" int g_iosVisionChannel;
 float s_presentedMaxWhite = 0, s_presentedMaxMean = 0;
 unsigned s_hitSigDraws = 0, s_hitVbCol = 0; char s_hitMap[64] = "?";
 unsigned s_hitBlendEn = 0, s_hitBlendSrc = 0, s_hitBlendDst = 0; // measured at veil DIP
@@ -3000,7 +3009,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -3077,10 +3086,12 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                                   unsigned *fmtOut = nullptr,
                                   float *lumaGrid = nullptr,
                                   bool centSweep = false, // GLOWSWEEP: centBBox[6..13]
-                                  float *whiteFrac = nullptr) // FIXALL presented
+                                  float *whiteFrac = nullptr, // FIXALL presented
+                                  float *seamCols = nullptr) // VIDFIX3 [seam512,seam1024,ctrl512,ctrl1024]
 {
     meanR = meanG = meanB = maxV = 0.0f;
     if (whiteFrac) *whiteFrac = 0.0f;
+    if (seamCols) seamCols[0] = seamCols[1] = seamCols[2] = seamCols[3] = -1.0f;
     if (alphaMean) *alphaMean = 0.0f;
     if (alphaMax) *alphaMax = 0.0f;
     if (quadMax) quadMax[0] = quadMax[1] = quadMax[2] = quadMax[3] = 0.0f;
@@ -3179,6 +3190,9 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     double swW[4]={0,0,0,0}, swX[4]={0,0,0,0}, swY[4]={0,0,0,0}; // GLOWSWEEP thr .005/.01/.04/.08
     unsigned bboxX = 0, bboxY = 0;
     const double count = (double)w * (double)h;
+    // VIDFIX3 seam bands: luma sums in 32px bands either side of
+    // x=512 / x=1024 (seam) and x=384 / x=896 (controls).
+    double seamSum[8] = {0,0,0,0,0,0,0,0}; unsigned seamN[8] = {0,0,0,0,0,0,0,0};
     if (lumaGrid) memset(lumaGrid, 0, 128 * 64 * sizeof(float));
     auto halfToFloat = [](unsigned short v) -> double {
         unsigned sign = (v >> 15) & 1, exp = (v >> 10) & 0x1F, frac = v & 0x3FF;
@@ -3213,6 +3227,14 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                 lumaGrid[gy * 128 + gx] += (float)(0.299 * r + 0.587 * g + 0.114 * b);
             }
             sumR += r; sumG += g; sumB += b; sumA += a;
+            if (seamCols) {
+                const double lumaS = 0.299 * r + 0.587 * g + 0.114 * b;
+                const int edges[4] = {512, 1024, 384, 896};
+                for (int ei = 0; ei < 4; ++ei) {
+                    if ((int)x >= edges[ei] - 32 && (int)x < edges[ei]) { seamSum[ei*2] += lumaS; ++seamN[ei*2]; }
+                    else if ((int)x >= edges[ei] && (int)x < edges[ei] + 32) { seamSum[ei*2+1] += lumaS; ++seamN[ei*2+1]; }
+                }
+            }
             if (whiteFrac && r > 0.9 && g > 0.9 && b > 0.9) *whiteFrac += 1.0f;
             if (r > maxD) maxD = r;
             if (g > maxD) maxD = g;
@@ -3239,6 +3261,15 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
         }
     }
     destSurf->UnlockRect();
+    if (seamCols) {
+        auto bandDiff = [&](int ei) -> float {
+            if (!seamN[ei*2] || !seamN[ei*2+1]) return -1.0f;
+            double d = seamSum[ei*2] / seamN[ei*2] - seamSum[ei*2+1] / seamN[ei*2+1];
+            return (float)(d < 0 ? -d : d);
+        };
+        seamCols[0] = bandDiff(0); seamCols[1] = bandDiff(1);
+        seamCols[2] = bandDiff(2); seamCols[3] = bandDiff(3);
+    }
     if (whiteFrac) *whiteFrac = (float)(*whiteFrac / count);
     meanR = (float)(sumR / count);
     meanG = (float)(sumG / count);
@@ -4203,6 +4234,116 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             }
         }
     }
+    // VIDFIX3 (log-only): bink seam episode (item22), exposure
+    // (item26), interrogation window (item27). See FINDINGS-0302.
+    {
+        double vnow = CFAbsoluteTimeGetCurrent();
+        // --- item22: backbuffer column discontinuity episode ---
+        static unsigned s_seamLastCount = 0; static double s_seamLastCine = 0;
+        static bool s_seamActive = false; static double s_seamStart = 0;
+        static unsigned s_seamSamples = 0;
+        static float s_seam512 = -1, s_seam1024 = -1, s_ctrl512 = -1, s_ctrl1024 = -1;
+        static int s_seamQuadFull = -1; static unsigned s_seamW = 0;
+        if (g_iosCineDrawCount != s_seamLastCount) {
+            s_seamLastCount = g_iosCineDrawCount; s_seamLastCine = vnow;
+            if (!s_seamActive) {
+                s_seamActive = true; s_seamStart = vnow; s_seamSamples = 0;
+                s_seam512 = s_seam1024 = s_ctrl512 = s_ctrl1024 = -1;
+                s_seamQuadFull = -1; s_seamW = 0;
+            }
+            if (g_iosCineQuadFull >= 0) s_seamQuadFull = g_iosCineQuadFull;
+        }
+        if (s_seamActive && vnow - s_seamLastCine < 2.0 && s_frameIndex % 15 == 0) {
+            float sr=0,sg=0,sb=0,smax=0,scols[4]; unsigned sw=0,sh=0;
+            const char *swhy = "none";
+            if (Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, sr,sg,sb,smax,sw,sh,&swhy,
+                                      nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,false,nullptr,scols)
+                && (sr+sg+sb)/3.0f > 0.01f) {
+                ++s_seamSamples; s_seamW = sw;
+                if (scols[0] > s_seam512) s_seam512 = scols[0];
+                if (scols[1] > s_seam1024) s_seam1024 = scols[1];
+                if (scols[2] > s_ctrl512) s_ctrl512 = scols[2];
+                if (scols[3] > s_ctrl1024) s_ctrl1024 = scols[3];
+            }
+        }
+        if (s_seamActive && vnow - s_seamLastCine > 2.0) {
+            s_seamActive = false;
+            float thr512 = 0.04f > 3.0f*s_ctrl512 ? 0.04f : 3.0f*s_ctrl512;
+            float thr1024 = 0.04f > 3.0f*s_ctrl1024 ? 0.04f : 3.0f*s_ctrl1024;
+            bool seamBad = (s_seam512 > thr512) || (s_seam1024 > thr1024);
+            const char *res = (s_seamQuadFull == 0 || seamBad) ? "FAIL"
+                            : (s_seamSamples >= 3 && (s_seam512 >= 0 || s_seam1024 >= 0)
+                               ? "PASS" : "ARMED");
+            IOS_Verdict(22, "bink-seam", res,
+                "quadFull=%d quad=(%.0fx%.0f) drawableW=%u samples=%u seam512=%.4f ctrl384=%.4f thr512=%.4f seam1024=%.4f ctrl896=%.4f thr1024=%.4f episodeSec=%.1f note=eyes-govern",
+                s_seamQuadFull, g_iosCineQuadW, g_iosCineQuadH, s_seamW,
+                s_seamSamples, s_seam512, s_ctrl512, thr512,
+                s_seam1024, s_ctrl1024, thr1024, vnow - s_seamStart);
+        }
+        // --- items 26/27: per-map timers at ~2Hz check ---
+        if (s_frameIndex % 30 == 0) {
+            static char s_vMap[64] = ""; static double s_vMapSince = 0;
+            static bool s_expDone = false, s_intDone = false;
+            static float s_intMaxResolved = 0; static unsigned s_intMaxDraws = 0;
+            static double s_intLastLog = 0;
+            char vmap[64]; const char *vctx = "menu";
+            Metal_CurrentMapAndContext(vmap, sizeof(vmap), &vctx);
+            if (strcmp(vmap, s_vMap) != 0) {
+                snprintf(s_vMap, sizeof(s_vMap), "%s", vmap);
+                s_vMapSince = vnow; s_expDone = false; s_intDone = false;
+                s_intMaxResolved = 0; s_intMaxDraws = 0; s_intLastLog = 0;
+            }
+            double mapAge = vnow - s_vMapSince;
+            bool frontend = (!vmap[0] || !strcmp(vmap, "frontend") || !strcmp(vmap, "?"));
+            if (!frontend && !s_expDone && mapAge >= 3.0) {
+                s_expDone = true;
+                float dev = g_iosExposureTarget > 0.001f
+                    ? fabsf(g_iosExposure - g_iosExposureTarget) / g_iosExposureTarget : 9.0f;
+                bool mapMatch = g_iosXpoMap[0] && (strstr(vmap, g_iosXpoMap) || strstr(g_iosXpoMap, vmap));
+                const char *res = (g_iosXpoLoaded < 0 || !mapMatch || dev > 0.10f) ? "FAIL"
+                                : (g_iosXpoLoaded == 1 ? "PASS" : "ARMED");
+                IOS_Verdict(26, "exposure", res,
+                    "map=%s xpoLoaded=%d xpoMap=%s mapMatch=%d exposure=%.3f target=%.3f dev=%.3f volume=%d mapAge=%.1f note=default+within=ARMED-intent-unproven",
+                    vmap, g_iosXpoLoaded, g_iosXpoMap[0] ? g_iosXpoMap : "(none)",
+                    mapMatch ? 1 : 0, g_iosExposure, g_iosExposureTarget, dev,
+                    g_iosExposureVolume, mapAge);
+            }
+            if (!frontend && strstr(vmap, "cuba") && mapAge <= 20.0) {
+                if (s_frameDraws > s_intMaxDraws) s_intMaxDraws = s_frameDraws;
+                if (vnow - s_intLastLog >= 1.0) {
+                    s_intLastLog = vnow;
+                    float rr=0,rg2=0,rb2=0,rmax=0,pr2=0,pg2=0,pb2=0,pmax2=0;
+                    unsigned rw=0,rh=0,pw2=0,ph2=0; const char *rwhy="none", *pwhy2="none";
+                    bool rok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE,
+                                   rr,rg2,rb2,rmax,rw,rh,&rwhy);
+                    bool pok2 = Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE,
+                                   pr2,pg2,pb2,pmax2,pw2,ph2,&pwhy2);
+                    float resMean = (rr+rg2+rb2)/3.0f, presMean = (pr2+pg2+pb2)/3.0f;
+                    if (rok && mapAge >= 2.0 && resMean > s_intMaxResolved)
+                        s_intMaxResolved = resMean;
+                    IOS_DiagNote("interrogation: t=%.1f map=%s draws=%u resolvedMean=%.3f resolvedOk=%d presentedMean=%.3f presentedOk=%d vision=%s channel=%d exposure=%.3f expTarget=%.3f",
+                                 mapAge, vmap, s_frameDraws, resMean, rok?1:0,
+                                 presMean, pok2?1:0,
+                                 g_iosVisionName[0] ? g_iosVisionName : "(none)",
+                                 g_iosVisionChannel, g_iosExposure, g_iosExposureTarget);
+                    if (!s_intDone && mapAge >= 15.0) {
+                        s_intDone = true;
+                        float dev2 = g_iosExposureTarget > 0.001f
+                            ? fabsf(g_iosExposure - g_iosExposureTarget) / g_iosExposureTarget : 9.0f;
+                        bool authored = s_intMaxDraws >= 500 && dev2 <= 0.10f
+                                        && g_iosVisionName[0] != 0;
+                        bool pass = s_intMaxResolved >= 0.08f || authored;
+                        IOS_Verdict(27, "interrogation-dark", pass ? "PASS" : "FAIL",
+                            "map=%s maxResolvedMean=%.3f maxDraws=%u vision=%s channel=%d exposure=%.3f target=%.3f dev=%.3f authoredDarkProven=%d note=resolved>=0.08-or-authored",
+                            vmap, s_intMaxResolved, s_intMaxDraws,
+                            g_iosVisionName[0] ? g_iosVisionName : "(none)",
+                            g_iosVisionChannel, g_iosExposure,
+                            g_iosExposureTarget, dev2, authored ? 1 : 0);
+                    }
+                }
+            }
+        }
+    }
     s_totalDraws += s_frameDraws; // cumulative draws for texsum
     s_lastFrameDraws = s_frameDraws; // black-gap snapshot (6h round): keep
                                      // the ended frame's draw count for
@@ -4869,8 +5010,33 @@ HRESULT IDirect3DDevice9::GetBackBuffer(UINT swapChainIndex, UINT backBuffer, D3
 
 void IDirect3DDevice9::SetGammaRamp(UINT swapChainIndex, DWORD flags, const D3DGAMMARAMP *ramp)
 {
-    (void)swapChainIndex; (void)flags; (void)ramp;
-    // No gamma-ramp path on iOS.
+    (void)swapChainIndex; (void)flags;
+    // No gamma-ramp path on iOS. VIDFIX3 item25 (log-only, gamma
+    // REFUTED as wash cause FINDINGS-0302-gammafilm: r_gamma=1 ->
+    // identity ramp -> no-op changes zero pixels). PASS = identity
+    // (no-op correct today); ARMED = non-identity ramp ignored
+    // (brightness slider would do nothing — completeness fix only).
+    static int s_lastIdentity = -1;
+    int identity = 1; unsigned maxDev = 0;
+    if (ramp) {
+        for (int i = 0; i < 256; ++i) {
+            unsigned want = (unsigned)(257 * i);
+            unsigned d0 = ramp->red[i] > want ? ramp->red[i] - want : want - ramp->red[i];
+            unsigned d1 = ramp->green[i] > want ? ramp->green[i] - want : want - ramp->green[i];
+            unsigned d2 = ramp->blue[i] > want ? ramp->blue[i] - want : want - ramp->blue[i];
+            if (d0 > maxDev) maxDev = d0;
+            if (d1 > maxDev) maxDev = d1;
+            if (d2 > maxDev) maxDev = d2;
+        }
+        identity = maxDev <= 257 ? 1 : 0;
+    }
+    if (identity != s_lastIdentity) {
+        s_lastIdentity = identity;
+        const char *rg = Dvar_GetString("r_gamma");
+        IOS_Verdict(25, "gamma-film", identity ? "PASS" : "ARMED",
+            "r_gamma=%s identity=%d maxDev=%u lutApplied=0 note=identity=noop-correct;nonidentity=slider-ignored",
+            rg ? rg : "?", identity, maxDev);
+    }
 }
 
 // ---------------------------------------------------------------------------

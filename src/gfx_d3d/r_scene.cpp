@@ -3,6 +3,10 @@
 #endif
 #include <cmath>
 #include "r_scene.h"
+#ifdef KISAK_IOS
+extern "C" float g_iosExposure, g_iosExposureTarget; // VIDFIX3 stash (rb_postfx.cpp)
+extern "C" int g_iosExposureVolume;
+#endif
 #include <EffectsCore/fx_shared_guest.h>
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
 #include <vector>
@@ -3655,6 +3659,14 @@ void __cdecl R_UpdateExposureValue(refdef_s *refdef)
     else
         v1 = 1.0f;
     refdef->exposure = (float)((float)((float)(v1 - 1.0) * refdef->exposure) + targetExposure) / v1;
+#ifdef KISAK_IOS
+    // VIDFIX3 exposure probe stash (colour2 s6b), log-only.
+    {
+        g_iosExposure = refdef->exposure;
+        g_iosExposureTarget = targetExposure;
+        g_iosExposureVolume = exposureId;
+    }
+#endif
     refdef->exposureValue.blackPoint[0] = 0.0f;
     refdef->exposureValue.blackPoint[1] = 0.0f;
     refdef->exposureValue.blackPoint[2] = 0.0f;

@@ -22,6 +22,13 @@
 #include <gfx_d3d/r_rendercmds.h>
 #include <gfx_d3d/r_exposure.h>
 #include <client/client.h>
+#ifdef KISAK_IOS
+extern "C" char g_iosVisionName[64] = "";
+extern "C" int g_iosVisionChannel = -1, g_iosVisionFilmEn = 0;
+extern "C" int g_iosXpoLoaded;
+extern "C" char g_iosXpoMap[64];
+const char *Dvar_GetString(const char *name); // VIDFIX3 visiongate
+#endif
 #ifdef KISAK_SP
 #include <ui/ui_main.h>
 #include <qcommon/cm_trace.h>
@@ -1565,6 +1572,26 @@ void __cdecl CG_VisionSetApplyToRefdef(int localClientNum, bool isExtracam)
         DrawVisionSetDebug(localClientNum, visionChannel);
     }
 #endif
+#ifdef KISAK_IOS
+    // VIDFIX3 visiongate (colour2 s6a): name/channel on change only.
+    {
+        static char s_vName[64] = ""; static int s_vChannel = -1, s_vFilmEn = -1;
+        const char *vn = cgameGlob->visionSetCurrent[visionChannel].name;
+        int vfe = cgameGlob->visionSetCurrent[visionChannel].filmEnable ? 1 : 0;
+        if ((int)visionChannel != s_vChannel || vfe != s_vFilmEn
+            || strncmp(s_vName, vn, sizeof(s_vName)) != 0) {
+            s_vChannel = (int)visionChannel; s_vFilmEn = vfe;
+            I_strncpyz(s_vName, vn, sizeof(s_vName));
+            I_strncpyz(g_iosVisionName, vn, sizeof(g_iosVisionName));
+            g_iosVisionChannel = (int)visionChannel;
+            g_iosVisionFilmEn = vfe;
+            const char *mn = Dvar_GetString("mapname");
+            Com_Printf(14, "visiongate: map=%s name=%s channel=%d filmEn=%d\n",
+                       mn ? mn : "?", vn[0] ? vn : "(empty)",
+                       (int)visionChannel, vfe);
+        }
+    }
+#endif
     if ( cgameGlob->visionSetLerpData[visionChannel].style )
     {
         cgameGlob->refdef.visionset.film.enabled = cgameGlob->visionSetCurrent[visionChannel].filmEnable;
@@ -1783,6 +1810,13 @@ void __cdecl CG_InitExposure(int localClientNum, char *mapname)
         R_LoadExposureData((unsigned int*)fileBuf);
         Com_UnloadRawTextFile(fileBuf);
     }
+#ifdef KISAK_IOS
+    // VIDFIX3 exposuregate (colour2 s6b): .xpo load was silent.
+    g_iosXpoLoaded = fileBuf ? 1 : 0;
+    I_strncpyz(g_iosXpoMap, temp, sizeof(g_iosXpoMap));
+    Com_Printf(14, "exposuregate: map=%s xpo=%s\n", temp,
+               fileBuf ? "loaded" : "default");
+#endif
 }
 #ifdef KISAK_SP
 void CG_VisionSetConfigString_LastStand_SP(int localClientNum)
