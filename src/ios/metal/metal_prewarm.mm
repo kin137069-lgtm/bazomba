@@ -644,16 +644,32 @@ void PrewarmUnloadSweepZone(const char *zoneName) {
     Metal_Log("pathfix: world restored after unload zone=%s", zoneName ? zoneName : "?");
 }
 
+extern std::atomic<unsigned> g_fillLivePipelines;
+extern std::atomic<unsigned> g_fillZoneBuilt;
 void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
                          unsigned shadersBuilt) {
+    // FILLPROGRESS (2026-12-12, logs-2253 + photo Zone 1/38 frontend
+    // 1109, fraction 0.000): fused fill builds pipelines silently while
+    // this overlay showed only distinct shaders + done/total, so both
+    // froze for a whole zone and looked stuck. Show live pipelines and
+    // elapsed seconds (ticker repaints 1/s) and move the bar within
+    // the zone asymptotically, same as FillShowProgress. Building is
+    // NOT skipped; progress must visibly move while it runs.
+    static unsigned long long s_startMs = 0;
+    if (!s_startMs) s_startMs = (unsigned long long)Sys_Milliseconds();
+    const unsigned elapsedSec =
+        (unsigned)(((unsigned long long)Sys_Milliseconds() - s_startMs) / 1000);
+    const unsigned zoneBuilt = g_fillZoneBuilt.load(std::memory_order_acquire);
+    const float zoneFrac = (float)zoneBuilt / ((float)zoneBuilt + 2000.0f);
     char text[512];
     snprintf(text, sizeof(text),
              "Building all shaders — first launch only, may take several minutes\n"
-             "Zone %u/%u: %s — %u shaders built so far",
-             done + 1, total, zone, shadersBuilt);
-    // ARCHIVEFIX2: full-screen opaque overlay + progress bar (was a
-    // translucent label on a white window — looked like a hang).
-    IOS_ShaderProgress(text, total ? (float)done / (float)total : -1.0f);
+             "Zone %u/%u: %s — %u shaders, %u pipelines built so far\n"
+             "%u seconds elapsed — keep the app open",
+             done + 1, total, zone, shadersBuilt,
+             g_fillLivePipelines.load(std::memory_order_acquire), elapsedSec);
+    IOS_ShaderProgress(text, total ? ((float)done + zoneFrac) / (float)total
+                                   : -1.0f);
 }
 
 // OVERLAY TICKER (2026-12-10, crashfix2): the overlay is only refreshed
