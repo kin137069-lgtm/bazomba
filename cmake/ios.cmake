@@ -278,6 +278,9 @@ set_target_properties(${BIN_NAME} PROPERTIES
     # AppIcon*.tiff in the bundle (verified by unzipping SHARE2 IPA),
     # and LiveContainer cannot read TIFF icons -> white icon. Loose
     # PNGs + CFBundleIcons only, so plain PNGs ship in the .app root.
+    # ICONPNG2: COMBINE_HIDPI_IMAGES=NO — Xcode otherwise still merges
+    # @2x/@3x PNG resources into AppIcon*.tiff (verified ICONPNG IPA).
+    XCODE_ATTRIBUTE_COMBINE_HIDPI_IMAGES "NO"
     # Increased Memory Limit entitlement is REQUIRED, not optional:
     # iOS jetsams a foreground app at ~2.4 GB even with it; without it,
     # lower. The workflow signs the .app with this entitlement placeholder.
