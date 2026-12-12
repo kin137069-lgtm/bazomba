@@ -48,11 +48,12 @@ void __cdecl CG_DrawFlashDamage(const cg_s *cgameGlob)
         // Blend mapping, .bgra vertex colour, $white pixel, non-sRGB
         // drawable and gamma ramp (noop, r_gamma darkens on PC) all
         // checked correct -- no premultiply/gamma divergence from PC.
-        // Single change: alpha scale 0.70 -> 0.35 (peak alpha 0.35,
-        // G/B retention 0.65), stock colour/formula otherwise.
-        // If Hamza eyes say not fixed, scale returns to 0.70.
+        // Hamza order: DOF-kill-like -- kill fullscreen damage
+        // effect path itself, do not tune veil values. Stock
+        // colour/formula kept; veil draw skipped in metal DIP
+        // (HITKILL). If not fixed, kill removed, stock returns.
         col[0] = 0.2f; col[1] = 0.0f; col[2] = 0.0f;
-        col[3] = (float)(redFlash / 5.0) * 0.35f;
+        col[3] = (float)(redFlash / 5.0) * 0.69999999; // HITKILL: stock value restored, draw killed in metal DIP
         // flashlog (O): whiteprobe. The gray-dim flash is the designed
         // dark-red damage veil (col above) reaching the framebuffer with
         // RGB zeroed while alpha blends correctly (pixel proof: G/B fit a

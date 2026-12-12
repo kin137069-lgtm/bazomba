@@ -3045,7 +3045,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -4282,7 +4282,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 float predRB = predB > 0.001f ? predR/predB : 0.0f;
                 unsigned rB = (s_hitVbCol>>16)&0xff, gB = (s_hitVbCol>>8)&0xff, bB = s_hitVbCol&0xff;
                 int pattern = (rB >= 0x28 && rB <= 0x40 && gB <= 0x08 && bB <= 0x08); // stock (0.2,0,0)
-                float retained = 1.0f - va; // HITGB alpha scale 0.35
+                float retained = 1.0f; // HITKILL: veil draw killed, scene retained 100%
                 // HITGB strict presented verdict: G/B retention >=0.60
                 // (alpha<=0.40), presented min mean>=0.08 and min G/B
                 // >=0.04 -- logs-1236 stock (retained 0.298, G 0.023)
@@ -4296,7 +4296,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                            && s_hitVerdictPresRGB[1] >= 0.04f
                            && s_hitVerdictPresRGB[2] >= 0.04f;
                 IOS_Verdict(14, "hit-veil", pass ? "PASS" : "FAIL",
-                    "map=%s vbCol=0x%08x alpha=%.3f peakAlpha=%.3f end=%s retained=%.3f sigDrawsFrame=%u blendEn=%u blend=src%u/dst%u pattern=%d presMinMean=%.3f presMinRGB=(%.3f,%.3f,%.3f) presSamples=%u presDarkFrames=%u sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f why=%s",
+                    "map=%s vbCol=0x%08x alpha=%.3f peakAlpha=%.3f end=%s retained=%.3f sigDrawsFrame=%u blendEn=%u blend=src%u/dst%u pattern=%d presMinMean=%.3f presMinRGB=(%.3f,%.3f,%.3f) presSamples=%u presDarkFrames=%u sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f killed=1 why=%s",
                     s_hitMap, s_hitVbCol, va, s_hitVerdictPeakAlpha, s_hitVerdictEnd, retained, s_hitSigDraws,
                     s_hitBlendEn, s_hitBlendSrc, s_hitBlendDst, pattern,
                     s_hitVerdictPresMin, s_hitVerdictPresRGB[0], s_hitVerdictPresRGB[1], s_hitVerdictPresRGB[2],
@@ -6095,15 +6095,22 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
         return D3D_OK;
     }
     /*AUDITREVERT flash envelope 3/0.25/3 unverified, white flash not fixed -> authored fade stock*/ (void)Metal_FlashEnvelopePrepare;
-    [state->encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                               indexCount:(NSUInteger)primCount * 3
-                                indexType:MTLIndexTypeUInt16
-                              indexBuffer:ib->buf
-                        indexBufferOffset:(NSUInteger)startIndex * 2
-                            instanceCount:1
-                               baseVertex:(NSInteger)baseVertexIndex
-                               baseInstance:0];
-    ++s_frameDraws;
+    if (hitKill) {
+        ++s_frameSkipped;
+        static unsigned s_hitKillLog = 0;
+        if ((s_hitKillLog++ % 60) == 0)
+            IOS_DiagNote("hitkill: veil draw killed frame=%u prims=%u", s_frameIndex, primCount);
+    } else {
+        [state->encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                   indexCount:(NSUInteger)primCount * 3
+                                    indexType:MTLIndexTypeUInt16
+                                  indexBuffer:ib->buf
+                            indexBufferOffset:(NSUInteger)startIndex * 2
+                                instanceCount:1
+                                   baseVertex:(NSInteger)baseVertexIndex
+                                   baseInstance:0];
+        ++s_frameDraws;
+    }
     // PROBES1 P7 (skydraw): consume an armed skybox probe on the
     // first DIP after the arm, same frame only. <=1/s. Log-only.
     if (s_skyArmed) {
