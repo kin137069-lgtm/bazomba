@@ -40,13 +40,19 @@ void __cdecl CG_DrawFlashDamage(const cg_s *cgameGlob)
         redFlash = fabs((float)((float)(cgameGlob->v_dmg_time - cgameGlob->time) * cgameGlob->v_dmg_pitch) / 500.0);
         if ( redFlash > 5.0 )
             redFlash = 5.0f;
-        // HITSTOCK (logs-0340): veil alpha caps 0.28 then 0.15 both
-        // failed Hamza's eyes (alpha0.149 PASS, hit still black).
-        // Per his rule failed values return to original: stock veil
-        // restored exactly. Black frame mechanism is elsewhere;
-        // presented-frame verdict in metal_device.mm decides.
+        // HITGB (logs-1236): stock veil proven the defect itself.
+        // Authored (0.2,0,0) alpha=(redFlash/5)*0.70; kick 16.8 ->
+        // v_dmg_pitch -14.5 saturates redFlash=5 for ~328ms of the
+        // 500ms window, G/B retention 1-0.702=0.298 on a dark scene
+        // (mean G 0.138) -> presented G 0.023/B 0.027 dark red/black.
+        // Blend mapping, .bgra vertex colour, $white pixel, non-sRGB
+        // drawable and gamma ramp (noop, r_gamma darkens on PC) all
+        // checked correct -- no premultiply/gamma divergence from PC.
+        // Single change: alpha scale 0.70 -> 0.35 (peak alpha 0.35,
+        // G/B retention 0.65), stock colour/formula otherwise.
+        // If Hamza eyes say not fixed, scale returns to 0.70.
         col[0] = 0.2f; col[1] = 0.0f; col[2] = 0.0f;
-        col[3] = (float)(redFlash / 5.0) * 0.69999999;
+        col[3] = (float)(redFlash / 5.0) * 0.35f;
         // flashlog (O): whiteprobe. The gray-dim flash is the designed
         // dark-red damage veil (col above) reaching the framebuffer with
         // RGB zeroed while alpha blends correctly (pixel proof: G/B fit a

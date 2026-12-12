@@ -377,6 +377,20 @@ void __cdecl CG_DrawAdsOverlay(int localClientNum, int weaponIndex, const float 
     material = CG_GetWeaponOverlay(localClientNum, weaponIndex);
     if ( material )
     {
+#if defined(__APPLE__)
+        // Item17 scope gray frame (Hamza 2026-12-12): probe only,
+        // no value change. Frame quads (CG_DrawFrameOverlay) reuse
+        // overlay material; log material/size/colour to prove or
+        // refute same-class-as-hit before any fix.
+        {
+            static int s_scopeFrameLog = 0;
+            if ((s_scopeFrameLog++ % 300) == 0)
+                Com_Printf(14, "scopeframe: mat=%s overlay=%gx%g color=(%.2f,%.2f,%.2f,%.2f)\n",
+                           material->info.name ? material->info.name : "?",
+                           weapDef->overlayWidth, weapDef->overlayHeight,
+                           color[0], color[1], color[2], color[3]);
+        }
+#endif
         cgameGlob = CG_GetLocalClientGlobals(localClientNum);
         horzAlign = 2;
         vertAlign = 2;
