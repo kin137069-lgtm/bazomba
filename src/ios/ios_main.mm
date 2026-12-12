@@ -136,6 +136,14 @@ static NSString *BO1PrefixForView(UIView *view);
 // Declared here (before BO1SelectForEdit uses it); defined with the
 // edit panel code below.
 static void BO1UpdateHideButton(void);
+// HIDECTL (Hamza order 2026-12-12): Settings toggle that hides ALL
+// touch controls for physical-controller users. Persisted in
+// NSUserDefaults; the settings gear is never hidden by it, so the
+// toggle can always be turned back off. Edit mode still shows the
+// controls for editing. Default OFF (no key = shown).
+static int BO1HideTouchControls(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1HideTouchControls"] ? 1 : 0;
+}
 extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_gameView.layer : NULL; }
 
 // fix-17 (adaptive screen): the REAL screen size in landscape points.
@@ -509,6 +517,11 @@ static UITouch *s_runFallbackTouch = nil;
         Metal_SetDrawableSize(state);
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    // HIDECTL: touch controls hidden for controller users — the game
+    // view takes no stick/look/RUN-fallback touches either (a hidden
+    // RUN frame must not still sprint). The gear button is a subview
+    // and keeps its own touches, so Settings stays reachable.
+    if (BO1HideTouchControls() && !IOS_TouchEditMode()) return;
     for (UITouch *t in touches) {
         CGPoint p = [t locationInView:self];
         // fix-27 (RUN does not work in LiveContainer): the game view only
@@ -538,6 +551,7 @@ static UITouch *s_runFallbackTouch = nil;
     BO1UpdateMoveStickKnob();
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (BO1HideTouchControls() && !IOS_TouchEditMode()) return; // HIDECTL
     for (UITouch *t in touches) {
         // fix-27: a RUN fallback touch stays a RUN press while held;
         // it never becomes a move-stick or look drag.
@@ -548,6 +562,12 @@ static UITouch *s_runFallbackTouch = nil;
     BO1UpdateMoveStickKnob();
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    // HIDECTL: no new touch input while hidden, but always release a
+    // RUN fallback press that started before the toggle flipped.
+    if (BO1HideTouchControls() && !IOS_TouchEditMode()) {
+        if (s_runFallbackTouch) { s_runFallbackTouch = nil; IOS_SetButtonRun(0); }
+        return;
+    }
     for (UITouch *t in touches) {
         if (t == s_runFallbackTouch) {
             s_runFallbackTouch = nil;
@@ -1506,8 +1526,11 @@ static void IOS_UpdateButtonVisibility(int force) {
     // (gameplay) or 3 (car).
     int inGame = (shown == 1 || shown == 3) ? 1 : 0;
     int inCar = (shown == 3) ? 1 : 0;
-    if (s_fireButton) s_fireButton.hidden = !inGame || BO1ButtonHidden(@"BO1Fire");
-    if (s_skipButton) s_skipButton.hidden = (shown == 0) || BO1ButtonHidden(@"BO1Skip");
+    // HIDECTL: hide-all toggle (Settings) wins over every state below.
+    // The settings gear is deliberately NOT in this list.
+    int hideAll = BO1HideTouchControls();
+    if (s_fireButton) s_fireButton.hidden = hideAll || !inGame || BO1ButtonHidden(@"BO1Fire");
+    if (s_skipButton) s_skipButton.hidden = hideAll || (shown == 0) || BO1ButtonHidden(@"BO1Skip");
     // fix-11: Knife / Use / Run follow the same rule, and so does the
     // visible move stick (it is a gameplay control, not a menu one).
     // fix-12: ESC is NOT hidden — it stays visible in menus too,
@@ -1520,28 +1543,28 @@ static void IOS_UpdateButtonVisibility(int force) {
     // fix-17: ESC can still be hidden by the player in edit mode
     // (BO1EscHidden) — hiding ESC is allowed, it just is not hidden
     // by the menu/gameplay state.
-    if (s_escButton) s_escButton.hidden = BO1ButtonHidden(@"BO1Esc");
-    if (s_knifeButton) s_knifeButton.hidden = !inGame || inCar || BO1ButtonHidden(@"BO1Knife");
-    if (s_useButton) s_useButton.hidden = !inGame || BO1ButtonHidden(@"BO1Use");
-    if (s_runButton) s_runButton.hidden = !inGame || inCar || BO1ButtonHidden(@"BO1Run");
+    if (s_escButton) s_escButton.hidden = hideAll || BO1ButtonHidden(@"BO1Esc");
+    if (s_knifeButton) s_knifeButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1Knife");
+    if (s_useButton) s_useButton.hidden = hideAll || !inGame || BO1ButtonHidden(@"BO1Use");
+    if (s_runButton) s_runButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1Run");
     // fix-17: AIM / Change gun / Grenade are gameplay buttons too.
-    if (s_aimButton) s_aimButton.hidden = !inGame || BO1ButtonHidden(@"BO1Aim");
-    if (s_changeGunButton) s_changeGunButton.hidden = !inGame || inCar || BO1ButtonHidden(@"BO1ChangeGun");
-    if (s_grenadeButton) s_grenadeButton.hidden = !inGame || inCar || BO1ButtonHidden(@"BO1Grenade");
-    for(int i=0;i<1;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=!inGame||inCar;
+    if (s_aimButton) s_aimButton.hidden = hideAll || !inGame || BO1ButtonHidden(@"BO1Aim");
+    if (s_changeGunButton) s_changeGunButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1ChangeGun");
+    if (s_grenadeButton) s_grenadeButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1Grenade");
+    for(int i=0;i<1;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=hideAll||!inGame||inCar;
     // Re-apply the AIM button's appearance (bright while the
     // "scope with fire" mode is ON, dim while OFF) whenever
     // visibility is refreshed.
     BO1UpdateAimButton();
-    if (s_moveStickView) s_moveStickView.hidden = !inGame || !IOS_MoveStickVisible();
+    if (s_moveStickView) s_moveStickView.hidden = hideAll || !inGame || !IOS_MoveStickVisible();
     // fix-15: menu nav buttons are the OPPOSITE — shown in menus,
     // hidden in gameplay. When play starts, they disappear and the
     // playing controls come back.
-    if (s_menuUpButton) s_menuUpButton.hidden = (shown != 0);
-    if (s_menuDownButton) s_menuDownButton.hidden = (shown != 0);
-    if (s_menuLeftButton) s_menuLeftButton.hidden = (shown != 0);
-    if (s_menuRightButton) s_menuRightButton.hidden = (shown != 0);
-    if (s_menuEnterButton) s_menuEnterButton.hidden = (shown != 0);
+    if (s_menuUpButton) s_menuUpButton.hidden = hideAll || (shown != 0);
+    if (s_menuDownButton) s_menuDownButton.hidden = hideAll || (shown != 0);
+    if (s_menuLeftButton) s_menuLeftButton.hidden = hideAll || (shown != 0);
+    if (s_menuRightButton) s_menuRightButton.hidden = hideAll || (shown != 0);
+    if (s_menuEnterButton) s_menuEnterButton.hidden = hideAll || (shown != 0);
     // fix-36 (RUN works only when small): RUN sits directly above the
     // move stick and next to NADE, and it is created BEFORE both, so
     // both are in front of it. When RUN is resized/moved, its frame
@@ -2331,9 +2354,22 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
-    // Section 0 Controls: Edit Controls. Section 1 Graphics:
-    // Resolution only (FPSFREE: Frame Rate row removed).
-    return 1;
+    // Section 0 Controls: Edit Controls + Hide Touch Controls.
+    // Section 1 Graphics: Resolution only (FPSFREE: Frame Rate row removed).
+    return (section == 0) ? 2 : 1;
+}
+// HIDECTL: flip the hide-all toggle, persist it, apply immediately.
+// The gear stays visible, so this screen is always reachable again.
+- (void)hideTouchControlsChanged:(UISwitch *)sw {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setBool:sw.on forKey:@"BO1HideTouchControls"];
+    [d synchronize];
+    IOS_UpdateButtonVisibility(1);
+    printf("bazomba controls: hide touch controls %s (gear stays visible)\n", sw.on ? "ON" : "OFF");
+    fflush(stdout);
+    IOS_Verdict(29, "hide-controls", "ARMED",
+        "hide=%d persisted=1 gearVisible=1 editModeShows=1 build=HIDECTL",
+        sw.on ? 1 : 0);
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
@@ -2344,12 +2380,26 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:kID];
     if (!cell)
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:kID];
-    if (indexPath.section == 0) {
+    cell.accessoryView = nil; // reused cells: switch only on its row
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    if (indexPath.section == 0 && indexPath.row == 0) {
         // Edit Controls: a normal settings row with a chevron. Tapping
         // it opens the same touch editor the old EDIT button opened.
         cell.textLabel.text = @"Edit Controls";
         cell.detailTextLabel.text = @"Move, resize, hide buttons";
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (indexPath.section == 0) {
+        // HIDECTL: hide every touch control (physical controller).
+        // Just a toggle; the gear stays on screen to turn it back.
+        cell.textLabel.text = @"Hide Touch Controls";
+        cell.detailTextLabel.text = @"For physical controller";
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *sw = [[UISwitch alloc] init];
+        sw.on = BO1HideTouchControls() ? YES : NO;
+        [sw addTarget:self action:@selector(hideTouchControlsChanged:)
+     forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sw;
     } else {
         // Resolution: shows the current setting; tapping cycles it.
         // Applies on the next launch (r_mode is latched at launch).
@@ -2362,6 +2412,10 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0 && indexPath.row == 1) {
+        // HIDECTL row: the switch handles it; row tap does nothing.
+        return;
+    }
     if (indexPath.section == 0) {
         // Edit Controls: close settings first, then open the editor —
         // the editor is a full-screen overlay on the game view, so it
