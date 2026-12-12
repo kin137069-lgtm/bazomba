@@ -604,7 +604,7 @@ unsigned s_hitVerdictPresSamples = 0, s_hitVerdictPresDark = 0;
 struct HitCensusEntry { char mat[48]; int tech; unsigned prims; unsigned blendEn, src, dst, cw, vbCol, vpW, vpH, count, firstFrame; int path; };
 HitCensusEntry s_hitCensus[48]; unsigned s_hitCensusCount = 0, s_hitCensusOverflow = 0;
 float s_hitCensusBlackA = 0;
-static void Metal_HitCensusNote(MetalDeviceState*, int, unsigned, unsigned, int);
+void Metal_HitCensusNote(MetalDeviceState*, int, unsigned, unsigned, int);
 extern "C" void IOS_ProbeRequestPresentedRead(int frames, int item);
 void Metal_HitVerdictTrigger(const char *endReason) {
     if (!s_hitActive) return;
@@ -6076,7 +6076,7 @@ static bool Metal_HitVeilSignature(MetalDeviceState *state, INT baseVertexIndex,
 // DrawPrimitive fan + UP strip) while hit active / 2s after peak,
 // deduped, emitted at verdict. Shellshock blur/flash, vision film,
 // frame overlay, fades all land here if they draw.
-static void Metal_HitCensusNote(MetalDeviceState *state, INT baseVertexIndex,
+void Metal_HitCensusNote(MetalDeviceState *state, INT baseVertexIndex,
                                 UINT startIndex, UINT primCount, int path) {
     if (primCount == 0 || primCount > 8) return;
     if (!s_hitActive && CFAbsoluteTimeGetCurrent() - s_hitPeakTime > 2.0) return;
