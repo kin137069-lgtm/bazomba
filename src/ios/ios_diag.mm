@@ -151,8 +151,12 @@ double g_diagLastFps = 0, g_diagLastFrameMs = 0, g_diagPeakFootprintMB = 0;
 int g_diagBgReturnPending = 0;
 double g_diagBgSec = 0, g_diagFpsBefore = 0, g_diagFrameMsBefore = 0;
 static CFAbsoluteTime s_diagBgTime = 0;
+int g_diagRebaselinePending = 0;
+unsigned g_diagPresentedAtBg = 0;
 void IOS_DiagMarkBackground(void)
 {
+    IOS_LogsysCount(1); IOS_BgCountersReset();
+    { g_diagPresentedAtBg = Metal_GetPresentedFrameCount(); }
     s_diagBgTime = CFAbsoluteTimeGetCurrent();
     g_diagFpsBefore = g_diagLastFps;
     g_diagFrameMsBefore = g_diagLastFrameMs;
@@ -161,8 +165,18 @@ void IOS_DiagMarkBackground(void)
 }
 void IOS_DiagMarkForeground(void)
 {
+    IOS_LogsysCount(1);
     g_diagBgSec = s_diagBgTime ? CFAbsoluteTimeGetCurrent() - s_diagBgTime : 0;
     g_diagBgReturnPending = 1;
+    g_diagRebaselinePending = 1; // FIXALL item1: straddling window suppressed
+    IOS_ResetNextDrawableSlow();
+    { unsigned presentedWhileBg = Metal_GetPresentedFrameCount() - g_diagPresentedAtBg;
+      unsigned bgc[5]; IOS_BgCountersGet(bgc);
+      int flushOk = IOS_GetBgFlushOk();
+      IOS_Verdict(7, "background-clean",
+        (bgc[4]==0 && presentedWhileBg==0) ? "PASS" : "FAIL",
+        "bgSec=%.1f,stretchSkips=%u,grtdSkips=%u,gateAcquire=%u,gatePresent=%u,presentedWhileBg=%u,sysError=%u,flushOk=%d",
+        g_diagBgSec, bgc[0], bgc[1], bgc[2], bgc[3], presentedWhileBg, bgc[4], flushOk); }
     IOS_DiagNote("bgtimeline: foreground bgSec=%.1f (fpsAfter on next tick)",
                  g_diagBgSec);
 }
@@ -174,6 +188,38 @@ void IOS_DiagNote(const char *fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     diagWrite(buf);
+}
+// FIXALL verdict hub + shared counters.
+static unsigned s_bgCounters[5] = {0,0,0,0,0};
+static unsigned s_logsysCounts[5] = {0,0,0,0,0};
+static int s_bgFlushOk = -1;
+static unsigned s_ndSlow = 0;
+void IOS_BgCounterInc(int w){ if(w>=0&&w<5) __sync_fetch_and_add(&s_bgCounters[w],1); }
+void IOS_BgCountersReset(void){ for(int i=0;i<5;i++) s_bgCounters[i]=0; s_bgFlushOk=-1; }
+void IOS_BgCountersGet(unsigned out[5]){ for(int i=0;i<5;i++) out[i]=s_bgCounters[i]; }
+void IOS_LogsysCount(int w){ if(w>=0&&w<5) __sync_fetch_and_add(&s_logsysCounts[w],1); }
+void IOS_LogsysGet(unsigned out[5]){ for(int i=0;i<5;i++) out[i]=s_logsysCounts[i]; }
+void IOS_SetBgFlushOk(int ok){ s_bgFlushOk=ok; }
+int IOS_GetBgFlushOk(void){ return s_bgFlushOk; }
+unsigned IOS_NextDrawableSlowCount(void){ return s_ndSlow; }
+void IOS_NoteNextDrawableSlow(void){ __sync_fetch_and_add(&s_ndSlow,1); }
+void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
+void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
+    char ev[768]; va_list ap; va_start(ap, evidenceFmt);
+    vsnprintf(ev, sizeof(ev), evidenceFmt ? evidenceFmt : "", ap); va_end(ap);
+    char line[1024];
+    snprintf(line, sizeof(line), "verdict: item=%d name=%s result=%s evidence=%s",
+             item, name ? name : "?", result ? result : "ARMED", ev);
+    printf("%s\n", line); fflush(stdout); diagWrite(line);
+}
+void IOS_VerdictArmedAll(void) {
+    static const char *names[18] = {"bg-return","bloom-pc","white-sky","white-flash",
+      "fill-crash-fresh","counter-inf","background-clean","session-archive",
+      "journal-replay","fill-format-pairs","bloom-viewport","logsys",
+      "empty-archive-skip","hit-veil","missing-popup","online-single",
+      "menuview","menugrade"};
+    for (int i = 0; i < 18; ++i)
+        IOS_Verdict(i + 1, names[i], "ARMED", "wired=1 event=pending build=FIXALL");
 }
 
 // Phase 2 (ultimate log system): one throttled summary line per
@@ -409,6 +455,7 @@ void IOS_DiagInit(const char *gameDir) {
         fclose(m);
     }
     diagWrite("diag tool started (ios-diag.log, append-only)");
+    IOS_VerdictArmedAll();
     // INSTALLDET: install method on every launch, early, before the
     // pre-warm starts — LiveContainer vs direct sideload (SideStore).
     // Detected once here; the short form also rides on the diagsummary
@@ -653,7 +700,17 @@ void IOS_DiagTick(void) {
         unsigned curFrame = Metal_GetFrameIndex();
         unsigned curPresented = Metal_GetPresentedFrameCount();
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-        if (s_lastTickTime > 0 && now > s_lastTickTime) {
+        extern int g_diagRebaselinePending;
+        if (g_diagRebaselinePending) {
+            // FIXALL item1: window straddles background; fpsAfter from
+            // it is the proven 1.0/3.0/7.5 artifact. Rebaseline, emit
+            // nothing for this tick, judge on next 2 full ticks.
+            g_diagRebaselinePending = 0;
+            s_lastFrameIndex = curFrame; s_lastPresentedIndex = curPresented;
+            s_lastTickTime = now;
+            IOS_DiagNote("bgtimeline: rebaselined bgSec=%.1f (straddling tick suppressed)", g_diagBgSec);
+            printf("bgtimeline: rebaselined bgSec=%.1f (straddling tick suppressed)\n", g_diagBgSec); fflush(stdout);
+        } else if (s_lastTickTime > 0 && now > s_lastTickTime) {
             double dt = now - s_lastTickTime;
             unsigned df = curFrame - s_lastFrameIndex;
             if (dt > 0) {
@@ -680,14 +737,29 @@ void IOS_DiagTick(void) {
         extern double g_diagBgSec, g_diagFpsBefore, g_diagFrameMsBefore;
         g_diagPeakFootprintMB = s_peakFootprintMB;
         if (g_diagBgReturnPending && fps > 0) {
-            g_diagBgReturnPending = 0;
-            IOS_DiagNote("bgtimeline: return bgSec=%.1f fpsBefore=%.1f frameMsBefore=%.1f fpsAfter=%.1f presentFpsAfter=%.1f frameMsAfter=%.1f footprint=%llu avail=%llu compressed=%llu peakFootprint=%.0f",
-                         g_diagBgSec, g_diagFpsBefore, g_diagFrameMsBefore,
-                         fps, presentFps, frameMs,
-                         (unsigned long long)footprintMB,
-                         (unsigned long long)availMB,
-                         (unsigned long long)internalCompressedMB,
-                         s_peakFootprintMB);
+            // FIXALL item1: collect 2 full post-return ticks.
+            static int s_bgTicks = 0; static double s_bgTick1Present = 0;
+            if (s_bgTicks == 0) { s_bgTicks = 1; s_bgTick1Present = presentFps; }
+            else {
+                s_bgTicks = 0; g_diagBgReturnPending = 0;
+                IOS_LogsysCount(1);
+                char retLine[512];
+                snprintf(retLine, sizeof(retLine),
+                    "bgtimeline: return bgSec=%.1f fpsBefore=%.1f frameMsBefore=%.1f fpsAfter=%.1f presentFpsAfter=%.1f frameMsAfter=%.1f footprint=%llu avail=%llu compressed=%llu peakFootprint=%.0f rebaselined=1",
+                    g_diagBgSec, g_diagFpsBefore, g_diagFrameMsBefore, fps, presentFps, frameMs,
+                    (unsigned long long)footprintMB, (unsigned long long)availMB,
+                    (unsigned long long)internalCompressedMB, s_peakFootprintMB);
+                IOS_DiagNote("%s", retLine); printf("%s\n", retLine); fflush(stdout);
+                double thresh = g_diagFpsBefore * 0.5; if (thresh > 10.0) thresh = 10.0;
+                unsigned ndSlow = IOS_NextDrawableSlowCount();
+                char mapBuf[64] = "?"; const char *ctx = "menu";
+                void Metal_CurrentMapAndContext(char *, size_t, const char **);
+                Metal_CurrentMapAndContext(mapBuf, sizeof(mapBuf), &ctx);
+                IOS_Verdict(1, "bg-return",
+                    (s_bgTick1Present >= thresh && presentFps >= thresh && ndSlow == 0) ? "PASS" : "FAIL",
+                    "bgSec=%.1f,fpsBefore=%.1f,tick1PresentFps=%.1f,tick2PresentFps=%.1f,thresh=%.1f,nextDrawableSlow250=%u,context=%s,map=%s",
+                    g_diagBgSec, g_diagFpsBefore, s_bgTick1Present, presentFps, thresh, ndSlow, ctx, mapBuf);
+            }
         }
         if (fps > 0) {
             g_diagLastFps = fps;
@@ -709,6 +781,7 @@ void IOS_DiagTick(void) {
         unsigned hit = 0, miss = 0, evict = 0, distinct = 0, size = 0, cap = 0;
         Metal_GetPipelineCacheCounts(&hit, &miss, &evict, &distinct, &size, &cap);
         static unsigned s_lastHit = 0, s_lastMiss = 0, s_lastEvict = 0;
+        IOS_LogsysCount(2);
         IOS_DiagNote("pipecache: dHit=%u dMiss=%u dEvict=%u size=%u cap=%u distinct=%u hit=%u miss=%u evict=%u",
                      hit - s_lastHit, miss - s_lastMiss, evict - s_lastEvict,
                      size, cap, distinct, hit, miss, evict);

@@ -1022,6 +1022,11 @@ unsigned g_serializeConsecutiveFails = 0; // session archive, guarded by g_archi
 // 42 MB archive is never rewritten or wiped.
 id<MTLBinaryArchive> g_archiveSession = nil;
 char g_sessionArchivePath[1024] = {0};
+unsigned g_serFailures=0,g_serFailuresLogged=0,g_forcedFlushSkips=0;
+long long g_lastThreshold=512,g_lastArchiveMB=0; unsigned g_lastBatchDirty=0; double g_lastSerializeMs=0;
+extern "C" void Metal_FillVerdictStats(unsigned*,unsigned*,unsigned*,long long*,long long*,unsigned*,double*);
+extern "C" void Metal_FillVerdictStats(unsigned *f,unsigned *fl,unsigned *sk,long long *th,long long *mb,unsigned *bd,double *ms){
+  *f=g_serFailures;*fl=g_serFailuresLogged;*sk=g_forcedFlushSkips;*th=g_lastThreshold;*mb=g_lastArchiveMB;*bd=g_lastBatchDirty;*ms=g_lastSerializeMs; }
 std::vector<id<MTLBinaryArchive>> g_priorSessionArchives;
 bool g_sessionArchivesEnumerated = false;
 // Adds not yet serialized; serialize is skipped entirely at 0, so an
@@ -1435,6 +1440,25 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
         if (!ents.empty())
             Metal_Log("shader cache: %zu prior session archive(s) loaded read-only (%lld bytes total)",
                       g_priorSessionArchives.size(), totalBytes);
+        { // FIXALL item8 prev-launch identity verdict
+            char mp[1200]; snprintf(mp,sizeof(mp),"%s/session-archive-marker.txt",dir);
+            FILE *mf=fopen(mp,"rb"); char prevName[256]={0}; long long prevBytes=0; unsigned prevAdds=0;
+            extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+            if (mf && fscanf(mf,"%255s %lld %u",prevName,&prevBytes,&prevAdds)==3) {
+                bool found=false; long long foundBytes=0;
+                for (size_t i=0;i<ents.size() && i<16;i++) {
+                    const char *b=strrchr(ents[i].path.c_str(),'/'); b=b?b+1:ents[i].path.c_str();
+                    if (!strcmp(b,prevName)) { found=true; foundBytes=ents[i].bytes; }
+                }
+                IOS_Verdict(8,"session-archive",(found&&foundBytes>=prevBytes)?"PASS":"FAIL",
+                    "prevFile=%s,prevAdds=%u,prevBytes=%lld,foundBytes=%lld,loadedPriors=%zu,priorBytes=%lld,serializeFails=%u",
+                    prevName,prevAdds,prevBytes,foundBytes,g_priorSessionArchives.size(),totalBytes,g_serFailures);
+            } else {
+                IOS_Verdict(8,"session-archive","ARMED","prevMarker=none,loadedPriors=%zu,priorBytes=%lld",
+                            g_priorSessionArchives.size(),totalBytes);
+            }
+            if (mf) fclose(mf);
+        }
     }
     // This launch's add target: empty archive, own file. Epoch name;
     // pid suffix if a same-second relaunch already created it.
@@ -1504,7 +1528,7 @@ bool Metal_MaybeSerializeArchive(bool force) {
         if (g_lastSerializeFailed &&
             now - g_lastArchiveSerialize < std::chrono::seconds(15) &&
             dirtyTotal == g_dirtyAtFailedSerialize) {
-            Metal_Log("shader cache: forced archive flush skipped (serialize failed <15s ago, dirty=%u unchanged) — adds still unpersisted",
+            ++g_forcedFlushSkips; Metal_Log("shader cache: forced archive flush skipped (serialize failed <15s ago, dirty=%u unchanged) — adds still unpersisted",
                       dirtyTotal);
             return false;
         }
@@ -1526,6 +1550,7 @@ bool Metal_MaybeSerializeArchive(bool force) {
         long long threshold = archiveMB * 128;
         if (threshold < 512) threshold = 512;
         if (threshold > 8192) threshold = 8192;
+        g_lastThreshold = threshold; g_lastArchiveMB = archiveMB;
         if ((long long)dirtyTotal < threshold) return false;
         if (g_lastSerializeFailed &&
             now - g_lastArchiveSerialize < std::chrono::seconds(60) &&
@@ -1593,7 +1618,7 @@ bool Metal_MaybeSerializeArchive(bool force) {
             // against a 512 threshold, implying a hidden failed attempt
             // at 512 each cycle) could not be confirmed from the log.
             static unsigned s_serializeFailures = 0;
-            ++s_serializeFailures;
+            ++s_serializeFailures; ++g_serFailures; ++g_serFailuresLogged;
             ++s_serializeFailsSinceSuccess;
             if (isPrimary) ++g_serializeConsecutiveFails;
             const double failMs = std::chrono::duration<double, std::milli>(
@@ -1606,7 +1631,7 @@ bool Metal_MaybeSerializeArchive(bool force) {
                       s_serializeFailsSinceSuccess, path, dirtyBefore, failMs);
             return false;
         }
-        dirty.store(0, std::memory_order_release);
+        dirty.fetch_sub(dirtyBefore, std::memory_order_acq_rel); // FIXALL item8: adds during serialize stay dirty
         if (isPrimary) g_serializeConsecutiveFails = 0;
         static unsigned s_archiveSerializeSuccesses = 0;
         ++s_archiveSerializeSuccesses;
@@ -1619,13 +1644,20 @@ bool Metal_MaybeSerializeArchive(bool force) {
             std::chrono::steady_clock::now() - serializeStart).count();
         g_logSerializeUsTotal.fetch_add((uint64_t)(serializeMs * 1000.0),
                                         std::memory_order_relaxed); // LOGSYS
-        Metal_Log("shader cache: pipeline archive serialized ok (%s, %u writes this session, %lld bytes, adds=%u addFails=%u hits=%u misses=%u dirtyBefore=%u serializeMs=%.0f failsSinceLastSuccess=%u)",
+        Metal_Log("shader cache: pipeline archive serialized ok (%s, %u writes this session, %lld bytes, adds=%u addFails=%u hits=%u misses=%u dirtyBefore=%u serializeMs=%.0f failsSinceLastSuccess=%u threshold=%lld archiveMB=%lld)",
                   path, s_archiveSerializeSuccesses, bytes,
                   g_pipelineArchiveAdds.load(std::memory_order_acquire),
                   g_pipelineArchiveAddFails.load(std::memory_order_acquire),
                   g_pipelineArchiveHits.load(std::memory_order_acquire),
                   g_pipelineArchiveMisses.load(std::memory_order_acquire),
-                  dirtyBefore, serializeMs, s_serializeFailsSinceSuccess);
+                  dirtyBefore, serializeMs, s_serializeFailsSinceSuccess, g_lastThreshold, g_lastArchiveMB);
+        g_lastBatchDirty = dirtyBefore; g_lastSerializeMs = serializeMs;
+        { // FIXALL item8 marker: basename+bytes+adds for next launch verdict
+            const char *dir2 = Metal_CacheDir();
+            if (dir2 && *dir2) { char mp[1200]; snprintf(mp,sizeof(mp),"%s/session-archive-marker.txt",dir2);
+                const char *base=strrchr(path,'/'); base=base?base+1:path;
+                FILE *mf=fopen(mp,"wb"); if(mf){ fprintf(mf,"%s %lld %u\n",base,bytes,
+                    g_pipelineArchiveAdds.load(std::memory_order_acquire)); fclose(mf);} } }
         s_serializeFailsSinceSuccess = 0;
         return true;
     };

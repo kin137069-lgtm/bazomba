@@ -1075,6 +1075,24 @@ double __cdecl CG_DrawFPS(int localClientNum, const ScreenPlacement *scrPlace, f
     if (fpsMax > 1000) fpsMax = 1000;
     fps = cg_perfInfo.frame.average > 0.0f ? (int)(1000.0f / cg_perfInfo.frame.average) : 0;
     if (fps > 1000) fps = 1000;
+#ifdef KISAK_IOS
+    { // FIXALL item6 counter verdict, 1/5s + first after bg
+        static unsigned s_lastVerdictMs = 0; static int s_wasBg = 0;
+        extern "C" int IOS_AppInBackground(void);
+        extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+        int bg = IOS_AppInBackground(); unsigned nowMs = Sys_Milliseconds();
+        if (!bg && (s_wasBg || nowMs - s_lastVerdictMs >= 5000)) {
+            int afterBg = s_wasBg; s_lastVerdictMs = nowMs;
+            int ok = fpsMin >= 0 && fpsMin <= fps && fps <= 1000 && fpsMax <= 1000
+                     && cg_perfInfo.frame.average >= 0.0f && cg_perfInfo.frame.average < 1e6f;
+            IOS_Verdict(6, "counter-inf", ok ? "PASS" : "FAIL",
+                "fpsMin=%d,fpsMax=%d,fps=%d,frameMinMs=%d,frameMaxMs=%d,frameAvgMs=%.1f,afterBg=%d",
+                fpsMin, fpsMax, fps, cg_perfInfo.frame.min, cg_perfInfo.frame.max,
+                cg_perfInfo.frame.average, afterBg);
+        }
+        s_wasBg = bg;
+    }
+#endif
     v12 = (float)((float)((float)fps - 60.0) + 20.0) / 20.0;
     if ( (float)(v12 - 1.0) < 0.0 )
         v13 = (float)((float)((float)fps - 60.0)

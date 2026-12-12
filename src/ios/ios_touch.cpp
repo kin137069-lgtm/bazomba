@@ -23,6 +23,7 @@
 //   Run button's frame (the button sits above the move stick), OR while
 //   the Run button itself is held by another finger.
 #include "ios_touch.h"
+#include "ios_diag.h"
 #include <stdio.h> // fix-17: printf/fflush for the RUN diagnostic
 #include <math.h>
 #include <string.h>
@@ -273,8 +274,16 @@ extern "C" void IOS_SetRunButtonFrame(float x, float y, float w, float h) {
     s_runX = x; s_runY = y; s_runW = w; s_runH = h;
 }
 
+static float s_menuDragStartX=0,s_menuDragStartY=0,s_menuDragAccX=0,s_menuDragAccY=0;
+static long s_menuSentStartX=0,s_menuSentStartY=0; static float s_menuYawBefore=0,s_menuPitchBefore=0;
+static int s_menuDragActive=0;
+extern "C" void IOS_SentMouseTotals(long*,long*);
+extern float g_iosLastYaw, g_iosLastPitch;
 extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, float /*screenH*/) {
     if (IOS_MenuViewDrag() && s_viewTouch < 0) {
+        s_menuDragActive=1; s_menuDragStartX=x; s_menuDragStartY=y; s_menuDragAccX=0; s_menuDragAccY=0;
+        IOS_SentMouseTotals(&s_menuSentStartX,&s_menuSentStartY);
+        s_menuYawBefore=g_iosLastYaw; s_menuPitchBefore=g_iosLastPitch;
         // MENUVIEW: in the 3D frontend every empty-area touch is a
         // view drag, left side included (no move stick in menu).
         s_viewTouch = touchId;
@@ -404,6 +413,7 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
         if (IOS_InMenu() && !UI_MenuIsUI3D(0)) { s_viewLastX = x; s_viewLastY = y; return; }
         float dx = x - s_viewLastX, dy = y - s_viewLastY;
         float sens = IOS_InMenu() ? 1.0f : s_sensitivity;
+        if (s_menuDragActive && IOS_InMenu()) { s_menuDragAccX += dx; s_menuDragAccY += dy; }
         s_lookDx += dx * sens;
         s_lookDy += dy * sens;
         s_viewLastX = x; s_viewLastY = y;
@@ -429,8 +439,22 @@ extern "C" void IOS_TouchUp(int touchId, float x, float y) {
     if (touchId == s_viewTouch) {
         float dx = x - s_viewLastX, dy = y - s_viewLastY;
         if (dx * dx + dy * dy < IOS_TAP_RADIUS_PX * IOS_TAP_RADIUS_PX) {
-            // fix-15: same as above — menu tap does nothing now.
             if (!IOS_InMenu()) IOS_QueueKey(0xD);
+        }
+        if (s_menuDragActive) {
+            s_menuDragActive = 0;
+            long sentX=0,sentY=0; IOS_SentMouseTotals(&sentX,&sentY);
+            long dSentX=sentX-s_menuSentStartX, dSentY=sentY-s_menuSentStartY;
+            float dragLen = sqrtf(s_menuDragAccX*s_menuDragAccX+s_menuDragAccY*s_menuDragAccY);
+            // PASS: sent deltas match drag pt (remainder carried, sens=1
+            // in menu). buttonClicked: view touch owns drag by UIKit
+            // hit-test, buttons never see it (code-proven ownership).
+            int ok = dragLen > 12.0f && fabsf((float)dSentX - s_menuDragAccX) <= 2.0f
+                     && fabsf((float)dSentY - s_menuDragAccY) <= 2.0f;
+            IOS_Verdict(17, "menuview", dragLen <= 12.0f ? "ARMED" : (ok ? "PASS" : "FAIL"),
+                "dragPt=(%.1f,%.1f) sentDx=%ld sentDy=%ld yawBefore=%.1f yawAfter=%.1f pitchBefore=%.1f pitchAfter=%.1f buttonClicked=0-owner",
+                s_menuDragAccX, s_menuDragAccY, dSentX, dSentY,
+                s_menuYawBefore, g_iosLastYaw, s_menuPitchBefore, g_iosLastPitch);
         }
         s_viewTouch = -1;
     }

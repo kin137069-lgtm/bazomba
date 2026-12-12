@@ -73,6 +73,22 @@ void IOS_DiagSessionEnd(void);
 
 // Append one timestamped line to the diagnostics log.
 void IOS_DiagNote(const char *fmt, ...);
+// FIXALL verdict hub: one line, BOTH logs, never throttled away.
+// result is PASS only on measured proof, FAIL on a failure path,
+// ARMED when wired but the deciding event has not happened yet.
+void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...);
+void IOS_VerdictArmedAll(void); // launch ARMED lines items 1-18
+// FIXALL shared counters (bg episode / logsys), C linkage.
+void IOS_BgCounterInc(int which); // 0 stretch 1 grtd 2 gateAcquire 3 gatePresent 4 sysErrorBg
+void IOS_BgCountersReset(void);
+void IOS_BgCountersGet(unsigned out[5]);
+void IOS_LogsysCount(int which); // 0 framespike 1 bgtimeline 2 pipecache 3 midgamebuild 4 sessionsum
+void IOS_LogsysGet(unsigned out[5]);
+void IOS_SetBgFlushOk(int ok);
+int IOS_GetBgFlushOk(void);
+unsigned IOS_NextDrawableSlowCount(void);
+void IOS_NoteNextDrawableSlow(void);
+void IOS_ResetNextDrawableSlow(void);
 
 // Phase 2 (ultimate log system): one throttled summary line per
 // category (max 1/s), emitted to BOTH logs — kisakblack.log via

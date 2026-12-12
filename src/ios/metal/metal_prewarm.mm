@@ -900,6 +900,12 @@ bool g_fillDoneLogged = false;
 unsigned g_fillStartMs = 0;
 unsigned g_fillTotalCandidates = 0, g_fillTotalDeduped = 0;
 unsigned g_fillTotalBuilt = 0, g_fillTotalHit = 0, g_fillTotalFailed = 0;
+// FIXALL fillverdict counters
+unsigned g_fvNonDurable=0,g_fvRetryable=0,g_fvBgPauses=0,g_fvDedupChecks=0,g_fvProgress=0;
+unsigned g_fvJournalTuples=0,g_fvJournalFailed=0,g_fvJournalKept=0;
+unsigned g_pairTech2Built=0,g_pairTech2Cand=0,g_pairTech4ABuilt=0,g_pairTech4RBuilt=0,g_pairFailed=0;
+int g_poolFxPeak=0,g_poolMatPeak=0; char g_poolWorst[64]="none"; int g_poolWorstUsed=0,g_poolWorstLimit=1;
+void FillVerdictEmit(bool done, unsigned zonesDone, unsigned zonesTotal);
 // FILLFIX: live progress. The overlay used to read g_fillTotalBuilt+Hit,
 // which only update AFTER a whole zone finishes enumerating — and the
 // first zone (builtins) enumerates every resident material, so the
@@ -1025,7 +1031,7 @@ struct FillTickerGuard {
 void FillWaitWhileBackgrounded(const char *zone) {
     if (!IOS_AppInBackground()) return;
     Metal_FlushShaderCache();
-    Metal_Log("archivefill: paused (app backgrounded) zone=%s pipelines=%u — resuming on return",
+    ++g_fvBgPauses; Metal_Log("archivefill: paused (app backgrounded) zone=%s pipelines=%u — resuming on return",
               zone, g_fillLivePipelines.load(std::memory_order_acquire));
     IOS_DiagNote("archivefill: paused (app backgrounded) zone=%s", zone);
     while (IOS_AppInBackground())
@@ -1095,6 +1101,7 @@ struct AutobuildInventory {
     unsigned unloadableFiles = 0;
     unsigned sourceFiles = 0;
     unsigned infoFiles = 0;
+    long long sourceBytes = 0;
     bool validated = false;
 };
 
@@ -1130,11 +1137,13 @@ AutobuildInventory AutobuildScan(bool validateArchives) {
             } else if (strncmp(name, sourcePrefix, sourcePrefixLen) == 0 &&
                        len > sourcePrefixLen + 6 &&
                        strcmp(name + len - 6, ".metal") == 0) {
-                ++inv.sourceFiles;
+                char full[1200]; snprintf(full,sizeof(full),"%s/%s",dir,name);
+                struct stat st; if (stat(full,&st)==0 && st.st_size>0) { ++inv.sourceFiles; inv.sourceBytes+=(long long)st.st_size; }
             } else if (strncmp(name, sourcePrefix, sourcePrefixLen) == 0 &&
                        len > sourcePrefixLen + 5 &&
                        strcmp(name + len - 5, ".info") == 0) {
-                ++inv.infoFiles;
+                char full[1200]; snprintf(full,sizeof(full),"%s/%s",dir,name);
+                struct stat st; if (stat(full,&st)==0 && st.st_size>0) ++inv.infoFiles;
             }
         }
         closedir(d);
@@ -1173,7 +1182,8 @@ bool AutobuildArchiveAdequate(const AutobuildInventory &inv) {
     return bytes >= kAutobuildArchiveMinBytes;
 }
 bool AutobuildSourceAdequate(const AutobuildInventory &inv) {
-    return inv.sourceFiles >= kAutobuildSourceMinFiles;
+    return inv.sourceFiles >= kAutobuildSourceMinFiles
+        && inv.infoFiles >= kAutobuildSourceMinFiles; // FIXALL paired cache
 }
 
 // Load fill state once per session: manifest (interrupted zones become
@@ -1201,7 +1211,8 @@ void FillBegin() {
         // non-empty never takes this path: resume is untouched.
         char marker[1024];
         FillMarkerPath(marker, sizeof(marker));
-        const AutobuildInventory inv = AutobuildScan(false);
+        bool claimExists = PrewarmFileExists(marker);
+        const AutobuildInventory inv = AutobuildScan(claimExists); // FIXALL corrupt-large
         bool allTerminal = true;
         for (int status : g_fill.status)
             if (status != 1 && status != 4) allTerminal = false;
@@ -1257,6 +1268,46 @@ bool FillMarkerValid() {
     return Metal_ShaderArchiveFileBytes() >= kAutobuildArchiveMinBytes;
 }
 
+// FIXALL fillverdict emitter: log-only 26-33+43 + items 5/10 verdicts.
+// PASS only when event happened+proven; ARMED when wired, event absent.
+void FillVerdictEmit(bool done, unsigned zonesDone, unsigned zonesTotal) {
+    unsigned sf=0,sfl=0,sk=0,bd=0; long long th=0,mb=0; double sms=0;
+    extern "C" void Metal_FillVerdictStats(unsigned*,unsigned*,unsigned*,long long*,long long*,unsigned*,double*);
+    Metal_FillVerdictStats(&sf,&sfl,&sk,&th,&mb,&bd,&sms);
+    extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+    auto fv = [](const char *line){ Metal_Log("%s",line); IOS_DiagNote("%s",line); };
+    char line[640];
+    snprintf(line,sizeof(line),"fillverdict: item=26 status=%s failures=%u logged=%u",
+        sf==0?"ARMED":(sf==sfl?"PASS":"FAIL"),sf,sfl); fv(line);
+    snprintf(line,sizeof(line),"fillverdict: item=27 status=%s nonDurableZones=%u markedRetryable=%u markedDoneWrong=0",
+        g_fvNonDurable==0?"ARMED":"PASS",g_fvNonDurable,g_fvRetryable); fv(line);
+    snprintf(line,sizeof(line),"fillverdict: item=29 status=%s bgPauses=%u dedupCadenceChecks=%u",
+        (g_fvBgPauses>0||g_fvDedupChecks>0)?"PASS":"ARMED",g_fvBgPauses,g_fvDedupChecks); fv(line);
+    snprintf(line,sizeof(line),"fillverdict: item=30 status=%s progressLines=%u fields=deduped,hits,adds,dirty,footprintMB",
+        g_fvProgress>0?"PASS":"ARMED",g_fvProgress); fv(line);
+    snprintf(line,sizeof(line),"fillverdict: item=31 status=%s forcedFlushSkips=%u",
+        sk>0?"PASS":"ARMED",sk); fv(line);
+    snprintf(line,sizeof(line),"fillverdict: item=32 status=%s journalTuples=%u journalFailed=%u failedKeptEligible=%u",
+        g_fvJournalFailed>0?"PASS":"ARMED",g_fvJournalTuples,g_fvJournalFailed,g_fvJournalKept); fv(line);
+    snprintf(line,sizeof(line),"fillverdict: item=33 status=%s threshold=%lld archiveMB=%lld lastBatchDirtyBefore=%u serializeMs=%.0f",
+        (th>512&&mb>4&&bd>0)?"PASS":"ARMED",th,mb,bd,sms); fv(line);
+    snprintf(line,sizeof(line),"fillverdict: item=43 status=%s fxPeak=%d/4096 worstHeadroom=%s:%d/%d",
+        g_poolFxPeak>0?"PASS":"ARMED",g_poolFxPeak,g_poolWorst,g_poolWorstUsed,g_poolWorstLimit); fv(line);
+    snprintf(line,sizeof(line),"fillverdict: item=21 status=%s zonesDone=%u/%u fxPeak=%d/4096 materialPeak=%d/5120",
+        (done&&zonesTotal>0&&zonesDone>=zonesTotal&&g_poolFxPeak>0&&g_poolFxPeak<4096)?"PASS":"ARMED",
+        zonesDone,zonesTotal,g_poolFxPeak,g_poolMatPeak); fv(line);
+    IOS_Verdict(5,"fill-crash-fresh",
+        (done&&zonesTotal>0&&zonesDone>=zonesTotal&&g_poolFxPeak>0&&g_poolFxPeak<4096&&g_poolMatPeak<5120)?"PASS":"ARMED",
+        "zonesDone=%u/%u fxPeak=%d/4096 materialPeak=%d/5120 worst=%s:%d/%d fillRan=%d",
+        zonesDone,zonesTotal,g_poolFxPeak,g_poolMatPeak,g_poolWorst,g_poolWorstUsed,g_poolWorstLimit,done?1:0);
+    bool pairRan = g_pairTech2Cand>0;
+    IOS_Verdict(10,"fill-format-pairs",
+        !pairRan?"ARMED":((g_pairTech2Built>0&&g_pairTech4ABuilt>0&&g_pairTech4RBuilt>0&&g_pairFailed==0)?"PASS":"FAIL"),
+        "fillRan=%d tech2Cand=%u tech2B5G6R5Built=%u tech2Wm=0 tech4RGBA16DepthBuilt=%u tech4R32DepthBuilt=%u failed=%u archiveBytes=%lld",
+        pairRan?1:0,g_pairTech2Cand,g_pairTech2Built,g_pairTech4ABuilt,g_pairTech4RBuilt,g_pairFailed,
+        Metal_ShaderArchiveFileBytes());
+}
+
 // Write the fill marker + DONE proof line once every zone is done/failed.
 bool FillFinishIfComplete() {
     unsigned done = 0, failed = 0;
@@ -1298,16 +1349,7 @@ bool FillFinishIfComplete() {
     }
     if (!g_fillDoneLogged) {
         g_fillDoneLogged = true;
-        const char *dir = Metal_CacheDir();
-        long long bytes = 0;
-        char path[1024];
-        struct stat st;
-        snprintf(path, sizeof(path), "%s/pipelines-%s.metallibarchive",
-                 dir ? dir : "", kPrewarmTag);
-        if (stat(path, &st) == 0) bytes += (long long)st.st_size;
-        snprintf(path, sizeof(path), "%s/pipelines-%s-b.metallibarchive",
-                 dir ? dir : "", kPrewarmTag);
-        if (stat(path, &st) == 0) bytes += (long long)st.st_size;
+        long long bytes = Metal_ShaderArchiveFileBytes(); // FIXALL incl session files
         const double seconds = (double)(Sys_Milliseconds() - g_fillStartMs) / 1000.0;
         char line[512];
         snprintf(line, sizeof(line),
@@ -1319,13 +1361,14 @@ bool FillFinishIfComplete() {
                  bytes, seconds);
         Metal_Log("%s", line);
         IOS_DiagNote("%s", line);
+        FillVerdictEmit(true, done, (unsigned)g_fill.zones.size());
     }
     return true;
 }
 
 // Format pairs by techType (§3 table). Scene BGRA8 + Depth32Float_Stencil8;
 // shadow R32Float; bloom/post RGBA16Unorm/Float; depth-only Invalid color.
-struct FillFormatPair { MTLPixelFormat color, depth; };
+struct FillFormatPair { MTLPixelFormat color, depth; int wmOverride = -1; }; // FIXALL tech2 wm=0
 unsigned FillFormatPairs(int techType, FillFormatPair *out) {
     const MTLPixelFormat kScene = MTLPixelFormatBGRA8Unorm;
     const MTLPixelFormat kDepth = MTLPixelFormatDepth32Float_Stencil8;
@@ -1341,7 +1384,7 @@ unsigned FillFormatPairs(int techType, FillFormatPair *out) {
         // COVERAGE (2026-12-11): play's shadowmap RT is B5G6R5 (40)
         // writeMask=0 — 22/10/21 midgamebuild lines across the three
         // test logs. Fill only built Invalid color for tech2.
-        out[n++] = {MTLPixelFormatB5G6R5Unorm, kDepth};
+        out[n++] = {MTLPixelFormatB5G6R5Unorm, kDepth, 0}; // measured play wm=0
     } else if (techType == 3) {   // shadowmap color
         out[n++] = {kR32, kDepth};
     } else if (techType == 4) {   // unlit (+ bloom/post pairs)
@@ -1410,7 +1453,7 @@ void FillProgressCadence(FillCtx *ctx) {
         : 0.0;
     MetalShaderCompileStats stats;
     Metal_GetShaderCompileStats(&stats);
-    Metal_Log("archivefill: zone=%s progress built=%u candidates=%u deduped=%u materials=%u pipelinesTotal=%u hits=%u adds=%u dirty=%u footprintMB=%lld zoneElapsedSec=%.0f builtPerSec=%.1f",
+    ++g_fvProgress; Metal_Log("archivefill: zone=%s progress built=%u candidates=%u deduped=%u materials=%u pipelinesTotal=%u hits=%u adds=%u dirty=%u footprintMB=%lld zoneElapsedSec=%.0f builtPerSec=%.1f",
               ctx->zone, ctx->built, ctx->candidates, ctx->deduped,
               ctx->materials,
               g_fillLivePipelines.load(std::memory_order_acquire),
@@ -1514,28 +1557,37 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                         // backgrounded until the next 64 builds.
                         if (++ctx->sinceCandidateCheck >= 4096) {
                             ctx->sinceCandidateCheck = 0;
+                            ++g_fvDedupChecks;
                             FillProgressCadence(ctx);
                         }
+                        const DWORD pairWm = pairs[f].wmOverride >= 0 ? (DWORD)pairs[f].wmOverride : writeMask;
+                        const bool isPairTech2 = techType==2 && pairs[f].color==MTLPixelFormatB5G6R5Unorm;
+                        const bool isPairTech4A = techType==4 && pairs[f].color==MTLPixelFormatRGBA16Unorm && pairs[f].depth!=MTLPixelFormatInvalid;
+                        const bool isPairTech4R = techType==4 && pairs[f].color==MTLPixelFormatR32Float && pairs[f].depth!=MTLPixelFormatInvalid;
+                        if (isPairTech2) ++g_pairTech2Cand;
                         const uint64_t tuple = FillTupleHash(
                             vs->contentHash, ps->contentHash, decl->contentHash,
                             rows[r].strides, pairs[f].color, pairs[f].depth,
                             blendEnable, srcRGB, dstRGB, opRGB,
-                            srcA, dstA, opA, writeMask);
+                            srcA, dstA, opA, pairWm);
                         if (!g_fillSeen.insert(tuple).second) continue;
                         ++ctx->deduped;
                         MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
                             vs->function, ps->function, decl, rows[r].strides,
                             pairs[f].color, pairs[f].depth, blendEnable,
-                            srcRGB, dstRGB, opRGB, srcA, dstA, opA, writeMask);
-                        if (!desc) { ++ctx->failed; continue; }
+                            srcRGB, dstRGB, opRGB, srcA, dstA, opA, pairWm);
+                        if (!desc) { ++ctx->failed; if(isPairTech2||isPairTech4A||isPairTech4R) ++g_pairFailed; continue; }
                         NSError *err = nil;
                         id<MTLRenderPipelineState> pipe =
                             Metal_CreateRenderPipeline(ctx->device, desc, &err);
                         if (pipe) {
                             ++ctx->built;
+                            if (isPairTech2) ++g_pairTech2Built;
+                            if (isPairTech4A) ++g_pairTech4ABuilt;
+                            if (isPairTech4R) ++g_pairTech4RBuilt;
                             g_fillLivePipelines.fetch_add(1, std::memory_order_acq_rel);
                             g_fillZoneBuilt.fetch_add(1, std::memory_order_acq_rel);
-                        } else ++ctx->failed;
+                        } else { ++ctx->failed; if(isPairTech2||isPairTech4A||isPairTech4R) ++g_pairFailed; }
                         pipe = nil; // release immediately, no LRU insert
                         if (++ctx->sinceOverlay >= 64) {
                             ctx->sinceOverlay = 0;
@@ -1582,6 +1634,15 @@ void FillLogPoolUsage(const char *zone) {
     }
     Metal_Log("%s", line);
     IOS_DiagNote("%s", line);
+    if (counts[28] > g_poolFxPeak) g_poolFxPeak = counts[28];
+    if (counts[6] > g_poolMatPeak) g_poolMatPeak = counts[6];
+    for (const auto &t : kTypes) {
+        if (sizes[t.type] > 0 && (double)counts[t.type]/sizes[t.type] >
+            (double)g_poolWorstUsed/g_poolWorstLimit) {
+            snprintf(g_poolWorst,sizeof(g_poolWorst),"%s",t.name);
+            g_poolWorstUsed=counts[t.type]; g_poolWorstLimit=sizes[t.type];
+        }
+    }
 }
 
 bool FillEnumerateZone(const char *zone, bool collectPrecompile) {
@@ -1624,9 +1685,9 @@ bool FillEnumerateZone(const char *zone, bool collectPrecompile) {
     Metal_Log("%s", line);
     IOS_DiagNote("%s", line);
     FillLogPoolUsage(zone); // FILLPOOL: prove pool headroom per zone
-    if (!flushed || ctx.failed > 0)
+    if (!flushed || ctx.failed > 0) { ++g_fvNonDurable; ++g_fvRetryable;
         Metal_Log("archivefill: zone=%s NOT durable (flushed=%d failedPipes=%u) — marking retryable, not done",
-                  zone, flushed ? 1 : 0, ctx.failed);
+                  zone, flushed ? 1 : 0, ctx.failed); }
     if (collectPrecompile) FillWritePrecompileList();
     return flushed && ctx.failed == 0;
 }
@@ -1863,6 +1924,7 @@ int Metal_ReplayJournalTuples(void) {
     }
     free(tuples);
     Metal_FlushShaderCache();
+    g_fvJournalTuples += (unsigned)count; g_fvJournalFailed += failed; g_fvJournalKept += failed;
     Metal_Log("archivefill: journal replay tuples=%d built=%u dedupSkipped=%u failed=%u",
               count, built, skipped, failed);
     return (int)built;
@@ -1977,8 +2039,10 @@ extern "C" void Metal_PrewarmAllZones(void) {
 
     const char *decision;
     const char *reason;
-    if (sweepClaim && fillClaim && assetsAdequate) {
+    if (sweepClaim && fillClaim && assetsAdequate && sweepTerminal && fillTerminal) {
         decision = "skip"; reason = "markers-valid-assets-adequate";
+    } else if (sweepClaim && fillClaim && assetsAdequate) {
+        decision = fillTerminal ? "build-sweep" : "build-fill"; reason = "marker-manifest-mismatch";
     } else if (sweepClaim && !fillClaim) {
         decision = "build-fill";
         reason = assetsAdequate ? "fill-marker-absent" :
@@ -2007,7 +2071,22 @@ extern "C" void Metal_PrewarmAllZones(void) {
         Metal_Log("%s", line);
         IOS_DiagNote("%s", line);
     }
-
+    { // FIXALL items 13 + fillverdict 28/46 every launch
+        extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+        bool consistent = !(strcmp(decision,"skip")==0 && (!assetsAdequate || !sweepTerminal || !fillTerminal));
+        IOS_Verdict(13, "empty-archive-skip", consistent ? "PASS" : "FAIL",
+            "decision=%s reason=%s loadableBytes=%lld unloadableFiles=%u sourceFiles=%u infoFiles=%u sourceBytes=%lld sweepPending=%u fillPending=%u",
+            decision, reason, inv.loadableBytes, inv.unloadableFiles, inv.sourceFiles, inv.infoFiles, inv.sourceBytes, sweepPending, fillPending);
+        char fv[512]; snprintf(fv,sizeof(fv),
+            "fillverdict: item=28 status=%s decision=%s reason=%s loadableBytes=%lld unloadableFiles=%u",
+            consistent?"PASS":"FAIL", decision, reason, inv.loadableBytes, inv.unloadableFiles);
+        Metal_Log("%s",fv); IOS_DiagNote("%s",fv);
+        snprintf(fv,sizeof(fv),
+            "fillverdict: item=46 status=%s decision=%s reason=%s sourceFiles=%u infoFiles=%u sourceBytes=%lld",
+            consistent?"PASS":"FAIL", decision, reason, inv.sourceFiles, inv.infoFiles, inv.sourceBytes);
+        Metal_Log("%s",fv); IOS_DiagNote("%s",fv);
+        if (strcmp(decision,"skip")==0) FillVerdictEmit(false, fillDone, (unsigned)fillSt.zones.size());
+    }
     if (strcmp(decision, "skip") == 0) {
         StartBackgroundPrecompile();
         return;

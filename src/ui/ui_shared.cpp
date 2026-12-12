@@ -11056,6 +11056,32 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                     static_cast<int>(viewport.w), static_cast<int>(viewport.h));
             }
 #endif
+#ifdef KISAK_IOS
+            { // FIXALL item16 textitem: once per distinct UI3D text+branch
+                extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+                if (item->parent && item->parent->ui3dWindowId >= 0 && textPtr) {
+                    static char s_seen[64][48]; static int s_seenN = 0;
+                    const char *branch = subtitle ? "subtitle" : (glowAlpha == 0.0 ? "sharp" : "glow-routed-plain");
+                    char key[48]; snprintf(key, sizeof(key), "%.31s|%s", textPtr, branch);
+                    bool seen=false; for(int i=0;i<s_seenN;i++) if(!strcmp(s_seen[i],key)) seen=true;
+                    if (!strcmp(textPtr,"Online") || !strcmp(textPtr,"ONLINE") || !strcmp(textPtr,"SOLO")) {
+                        static unsigned s_onlinePaints=0, s_soloPaints=0;
+                        unsigned &cnt = !strcmp(textPtr,"SOLO") ? s_soloPaints : s_onlinePaints;
+                        if ((++cnt % 300) == 0)
+                            Com_Printf(14, "textitem: paints text=%s count=%u branch=%s glowAlpha=%.3f\n", textPtr, cnt, branch, glowAlpha);
+                    }
+                    if (!seen && s_seenN < 64) {
+                        snprintf(s_seen[s_seenN++], 48, "%s", key);
+                        Com_Printf(14, "textitem: text=%s glowAlpha=%.3f style=%d winId=%d branch=%s\n",
+                            textPtr, glowAlpha, textDefPtr->textStyle, item->parent->ui3dWindowId, branch);
+                        if (!strcmp(textPtr, "Online") || !strcmp(textPtr, "ONLINE"))
+                            IOS_Verdict(16, "online-single", "ARMED",
+                                "text=%s branch=%s glowAlpha=%.3f style=%d winId=%d plainDraw=1 photoDoubled=pending",
+                                textPtr, branch, glowAlpha, textDefPtr->textStyle, item->parent->ui3dWindowId);
+                    }
+                }
+            }
+#endif
             if ( subtitle )
             {
                 UI_DrawTextWithGlow(
@@ -11136,6 +11162,18 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
             }
             else
             {
+#ifdef KISAK_IOS
+                // FIXALL item16: glowAlpha!=0 UI3D items bypassed TEXTSHARP
+                // (4 offset glow copies = Online doubling). Same UI3D
+                // condition routes plain style6->3; non-UI3D keeps glow.
+                if ( item->window.rotation == 0.0 && item->parent
+                     && item->parent->ui3dWindowId >= 0 )
+                    UI_DrawText(&scrPlaceView[dc->contextIndex], textPtr, 0x7FFFFFFF,
+                        font, textX, textRect->y, rect->horzAlign, rect->vertAlign,
+                        textDefPtr->textscale, color,
+                        textDefPtr->textStyle == 6 ? 3 : textDefPtr->textStyle);
+                else
+#endif
                 UI_DrawTextWithGlow(
                     &scrPlaceView[dc->contextIndex],
                     textPtr,

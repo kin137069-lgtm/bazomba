@@ -566,6 +566,12 @@ float s_savedMax = 0;
 bool s_savedOk = false;
 unsigned s_savedFrame = 0;
 int s_savedReadDue = 0; // FLASHPROBE2: forced saved-screen reads left
+// FIXALL presented probe (items 4 flash / 14 hit)
+int s_presentedDue = 0, s_presentedItem = 0, s_presentedFrames = 0;
+float s_presentedMaxWhite = 0, s_presentedMaxMean = 0;
+unsigned s_hitSigDraws = 0, s_hitVbCol = 0; char s_hitMap[64] = "?";
+unsigned s_replayBuildsTotal = 0; double s_replayMsTotal = 0;
+unsigned s_midNewKey = 0, s_midEvicted = 0;
 // PROBES1 P7 (skydraw): engine arm, backend DIP consume.
 int s_skyArmTech = -1, s_skyArmPass = 0, s_skyArmDecl = 0;
 char s_skyArmMat[64] = ""; // FLASHPROBE2: armed skybox material name
@@ -1666,6 +1672,8 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
         Metal_CurrentMapAndContext(tuple.map, sizeof(tuple.map), &context);
         Metal_JournalAppend(tuple);
         if (!Metal_ArchiveFillActive()) {
+            IOS_LogsysCount(3);
+            if (!strcmp(s_currentBuildReason,"evicted-repeat")) ++s_midEvicted; else ++s_midNewKey;
             const unsigned n = s_midgameBuilds.fetch_add(1, std::memory_order_acq_rel) + 1;
             // §9 format; blend= is enable,srcRGB,dstRGB,opRGB (D3D
             // enums, normalized) — the journal line carries the full
@@ -1765,6 +1773,20 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
 void Metal_MaybeJournalReplayImpl(void)
 {
     static char s_lastMap[64] = {0};
+    static double s_replayVerdictAt = 0; static unsigned s_replayBuiltCached = 0;
+    static unsigned s_midNewAtReplay = 0, s_midEvictAtReplay = 0, s_replayFailed = 0;
+    static char s_replayMap[64] = "?";
+    // FIXALL item9: 60s post-replay verdict
+    if (s_replayVerdictAt > 0 && CFAbsoluteTimeGetCurrent() >= s_replayVerdictAt) {
+        s_replayVerdictAt = 0;
+        unsigned dNew = s_midNewKey - s_midNewAtReplay;
+        unsigned dEv = s_midEvicted - s_midEvictAtReplay;
+        unsigned thresh = s_replayBuiltCached / 10; if (thresh < 5) thresh = 5;
+        IOS_Verdict(9, "journal-replay",
+            (s_replayFailed==0 && dNew <= thresh) ? "PASS" : "FAIL",
+            "map=%s builtCached=%u failed=%u midgame60sNew=%u midgame60sEvicted=%u thresh=%u replayBuildsTotal=%u",
+            s_replayMap, s_replayBuiltCached, s_replayFailed, dNew, dEv, thresh, s_replayBuildsTotal);
+    }
     char map[64];
     const char *context = "menu";
     Metal_CurrentMapAndContext(map, sizeof(map), &context);
@@ -1772,21 +1794,28 @@ void Metal_MaybeJournalReplayImpl(void)
         return;
     MetalDeviceState *state = Metal_GetCurrentDeviceState();
     if (!state || !state->device)
-        return; // retry next frame; do not record the map yet
-    std::snprintf(s_lastMap, sizeof(s_lastMap), "%s", map);
+        return;
     if (Metal_ArchiveFillActive())
-        return; // fill replays the journal itself
+        return; // FIXALL: do NOT record map; retry after fill
     MetalJournalTuple *tuples = nullptr;
     const int count = Metal_LoadDescriptorJournal(&tuples);
-    if (count <= 0 || !tuples)
+    if (count <= 0 || !tuples) {
+        // proven-empty only after fill inactive: record to avoid reload loop,
+        // but journal may gain tuples later this session -> recheck on map change only
+        std::snprintf(s_lastMap, sizeof(s_lastMap), "%s", map);
+        IOS_Verdict(9, "journal-replay", "ARMED", "map=%s tuples=0 context=%s", map, context);
         return;
+    }
+    std::snprintf(s_lastMap, sizeof(s_lastMap), "%s", map);
+    const unsigned midBefore = s_midgameBuilds.load(std::memory_order_relaxed);
     const double t0 = CFAbsoluteTimeGetCurrent();
     unsigned built = 0, cached = 0, failed = 0, skipped = 0;
     for (int i = 0; i < count; ++i) {
         @autoreleasepool {
             const MetalJournalTuple &t = tuples[i];
             if (std::strcmp(t.map, map) != 0 &&
-                std::strcmp(t.map, "frontend") != 0) {
+                std::strcmp(t.map, "frontend") != 0 &&
+                std::strcmp(t.map, "?") != 0) { // FIXALL include ? tuples
                 ++skipped;
                 continue;
             }
@@ -1825,9 +1854,21 @@ void Metal_MaybeJournalReplayImpl(void)
         }
     }
     free(tuples);
-    Metal_Log("journalreplay: map=%s tuples=%d built=%u cached=%u failed=%u skippedOtherMap=%u ms=%.0f",
-              map, count, built, cached, failed, skipped,
-              (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+    double replayMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
+    s_replayBuildsTotal += built; s_replayMsTotal += replayMs;
+    Metal_Log("journalreplay: map=%s tuples=%d built=%u cached=%u failed=%u skippedOtherMap=%u ms=%.0f context=%s replayBuilds=%u midgameBefore=%u midgameAfter=%u",
+              map, count, built, cached, failed, skipped, replayMs, context,
+              s_replayBuildsTotal, midBefore,
+              s_midgameBuilds.load(std::memory_order_relaxed));
+    IOS_DiagNote("journalreplay: map=%s built=%u cached=%u failed=%u ms=%.0f context=%s",
+                 map, built, cached, failed, replayMs, context);
+    snprintf(s_replayMap, sizeof(s_replayMap), "%s", map);
+    s_replayBuiltCached = built + cached; s_replayFailed = failed;
+    s_midNewAtReplay = s_midNewKey; s_midEvictAtReplay = s_midEvicted;
+    s_replayVerdictAt = CFAbsoluteTimeGetCurrent() + 60.0;
+    IOS_Verdict(9, "journal-replay", failed ? "FAIL" : "ARMED",
+        "map=%s,tuples=%d,built=%u,cached=%u,failed=%u,skippedOtherMap=%u,replayMs=%.0f,contextAtReplay=%s,verdict60s=pending",
+        map, count, built, cached, failed, skipped, replayMs, context);
 }
 
 id<MTLDepthStencilState> Metal_BuildDepthStencilState(MetalDeviceState *state)
@@ -2533,7 +2574,16 @@ void Metal_SessionSummaryLog(const char *event)
     MetalShaderCompileStats st;
     Metal_GetShaderCompileStats(&st);
     const double now = CFAbsoluteTimeGetCurrent();
-    Metal_Log("sessionsum: event=%s uptimeSec=%.0f frames=%u presented=%u worstFrameMs=%.0f pipeHit=%u pipeMiss=%u pipeEvict=%u pipeDistinct=%u pipeSize=%zu pipeCap=%u archiveHits=%u archiveMisses=%u archiveAdds=%u archiveAddMs=%.0f serializeMs=%.0f presentWaitMs=%.0f midgameBuilds=%u archiveBytes=%lld",
+    char sessLine[1024];
+    { extern char g_sessionArchivePath[1024];
+      struct stat sst; long long sessBytes = (g_sessionArchivePath[0] && stat(g_sessionArchivePath,&sst)==0) ? (long long)sst.st_size : -1;
+      const char *base = strrchr(g_sessionArchivePath,'/'); base = base ? base+1 : g_sessionArchivePath;
+      snprintf(sessLine, sizeof(sessLine), "sessionsum: sessionFile=%s sessionBytes=%lld dirty=%u replayBuilds=%u replayMs=%.0f midNewKey=%u midEvicted=%u",
+               base[0]?base:"none", sessBytes, st.archiveDirty, s_replayBuildsTotal, s_replayMsTotal, s_midNewKey, s_midEvicted);
+      Metal_Log("%s", sessLine); IOS_DiagNote("%s", sessLine); }
+    IOS_LogsysCount(4);
+    char sumLine[1024];
+    snprintf(sumLine, sizeof(sumLine), "sessionsum: event=%s uptimeSec=%.0f frames=%u presented=%u worstFrameMs=%.0f pipeHit=%u pipeMiss=%u pipeEvict=%u pipeDistinct=%u pipeSize=%zu pipeCap=%u archiveHits=%u archiveMisses=%u archiveAdds=%u archiveAddMs=%.0f serializeMs=%.0f presentWaitMs=%.0f midgameBuilds=%u archiveBytes=%lld",
               event,
               s_launchTime ? now - s_launchTime : 0.0,
               s_frameIndex, Metal_GetPresentedFrameCount(),
@@ -2548,6 +2598,13 @@ void Metal_SessionSummaryLog(const char *event)
               g_logPresentWaitUs.load(std::memory_order_relaxed) / 1000.0,
               s_midgameBuilds.load(std::memory_order_relaxed),
               Metal_ShaderArchiveFileBytes());
+    Metal_Log("%s", sumLine); IOS_DiagNote("%s", sumLine);
+    { unsigned lc[5]; IOS_LogsysGet(lc);
+      double worstMs = s_worstFrameUs / 1000.0;
+      IOS_Verdict(12, "logsys",
+        (lc[0]>0 && lc[2]>0 && lc[4]>0 && worstMs < 5000) ? "PASS" : "ARMED",
+        "framespike=%u,bgtimeline=%u,pipecache=%u,midgamebuild=%u,sessionsum=%u,worstFrameMs=%.0f,bgExcludedFromWorst=1,bothLogs=1,replayMs=%.0f",
+        lc[0],lc[1],lc[2],lc[3],lc[4],worstMs,s_replayMsTotal); }
 }
 
 // LOGSYS/UI3DSUM: HW viewport actually issued to Metal.
@@ -2631,6 +2688,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     {
         static bool s_bgGateLogged = false;
         if (IOS_AppInBackground()) {
+            IOS_BgCounterInc(2);
             if (!s_bgGateLogged) {
                 s_bgGateLogged = true;
                 Metal_Log("present: background gate — drawable acquire skipped frame=%u",
@@ -2655,6 +2713,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     double ndMs = (CFAbsoluteTimeGetCurrent() - ndStart) * 1000.0;
     g_logPresentWaitUs.fetch_add((uint64_t)(ndMs * 1000.0),
                                  std::memory_order_relaxed); // LOGSYS
+    if (ndMs > 250.0) IOS_NoteNextDrawableSlow();
     if (ndMs > 50.0) {
         static double s_lastNdLog = 0;
         double ndNow = CFAbsoluteTimeGetCurrent();
@@ -2705,6 +2764,8 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
         static uint64_t s_lastSerUs = 0, s_lastWaitUs = 0;
         static double s_lastSpikeLog = 0;
         static unsigned s_suppressed = 0;
+        static double s_suppWorstMs = 0, s_suppBuildMs = 0, s_suppWaitMs = 0;
+        static double s_lastReplayMsTotal = 0;
         const double now = CFAbsoluteTimeGetCurrent();
         if (s_launchTime == 0) s_launchTime = now;
         MetalShaderCompileStats lst;
@@ -2716,13 +2777,16 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
         const unsigned evict = g_metalMemPipeEvicted.load(std::memory_order_relaxed);
         if (s_lastPresent > 0) {
             const double frameMs = (now - s_lastPresent) * 1000.0;
-            if ((uint64_t)(frameMs * 1000.0) > s_worstFrameUs)
+            // FIXALL item12: bg-spanning interval is not a frame
+            if (frameMs < 5000.0 && !IOS_AppInBackground()
+                && (uint64_t)(frameMs * 1000.0) > s_worstFrameUs)
                 s_worstFrameUs = (uint64_t)(frameMs * 1000.0);
             if (frameMs > 50.0 && !Metal_ArchiveFillActive()) {
                 if (now - s_lastSpikeLog >= 1.0) {
                     char map[64]; const char *ctx = "menu";
                     Metal_CurrentMapAndContext(map, sizeof(map), &ctx);
-                    Metal_Log("framespike: frame=%u ms=%.0f map=%s context=%s pipeBuilds=%u buildMs=%.1f archiveAddMs=%.1f serializeMs=%.1f evicts=%u presentWaitMs=%.1f suppressed=%u",
+                    IOS_LogsysCount(0);
+                    Metal_Log("framespike: frame=%u ms=%.0f map=%s context=%s pipeBuilds=%u buildMs=%.1f archiveAddMs=%.1f serializeMs=%.1f evicts=%u presentWaitMs=%.1f suppressed=%u suppWorstMs=%.0f suppBuildMs=%.1f suppWaitMs=%.1f replayMs=%.0f",
                               s_frameIndex, frameMs, map, ctx,
                               s_pipeMisses - s_lastMiss,
                               (buildUs - s_lastBuildUs) / 1000.0,
@@ -2730,11 +2794,15 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
                               (serUs - s_lastSerUs) / 1000.0,
                               evict - s_lastEvict,
                               (waitUs - s_lastWaitUs) / 1000.0,
-                              s_suppressed);
+                              s_suppressed, s_suppWorstMs, s_suppBuildMs, s_suppWaitMs,
+                              s_replayMsTotal - s_lastReplayMsTotal);
                     s_lastSpikeLog = now;
-                    s_suppressed = 0;
+                    s_suppressed = 0; s_suppWorstMs = 0; s_suppBuildMs = 0; s_suppWaitMs = 0;
                 } else {
                     ++s_suppressed;
+                    if (frameMs > s_suppWorstMs) s_suppWorstMs = frameMs;
+                    s_suppBuildMs += (buildUs - s_lastBuildUs) / 1000.0;
+                    s_suppWaitMs += (waitUs - s_lastWaitUs) / 1000.0;
                 }
             }
         }
@@ -2745,6 +2813,7 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
         s_lastAddUs = addUs;
         s_lastSerUs = serUs;
         s_lastWaitUs = waitUs;
+        s_lastReplayMsTotal = s_replayMsTotal;
     }
     Metal_DrainDeferredReleases(); // BOUNDFIX: parent refs, once per frame
     // linefix2 (O): a null stored RT is ambiguous — a scene-RT clear
@@ -2901,7 +2970,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -2977,9 +3046,11 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                                   // centroid (glow-only pixels).
                                   unsigned *fmtOut = nullptr,
                                   float *lumaGrid = nullptr,
-                                  bool centSweep = false) // GLOWSWEEP: centBBox[6..13]
+                                  bool centSweep = false, // GLOWSWEEP: centBBox[6..13]
+                                  float *whiteFrac = nullptr) // FIXALL presented
 {
     meanR = meanG = meanB = maxV = 0.0f;
+    if (whiteFrac) *whiteFrac = 0.0f;
     if (alphaMean) *alphaMean = 0.0f;
     if (alphaMax) *alphaMax = 0.0f;
     if (quadMax) quadMax[0] = quadMax[1] = quadMax[2] = quadMax[3] = 0.0f;
@@ -2997,8 +3068,32 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
         return false;
     }
     MetalSurface *srcSurf = Metal_Unwrap<MetalSurface>(rtSurf);
+    // FIXALL SCENE readback: SCENE surface is backbuffer placeholder
+    // (tex nil by design, drawable nil after Present). Retained
+    // swapchain tex is the presented frame; read via temp surface so
+    // placeholder tex stays nil (next frame never renders into it).
+    if (srcSurf && !srcSurf->tex && rtId == R_RENDERTARGET_SCENE
+        && s_swapChain && s_swapChain->backbuffer.tex) {
+        static MetalSurface *s_sceneTemp = nullptr;
+        static IDirect3DSurface9 *s_sceneTempWrap = nullptr;
+        if (!s_sceneTemp) {
+            s_sceneTemp = new(std::nothrow) MetalSurface;
+            if (s_sceneTemp && Metal_Wrap(s_sceneTemp, &s_sceneTempWrap) != S_OK) {
+                s_sceneTemp = nullptr; s_sceneTempWrap = nullptr;
+            }
+        }
+        if (s_sceneTemp && s_sceneTempWrap) {
+            s_sceneTemp->tex = s_swapChain->backbuffer.tex;
+            s_sceneTemp->format = state ? state->backBufferFormat : D3DFMT_A8R8G8B8;
+            s_sceneTemp->width = (unsigned)s_sceneTemp->tex.width;
+            s_sceneTemp->height = (unsigned)s_sceneTemp->tex.height;
+            s_sceneTemp->isDepth = false;
+            s_sceneTemp->device = state ? state->device : nil;
+            srcSurf = s_sceneTemp; rtSurf = s_sceneTempWrap;
+        }
+    }
     if (!srcSurf || !srcSurf->tex) {
-        if (failReason) *failReason = "NULL_TEX";
+        if (failReason) *failReason = (rtId == R_RENDERTARGET_SCENE) ? "NULL_TEX_NO_PRESENTED" : "NULL_TEX";
         return false;
     }
     // GLOWAPPLY2: tex dims win — SCENE's surface is the backbuffer
@@ -3088,6 +3183,7 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                 lumaGrid[gy * 128 + gx] += (float)(0.299 * r + 0.587 * g + 0.114 * b);
             }
             sumR += r; sumG += g; sumB += b; sumA += a;
+            if (whiteFrac && r > 0.9 && g > 0.9 && b > 0.9) *whiteFrac += 1.0f;
             if (r > maxD) maxD = r;
             if (g > maxD) maxD = g;
             if (b > maxD) maxD = b;
@@ -3113,6 +3209,7 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
         }
     }
     destSurf->UnlockRect();
+    if (whiteFrac) *whiteFrac = (float)(*whiteFrac / count);
     meanR = (float)(sumR / count);
     meanG = (float)(sumG / count);
     meanB = (float)(sumB / count);
@@ -3756,6 +3853,26 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 baok ? "ok" : "FAIL", baw, bah, scFmt, bar, bag, bab, bac[0], bac[1], bac[4], bac[5],
                 diffCentX, diffCentY, diffMean, poc[4], poc[5],
                 rswhy, bawhy);
+            { // FIXALL items 2/18 verdicts (photo decides PASS; log = ARMED/FAIL)
+                static unsigned s_lastMenuVerdictFrame = 0;
+                char vmap[64]; const char *vctx = "menu";
+                Metal_CurrentMapAndContext(vmap, sizeof(vmap), &vctx);
+                if (!strcmp(vctx, "menu") && s_frameIndex - s_lastMenuVerdictFrame >= 900) {
+                    s_lastMenuVerdictFrame = s_frameIndex;
+                    float c130[4]={0,0,0,0},c135[4]={0,0,0,0},c136[4]={0,0,0,0};
+                    void RB_GetBloomDiagConsts2(float*,float*,float*);
+                    RB_GetBloomDiagConsts2(c130,c135,c136);
+                    IOS_Verdict(2, "bloom-pc", baok ? "ARMED" : "FAIL",
+                        "pingMean=(%.3f,%.3f,%.3f) pingMax=%.3f sceneMean=(%.3f,%.3f,%.3f) resolvedMean=(%.3f,%.3f,%.3f) diffMean=%.4f c130=(%.4f,%.4f,%.4f,%.4f) c135=(%.3f,%.3f,%.3f) c136=(%.3f,%.3f,%.3f) loGainX=0.35 sceneWhy=%s photo=pending pcBar=0.375 pcShaft=0.177 pcTopR=0.513",
+                        pgr,pgg,pgb,pgmax,bar,bag,bab,rsr,rsg,rsb,diffMean,
+                        c130[0],c130[1],c130[2],c130[3],c135[0],c135[1],c135[2],c136[0],c136[1],c136[2],bawhy);
+                    extern int g_iosGradeApplied; extern unsigned g_iosGradeFrames, g_iosGradeAppliedFrames;
+                    float gfrac = g_iosGradeFrames ? (float)g_iosGradeAppliedFrames/(float)g_iosGradeFrames : 0.0f;
+                    IOS_Verdict(18, "menugrade", (gfrac > 0.5f) ? "ARMED" : "FAIL",
+                        "gradeApplied=%d gradeAppliedFrac=%.3f grade=(0.88,1.22,1.18) lift=0.09 sceneMean=(%.3f,%.3f,%.3f) pcWhole=(0.179,0.192,0.177) photo=pending",
+                        g_iosGradeApplied, gfrac, bar, bag, bab);
+                }
+            }
             // Phase 2 (blacksum): the black-screen verdict — resolve
             // ran + draws happened + scene mean ~0 means BLACK. The
             // RESOLVED_SCENE mean is the downsample's input, read
@@ -3940,6 +4057,41 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         s_savedOk = svOk;
         s_savedFrame = s_frameIndex;
     }
+    // FIXALL presented probe: flashframe (item4) / hit RB (item14)
+    if (s_presentedDue > 0) {
+        --s_presentedDue; ++s_presentedFrames;
+        float pr=0,pg=0,pb=0,pmax=0,pwhite=0; unsigned pw=0,ph=0;
+        const char *pwhy = "none";
+        bool pok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, pr,pg,pb,pmax,pw,ph,&pwhy,
+                                         nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,false,&pwhite);
+        float pmean = (pr+pg+pb)/3.0f;
+        if (pok) {
+            if (pwhite > s_presentedMaxWhite) s_presentedMaxWhite = pwhite;
+            if (pmean > s_presentedMaxMean) s_presentedMaxMean = pmean;
+        }
+        if (s_presentedItem == 4) {
+            char fmap[64]; const char *fctx="menu"; Metal_CurrentMapAndContext(fmap,sizeof(fmap),&fctx);
+            int movie = 0; if (Dvar_FindVar("com_movieIsPlaying")) movie = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
+            IOS_DiagNote("flashframe: frame=%u ok=%d mean=(%.3f,%.3f,%.3f) whiteFrac=%.3f max=%.3f movie=%d map=%s why=%s",
+                         s_frameIndex, pok?1:0, pr,pg,pb,pwhite,pmax,movie,fmap,pwhy);
+            printf("flashframe: frame=%u ok=%d mean=(%.3f,%.3f,%.3f) whiteFrac=%.3f max=%.3f movie=%d map=%s why=%s\n",
+                   s_frameIndex, pok?1:0, pr,pg,pb,pwhite,pmax,movie,fmap,pwhy); fflush(stdout);
+        }
+        if (s_presentedDue == 0) {
+            if (s_presentedItem == 4)
+                IOS_Verdict(4, "white-flash", !pok ? "FAIL" : (s_presentedMaxWhite < 0.05f ? "PASS" : "FAIL"),
+                    "frames=%u maxWhiteFrac=%.3f maxMean=%.3f savedMean=(%.3f,%.3f,%.3f) why=%s",
+                    s_presentedFrames, s_presentedMaxWhite, s_presentedMaxMean,
+                    s_savedMean[0],s_savedMean[1],s_savedMean[2],pwhy);
+            else if (s_presentedItem == 14) {
+                float rb = pb > 0.001f ? pr/pb : 0.0f;
+                IOS_Verdict(14, "hit-veil",
+                    !pok ? "FAIL" : ((s_hitSigDraws==1 && rb>1.5f) ? "PASS" : "FAIL"),
+                    "map=%s vbCol=0x%08x sigDrawsFrame=%u blend=src5/dst6 presentedMean=(%.3f,%.3f,%.3f) presentedRB=%.2f why=%s",
+                    s_hitMap, s_hitVbCol, s_hitSigDraws, pr,pg,pb,rb,pwhy);
+            }
+        }
+    }
     s_totalDraws += s_frameDraws; // cumulative draws for texsum
     s_lastFrameDraws = s_frameDraws; // black-gap snapshot (6h round): keep
                                      // the ended frame's draw count for
@@ -4108,6 +4260,13 @@ extern "C" void IOS_ProbeRequestSavedRead(int frames)
 {
     if (frames > s_savedReadDue)
         s_savedReadDue = frames;
+}
+extern "C" void IOS_ProbeRequestPresentedRead(int frames, int item)
+{
+    if (frames > s_presentedDue) {
+        s_presentedDue = frames; s_presentedItem = item;
+        s_presentedFrames = 0; s_presentedMaxWhite = 0; s_presentedMaxMean = 0;
+    }
 }
 
 // PROBES1 P8 (metalsum): snapshot every counter (relaxed atomics;
@@ -5408,8 +5567,11 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                     snap.vsConst[66][0], snap.vsConst[66][1], snap.vsConst[66][2], snap.vsConst[66][3],
                     snap.vsConst[67][0], snap.vsConst[67][1], snap.vsConst[67][2], snap.vsConst[67][3]);
                 IOS_DiagSummary("skydraw2",
-                    "skydraw2: frame=%u psC5=(%.4g,%.4g,%.4g,%.4g) psC6=(%.4g,%.4g,%.4g,%.4g) psC10=(%.4g,%.4g,%.4g,%.4g) psC11=(%.4g,%.4g,%.4g,%.4g) s0=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s1=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s2=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s3=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s4=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u)",
-                    s_frameIndex,
+                    "skydraw2: frame=%u s0ptr=%p rt=%ux%u vp=%ux%u psC5=(%.4g,%.4g,%.4g,%.4g) psC6=(%.4g,%.4g,%.4g,%.4g) psC10=(%.4g,%.4g,%.4g,%.4g) psC11=(%.4g,%.4g,%.4g,%.4g) s0=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s1=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s2=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s3=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u) s4=%ux%u fmt=%u type=%u lv=%u samp=(%u,%u,%u,%u,%u,%u)",
+                    s_frameIndex, (const void*)state->boundTexture[0],
+                    state->backBufferWidth, state->backBufferHeight,
+                    state->viewportSet ? (unsigned)state->viewport.Width : 0,
+                    state->viewportSet ? (unsigned)state->viewport.Height : 0,
                     snap.psConst[5][0], snap.psConst[5][1], snap.psConst[5][2], snap.psConst[5][3],
                     snap.psConst[6][0], snap.psConst[6][1], snap.psConst[6][2], snap.psConst[6][3],
                     snap.psConst[10][0], snap.psConst[10][1], snap.psConst[10][2], snap.psConst[10][3],
@@ -5437,6 +5599,13 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                     (const void *)state->boundTexture[2],
                     (const void *)state->boundTexture[3],
                     (const void *)state->boundTexture[4]);
+                { char smap[64]; const char *sctx="menu"; Metal_CurrentMapAndContext(smap,sizeof(smap),&sctx);
+                  IOS_Verdict(3, "white-sky", "ARMED",
+                    "map=%s context=%s mat=%s tech=%d s0=%ux%u fmt=%u s0ptr=%p vsC36=(%.4g,%.4g,%.4g,%.4g) psC10=%.4g photoStreaks=pending",
+                    smap, sctx, s_skyArmMat, s_skyArmTech, snap.tex[0].w, snap.tex[0].h, snap.tex[0].fmt,
+                    (const void*)state->boundTexture[0],
+                    snap.vsConst[36][0],snap.vsConst[36][1],snap.vsConst[36][2],snap.vsConst[36][3],
+                    snap.psConst[10][0]); }
             }
         }
     }
@@ -5465,7 +5634,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
         {
             static unsigned s_hv6Frame = 0, s_hv6Draws = 0;
             if (s_hv6Frame != s_frameIndex) { s_hv6Frame = s_frameIndex; s_hv6Draws = 0; }
-            ++s_hv6Draws;
+            // HITVEIL7: count signature draws only (was every gated draw)
             MetalVertexDecl *hv6Decl = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
             int hv6Off = -1;
             if (hv6Decl) for (unsigned i = 0; i < hv6Decl->count && i < 64; ++i)
@@ -5475,23 +5644,40 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                 if (vb6 && vb6->buf && vb6->buf.contents) {
                     unsigned sigVerts = 0; unsigned sigCol = 0; int firstVert = -1;
                     unsigned vcount = (unsigned)primCount * 3; if (vcount > 256) vcount = 256;
+                    // HITVEIL7 index-aware: read indices + baseVertex
+                    MetalBuffer *ib6 = state->indexBuffer ? Metal_Unwrap<MetalBuffer>(state->indexBuffer) : nullptr;
                     for (unsigned vi = 0; vi < vcount; ++vi) {
+                        unsigned vertIdx = vi;
+                        if (ib6 && ib6->buf && ib6->buf.contents) {
+                            size_t ioff = ((size_t)startIndex + vi) * 2;
+                            if (ioff + 2 > ib6->buf.length) break;
+                            unsigned short idx; memcpy(&idx, (const char*)ib6->buf.contents + ioff, 2);
+                            vertIdx = idx;
+                        }
                         size_t off = (size_t)state->streamOffset[0]
-                            + (size_t)((baseVertexIndex > 0 ? baseVertexIndex : 0) + vi) * state->streamStride[0]
+                            + (size_t)((baseVertexIndex > 0 ? baseVertexIndex : 0) + vertIdx) * state->streamStride[0]
                             + (size_t)hv6Off;
                         if (off + 4 > vb6->buf.length) break;
                         unsigned c; memcpy(&c, (const char *)vb6->buf.contents + off, 4);
                         unsigned A=(c>>24)&0xff, R=(c>>16)&0xff, G=(c>>8)&0xff, B=c&0xff;
                         if (A > 0 && R != 0 && G == 0 && B == 0) { ++sigVerts; sigCol = c; if (firstVert < 0) firstVert = (int)vi; }
                     }
-                    if (sigVerts)
+                    if (sigVerts) {
+                        ++s_hv6Draws;
+                        { char hmap[64]; const char *hctx="menu"; Metal_CurrentMapAndContext(hmap,sizeof(hmap),&hctx);
+                          if (strcmp(hmap,"frontend")!=0 && strcmp(hmap,"?")!=0) {
+                              s_hitSigDraws = s_hv6Draws; s_hitVbCol = sigCol;
+                              snprintf(s_hitMap, sizeof(s_hitMap), "%s", hmap);
+                              IOS_ProbeRequestPresentedRead(1, 14);
+                          } }
                         IOS_DiagSummary("hitveil6",
-                            "hitveil6: frame=%u prims=%u veilVert=%d sigVerts=%u vbCol=0x%08x drawsFrame=%u cw=0x%x blendEn=%u src%u/dst%u",
+                            "hitveil7: frame=%u prims=%u veilVert=%d sigVerts=%u vbCol=0x%08x drawsFrame=%u cw=0x%x blendEn=%u src%u/dst%u",
                             s_frameIndex, (unsigned)primCount, firstVert, sigVerts, sigCol, s_hv6Draws,
                             (unsigned)state->renderState[D3DRS_COLORWRITEENABLE],
                             unsigned(state->renderState[D3DRS_ALPHABLENDENABLE]),
                             unsigned(state->renderState[D3DRS_SRCBLEND]),
                             unsigned(state->renderState[D3DRS_DESTBLEND]));
+                    }
                 }
             }
         }

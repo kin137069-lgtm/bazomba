@@ -696,7 +696,7 @@ void __cdecl RB_DrawFullScreenColoredQuad(
       // each second), so convolution/remap/blur/smooth transforms
       // were never logged. Category = material name.
       IOS_DiagSummary((material && material->info.name) ? material->info.name : "glowprobeNull",
-          "glowprobe: mat=%s rt=%dx%d projVp=(%d,%d %dx%d) sceneVp=(%d,%d %dx%d) behavior=%d scEn=%d sc=(%d,%d %dx%d) clipScale=(%.4f,%.4f) clipOff=(%.4f,%.4f) c121=(%.5f,%.5f,%.5f,%.5f) c122=(%.5f,%.5f,%.5f,%.5f) c123=(%.4f,%.4f,%.4f,%.4f) c124=(%.4f,%.4f,%.4f,%.4f) c133=(%.4f,%.4f,%.4f,%.4f)",
+          "glowprobe: mat=%s rt=%dx%d projVp=(%d,%d %dx%d) sceneVp=(%d,%d %dx%d) behavior=%d scEn=%d sc=(%d,%d %dx%d) clipScale=(%.4f,%.4f) clipOff=(%.4f,%.4f) c121=(%.5f,%.5f,%.5f,%.5f) c122=(%.5f,%.5f,%.5f,%.5f) c123=(%.4f,%.4f,%.4f,%.4f) c124=(%.4f,%.4f,%.4f,%.4f) c133=(%.4f,%.4f,%.4f,%.4f) c130=(%.4f,%.4f,%.4f,%.4f) c135=(%.4f,%.4f,%.4f,%.4f) c136=(%.4f,%.4f,%.4f,%.4f)",
           (material && material->info.name) ? material->info.name : "(null)",
           gfxCmdBufSourceState.renderTargetWidth,
           gfxCmdBufSourceState.renderTargetHeight,
@@ -719,11 +719,31 @@ void __cdecl RB_DrawFullScreenColoredQuad(
           gfxCmdBufSourceState.input.consts[122][0], gfxCmdBufSourceState.input.consts[122][1], gfxCmdBufSourceState.input.consts[122][2], gfxCmdBufSourceState.input.consts[122][3],
           gfxCmdBufSourceState.input.consts[123][0], gfxCmdBufSourceState.input.consts[123][1], gfxCmdBufSourceState.input.consts[123][2], gfxCmdBufSourceState.input.consts[123][3],
           gfxCmdBufSourceState.input.consts[124][0], gfxCmdBufSourceState.input.consts[124][1], gfxCmdBufSourceState.input.consts[124][2], gfxCmdBufSourceState.input.consts[124][3],
-          gfxCmdBufSourceState.input.consts[133][0], gfxCmdBufSourceState.input.consts[133][1], gfxCmdBufSourceState.input.consts[133][2], gfxCmdBufSourceState.input.consts[133][3]);
+          gfxCmdBufSourceState.input.consts[133][0], gfxCmdBufSourceState.input.consts[133][1], gfxCmdBufSourceState.input.consts[133][2], gfxCmdBufSourceState.input.consts[133][3],
+          gfxCmdBufSourceState.input.consts[130][0], gfxCmdBufSourceState.input.consts[130][1], gfxCmdBufSourceState.input.consts[130][2], gfxCmdBufSourceState.input.consts[130][3],
+          gfxCmdBufSourceState.input.consts[135][0], gfxCmdBufSourceState.input.consts[135][1], gfxCmdBufSourceState.input.consts[135][2], gfxCmdBufSourceState.input.consts[135][3],
+          gfxCmdBufSourceState.input.consts[136][0], gfxCmdBufSourceState.input.consts[136][1], gfxCmdBufSourceState.input.consts[136][2], gfxCmdBufSourceState.input.consts[136][3]);
       gfxCmdBufState.viewport = vp;
       R_HW_SetViewport(gfxCmdBufState.prim.device, &vp,
                        gfxCmdBufState.depthRangeNear,
                        gfxCmdBufState.depthRangeFar);
+      // FIXALL item11 bloom-viewport counters + verdict at >=60 quads
+      if (material && material->info.name && !strncmp(material->info.name, "bloom_", 6)) {
+          static unsigned s_bq=0, s_bqNe=0, s_bqHwMis=0; static int s_bqVerdict=0;
+          ++s_bq;
+          if (gfxCmdBufSourceState.viewportBehavior == GFX_USE_VIEWPORT_FULL
+              && (vp.width != gfxCmdBufSourceState.renderTargetWidth
+                  || vp.height != gfxCmdBufSourceState.renderTargetHeight || vp.x || vp.y)) ++s_bqNe;
+          if ((s_bq % 10) == 0) { // sampled HW readback after R_HW_SetViewport
+              extern "C" void IOS_MetalHWViewport(unsigned*,unsigned*,unsigned*,unsigned*);
+              unsigned hx=0,hy=0,hw=0,hh=0; IOS_MetalHWViewport(&hx,&hy,&hw,&hh);
+              if ((int)hx!=vp.x||(int)hy!=vp.y||(int)hw!=vp.width||(int)hh!=vp.height) ++s_bqHwMis;
+          }
+          if (s_bq >= 60 && !s_bqVerdict) { s_bqVerdict = 1;
+              extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+              IOS_Verdict(11, "bloom-viewport", (s_bqNe==0 && s_bqHwMis==0) ? "PASS" : "FAIL",
+                  "bloomQuads=%u,projVpNeRtFull=%u,hwVpMismatch=%u", s_bq, s_bqNe, s_bqHwMis); }
+      }
     }
   }
 #endif

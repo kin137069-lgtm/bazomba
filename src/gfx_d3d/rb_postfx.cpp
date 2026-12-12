@@ -115,6 +115,10 @@ static float s_bloomDiagBpClamped[4] = {1.0f, 1.0f, 1.0f, 1.0f};
 static float s_bloomDiagC123 = 0.0f;
 static float s_bloomDiagC128 = 0.0f;
 static float s_bloomDiagC129 = 0.0f;
+static float s_bloomDiagC130[4]={0,0,0,0}, s_bloomDiagC135[4]={0,0,0,0}, s_bloomDiagC136[4]={0,0,0,0};
+int g_iosGradeApplied = 0; unsigned g_iosGradeFrames=0, g_iosGradeAppliedFrames=0;
+void RB_GetBloomDiagConsts2(float *c130,float *c135,float *c136){
+  for(int i=0;i<4;i++){ if(c130)c130[i]=s_bloomDiagC130[i]; if(c135)c135[i]=s_bloomDiagC135[i]; if(c136)c136[i]=s_bloomDiagC136[i]; } }
 
 void RB_GetBloomDiagConsts(float *bpClamped, float *c123, float *c128, float *c129) {
     if (bpClamped) {
@@ -457,6 +461,9 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   s_bloomDiagC123 = gfxCmdBufSourceState.input.consts[123][0];
   s_bloomDiagC128 = gfxCmdBufSourceState.input.consts[128][0];
   s_bloomDiagC129 = gfxCmdBufSourceState.input.consts[129][0];
+  for (int i=0;i<4;i++){ s_bloomDiagC130[i]=gfxCmdBufSourceState.input.consts[130][i];
+    s_bloomDiagC135[i]=gfxCmdBufSourceState.input.consts[135][i];
+    s_bloomDiagC136[i]=gfxCmdBufSourceState.input.consts[136][i]; }
   return (float)((float)((float)(viewInfo->bloom.bloomExpansionWeights[0] + viewInfo->bloom.bloomExpansionWeights[1])
                        + viewInfo->bloom.bloomExpansionWeights[2])
                + viewInfo->bloom.bloomExpansionWeights[3]) != 0.0;
@@ -1342,12 +1349,15 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
         float lightRB = (filmSum->filmLightTint[2] != 0.0f)
             ? filmSum->filmLightTint[0] / filmSum->filmLightTint[2] : 0.0f;
         IOS_DiagSummary("film",
-            "filmsum: t=%.1f temp=(%.0f,%.0f,%.0f) darkT_RB=%.2f midT_RB=%.2f lightT_RB=%.2f contrast=%.2f sat=%.2f filmEn=%d",
+            "filmsum: t=%.1f temp=(%.0f,%.0f,%.0f) darkT_RB=%.2f midT_RB=%.2f lightT_RB=%.2f contrast=%.2f sat=%.2f filmEn=%d gradeApplied=%d grade=(0.88,1.22,1.18) gradeFrac=%.3f",
             (double)Sys_Milliseconds() / 1000.0,
             filmSum->filmColorTemp[0], filmSum->filmColorTemp[1], filmSum->filmColorTemp[2],
             darkRB, midRB, lightRB,
             filmSum->filmContrast[0], filmSum->filmSaturation[0],
-            filmSum->enabled ? 1 : 0);
+            filmSum->enabled ? 1 : 0,
+            (viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f && viewInfo->bloom.bloomColorScale[0] < 0.55f
+             && viewInfo->bloom.bloomColorScale[1] < 0.55f && viewInfo->bloom.bloomColorScale[2] < 0.55f) ? 1 : 0,
+            g_iosGradeFrames ? (float)g_iosGradeAppliedFrames / (float)g_iosGradeFrames : 0.0f);
     }
     float filmMidEnd; // xmm0_4
     float v3; // xmm0_4
@@ -1379,19 +1389,25 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     // menugrade (2026-12-12 pic vs PC target): Hamza mean (0.159,0.152,0.146) warm R>G;
     // PC mean (0.179,0.192,0.177) cooler G>R, brighter, teal ceiling. Menu-only channel gains toward PC.
     float menuGrade[3] = { 1.0f, 1.0f, 1.0f };
+    ++g_iosGradeFrames; g_iosGradeApplied = 0;
+    // FIXALL item18 (logs-0111 pics): main whole (0.147,0.133,0.123) RB1.19
+    // vs PC (0.179,0.192,0.177) RB1.01; filmEn cycles 0/1 and cs=0.498-0.500
+    // sat on the old gate edge, so grade applied only ~half the frames.
+    // Gate widened cs<0.55, film.enabled dropped (constants graded whenever
+    // the matrix is used), gains strengthened toward measured PC ratios.
     if ( viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
-         && viewInfo->bloom.bloomColorScale[0] < 0.5f
-         && viewInfo->bloom.bloomColorScale[1] < 0.5f
-         && viewInfo->bloom.bloomColorScale[2] < 0.5f
-         && viewInfo->film.enabled )
+         && viewInfo->bloom.bloomColorScale[0] < 0.55f
+         && viewInfo->bloom.bloomColorScale[1] < 0.55f
+         && viewInfo->bloom.bloomColorScale[2] < 0.55f )
     {
         for ( int ci = 0; ci < 3; ++ci )
             if ( filmContrastEff[ci] > 1.15f ) filmContrastEff[ci] = 1.15f;
-        filmLift = 0.06f;
-        menuGrade[0] = 0.94f; menuGrade[1] = 1.10f; menuGrade[2] = 1.06f;
+        filmLift = 0.09f;
+        menuGrade[0] = 0.88f; menuGrade[1] = 1.22f; menuGrade[2] = 1.18f;
+        g_iosGradeApplied = 1; ++g_iosGradeAppliedFrames;
         static bool s_menudarkLogged = false;
         if ( !s_menudarkLogged ) { s_menudarkLogged = true;
-            Com_Printf(14, "menudark: contrastCap=1.15 lift=0.06 grade=(0.94,1.10,1.06) cs=(%.3f,%.3f,%.3f)\n",
+            Com_Printf(14, "menudark: contrastCap=1.15 lift=0.09 grade=(0.88,1.22,1.18) cs=(%.3f,%.3f,%.3f)\n",
                 viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1], viewInfo->bloom.bloomColorScale[2]); }
     }
     if (r_filmTweakRangeDebug->current.enabled)
@@ -3007,6 +3023,8 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
               // measured logs-2301 (zeros until frame 420 %30==0).
               // Force fresh reads for the first 6 frames.
               IOS_ProbeRequestSavedRead(6);
+              { extern "C" void IOS_ProbeRequestPresentedRead(int,int);
+                IOS_ProbeRequestPresentedRead(12, 4); } // FIXALL item4 flashframe
           }
           s_shockWasOn = shockOn;
           if (ms.frame <= s_shockBurstUntil) {

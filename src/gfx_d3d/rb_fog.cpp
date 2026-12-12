@@ -12,6 +12,7 @@
 // (metal_device.mm); the washlog below prints it so a washlog line
 // can be matched to a build/screenshot without cross-referencing.
 extern const char *Metal_TexSumSubst(void);
+float g_iosLastYaw = 0, g_iosLastPitch = 0; // FIXALL menuview verdict
 #endif
 
 void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
@@ -79,7 +80,9 @@ void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
             // yaw/pitch from the forward vector (CoD convention:
             // forward = (cos p * cos y, cos p * sin y, -sin p)).
             yawDeg = atan2f(fwd[1], fwd[0]) * (180.0f / 3.14159265f);
+            { extern float g_iosLastYaw, g_iosLastPitch; g_iosLastYaw = yawDeg; }
             pitchDeg = -asinf(fwd[2]) * (180.0f / 3.14159265f);
+            g_iosLastPitch = pitchDeg;
             sunLen = sqrtf(sun->dir[0] * sun->dir[0] + sun->dir[1] * sun->dir[1] + sun->dir[2] * sun->dir[2]);
             sunDirX = sunLen > 0.0f ? sun->dir[0] / sunLen : 0.0f;
             sunDirY = sunLen > 0.0f ? sun->dir[1] / sunLen : 0.0f;

@@ -23,14 +23,18 @@ int CL_MouseEvent(int x, int y, int dx, int dy);
 
 // Provided by the engine (win_input.h / win_local.h) — declared here to
 // avoid pulling the whole Win32 header set into the iOS build.
+static long s_sentDxTotal = 0, s_sentDyTotal = 0;
+extern "C" void IOS_SentMouseTotals(long *dx, long *dy) { *dx = s_sentDxTotal; *dy = s_sentDyTotal; }
 extern "C" void IN_MouseMove(void) {
     float dx = 0, dy = 0;
     if (IOS_PollMouseDelta(&dx, &dy)) {
-        // Feed the view-stick look into the engine. The deltas are
-        // pixels per frame (already sensitivity-scaled in
-        // IOS_PollMouseDelta), so the view turns while the stick is
-        // deflected and stops when it returns to centre.
-        CL_MouseEvent(0, 0, (int)dx, (int)dy);
+        // FIXALL item17: carry fractional remainders. (int)dx discarded
+        // <1pt/frame every poll, so a slow menu drag moved nothing.
+        static float remX = 0, remY = 0;
+        float tx = remX + dx, ty = remY + dy;
+        int ix = (int)tx, iy = (int)ty;
+        remX = tx - (float)ix; remY = ty - (float)iy;
+        if (ix || iy) { s_sentDxTotal += ix; s_sentDyTotal += iy; CL_MouseEvent(0, 0, ix, iy); }
     }
 }
 

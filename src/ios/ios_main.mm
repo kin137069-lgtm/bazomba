@@ -382,14 +382,15 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
     printf("[ios-diag] datainv: gameDir=%s\n", gameDir); fflush(stdout);
     IOS_DiagNote("datainv: gameDir=%s", gameDir);
     unsigned f; long long b;
+    // FIXALL item15 dir floors ~50% healthy (main319 kbz95 Common86 English72, 2026-12-11)
     BO1InventoryDir(gameDir, "main", &f, &b);
-    if (f == 0) { ++missingCount; strncat(missing, "main/ (.iwd files)\n", missingSize - strlen(missing) - 1); }
+    if (f < 150) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"main/ (only %u files, expected ~319 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
     BO1InventoryDir(gameDir, "kbz", &f, &b);
-    if (f == 0) { ++missingCount; strncat(missing, "kbz/ (.kbz files)\n", missingSize - strlen(missing) - 1); }
+    if (f < 45) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"kbz/ (only %u files, expected ~95 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
     BO1InventoryDir(gameDir, "zone/Common", &f, &b);
-    if (f == 0) { ++missingCount; strncat(missing, "zone/Common/ (.ff files)\n", missingSize - strlen(missing) - 1); }
+    if (f < 40) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"zone/Common/ (only %u files, expected ~86 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
     BO1InventoryDir(gameDir, "zone/English", &f, &b);
-    if (f == 0) { ++missingCount; strncat(missing, "zone/English/ (.ff files)\n", missingSize - strlen(missing) - 1); }
+    if (f < 35) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"zone/English/ (only %u files, expected ~72 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
     BO1InventoryDir(gameDir, "metal", &f, &b); // informational: shader cache state
     static const char *keyFiles[] = {
         "localization.txt", "main/fileSysCheck.cfg",
@@ -399,6 +400,8 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
         "zone/English/en_common.ff", "zone/English/en_patch.ff",
         "zone/English/en_frontend.ff",
     };
+    // FIXALL floors ~50% measured healthy sizes (half-copy catcher)
+    static const long long keyMinBytes[] = {1,1,6144,1048576,10485760,768000,20971520,1,65536,1,4096,204800};
     for (size_t i = 0; i < sizeof(keyFiles) / sizeof(keyFiles[0]); ++i) {
         char dir[1200], found[1200];
         snprintf(dir, sizeof(dir), "%s", gameDir);
@@ -414,13 +417,14 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
             }
         }
         long long sz = -1;
-        if (ok) ok = BO1FindCaseInsensitive(dir, leaf, found, sizeof(found), &sz) && sz > 0;
-        printf("[ios-diag] datainv: file=%s exists=%d bytes=%lld\n", keyFiles[i], ok ? 1 : 0, sz);
+        if (ok) ok = BO1FindCaseInsensitive(dir, leaf, found, sizeof(found), &sz) && sz >= keyMinBytes[i];
+        printf("[ios-diag] datainv: file=%s exists=%d bytes=%lld minBytes=%lld ok=%d\n", keyFiles[i], sz>=0?1:0, sz, keyMinBytes[i], ok?1:0);
         fflush(stdout);
-        IOS_DiagNote("datainv: file=%s exists=%d bytes=%lld", keyFiles[i], ok ? 1 : 0, sz);
+        IOS_DiagNote("datainv: file=%s exists=%d bytes=%lld minBytes=%lld ok=%d", keyFiles[i], sz>=0?1:0, sz, keyMinBytes[i], ok?1:0);
         if (!ok) {
             ++missingCount;
             strncat(missing, keyFiles[i], missingSize - strlen(missing) - 1);
+            if (sz > 0) strncat(missing, " (incomplete copy?)", missingSize - strlen(missing) - 1);
             strncat(missing, "\n", missingSize - strlen(missing) - 1);
         }
     }
@@ -429,25 +433,31 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
     return missingCount;
 }
 extern "C" void IOS_DataInventoryGate(const char *gameDir) {
+    int waitedSec = 0;
     for (;;) {
         char missing[1024];
-        if (BO1DataInventoryCheck(gameDir, missing, sizeof(missing)) == 0) {
+        int miss = BO1DataInventoryCheck(gameDir, missing, sizeof(missing));
+        if (miss == 0) {
             IOS_ShaderProgress(nullptr, -1.0f);
+            IOS_DiagNote("errpop: verdict=%s missing=0 waitedSec=%d", waitedSec?"PASS":"ARMED", waitedSec);
+            IOS_Verdict(15, "missing-popup", waitedSec ? "PASS" : "ARMED",
+                        "missing=0 waitedSec=%d popupFired=%d gameDir=%s", waitedSec, waitedSec?1:0, gameDir);
             return;
         }
         char text[1600];
         snprintf(text, sizeof(text),
                  "Game files missing — the game cannot start yet.\n\n"
-                 "Missing from Documents/BO1/:\n%s\n"
+                 "Missing from %s:\n%s\n"
                  "Copy the full BO1 folder into this app's Documents "
                  "(in LiveContainer: open this app's Documents), keeping "
                  "main/, kbz/, zone/Common/, zone/English/ and "
                  "localization.txt inside BO1.\n\n"
                  "Waiting — this screen clears by itself when the files arrive.",
-                 missing);
+                 gameDir, missing);
         IOS_ShaderProgress(text, -1.0f);
-        IOS_DiagNote("errpop: waiting for missing data");
-        sleep(2);
+        IOS_DiagNote("errpop: waiting for missing data missing=%d waitedSec=%d", miss, waitedSec);
+        IOS_Verdict(15, "missing-popup", "ARMED", "waiting=1 missing=%d waitedSec=%d gameDir=%s", miss, waitedSec, gameDir);
+        sleep(2); waitedSec += 2;
     }
 }
 
@@ -3426,11 +3436,11 @@ extern "C" int IOS_AppInBackground(void) {
     // backgrounded. The throttled serialize runs during play, but this
     // is the guarantee: the archive file in Documents/BO1/metal/ is
     // up to date when the session ends.
-    Metal_FlushShaderCache();
+    bool bgFlushOk = Metal_FlushShaderCache();
     printf("bazomba diag: app backgrounded (frame loop paused)\n");
     fflush(stdout);
     IOS_DiagNote("app backgrounded (frame loop paused)");
-    IOS_DiagMarkBackground(); // LOGSYS bgtimeline
+    IOS_DiagMarkBackground(); IOS_SetBgFlushOk(bgFlushOk ? 1 : 0); // after counter reset
     Metal_SessionSummaryLog("background"); // LOGSYS sessionsum
     // Build Q lifecycle log (L1): the drawable/layer state at background time.
     {
@@ -3596,6 +3606,7 @@ extern "C" int IOS_AppInBackground(void) {
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
     (void)application;
+    { bool flushOk = Metal_FlushShaderCache(); IOS_SetBgFlushOk(flushOk ? 1 : 0); }
     Metal_SessionSummaryLog("terminate"); // LOGSYS sessionsum
     IOS_DiagSessionEnd();
 }
