@@ -604,6 +604,7 @@ unsigned s_hitVerdictPresSamples = 0, s_hitVerdictPresDark = 0;
 struct HitCensusEntry { char mat[48]; int tech; unsigned prims; unsigned blendEn, src, dst, cw, vbCol, vpW, vpH, count, firstFrame; int path; float cov, bx0, by0, bx1, by1; };
 HitCensusEntry s_hitCensus[48]; unsigned s_hitCensusCount = 0, s_hitCensusOverflow = 0;
 float s_hitCensusBlackA = 0;
+unsigned s_hitFeedbackDraws = 0, s_hitVerdictFeedback = 0; // HITFBKILL
 void Metal_HitCensusNote(MetalDeviceState*, int, unsigned, unsigned, int);
 extern "C" void IOS_ProbeRequestPresentedRead(int frames, int item);
 void Metal_HitVerdictTrigger(const char *endReason) {
@@ -618,6 +619,7 @@ void Metal_HitVerdictTrigger(const char *endReason) {
     s_hitVerdictPresRGB[1] = s_hitPresMinRGB[1];
     s_hitVerdictPresRGB[2] = s_hitPresMinRGB[2];
     s_hitVerdictPresSamples = s_hitPresSamples;
+    s_hitVerdictFeedback = s_hitFeedbackDraws;
     s_hitVerdictPresDark = s_hitPresDarkFrames;
     s_hitPresMinMean = 1e9f; s_hitPresSamples = 0; s_hitPresDarkFrames = 0;
     s_hitActive = false; s_hitPeakAlpha = 0; s_hitPeakVbCol = 0;
@@ -3059,7 +3061,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL+HITCENSUS+HITCENSUS2+HITALL";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL+HITCENSUS+HITCENSUS2+HITALL+HITFBKILL";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -4301,21 +4303,24 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 // (alpha<=0.40), presented min mean>=0.08 and min G/B
                 // >=0.04 -- logs-1236 stock (retained 0.298, G 0.023)
                 // FAILs this; weak PASS criteria retired.
+                // HITFBKILL: stock veil retained=0.298 is old-good
+                // (logs-1358-old veil identical); PASS is presented
+                // frame + zero feedbackblend draws, not alpha cap.
                 int pass = pok && s_hitSigDraws==1 && pattern
                            && s_hitBlendEn && s_hitBlendSrc == 5 && s_hitBlendDst == 6
-                           && retained >= 0.60f
+                           && s_hitVerdictFeedback == 0
                            && s_hitVerdictPresSamples > 0
                            && s_hitVerdictPresDark == 0
                            && s_hitVerdictPresMin >= 0.08f
                            && s_hitVerdictPresRGB[1] >= 0.04f
                            && s_hitVerdictPresRGB[2] >= 0.04f;
                 IOS_Verdict(14, "hit-veil", pass ? "PASS" : "FAIL",
-                    "map=%s vbCol=0x%08x alpha=%.3f peakAlpha=%.3f end=%s retained=%.3f sigDrawsFrame=%u blendEn=%u blend=src%u/dst%u pattern=%d presMinMean=%.3f presMinRGB=(%.3f,%.3f,%.3f) presSamples=%u presDarkFrames=%u sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f killed=0 census=%u censusBlackA=%.3f censusOverflow=%u why=%s",
+                    "map=%s vbCol=0x%08x alpha=%.3f peakAlpha=%.3f end=%s retained=%.3f sigDrawsFrame=%u blendEn=%u blend=src%u/dst%u pattern=%d presMinMean=%.3f presMinRGB=(%.3f,%.3f,%.3f) presSamples=%u presDarkFrames=%u sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f killed=0 census=%u censusBlackA=%.3f censusOverflow=%u feedbackDraws=%u why=%s",
                     s_hitMap, s_hitVbCol, va, s_hitVerdictPeakAlpha, s_hitVerdictEnd, retained, s_hitSigDraws,
                     s_hitBlendEn, s_hitBlendSrc, s_hitBlendDst, pattern,
                     s_hitVerdictPresMin, s_hitVerdictPresRGB[0], s_hitVerdictPresRGB[1], s_hitVerdictPresRGB[2],
                     s_hitVerdictPresSamples, s_hitVerdictPresDark,
-                    pr,pg,pb,predR,predG,predB,predRB,s_hitCensusCount,s_hitCensusBlackA,s_hitCensusOverflow,pwhy);
+                    pr,pg,pb,predR,predG,predB,predRB,s_hitCensusCount,s_hitCensusBlackA,s_hitCensusOverflow,s_hitVerdictFeedback,pwhy);
             }
         }
     }
@@ -6153,6 +6158,7 @@ void Metal_HitCensusNote(MetalDeviceState *state, INT baseVertexIndex,
         }
     }
     const char *mat = g_metalCurrentMaterialName ? g_metalCurrentMaterialName : "?";
+    if (!strcmp(mat, "feedbackblend")) ++s_hitFeedbackDraws; // HITFBKILL
     bool hitMat = !strcmp(mat, "white") || !strcmp(mat, "hit_direction");
     if (path == 0 && cov < 0.20f && !hitMat) return;
     if (path != 0 && g_metalCurrentTechType != 4 && !hitMat) return;
@@ -6375,7 +6381,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                           // verdict when alpha falls below 0.05.
                           if (strcmp(hmap,"frontend")!=0 && strcmp(hmap,"?")!=0) {
                               if (sigAlpha >= 0.10f && (!s_hitActive || sigAlpha > s_hitPeakAlpha)) {
-                                  if (!s_hitActive) { s_hitCensusCount = 0; s_hitCensusOverflow = 0; s_hitCensusBlackA = 0; }
+                                  if (!s_hitActive) { s_hitCensusCount = 0; s_hitCensusOverflow = 0; s_hitCensusBlackA = 0; s_hitFeedbackDraws = 0; }
                                   s_hitActive = true;
                                   s_hitPeakAlpha = sigAlpha; s_hitPeakVbCol = sigCol;
                                   s_hitPeakSigDraws = s_hv6Draws;

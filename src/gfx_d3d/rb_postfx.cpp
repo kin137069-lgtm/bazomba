@@ -3240,6 +3240,31 @@ LABEL_29:
       RB_GenericFilterFX(viewInfo);
       sceneChanged = true;
     }
+#ifdef KISAK_IOS
+    // HITFBKILL (logs-1358-old vs logs-1343): old DXVK feedback alpha
+    // max 0.780 (height375, blurRadiusMin=3.84, blur~3.0); Metal
+    // height750 min=1.92 saturates alpha=1.0 for 8-9 frames over a
+    // dark/gray Gaussian source (pre-veil frame ~(0.07,0.07,0.08) vs
+    // scene ~(0.26,0.19,0.16); veil-only pred G/B 0.058/0.047 vs
+    // presented 0.021/0.023). Veil values identical old/Metal.
+    // Kill feedback blur on iOS like DOFKILL; stock veil untouched.
+    // Revert rule: if hit still black, remove this gate, do not stack.
+    if ( RB_UsingBlur(viewInfo) )
+    {
+      static unsigned int s_fbKillLastMs = 0;
+      unsigned int nowMs = Sys_Milliseconds();
+      if ( nowMs - s_fbKillLastMs >= 1000 )
+      {
+        s_fbKillLastMs = nowMs;
+        Com_Printf(14, "hitblurkill: feedbackBlend skipped blurRadius=%.3f sceneH=%d alphaWould=%.3f\n",
+                   viewInfo->blurRadius, gfxCmdBufSourceState.sceneViewport.height,
+                   gfxCmdBufSourceState.sceneViewport.height > 0
+                     ? (RB_GetBlurRadius(viewInfo->blurRadius) * gfxCmdBufSourceState.sceneViewport.height / 1440.0f > 1.0f
+                        ? 1.0f : RB_GetBlurRadius(viewInfo->blurRadius) * gfxCmdBufSourceState.sceneViewport.height / 1440.0f)
+                     : 0.0f);
+      }
+    }
+#else
     if ( RB_UsingBlur(viewInfo) )
     {
       blurRadius = RB_GetBlurRadius(viewInfo->blurRadius);
@@ -3259,6 +3284,7 @@ LABEL_29:
       RB_BlurScreen(viewInfo, blurRadius, !sceneChanged && !r_reflectionProbeGenerate->current.enabled);
       sceneChanged = true;
     }
+#endif
     if ( viewInfo->saveScreenFx.blendBlurredParam.enabled
       || viewInfo->saveScreenFx.blendFlashedParam.enabled
       || viewInfo->saveScreenFx.saveScreenParam.mode )
