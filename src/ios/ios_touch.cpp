@@ -48,6 +48,7 @@ void Sys_QueEvent(unsigned int time, sysEventType_t type, int value, int value2,
 int CL_MouseEvent(int x, int y, int dx, int dy);
 bool Key_IsCatcherActive(int localClientNum, int mask);
 int UI_IsFullscreen(int localClientNum);
+bool UI_MenuIsUI3D(int localClientNum); // ui_main.h:21, SP 3D frontend
 
 // fix-12: are we in a menu (not gameplay)? A menu is up when a key
 // catcher is active or a fullscreen UI is showing. The drag-to-look and
@@ -55,6 +56,20 @@ int UI_IsFullscreen(int localClientNum);
 // item under the finger and a drag does nothing.
 static int IOS_InMenu(void) {
     return (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
+}
+
+// MENUVIEW (Hamza order 2026-12-12): move view on menu. The SP 3D
+// frontend (main + zombies menu) already routes mouse deltas to the
+// view when the focused menu is UI3D (CL_MouseEvent, cl_input_mp.cpp:
+// UI_MenuIsUI3D term) — PC mouse-move parallax. iOS just never fed
+// deltas in a menu (fix-12 return). Now a drag on empty menu area
+// feeds the same look accumulator; 2D menus (settings etc.) get
+// nothing, so no cursor jump. Touch owner is decided at touch-down
+// by UIKit hit-testing: buttons receive their own touches and never
+// reach this layer, and a view-drag sliding over a button does not
+// click it.
+static int IOS_MenuViewDrag(void) {
+    return (IOS_InMenu() && UI_MenuIsUI3D(0)) ? 1 : 0;
 }
 
 // fix-15: IOS_MenuClick REMOVED. The fix-12 tap click (absolute mouse
@@ -259,7 +274,18 @@ extern "C" void IOS_SetRunButtonFrame(float x, float y, float w, float h) {
 }
 
 extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, float /*screenH*/) {
-    if (x < screenW * 0.45f && s_moveTouch < 0) {
+    if (IOS_MenuViewDrag() && s_viewTouch < 0) {
+        // MENUVIEW: in the 3D frontend every empty-area touch is a
+        // view drag, left side included (no move stick in menu).
+        s_viewTouch = touchId;
+        s_viewLastX = x; s_viewLastY = y;
+        static int s_menuViewLogged = 0;
+        if (!s_menuViewLogged) {
+            s_menuViewLogged = 1;
+            printf("menuview: drag-look active in UI3D menu\n");
+            fflush(stdout);
+        }
+    } else if (x < screenW * 0.45f && s_moveTouch < 0) {
         // Move stick. When visible, grab only within the fixed base +
         // margin; when hidden, grab anywhere on the left side
         // (positional, centre = touch-down point).
@@ -371,16 +397,15 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
             s_runZoneActive = inZone;
         }
     } else if (touchId == s_viewTouch) {
-        // fix-12: drag-to-look is GAMEPLAY ONLY. In a menu a drag does
-        // nothing — no look deltas, no arrow keys — so the view never
-        // scrolls the highlight too fast. The menu is navigated with
-        // the arrow buttons + Enter (fix-15), not by dragging.
-        if (IOS_InMenu()) return;
-        // Drag-to-look: the view follows the finger. The delta since
-        // the last event is the look delta (times sensitivity).
+        // MENUVIEW: drag-to-look in gameplay AND in the UI3D
+        // frontend menu (main/zombies). 2D menus still get nothing.
+        // Menu sensitivity 1.0 (parallax, not gameplay turn rate);
+        // engine view-angle limits clamp the rest.
+        if (IOS_InMenu() && !UI_MenuIsUI3D(0)) { s_viewLastX = x; s_viewLastY = y; return; }
         float dx = x - s_viewLastX, dy = y - s_viewLastY;
-        s_lookDx += dx * s_sensitivity;
-        s_lookDy += dy * s_sensitivity;
+        float sens = IOS_InMenu() ? 1.0f : s_sensitivity;
+        s_lookDx += dx * sens;
+        s_lookDy += dy * sens;
         s_viewLastX = x; s_viewLastY = y;
     }
 }
