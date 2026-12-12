@@ -600,6 +600,11 @@ float s_hitPresMinMean = 1e9f, s_hitPresMinRGB[3] = {0,0,0};
 unsigned s_hitPresSamples = 0, s_hitPresDarkFrames = 0;
 float s_hitVerdictPresMin = -1, s_hitVerdictPresRGB[3] = {0,0,0};
 unsigned s_hitVerdictPresSamples = 0, s_hitVerdictPresDark = 0;
+// HITCENSUS: deduped small-backbuffer-draw census for hit window.
+struct HitCensusEntry { char mat[48]; int tech; unsigned prims; unsigned blendEn, src, dst, cw, vbCol, vpW, vpH, count, firstFrame; int path; };
+HitCensusEntry s_hitCensus[48]; unsigned s_hitCensusCount = 0, s_hitCensusOverflow = 0;
+float s_hitCensusBlackA = 0;
+struct MetalDeviceState; static void Metal_HitCensusNote(MetalDeviceState*, int, unsigned, unsigned, int);
 extern "C" void IOS_ProbeRequestPresentedRead(int frames, int item);
 void Metal_HitVerdictTrigger(const char *endReason) {
     if (!s_hitActive) return;
@@ -616,6 +621,12 @@ void Metal_HitVerdictTrigger(const char *endReason) {
     s_hitVerdictPresDark = s_hitPresDarkFrames;
     s_hitPresMinMean = 1e9f; s_hitPresSamples = 0; s_hitPresDarkFrames = 0;
     s_hitActive = false; s_hitPeakAlpha = 0; s_hitPeakVbCol = 0;
+    for (unsigned ci = 0; ci < s_hitCensusCount; ++ci) {
+        HitCensusEntry &e = s_hitCensus[ci];
+        IOS_DiagNote("hitcensus: mat=%s tech=%d path=%d prims=%u count=%u firstFrame=%u blendEn=%u src%u/dst%u cw=0x%x vbCol=0x%08x vp=%ux%u",
+                     e.mat, e.tech, e.path, e.prims, e.count, e.firstFrame, e.blendEn, e.src, e.dst, e.cw, e.vbCol, e.vpW, e.vpH);
+    }
+    IOS_DiagNote("hitcensus: total=%u overflow=%u blackAlphaMax=%.3f", s_hitCensusCount, s_hitCensusOverflow, s_hitCensusBlackA);
     IOS_ProbeRequestPresentedRead(1, 14); // scene read + verdict next bookkeeping
 }
 // VIDFIX1 white-flash envelope episode (vidA): authored fullscreen
@@ -3045,7 +3056,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH+HITGB+HITKILL+HITCENSUS";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -4282,7 +4293,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 float predRB = predB > 0.001f ? predR/predB : 0.0f;
                 unsigned rB = (s_hitVbCol>>16)&0xff, gB = (s_hitVbCol>>8)&0xff, bB = s_hitVbCol&0xff;
                 int pattern = (rB >= 0x28 && rB <= 0x40 && gB <= 0x08 && bB <= 0x08); // stock (0.2,0,0)
-                float retained = 1.0f; // HITKILL: veil draw killed, scene retained 100%
+                float retained = 1.0f - va; // HITCENSUS: kill removed, stock veil
                 // HITGB strict presented verdict: G/B retention >=0.60
                 // (alpha<=0.40), presented min mean>=0.08 and min G/B
                 // >=0.04 -- logs-1236 stock (retained 0.298, G 0.023)
@@ -4296,12 +4307,12 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                            && s_hitVerdictPresRGB[1] >= 0.04f
                            && s_hitVerdictPresRGB[2] >= 0.04f;
                 IOS_Verdict(14, "hit-veil", pass ? "PASS" : "FAIL",
-                    "map=%s vbCol=0x%08x alpha=%.3f peakAlpha=%.3f end=%s retained=%.3f sigDrawsFrame=%u blendEn=%u blend=src%u/dst%u pattern=%d presMinMean=%.3f presMinRGB=(%.3f,%.3f,%.3f) presSamples=%u presDarkFrames=%u sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f killed=1 why=%s",
+                    "map=%s vbCol=0x%08x alpha=%.3f peakAlpha=%.3f end=%s retained=%.3f sigDrawsFrame=%u blendEn=%u blend=src%u/dst%u pattern=%d presMinMean=%.3f presMinRGB=(%.3f,%.3f,%.3f) presSamples=%u presDarkFrames=%u sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f killed=0 census=%u censusBlackA=%.3f censusOverflow=%u why=%s",
                     s_hitMap, s_hitVbCol, va, s_hitVerdictPeakAlpha, s_hitVerdictEnd, retained, s_hitSigDraws,
                     s_hitBlendEn, s_hitBlendSrc, s_hitBlendDst, pattern,
                     s_hitVerdictPresMin, s_hitVerdictPresRGB[0], s_hitVerdictPresRGB[1], s_hitVerdictPresRGB[2],
                     s_hitVerdictPresSamples, s_hitVerdictPresDark,
-                    pr,pg,pb,predR,predG,predB,predRB,pwhy);
+                    pr,pg,pb,predR,predG,predB,predRB,s_hitCensusCount,s_hitCensusBlackA,s_hitCensusOverflow,pwhy);
             }
         }
     }
@@ -5776,6 +5787,7 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
     }
     if (primitiveCount == 0)
         return D3D_OK;
+    Metal_HitCensusNote(state, (INT)startVertex, 0, primitiveCount, 1);
     // TRIANGLEFAN (MJPEG video quad only): convert the fan to a triangle
     // list in a scratch index buffer — triangles (0,i,i+1) for
     // i = 1..primitiveCount, i.e. primitiveCount*3 indices.
@@ -6056,6 +6068,71 @@ static bool Metal_HitVeilSignature(MetalDeviceState *state, INT baseVertexIndex,
     return sig >= 3;
 }
 
+// HITCENSUS (probe-decisive, NOT a fix claim): logs-1302 veil kill
+// PASSed grey presMin 0.09 yet Hamza eyes say hit still dark ->
+// another fullscreen draw darkens neutrally (black quad vbCol
+// 0xff000000/0x4d000000 seen white-tech4 prims=2 in temple).
+// Census ALL small backbuffer draws (any mat/tech/blend, DIP +
+// DrawPrimitive fan + UP strip) while hit active / 2s after peak,
+// deduped, emitted at verdict. Shellshock blur/flash, vision film,
+// frame overlay, fades all land here if they draw.
+static void Metal_HitCensusNote(MetalDeviceState *state, INT baseVertexIndex,
+                                UINT startIndex, UINT primCount, int path) {
+    if (primCount == 0 || primCount > 8) return;
+    if (!s_hitActive && CFAbsoluteTimeGetCurrent() - s_hitPeakTime > 2.0) return;
+    if (state->renderTarget
+        && Metal_Unwrap<MetalSurface>(state->renderTarget) != Metal_BackbufferSurface(state))
+        return;
+    unsigned vbCol = 0xDEADBEEF;
+    if (path == 0) {
+        MetalVertexDecl *decl = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
+        int colOff = -1;
+        if (decl) for (unsigned i = 0; i < decl->count && i < 64; ++i)
+            if (decl->elements[i].Usage == D3DDECLUSAGE_COLOR) { colOff = decl->elements[i].Offset; break; }
+        if (colOff >= 0 && state->streamSource[0] && state->streamStride[0]) {
+            MetalBuffer *vb = Metal_Unwrap<MetalBuffer>(state->streamSource[0]);
+            MetalBuffer *ib = state->indexBuffer ? Metal_Unwrap<MetalBuffer>(state->indexBuffer) : nullptr;
+            unsigned vertIdx = 0;
+            if (ib && ib->buf && ib->buf.contents && ((size_t)startIndex * 2) + 2 <= ib->buf.length) {
+                unsigned short idx; memcpy(&idx, (const char*)ib->buf.contents + (size_t)startIndex * 2, 2);
+                vertIdx = idx;
+            }
+            if (vb && vb->buf && vb->buf.contents) {
+                size_t off = (size_t)state->streamOffset[0]
+                    + (size_t)((baseVertexIndex > 0 ? baseVertexIndex : 0) + vertIdx) * state->streamStride[0]
+                    + (size_t)colOff;
+                if (off + 4 <= vb->buf.length) memcpy(&vbCol, (const char*)vb->buf.contents + off, 4);
+            }
+        }
+    }
+    const char *mat = g_metalCurrentMaterialName ? g_metalCurrentMaterialName : "?";
+    unsigned src = unsigned(state->renderState[D3DRS_SRCBLEND]);
+    unsigned dst = unsigned(state->renderState[D3DRS_DESTBLEND]);
+    for (unsigned i = 0; i < s_hitCensusCount; ++i) {
+        HitCensusEntry &e = s_hitCensus[i];
+        if (e.tech == g_metalCurrentTechType && e.prims == primCount && e.path == path
+            && e.src == src && e.dst == dst && e.vbCol == vbCol && !strcmp(e.mat, mat)) {
+            ++e.count; return;
+        }
+    }
+    if (s_hitCensusCount >= 48) { ++s_hitCensusOverflow; return; }
+    HitCensusEntry &e = s_hitCensus[s_hitCensusCount++];
+    snprintf(e.mat, sizeof(e.mat), "%s", mat);
+    e.tech = g_metalCurrentTechType; e.prims = primCount; e.path = path;
+    e.blendEn = unsigned(state->renderState[D3DRS_ALPHABLENDENABLE]);
+    e.src = src; e.dst = dst;
+    e.cw = unsigned(state->renderState[D3DRS_COLORWRITEENABLE]);
+    e.vbCol = vbCol;
+    e.vpW = state->viewportSet ? (unsigned)state->viewport.Width : 0;
+    e.vpH = state->viewportSet ? (unsigned)state->viewport.Height : 0;
+    e.count = 1; e.firstFrame = s_frameIndex;
+    unsigned A=(vbCol>>24)&0xff, R=(vbCol>>16)&0xff, G=(vbCol>>8)&0xff, B=vbCol&0xff;
+    if (vbCol != 0xDEADBEEF && R <= 0x10 && G <= 0x10 && B <= 0x10 && A > 0) {
+        float a = A / 255.0f;
+        if (a > s_hitCensusBlackA) s_hitCensusBlackA = a;
+    }
+}
+
 HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVertexIndex, UINT minVertexIndex,
                                                UINT numVertices, UINT startIndex, UINT primCount)
 {
@@ -6076,9 +6153,11 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
         return D3D_OK;
     // The single funnel (R_DrawSurfs -> R_DrawIndexedPrimitive): always
     // TRIANGLELIST, 16-bit indices.
-    // HITKILL (Hamza DOF-kill order): disable fullscreen damage
-    // veil draw itself; stock values untouched.
-    bool hitKill = Metal_HitVeilSignature(state, baseVertexIndex, startIndex, primCount);
+    // HITCENSUS: HITKILL didn't work (logs-1302 PASS grey presMin
+    // 0.09, eyes govern) -> kill removed, stock veil draws again.
+    // Census every small backbuffer draw in the hit window instead.
+    Metal_HitCensusNote(state, baseVertexIndex, startIndex, primCount, 0);
+    (void)Metal_HitVeilSignature;
     if (!Metal_SetupDrawState(state))
         return D3D_OK;
     if (!Metal_BindVertexBuffers(state, 0)) {
@@ -6096,22 +6175,15 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
         return D3D_OK;
     }
     /*AUDITREVERT flash envelope 3/0.25/3 unverified, white flash not fixed -> authored fade stock*/ (void)Metal_FlashEnvelopePrepare;
-    if (hitKill) {
-        ++s_frameSkipped;
-        static unsigned s_hitKillLog = 0;
-        if ((s_hitKillLog++ % 60) == 0)
-            IOS_DiagNote("hitkill: veil draw killed frame=%u prims=%u", s_frameIndex, primCount);
-    } else {
-        [state->encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                                   indexCount:(NSUInteger)primCount * 3
-                                    indexType:MTLIndexTypeUInt16
-                                  indexBuffer:ib->buf
-                            indexBufferOffset:(NSUInteger)startIndex * 2
-                                instanceCount:1
-                                   baseVertex:(NSInteger)baseVertexIndex
-                                   baseInstance:0];
-        ++s_frameDraws;
-    }
+    [state->encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                               indexCount:(NSUInteger)primCount * 3
+                                indexType:MTLIndexTypeUInt16
+                              indexBuffer:ib->buf
+                        indexBufferOffset:(NSUInteger)startIndex * 2
+                            instanceCount:1
+                               baseVertex:(NSInteger)baseVertexIndex
+                               baseInstance:0];
+    ++s_frameDraws;
     // PROBES1 P7 (skydraw): consume an armed skybox probe on the
     // first DIP after the arm, same frame only. <=1/s. Log-only.
     if (s_skyArmed) {
@@ -6251,6 +6323,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                           // verdict when alpha falls below 0.05.
                           if (strcmp(hmap,"frontend")!=0 && strcmp(hmap,"?")!=0) {
                               if (sigAlpha >= 0.10f && (!s_hitActive || sigAlpha > s_hitPeakAlpha)) {
+                                  if (!s_hitActive) { s_hitCensusCount = 0; s_hitCensusOverflow = 0; s_hitCensusBlackA = 0; }
                                   s_hitActive = true;
                                   s_hitPeakAlpha = sigAlpha; s_hitPeakVbCol = sigCol;
                                   s_hitPeakSigDraws = s_hv6Draws;
@@ -6395,6 +6468,7 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveC
     }
     if (primitiveCount == 0 || !vertexData || vertexStreamStride == 0)
         return D3D_OK;
+    Metal_HitCensusNote(state, 0, 0, primitiveCount, 2);
     // TRIANGLESTRIP (Bink) / POINTLIST: upload the CPU vertex data to a
     // scratch shared buffer and draw non-indexed. Vertex count is
     // primitiveCount+2 for a strip, primitiveCount for points.
