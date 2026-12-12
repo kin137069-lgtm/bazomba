@@ -17,6 +17,7 @@
 // Phase 2 (filmsum): IOS_DiagSummary for the film summary line
 // (both logs, 1/s). Precedent: r_image.cpp includes this header.
 #include <ios/ios_diag.h>
+extern "C" void IOS_ProbeRequestPresentedRead(int,int);
 float RB_ProbeBlurAlpha(void); // PROBES1 P3 (rb_backend.cpp)
 #endif
 
@@ -3023,7 +3024,7 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
               // measured logs-2301 (zeros until frame 420 %30==0).
               // Force fresh reads for the first 6 frames.
               IOS_ProbeRequestSavedRead(6);
-              { extern "C" void IOS_ProbeRequestPresentedRead(int,int);
+              { void IOS_ProbeRequestPresentedRead(int,int);
                 IOS_ProbeRequestPresentedRead(12, 4); } // FIXALL item4 flashframe
           }
           s_shockWasOn = shockOn;

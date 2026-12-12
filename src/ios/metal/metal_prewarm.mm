@@ -1,3 +1,5 @@
+extern "C" void Metal_FillVerdictStats(unsigned*,unsigned*,unsigned*,long long*,long long*,unsigned*,double*);
+extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
 // metal_prewarm.mm — Phase 3: whole-game shader pre-warm.
 //
 // The user's order (2026-12-09): "the whole bo1 game shaders built in day
@@ -1272,9 +1274,9 @@ bool FillMarkerValid() {
 // PASS only when event happened+proven; ARMED when wired, event absent.
 void FillVerdictEmit(bool done, unsigned zonesDone, unsigned zonesTotal) {
     unsigned sf=0,sfl=0,sk=0,bd=0; long long th=0,mb=0; double sms=0;
-    extern "C" void Metal_FillVerdictStats(unsigned*,unsigned*,unsigned*,long long*,long long*,unsigned*,double*);
+    void Metal_FillVerdictStats(unsigned*,unsigned*,unsigned*,long long*,long long*,unsigned*,double*);
     Metal_FillVerdictStats(&sf,&sfl,&sk,&th,&mb,&bd,&sms);
-    extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+    void IOS_Verdict(int,const char*,const char*,const char*,...);
     auto fv = [](const char *line){ Metal_Log("%s",line); IOS_DiagNote("%s",line); };
     char line[640];
     snprintf(line,sizeof(line),"fillverdict: item=26 status=%s failures=%u logged=%u",
@@ -2072,7 +2074,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
         IOS_DiagNote("%s", line);
     }
     { // FIXALL items 13 + fillverdict 28/46 every launch
-        extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+        void IOS_Verdict(int,const char*,const char*,const char*,...);
         bool consistent = !(strcmp(decision,"skip")==0 && (!assetsAdequate || !sweepTerminal || !fillTerminal));
         IOS_Verdict(13, "empty-archive-skip", consistent ? "PASS" : "FAIL",
             "decision=%s reason=%s loadableBytes=%lld unloadableFiles=%u sourceFiles=%u infoFiles=%u sourceBytes=%lld sweepPending=%u fillPending=%u",

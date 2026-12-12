@@ -51,6 +51,7 @@
 #endif
 #if defined(KISAK_SP) || defined(KISAK_NX)
 #include <ui/ui_main.h>                 // ui_menuLvlNotify, for the "cmd mlvl" menu notifications
+extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
 #endif
 
 cmd_function_s UI_SetLocalVarBool_f_VAR;

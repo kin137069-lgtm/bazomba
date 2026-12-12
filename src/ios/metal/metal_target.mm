@@ -71,6 +71,7 @@
 #include <cstring>
 
 #include "metal_internal.h"
+extern "C" void IOS_BgCounterInc(int);
 
 // Cross-module helpers (defined elsewhere; declared here for the
 // StretchRect surface resolution below):
@@ -514,7 +515,7 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
             || dstSurf == Metal_BackbufferSurface(state))) {
         static unsigned s_stretchBgSkipped = 0;
         static double s_stretchBgLastLog = 0;
-        ++s_stretchBgSkipped; { extern "C" void IOS_BgCounterInc(int); IOS_BgCounterInc(0); }
+        ++s_stretchBgSkipped; { void IOS_BgCounterInc(int); IOS_BgCounterInc(0); }
         double nowSec = CFAbsoluteTimeGetCurrent();
         if (nowSec - s_stretchBgLastLog >= 1.0) {
             s_stretchBgLastLog = nowSec;
@@ -621,7 +622,7 @@ HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3D
         && srcSurf == Metal_BackbufferSurface(state)) {
         static unsigned s_grtdBgSkipped = 0;
         static double s_grtdBgLastLog = 0;
-        ++s_grtdBgSkipped; { extern "C" void IOS_BgCounterInc(int); IOS_BgCounterInc(1); }
+        ++s_grtdBgSkipped; { void IOS_BgCounterInc(int); IOS_BgCounterInc(1); }
         double nowSec = CFAbsoluteTimeGetCurrent();
         if (nowSec - s_grtdBgLastLog >= 1.0) {
             s_grtdBgLastLog = nowSec;

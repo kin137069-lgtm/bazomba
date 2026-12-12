@@ -1,3 +1,4 @@
+extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
 // metal_shader.mm — DXBC -> MSL translator + on-device compile + persistent
 // cache for the native Metal backend.
 //
@@ -1443,7 +1444,7 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
         { // FIXALL item8 prev-launch identity verdict
             char mp[1200]; snprintf(mp,sizeof(mp),"%s/session-archive-marker.txt",dir);
             FILE *mf=fopen(mp,"rb"); char prevName[256]={0}; long long prevBytes=0; unsigned prevAdds=0;
-            extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+            void IOS_Verdict(int,const char*,const char*,const char*,...);
             if (mf && fscanf(mf,"%255s %lld %u",prevName,&prevBytes,&prevAdds)==3) {
                 bool found=false; long long foundBytes=0;
                 for (size_t i=0;i<ents.size() && i<16;i++) {

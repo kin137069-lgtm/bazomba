@@ -30,6 +30,7 @@
 #include <dispatch/dispatch.h>
 
 #include "metal_internal.h"
+extern "C" void IOS_BgCounterInc(int);
 
 // Draws agent (defined in metal_device.mm).
 void Metal_WaitForFrameSlot(MetalDeviceState *state);
@@ -199,7 +200,7 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
     // without present; the completion handler still signals the
     // frame slot, so pacing stays balanced.
     if (IOS_AppInBackground()) {
-        { extern "C" void IOS_BgCounterInc(int); IOS_BgCounterInc(3); }
+        { void IOS_BgCounterInc(int); IOS_BgCounterInc(3); }
         static bool s_bgPresentLogged = false;
         if (!s_bgPresentLogged) {
             s_bgPresentLogged = true;
