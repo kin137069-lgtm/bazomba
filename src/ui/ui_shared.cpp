@@ -11140,7 +11140,7 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                             if (s_copyN != s_lastCopies || nowMs - s_lastEmit >= 5000) {
                                 s_lastCopies = s_copyN; s_lastEmit = nowMs;
                                 char ev[512]; int used = snprintf(ev, sizeof(ev),
-                                    "copies=%d windowMs=%d styleUsed=0 glowAlpha=%.3f", s_copyN, nowMs - s_windowStart, glowAlpha);
+                                    "copies=%d windowMs=%d styleUsed=3 dedupe=first-variant-only glowAlpha=%.3f", s_copyN, nowMs - s_windowStart, glowAlpha);
                                 for (int i = 0; i < s_copyN && used < (int)sizeof(ev) - 120; ++i)
                                     used += snprintf(ev + used, sizeof(ev) - used,
                                         " copy%d ptr=%p name=%s focused=%d visible=%d fore=(%.2f,%.2f,%.2f) focusCol=(%.2f,%.2f,%.2f,%.2f) drawn=(%.2f,%.2f,%.2f)",
@@ -11148,7 +11148,7 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                                         s_copies[i].fore[0], s_copies[i].fore[1], s_copies[i].fore[2],
                                         s_copies[i].focusCol[0], s_copies[i].focusCol[1], s_copies[i].focusCol[2], s_copies[i].focusCol[3],
                                         s_copies[i].drawn[0], s_copies[i].drawn[1], s_copies[i].drawn[2]);
-                                IOS_Verdict(16, "online-single", s_copyN == 1 ? "PASS" : "FAIL", "%s", ev);
+                                IOS_Verdict(12, "Online-single", s_copyN == 1 ? "PASS" : "FAIL", "%s", ev);
                             }
                             s_copyN = 0; s_windowStart = nowMs;
                         }

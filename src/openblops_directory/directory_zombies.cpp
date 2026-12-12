@@ -313,6 +313,21 @@ void PatchEntry(menuDef_t *menu)
             copy.items.push_back(&part.item);
             continue;
         }
+        // ONLINESINGLE (2026-12-12, logs-1459 proven): stock main_online
+        // ships TWO online_button1 visibility variants (patchgate
+        // visibleExpRpn=16 and =15), exactly like the menu_xboxlive rows
+        // deduped above. Ungate() clears the visibleExp that hid one
+        // variant, so copying both painted "Online" twice (verdict
+        // copies=2, distinct item ptrs, one focused one not, identical
+        // rect/fore). Keep only the first variant. REVERT RULE: if
+        // Hamza's pic still shows doubled Online, remove this dedupe
+        // (restore both copies) -- do not stack another change.
+        bool duplicate = false;
+        for (int n = 0; n < copiedCount; ++n)
+            if (Named(copiedNames[n], "online_button1")) { duplicate = true; break; }
+        if (duplicate) continue;
+        if (copiedCount < (int)(sizeof(copiedNames) / sizeof(copiedNames[0])))
+            copiedNames[copiedCount++] = "online_button1";
         auto &part = Copy(copy.owned, source, menu);
         logGate(part.item);
         Ungate(part.item);
