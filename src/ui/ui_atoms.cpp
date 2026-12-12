@@ -14,6 +14,7 @@
 #endif
 
 extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...); // VIDFIX2
+extern "C" void IOS_DiagNote(const char*,...); // COMPAREPROBE2 dual-emit
 #ifdef KISAK_IOS
 // VIDFIX3: cinematic quad state for the backbuffer seam episode
 // (metal_device item22) + briefing census gate (rb_shade).
@@ -116,9 +117,12 @@ void __cdecl UI_DrawHandlePic(
         const char *mn = Material_GetName(material);
         if (mn && (!strcmp(mn, "white") || color[0] > 0.9f)) {
             static int s_cpWhite = 0;
-            if ((s_cpWhite++ % 30) == 0)
+            if ((s_cpWhite++ % 30) == 0) {
                 Com_Printf(14, "compareprobe-white: mat=%s x=%.1f y=%.1f w=%.1f h=%.1f align=%d/%d col=(%.3f,%.3f,%.3f,%.3f)\n",
                            mn, x, y, w, h, horzAlign, vertAlign, color[0], color[1], color[2], color[3]);
+                IOS_DiagNote("compareprobe-white: mat=%s x=%.1f y=%.1f w=%.1f h=%.1f align=%d/%d col=(%.3f,%.3f,%.3f,%.3f)",
+                           mn, x, y, w, h, horzAlign, vertAlign, color[0], color[1], color[2], color[3]);
+            }
         }
     }
     CL_DrawStretchPic(scrPlace, x, y, w, h, horzAlign, vertAlign, s0, t0, s1, t1, color, material);

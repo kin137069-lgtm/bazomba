@@ -16,6 +16,7 @@
 #include <universal/com_shared.h>
 
 #include <string.h>
+extern "C" void IOS_DiagNote(const char*,...); // COMPAREPROBE2 dual-emit
 #include <gfx_d3d/r_material.h>
 #include <universal/com_expressions_eval.h>
 #include <win32/win_shared.h>
@@ -10519,7 +10520,17 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
         if (strstr(inm, "online") || strstr(inm, "zombie") || strstr(mnm, "zombie") || strstr(mnm, "online")
             || strstr(txt, "ONLINE") || strstr(txt, "ZOMBIE") || strstr(txt, "SOLO")) {
             static int s_cpItem = 0;
-            if ((s_cpItem++ % 120) == 0)
+            if ((s_cpItem++ % 120) == 0) {
+                IOS_DiagNote("compareprobe-item: menu=%s item=%s text=%s type=%d rect=(%.1f,%.1f,%.1f,%.1f) fore=(%.3f,%.3f,%.3f,%.3f) back=(%.3f,%.3f,%.3f,%.3f) style=%d font=%d scale=%.3f focus=%d gametype=%s zombiemode=%d",
+                           mnm, inm, txt, item->type,
+                           item->window.rect.x, item->window.rect.y, item->window.rect.w, item->window.rect.h,
+                           item->window.foreColor[0], item->window.foreColor[1], item->window.foreColor[2], item->window.foreColor[3],
+                           item->window.backColor[0], item->window.backColor[1], item->window.backColor[2], item->window.backColor[3],
+                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->textStyle : -1,
+                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->fontEnum : -1,
+                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->textscale : 0.0f,
+                           (int)(item->window.dynamicFlags[0] & 2),
+                           Dvar_GetString("ui_gametype"), Dvar_GetBool("zombiemode") ? 1 : 0);
                 Com_Printf(14, "compareprobe-item: menu=%s item=%s text=%s type=%d rect=(%.1f,%.1f,%.1f,%.1f) fore=(%.3f,%.3f,%.3f,%.3f) back=(%.3f,%.3f,%.3f,%.3f) style=%d font=%d scale=%.3f focus=%d gametype=%s zombiemode=%d\n",
                            mnm, inm, txt, item->type,
                            item->window.rect.x, item->window.rect.y, item->window.rect.w, item->window.rect.h,
@@ -10530,6 +10541,7 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                            (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->textscale : 0.0f,
                            (int)(item->window.dynamicFlags[0] & 2),
                            Dvar_GetString("ui_gametype"), Dvar_GetBool("zombiemode") ? 1 : 0);
+            }
         }
     }
     if ( item )

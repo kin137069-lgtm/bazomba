@@ -72,7 +72,21 @@ void flushLast() {
     s_lastLine.clear();
 }
 
+long s_mvkSeen = 0; // COMPAREPROBE2: mvk-warn flood ate probe evidence via rotation
 void handleLine(const std::string &line) {
+    if (line.find("[mvk-warn]") != std::string::npos) {
+        ++s_mvkSeen;
+        if (s_mvkSeen > 10) {
+            if ((s_mvkSeen % 5000) == 0) {
+                flushLast();
+                s_lastLine = "[mvk-warn] suppressed flood, total seen so far in summary line count";
+                s_lastCount = s_mvkSeen;
+                s_haveLast = true;
+                flushLast();
+            }
+            return;
+        }
+    }
     if (s_haveLast && line == s_lastLine) {
         ++s_lastCount;
         return;
