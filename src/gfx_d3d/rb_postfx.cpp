@@ -1367,6 +1367,27 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     GfxMatrix hueMatrix; // [esp+1D0h] [ebp-BCh] BYREF
     GfxMatrix whiteTempMatrix; // [esp+210h] [ebp-7Ch] BYREF
 
+    // menudark (2026-12-12, Hamza pic + PC ref): zombies frontend menu
+    // too dark vs PC (left TV/text 6-9x darker, right TVs brighter than
+    // PC ref). Film contrast 1.5 offset -0.25 crushes darks to black.
+    // Menu vision only (cs<0.5, bp>=1, same gate as glowtune2): cap
+    // contrast 1.15 and lift offset +0.06. Campaign/temple untouched.
+    float filmContrastEff[3] = { filmContrastEff[0], filmContrastEff[1], filmContrastEff[2] };
+    float filmLift = 0.0f;
+    if ( viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
+         && viewInfo->bloom.bloomColorScale[0] < 0.5f
+         && viewInfo->bloom.bloomColorScale[1] < 0.5f
+         && viewInfo->bloom.bloomColorScale[2] < 0.5f
+         && viewInfo->film.enabled )
+    {
+        for ( int ci = 0; ci < 3; ++ci )
+            if ( filmContrastEff[ci] > 1.15f ) filmContrastEff[ci] = 1.15f;
+        filmLift = 0.06f;
+        static bool s_menudarkLogged = false;
+        if ( !s_menudarkLogged ) { s_menudarkLogged = true;
+            Com_Printf(14, "menudark: contrastCap=1.15 lift=0.06 cs=(%.3f,%.3f,%.3f)\n",
+                viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1], viewInfo->bloom.bloomColorScale[2]); }
+    }
     if (r_filmTweakRangeDebug->current.enabled)
     {
         R_SetCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL0, 0.25f, 0.5f, 0.25f, 0.0f);
@@ -1386,35 +1407,35 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
         colorSaturationMatrix(saturationMatrix.m, viewInfo->film.filmSaturation[0]);
         MatrixMultiply44(whiteTempMatrix.m, hueMatrix.m, tempMatrix.m);
         MatrixMultiply44(tempMatrix.m, saturationMatrix.m, finalMatrix.m);
-        finalMatrix.m[0][0] = (float)(viewInfo->film.filmDarkTint[0] * viewInfo->film.filmContrast[0]) * finalMatrix.m[0][0];
-        finalMatrix.m[1][0] = (float)(viewInfo->film.filmDarkTint[0] * viewInfo->film.filmContrast[0]) * finalMatrix.m[1][0];
-        finalMatrix.m[2][0] = (float)(viewInfo->film.filmDarkTint[0] * viewInfo->film.filmContrast[0]) * finalMatrix.m[2][0];
-        finalMatrix.m[0][1] = (float)(viewInfo->film.filmDarkTint[1] * viewInfo->film.filmContrast[0]) * finalMatrix.m[0][1];
-        finalMatrix.m[1][1] = (float)(viewInfo->film.filmDarkTint[1] * viewInfo->film.filmContrast[0]) * finalMatrix.m[1][1];
-        finalMatrix.m[2][1] = (float)(viewInfo->film.filmDarkTint[1] * viewInfo->film.filmContrast[0]) * finalMatrix.m[2][1];
-        finalMatrix.m[0][2] = (float)(viewInfo->film.filmDarkTint[2] * viewInfo->film.filmContrast[0]) * finalMatrix.m[0][2];
-        finalMatrix.m[1][2] = (float)(viewInfo->film.filmDarkTint[2] * viewInfo->film.filmContrast[0]) * finalMatrix.m[1][2];
-        finalMatrix.m[2][2] = (float)(viewInfo->film.filmDarkTint[2] * viewInfo->film.filmContrast[0]) * finalMatrix.m[2][2];
+        finalMatrix.m[0][0] = (float)(viewInfo->film.filmDarkTint[0] * filmContrastEff[0]) * finalMatrix.m[0][0];
+        finalMatrix.m[1][0] = (float)(viewInfo->film.filmDarkTint[0] * filmContrastEff[0]) * finalMatrix.m[1][0];
+        finalMatrix.m[2][0] = (float)(viewInfo->film.filmDarkTint[0] * filmContrastEff[0]) * finalMatrix.m[2][0];
+        finalMatrix.m[0][1] = (float)(viewInfo->film.filmDarkTint[1] * filmContrastEff[0]) * finalMatrix.m[0][1];
+        finalMatrix.m[1][1] = (float)(viewInfo->film.filmDarkTint[1] * filmContrastEff[0]) * finalMatrix.m[1][1];
+        finalMatrix.m[2][1] = (float)(viewInfo->film.filmDarkTint[1] * filmContrastEff[0]) * finalMatrix.m[2][1];
+        finalMatrix.m[0][2] = (float)(viewInfo->film.filmDarkTint[2] * filmContrastEff[0]) * finalMatrix.m[0][2];
+        finalMatrix.m[1][2] = (float)(viewInfo->film.filmDarkTint[2] * filmContrastEff[0]) * finalMatrix.m[1][2];
+        finalMatrix.m[2][2] = (float)(viewInfo->film.filmDarkTint[2] * filmContrastEff[0]) * finalMatrix.m[2][2];
 
         R_SetCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL0, 
             finalMatrix.m[0][0], 
             finalMatrix.m[1][0], 
             finalMatrix.m[2][0], 
-            (float)(1.0 - viewInfo->film.filmContrast[0]) * 0.5
+            (float)(1.0 - filmContrastEff[0]) * 0.5f + filmLift
         );
 
         R_SetCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL1,
             finalMatrix.m[0][1],
             finalMatrix.m[1][1],
             finalMatrix.m[2][1],
-            (float)(1.0 - viewInfo->film.filmContrast[0]) * 0.5
+            (float)(1.0 - filmContrastEff[0]) * 0.5f + filmLift
         );
 
         R_SetCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL2,
             finalMatrix.m[0][2],
             finalMatrix.m[1][2],
             finalMatrix.m[2][2],
-            (float)(1.0 - viewInfo->film.filmContrast[0]) * 0.5
+            (float)(1.0 - filmContrastEff[0]) * 0.5f + filmLift
         );
 
         colorTempMatrix(whiteTempMatrix.m, viewInfo->film.filmColorTemp[1]);
@@ -1422,21 +1443,21 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
         colorSaturationMatrix(saturationMatrix.m, viewInfo->film.filmSaturation[1]);
         MatrixMultiply44(whiteTempMatrix.m, hueMatrix.m, tempMatrix.m);
         MatrixMultiply44(tempMatrix.m, saturationMatrix.m, finalMatrix.m);
-        finalMatrix.m[0][0] = (float)(viewInfo->film.filmMidTint[0] * viewInfo->film.filmContrast[1]) * finalMatrix.m[0][0];
-        finalMatrix.m[1][0] = (float)(viewInfo->film.filmMidTint[0] * viewInfo->film.filmContrast[1]) * finalMatrix.m[1][0];
-        finalMatrix.m[2][0] = (float)(viewInfo->film.filmMidTint[0] * viewInfo->film.filmContrast[1]) * finalMatrix.m[2][0];
-        finalMatrix.m[0][1] = (float)(viewInfo->film.filmMidTint[1] * viewInfo->film.filmContrast[1]) * finalMatrix.m[0][1];
-        finalMatrix.m[1][1] = (float)(viewInfo->film.filmMidTint[1] * viewInfo->film.filmContrast[1]) * finalMatrix.m[1][1];
-        finalMatrix.m[2][1] = (float)(viewInfo->film.filmMidTint[1] * viewInfo->film.filmContrast[1]) * finalMatrix.m[2][1];
-        finalMatrix.m[0][2] = (float)(viewInfo->film.filmMidTint[2] * viewInfo->film.filmContrast[1]) * finalMatrix.m[0][2];
-        finalMatrix.m[1][2] = (float)(viewInfo->film.filmMidTint[2] * viewInfo->film.filmContrast[1]) * finalMatrix.m[1][2];
-        finalMatrix.m[2][2] = (float)(viewInfo->film.filmMidTint[2] * viewInfo->film.filmContrast[1]) * finalMatrix.m[2][2];
+        finalMatrix.m[0][0] = (float)(viewInfo->film.filmMidTint[0] * filmContrastEff[1]) * finalMatrix.m[0][0];
+        finalMatrix.m[1][0] = (float)(viewInfo->film.filmMidTint[0] * filmContrastEff[1]) * finalMatrix.m[1][0];
+        finalMatrix.m[2][0] = (float)(viewInfo->film.filmMidTint[0] * filmContrastEff[1]) * finalMatrix.m[2][0];
+        finalMatrix.m[0][1] = (float)(viewInfo->film.filmMidTint[1] * filmContrastEff[1]) * finalMatrix.m[0][1];
+        finalMatrix.m[1][1] = (float)(viewInfo->film.filmMidTint[1] * filmContrastEff[1]) * finalMatrix.m[1][1];
+        finalMatrix.m[2][1] = (float)(viewInfo->film.filmMidTint[1] * filmContrastEff[1]) * finalMatrix.m[2][1];
+        finalMatrix.m[0][2] = (float)(viewInfo->film.filmMidTint[2] * filmContrastEff[1]) * finalMatrix.m[0][2];
+        finalMatrix.m[1][2] = (float)(viewInfo->film.filmMidTint[2] * filmContrastEff[1]) * finalMatrix.m[1][2];
+        finalMatrix.m[2][2] = (float)(viewInfo->film.filmMidTint[2] * filmContrastEff[1]) * finalMatrix.m[2][2];
 
         R_SetCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL3,
             finalMatrix.m[0][0],
             finalMatrix.m[1][0],
             finalMatrix.m[2][0],
-            (float)(1.0 - viewInfo->film.filmContrast[1]) * 0.5
+            (float)(1.0 - filmContrastEff[1]) * 0.5f + filmLift
         );
 
 
@@ -1444,14 +1465,14 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
             finalMatrix.m[0][1],
             finalMatrix.m[1][1],
             finalMatrix.m[2][1],
-            (float)(1.0 - viewInfo->film.filmContrast[1]) * 0.5
+            (float)(1.0 - filmContrastEff[1]) * 0.5f + filmLift
         );
 
         R_SetCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL5,
             finalMatrix.m[0][2],
             finalMatrix.m[1][2],
             finalMatrix.m[2][2],
-            (float)(1.0 - viewInfo->film.filmContrast[1]) * 0.5
+            (float)(1.0 - filmContrastEff[1]) * 0.5f + filmLift
         );
 
         colorTempMatrix(whiteTempMatrix.m, viewInfo->film.filmColorTemp[2]);
@@ -1459,35 +1480,35 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
         colorSaturationMatrix(saturationMatrix.m, viewInfo->film.filmSaturation[2]);
         MatrixMultiply44(whiteTempMatrix.m, hueMatrix.m, tempMatrix.m);
         MatrixMultiply44(tempMatrix.m, saturationMatrix.m, finalMatrix.m);
-        finalMatrix.m[0][0] = (float)(viewInfo->film.filmLightTint[0] * viewInfo->film.filmContrast[2]) * finalMatrix.m[0][0];
-        finalMatrix.m[1][0] = (float)(viewInfo->film.filmLightTint[0] * viewInfo->film.filmContrast[2]) * finalMatrix.m[1][0];
-        finalMatrix.m[2][0] = (float)(viewInfo->film.filmLightTint[0] * viewInfo->film.filmContrast[2]) * finalMatrix.m[2][0];
-        finalMatrix.m[0][1] = (float)(viewInfo->film.filmLightTint[1] * viewInfo->film.filmContrast[2]) * finalMatrix.m[0][1];
-        finalMatrix.m[1][1] = (float)(viewInfo->film.filmLightTint[1] * viewInfo->film.filmContrast[2]) * finalMatrix.m[1][1];
-        finalMatrix.m[2][1] = (float)(viewInfo->film.filmLightTint[1] * viewInfo->film.filmContrast[2]) * finalMatrix.m[2][1];
-        finalMatrix.m[0][2] = (float)(viewInfo->film.filmLightTint[2] * viewInfo->film.filmContrast[2]) * finalMatrix.m[0][2];
-        finalMatrix.m[1][2] = (float)(viewInfo->film.filmLightTint[2] * viewInfo->film.filmContrast[2]) * finalMatrix.m[1][2];
-        finalMatrix.m[2][2] = (float)(viewInfo->film.filmLightTint[2] * viewInfo->film.filmContrast[2]) * finalMatrix.m[2][2];
+        finalMatrix.m[0][0] = (float)(viewInfo->film.filmLightTint[0] * filmContrastEff[2]) * finalMatrix.m[0][0];
+        finalMatrix.m[1][0] = (float)(viewInfo->film.filmLightTint[0] * filmContrastEff[2]) * finalMatrix.m[1][0];
+        finalMatrix.m[2][0] = (float)(viewInfo->film.filmLightTint[0] * filmContrastEff[2]) * finalMatrix.m[2][0];
+        finalMatrix.m[0][1] = (float)(viewInfo->film.filmLightTint[1] * filmContrastEff[2]) * finalMatrix.m[0][1];
+        finalMatrix.m[1][1] = (float)(viewInfo->film.filmLightTint[1] * filmContrastEff[2]) * finalMatrix.m[1][1];
+        finalMatrix.m[2][1] = (float)(viewInfo->film.filmLightTint[1] * filmContrastEff[2]) * finalMatrix.m[2][1];
+        finalMatrix.m[0][2] = (float)(viewInfo->film.filmLightTint[2] * filmContrastEff[2]) * finalMatrix.m[0][2];
+        finalMatrix.m[1][2] = (float)(viewInfo->film.filmLightTint[2] * filmContrastEff[2]) * finalMatrix.m[1][2];
+        finalMatrix.m[2][2] = (float)(viewInfo->film.filmLightTint[2] * filmContrastEff[2]) * finalMatrix.m[2][2];
 
         R_SetCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL6,
             finalMatrix.m[0][0],
             finalMatrix.m[1][0],
             finalMatrix.m[2][0],
-            (float)(1.0 - viewInfo->film.filmContrast[2]) * 0.5
+            (float)(1.0 - filmContrastEff[2]) * 0.5f + filmLift
         );
 
         R_SetCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL7,
             finalMatrix.m[0][1],
             finalMatrix.m[1][1],
             finalMatrix.m[2][1],
-            (float)(1.0 - viewInfo->film.filmContrast[2]) * 0.5
+            (float)(1.0 - filmContrastEff[2]) * 0.5f + filmLift
         );
 
         R_SetCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8,
             finalMatrix.m[0][2],
             finalMatrix.m[1][2],
             finalMatrix.m[2][2],
-            (float)(1.0 - viewInfo->film.filmContrast[2]) * 0.5
+            (float)(1.0 - filmContrastEff[2]) * 0.5f + filmLift
         );
     }
 

@@ -2901,7 +2901,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -5458,6 +5458,43 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
             || Metal_Unwrap<MetalSurface>(state->renderTarget) == Metal_BackbufferSurface(state))
         && state->viewportSet
         && state->viewport.Width * 2 >= state->backBufferWidth) {
+        // HITVEIL6 (log-only, FINDINGS-20261212-0002-hitveil): scan DIP
+        // vertices for veil signature (A>0,R!=0,G=B=0) outside throttle;
+        // count signature verts + gated draws/frame. Double-apply or
+        // missing veil decides item 51.
+        {
+            static unsigned s_hv6Frame = 0, s_hv6Draws = 0;
+            if (s_hv6Frame != s_frameIndex) { s_hv6Frame = s_frameIndex; s_hv6Draws = 0; }
+            ++s_hv6Draws;
+            MetalVertexDecl *hv6Decl = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
+            int hv6Off = -1;
+            if (hv6Decl) for (unsigned i = 0; i < hv6Decl->count && i < 64; ++i)
+                if (hv6Decl->elements[i].Usage == D3DDECLUSAGE_COLOR) { hv6Off = hv6Decl->elements[i].Offset; break; }
+            if (hv6Off >= 0 && state->streamSource[0] && state->streamStride[0]) {
+                MetalBuffer *vb6 = Metal_Unwrap<MetalBuffer>(state->streamSource[0]);
+                if (vb6 && vb6->buf && vb6->buf.contents) {
+                    unsigned sigVerts = 0; unsigned sigCol = 0; int firstVert = -1;
+                    unsigned vcount = (unsigned)primCount * 3; if (vcount > 256) vcount = 256;
+                    for (unsigned vi = 0; vi < vcount; ++vi) {
+                        size_t off = (size_t)state->streamOffset[0]
+                            + (size_t)((baseVertexIndex > 0 ? baseVertexIndex : 0) + vi) * state->streamStride[0]
+                            + (size_t)hv6Off;
+                        if (off + 4 > vb6->buf.length) break;
+                        unsigned c; memcpy(&c, (const char *)vb6->buf.contents + off, 4);
+                        unsigned A=(c>>24)&0xff, R=(c>>16)&0xff, G=(c>>8)&0xff, B=c&0xff;
+                        if (A > 0 && R != 0 && G == 0 && B == 0) { ++sigVerts; sigCol = c; if (firstVert < 0) firstVert = (int)vi; }
+                    }
+                    if (sigVerts)
+                        IOS_DiagSummary("hitveil6",
+                            "hitveil6: frame=%u prims=%u veilVert=%d sigVerts=%u vbCol=0x%08x drawsFrame=%u cw=0x%x blendEn=%u src%u/dst%u",
+                            s_frameIndex, (unsigned)primCount, firstVert, sigVerts, sigCol, s_hv6Draws,
+                            (unsigned)state->renderState[D3DRS_COLORWRITEENABLE],
+                            unsigned(state->renderState[D3DRS_ALPHABLENDENABLE]),
+                            unsigned(state->renderState[D3DRS_SRCBLEND]),
+                            unsigned(state->renderState[D3DRS_DESTBLEND]));
+                }
+            }
+        }
         static double s_hitveil2LastEmit = 0;
         double hvNow = CFAbsoluteTimeGetCurrent();
         if (hvNow - s_hitveil2LastEmit >= 1.0) {

@@ -11076,6 +11076,33 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
             }
             else if ( glowAlpha == 0.0 )
             {
+#ifdef KISAK_IOS
+                // Item 13: UI3D menu items ship outlineColor=(0,0,0,0),
+                // so the glow pass never runs and the style-6 black
+                // shadow is the only halo — into the transparent-black
+                // UI3D RT it darkens the premultiplied highlight bar
+                // into a dark outline (consumer opaque ONE/ZERO).
+                // Give UI3D text the additive glow pass, light warm.
+                static const float ui3dGlowColor[4] = { 1.0f, 0.82f, 0.55f, 0.9f };
+                if ( item->window.rotation == 0.0 && item->parent
+                     && item->parent->ui3dWindowId >= 0 )
+                    UI_DrawTextWithGlow(
+                        &scrPlaceView[dc->contextIndex],
+                        textPtr,
+                        0x7FFFFFFF,
+                        font,
+                        textX,
+                        textRect->y,
+                        rect->horzAlign,
+                        rect->vertAlign,
+                        textDefPtr->textscale,
+                        color,
+                        textDefPtr->textStyle,
+                        ui3dGlowColor,
+                        0,
+                        cinematic);
+                else
+#endif
                 if ( item->window.rotation == 0.0 )
                     UI_DrawText(
                         &scrPlaceView[dc->contextIndex],
