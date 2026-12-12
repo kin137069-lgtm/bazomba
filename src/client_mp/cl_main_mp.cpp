@@ -107,6 +107,10 @@
 #ifdef KISAK_SP
 #include <database/db_registry.h>
 #include <gfx_d3d/r_cinematic.h>
+#include <cgame_mp/cg_servercmds_mp.h> // EXITCINE deferred-cinematic clear
+#ifdef KISAK_IOS
+#include <ios/ios_diag.h> // EXITCINE verdict
+#endif
 #include <universal/q_parse.h>
 #endif
 
@@ -1736,7 +1740,29 @@ void __cdecl CL_Disconnect(unsigned int localClientNum, bool deactivateClient)
             clc->demoplaying = 0;
             clc->demorecording = 0;
         }
+#ifdef KISAK_SP
+        // EXITCINE: exiting a level must not leave a queued/deferred
+        // cutscene to be promoted behind the frontend menu. Sweep all
+        // three slots (next queue, deferred 3D, current) on disconnect
+        // from a game only; frontend-queued movies start after this.
+        if ( connstate >= CA_CONNECTING )
+        {
+            char queuedName[256];
+            const bool hadQueued = R_Cinematic_ClearQueuedPlayback(queuedName, sizeof(queuedName));
+            const bool wasStarted = R_Cinematic_IsStarted();
+            CG_ClearDeferred3DCinematic_SP((int)localClientNum);
+#ifdef KISAK_IOS
+            IOS_Verdict(21, "exit-cutscene", "ARMED",
+                "connstate=%d wasStarted=%d queuedCleared=%d queued='%s' deferredCleared=1 build=EXITCINE",
+                (int)connstate, wasStarted ? 1 : 0, hadQueued ? 1 : 0, queuedName);
+#endif
+        }
+#endif
         SCR_StopCinematic();
+#ifdef KISAK_SP
+        if ( connstate >= CA_CONNECTING && Dvar_GetBool("com_movieIsPlaying") )
+            Dvar_SetBoolByName("com_movieIsPlaying", false);
+#endif
         if ( connstate >= CA_CONNECTED && clc->reliableSequence - clc->reliableAcknowledge <= 128 )
         {
             CL_AddReliableCommand(localClientNum, "disconnect");

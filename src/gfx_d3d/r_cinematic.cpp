@@ -647,6 +647,36 @@ void __cdecl R_Cinematic_StopPlayback()
     Sys_LeaveCriticalSection(CRITSECT_CINEMATIC);
 }
 
+// EXITCINE (2026-12-12, Hamza: exit Campaign during cutscene -> menu shows,
+// cutscene keeps playing behind it, half gone): R_Cinematic_StopPlayback
+// above only clears targetCinematicName. A movie queued in the NEXT slot
+// survives disconnect, and UI_Project_Refresh/CG update then promotes it
+// behind the frontend main menu (cg_cinematicFullscreen=false for deferred
+// 3D cinematics, so the menu paints over half of it). Clearing the queue is
+// disconnect-only: normal skip/finish chains must still promote the next
+// movie, so SCR_StopCinematic deliberately does NOT call this.
+// REVERT RULE: if Hamza still sees the cutscene behind the menu, remove the
+// CL_Disconnect call site; do not stack another layer change on top.
+bool R_Cinematic_ClearQueuedPlayback(char *outName, unsigned int outNameSize)
+{
+    bool hadQueued = false;
+    Sys_EnterCriticalSection(CRITSECT_CINEMATIC);
+    if (cinematicGlob.nextCinematicName[0])
+    {
+        hadQueued = true;
+        if (outName && outNameSize)
+            I_strncpyz(outName, cinematicGlob.nextCinematicName, outNameSize);
+        cinematicGlob.nextCinematicName[0] = 0;
+        cinematicGlob.nextCinematicPlaybackFlags = 0;
+    }
+    else if (outName && outNameSize)
+    {
+        outName[0] = 0;
+    }
+    Sys_LeaveCriticalSection(CRITSECT_CINEMATIC);
+    return hadQueued;
+}
+
 // SP-only additions (Ghidra 0x006d9f90 / 0x006d9fe0, researched 2026-08-22 for the
 // pause3dcinematic/Bink-control fix). Retail bodies, decompiled verbatim:
 //   pause(fromScript):  if (fromScript) targetPaused = SCRIPT_PAUSED;

@@ -101,6 +101,8 @@ bool R_Cinematic_ConsumeLastFrameNotify_SP();
 // consumers around StartNextPlayback+UpdateFrame. Descriptive name, not a confirmed retail symbol.
 void __cdecl R_Cinematic_WaitForUpdateFrame();
 void __cdecl R_Cinematic_StopPlayback();
+// EXITCINE: clear the queued NEXT slot (StopPlayback only clears current target).
+bool R_Cinematic_ClearQueuedPlayback(char *outName, unsigned int outNameSize);
 // SP-only additions (Ghidra 0x006d9f90 / 0x006d9fe0) -- see r_cinematic.cpp for the full
 // evidence note. fromScript selects the stronger CINEMATIC_SCRIPT_PAUSED state, which only
 // a fromScript resume (or an unconditional fromScript=true resume) can release.
