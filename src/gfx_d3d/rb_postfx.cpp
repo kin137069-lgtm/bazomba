@@ -17,6 +17,8 @@
 // Phase 2 (filmsum): IOS_DiagSummary for the film summary line
 // (both logs, 1/s). Precedent: r_image.cpp includes this header.
 #include <ios/ios_diag.h>
+#include <cstdio>
+#include <cstring>
 extern "C" void IOS_ProbeRequestPresentedRead(int,int);
 const char *Dvar_GetString(const char *name); // REGRESSFIX grade gate
 static int IOS_IsFrontendMap(){ const char *m=Dvar_GetString("mapname"); return (!m||!m[0]||!strcmp(m,"frontend")||!strcmp(m,"?"))?1:0; }
@@ -120,6 +122,9 @@ static float s_bloomDiagC128 = 0.0f;
 static float s_bloomDiagC129 = 0.0f;
 static float s_bloomDiagC130[4]={0,0,0,0}, s_bloomDiagC135[4]={0,0,0,0}, s_bloomDiagC136[4]={0,0,0,0};
 int g_iosGradeApplied = 0; unsigned g_iosGradeFrames=0, g_iosGradeAppliedFrames=0;
+// VIDFIX1: grade latch + frontend-only counters; glow gate state for verdicts.
+int g_iosGradeLatched = 0, g_iosGlowShiftOn = 0, g_iosGlowTuneOn = 0;
+unsigned g_iosGradeFrontendFrames=0, g_iosGradeFrontendApplied=0;
 void RB_GetBloomDiagConsts2(float *c130,float *c135,float *c136){
   for(int i=0;i<4;i++){ if(c130)c130[i]=s_bloomDiagC130[i]; if(c135)c135[i]=s_bloomDiagC135[i]; if(c136)c136[i]=s_bloomDiagC136[i]; } }
 
@@ -371,10 +376,24 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // lo exponent -> 1.0 (linear: dim surround drops to ~0.46x,
   // bright cores keep ~0.87x) and lo gain x0.5. Bright-core halo
   // stays visible (~0.44x), diffuse blob drops to ~0.23x.
-  if ( viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
+  // VIDFIX1 white strings (vidB): glowtune gate matched Cuba (cs 0.238)
+  // as well as menu, crushing gameplay bloom (PING~0.001, hard white
+  // lamp cores). Menu calibration is frontend-only, like the grade.
+  g_iosGlowTuneOn = ( IOS_IsFrontendMap()
+       && viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
        && viewInfo->bloom.bloomColorScale[0] < 0.5f
        && viewInfo->bloom.bloomColorScale[1] < 0.5f
-       && viewInfo->bloom.bloomColorScale[2] < 0.5f )
+       && viewInfo->bloom.bloomColorScale[2] < 0.5f ) ? 1 : 0;
+  { static char s_gtMap[64] = ""; static int s_gtOn = -1;
+    const char *gtMap = Dvar_GetString("mapname"); if (!gtMap) gtMap = "?";
+    if (strcmp(s_gtMap, gtMap) || s_gtOn != g_iosGlowTuneOn) {
+        snprintf(s_gtMap, sizeof(s_gtMap), "%s", gtMap); s_gtOn = g_iosGlowTuneOn;
+        Com_Printf(14, "glowgate: glowtune=%s map=%s cs=(%.3f,%.3f,%.3f) bp=%.3f\n",
+                   g_iosGlowTuneOn ? "frontend" : "off", gtMap,
+                   viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1],
+                   viewInfo->bloom.bloomColorScale[2], viewInfo->bloom.bloomCurveBreakpoint[0]);
+    } }
+  if ( g_iosGlowTuneOn )
   {
       gfxCmdBufSourceState.input.consts[126][0] = 1.5f;
       gfxCmdBufSourceState.input.consts[126][1] = 1.5f;
@@ -1352,15 +1371,19 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
         float lightRB = (filmSum->filmLightTint[2] != 0.0f)
             ? filmSum->filmLightTint[0] / filmSum->filmLightTint[2] : 0.0f;
         IOS_DiagSummary("film",
-            "filmsum: t=%.1f temp=(%.0f,%.0f,%.0f) darkT_RB=%.2f midT_RB=%.2f lightT_RB=%.2f contrast=%.2f sat=%.2f filmEn=%d gradeApplied=%d grade=(0.88,1.22,1.18) gradeFrac=%.3f",
+            "filmsum: t=%.1f map=%s cs=(%.3f,%.3f,%.3f) bp=%.3f latched=%d temp=(%.0f,%.0f,%.0f) darkT_RB=%.2f midT_RB=%.2f lightT_RB=%.2f contrast=%.2f sat=%.2f filmEn=%d gradeApplied=%d grade=(0.88,1.22,1.18) gradeFracFrontend=%.3f gradeFrontend=%u/%u",
             (double)Sys_Milliseconds() / 1000.0,
+            Dvar_GetString("mapname") ? Dvar_GetString("mapname") : "?",
+            viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1],
+            viewInfo->bloom.bloomColorScale[2], viewInfo->bloom.bloomCurveBreakpoint[0],
+            g_iosGradeLatched,
             filmSum->filmColorTemp[0], filmSum->filmColorTemp[1], filmSum->filmColorTemp[2],
             darkRB, midRB, lightRB,
             filmSum->filmContrast[0], filmSum->filmSaturation[0],
             filmSum->enabled ? 1 : 0,
-            (IOS_IsFrontendMap() && viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f && viewInfo->bloom.bloomColorScale[0] < 0.55f
-             && viewInfo->bloom.bloomColorScale[1] < 0.55f && viewInfo->bloom.bloomColorScale[2] < 0.55f) ? 1 : 0,
-            g_iosGradeFrames ? (float)g_iosGradeAppliedFrames / (float)g_iosGradeFrames : 0.0f);
+            g_iosGradeApplied,
+            g_iosGradeFrontendFrames ? (float)g_iosGradeFrontendApplied / (float)g_iosGradeFrontendFrames : 0.0f,
+            g_iosGradeFrontendApplied, g_iosGradeFrontendFrames);
     }
     float filmMidEnd; // xmm0_4
     float v3; // xmm0_4
@@ -1393,6 +1416,31 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     // PC mean (0.179,0.192,0.177) cooler G>R, brighter, teal ceiling. Menu-only channel gains toward PC.
     float menuGrade[3] = { 1.0f, 1.0f, 1.0f };
     ++g_iosGradeFrames; g_iosGradeApplied = 0;
+    // VIDFIX1 grade latch (vidB): cs/bp gate crossed during submenu
+    // vision blends, grade+lift dropped in/out = green/B-collapse flash.
+    // Latch once frontend vision qualifies; hold until map leaves
+    // frontend. No per-frame cs/bp re-test while latched.
+    {
+        int frontend = IOS_IsFrontendMap();
+        int qualifies = (frontend
+            && viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
+            && viewInfo->bloom.bloomColorScale[0] < 0.55f
+            && viewInfo->bloom.bloomColorScale[1] < 0.55f
+            && viewInfo->bloom.bloomColorScale[2] < 0.55f) ? 1 : 0;
+        if (frontend) ++g_iosGradeFrontendFrames;
+        int wasLatched = g_iosGradeLatched;
+        if (!frontend) g_iosGradeLatched = 0;
+        else if (qualifies) g_iosGradeLatched = 1;
+        if (wasLatched != g_iosGradeLatched) {
+            const char *gm = Dvar_GetString("mapname");
+            Com_Printf(14, "gradegate: map=%s frontend=%d cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f) qualifies=%d latched=%d\n",
+                       gm ? gm : "?", frontend,
+                       viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1],
+                       viewInfo->bloom.bloomColorScale[2],
+                       viewInfo->bloom.bloomCurveBreakpoint[0], viewInfo->bloom.bloomCurveBreakpoint[1],
+                       viewInfo->bloom.bloomCurveBreakpoint[2], qualifies, g_iosGradeLatched);
+        }
+    }
     // FIXALL item18 (logs-0111 pics): main whole (0.147,0.133,0.123) RB1.19
     // vs PC (0.179,0.192,0.177) RB1.01; filmEn cycles 0/1 and cs=0.498-0.500
     // sat on the old gate edge, so grade applied only ~half the frames.
@@ -1401,17 +1449,13 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     // REGRESSFIX (logs-0203): grade leaked into Cuba gameplay
     // (filmsum gradeApplied=1 in cuba, green-teal pic). cs gate alone
     // matches gameplay vision. Frontend map only, hard gate.
-    if ( IOS_IsFrontendMap()
-         && viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
-         && viewInfo->bloom.bloomColorScale[0] < 0.55f
-         && viewInfo->bloom.bloomColorScale[1] < 0.55f
-         && viewInfo->bloom.bloomColorScale[2] < 0.55f )
+    if ( g_iosGradeLatched )
     {
         for ( int ci = 0; ci < 3; ++ci )
             if ( filmContrastEff[ci] > 1.15f ) filmContrastEff[ci] = 1.15f;
         filmLift = 0.09f;
         menuGrade[0] = 0.88f; menuGrade[1] = 1.22f; menuGrade[2] = 1.18f;
-        g_iosGradeApplied = 1; ++g_iosGradeAppliedFrames;
+        g_iosGradeApplied = 1; ++g_iosGradeAppliedFrames; ++g_iosGradeFrontendApplied;
         static bool s_menudarkLogged = false;
         if ( !s_menudarkLogged ) { s_menudarkLogged = true;
             Com_Printf(14, "menudark: contrastCap=1.15 lift=0.09 grade=(0.88,1.22,1.18) cs=(%.3f,%.3f,%.3f)\n",
@@ -1822,11 +1866,19 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     // (0.049/0.106) overshot — ghost silhouette exposed top-right,
     // diff pos/neg centroids (0.59,0.34)/(0.81,0.30). Half magnitude.
     {
-        const float dx = -0.025f, dy = 0.053f;
-        static bool s_glowshiftLogged = false;
-        if (!s_glowshiftLogged) {
-            s_glowshiftLogged = true;
-            Com_Printf(14, "glowshift3: dx=%.3f dy=%.3f (glow moved right/down, half magnitude)\n", dx, dy);
+        // VIDFIX1 white strings (vidB): GLOWSHIFT3 offset was menu-photo
+        // calibration applied on ALL maps; in Cuba it shifted every lamp
+        // bloom copy ~41x40px off the lamp = detached white blobs.
+        // Frontend-only; gameplay dx=dy=0 (stock sampling).
+        g_iosGlowShiftOn = IOS_IsFrontendMap() ? 1 : 0;
+        const float dx = g_iosGlowShiftOn ? -0.025f : 0.0f;
+        const float dy = g_iosGlowShiftOn ? 0.053f : 0.0f;
+        static char s_gsMap[64] = ""; static int s_gsOn = -1;
+        const char *gsMap = Dvar_GetString("mapname"); if (!gsMap) gsMap = "?";
+        if (strcmp(s_gsMap, gsMap) || s_gsOn != g_iosGlowShiftOn) {
+            snprintf(s_gsMap, sizeof(s_gsMap), "%s", gsMap); s_gsOn = g_iosGlowShiftOn;
+            Com_Printf(14, "glowgate: glowshift=%s map=%s dx=%.3f dy=%.3f\n",
+                       g_iosGlowShiftOn ? "frontend" : "off", gsMap, dx, dy);
         }
         R_UpdateCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_VIEWPORT_DIMENSIONS, 0.0, 0.0, 1.0, 1.0);
         RB_DrawFullScreenColoredQuad(rgp.bloomSmoothA, dx, -dy, 1.0f + dx, 1.0f - dy, 0xFFFFFFFF);

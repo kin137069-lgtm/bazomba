@@ -178,6 +178,19 @@ extern "C" int IOS_UseHeld(void) {
 // reads s_runZoneActive, and the declaration used to sit below it.)
 static int s_runZoneActive = 0;
 static float s_runX = 0, s_runY = 0, s_runW = 0, s_runH = 0;
+// VIDFIX1 RUN latch (vidC): zone holds were <=100ms transits (rest
+// y245 past padded zone bottom 238); sprint never sustained, and
+// radiusComp caps forwardmove below sprint gate for small sticks.
+// Latch on zone-enter / RUN press; finger position after enter no
+// longer matters. Clear: raw moveY<0.5 after forward seen, move
+// touch-up, RUN released with stick neutral, or stale 2s no-forward.
+static int s_sprintLatched = 0, s_latchSawForward = 0;
+static unsigned s_sprintLatchMs = 0;
+static const char *s_sprintLatchSource = "none";
+static float s_latchEnterMoveY = 0, s_latchRadius = 0, s_latchCenterX = 0, s_latchCenterY = 0;
+static float s_rawMoveY = 0; // pre-floor deflection, for clear logic
+static void IOS_LatchSprint(const char *source);
+static void IOS_ClearSprintLatch(const char *reason);
 extern "C" void IOS_SetButtonRun(int held) {
     // fix-17: diagnostic — RUN was reported broken in fix-16 (visible but
     // press does nothing). Log every press/release so the next on-device
@@ -188,6 +201,8 @@ extern "C" void IOS_SetButtonRun(int held) {
         fflush(stdout);
     }
     s_buttonRunHeld = held ? 1 : 0;
+    if (held) IOS_LatchSprint("run-press");
+    else if (s_rawMoveY < 0.5f && !s_runZoneActive) IOS_ClearSprintLatch("run-release-neutral");
 }
 extern "C" int IOS_RunButtonHeld(void) { return s_buttonRunHeld; }
 
@@ -216,7 +231,23 @@ static int s_moveStickVisible = 1;
 static int s_movePositional = 0;
 static float s_moveX = 0, s_moveY = 0; // -1..1
 extern "C" int IOS_SprintHeld(void) {
-    return (s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
+    // Stale latch guard: never-forward latch with nothing held dies.
+    if (s_sprintLatched && !s_latchSawForward && !s_buttonRunHeld && !s_runZoneActive
+        && Sys_Milliseconds() - s_sprintLatchMs > 2000)
+        IOS_ClearSprintLatch("stale-no-forward");
+    return (s_sprintLatched || s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
+}
+extern "C" void IOS_SprintLatchInfo(unsigned *latchMs, int *latched, const char **source,
+                                    float *radius, float *centerX, float *centerY,
+                                    float *enterMoveY, float *moveY) {
+    if (latchMs) *latchMs = s_sprintLatchMs;
+    if (latched) *latched = s_sprintLatched;
+    if (source) *source = s_sprintLatchSource;
+    if (radius) *radius = s_latchRadius;
+    if (centerX) *centerX = s_latchCenterX;
+    if (centerY) *centerY = s_latchCenterY;
+    if (enterMoveY) *enterMoveY = s_latchEnterMoveY;
+    if (moveY) *moveY = s_moveY;
 }
 
 // View (drag-to-look) state. The view follows the finger: the delta
@@ -228,6 +259,27 @@ static float s_viewLastX = 0, s_viewLastY = 0; // last touch position
 // pinches the stick to resize it, and the touch layer must use the same
 // radius as the drawn base (see IOS_SetMoveStickRadius).
 static float s_moveRadius = 70.0f; // stick radius (px); deflection -1..1
+static void IOS_LatchSprint(const char *source) {
+    if (s_sprintLatched) return;
+    s_sprintLatched = 1;
+    s_sprintLatchMs = Sys_Milliseconds();
+    s_sprintLatchSource = source;
+    s_latchEnterMoveY = s_rawMoveY;
+    s_latchSawForward = (s_rawMoveY >= 0.5f) ? 1 : 0;
+    s_latchRadius = s_moveRadius;
+    float cx = 0, cy = 0; IOS_GetMoveStickCenter(&cx, &cy);
+    s_latchCenterX = cx; s_latchCenterY = cy;
+    printf("bazomba diag: RUN latch source=%s enterMoveY=%.3f radius=%.0f centre=%.0f,%.0f\n",
+           source, s_latchEnterMoveY, s_latchRadius, cx, cy);
+    fflush(stdout);
+}
+static void IOS_ClearSprintLatch(const char *reason) {
+    if (!s_sprintLatched) return;
+    s_sprintLatched = 0; s_latchSawForward = 0;
+    printf("bazomba diag: RUN latch clear reason=%s heldMs=%u\n",
+           reason, Sys_Milliseconds() - s_sprintLatchMs);
+    fflush(stdout);
+}
 #define IOS_MOVE_GRAB_MARGIN 30.0f // grab the fixed stick within radius+margin
 
 extern "C" float IOS_TouchSensitivity(void) { return s_sensitivity; }
@@ -332,6 +384,7 @@ extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, floa
             printf("bazomba diag: RUN zone ENTER (touch down at %.0f,%.0f in zone %.0f,%.0f %.0fx%.0f)\n",
                    x, y, s_runX, s_runY, s_runW, s_runH);
             fflush(stdout);
+            IOS_LatchSprint("zone-down");
         }
     } else if (s_viewTouch < 0) {
         // Drag-to-look: the view follows this finger. The last position
@@ -387,6 +440,11 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
             float mag = sqrtf(s_moveX * s_moveX + s_moveY * s_moveY);
             if (mag > 1.0f) { s_moveX /= mag; s_moveY /= mag; }
         }
+        s_rawMoveY = s_moveY;
+        if (s_sprintLatched) {
+            if (s_rawMoveY >= 0.5f) s_latchSawForward = 1;
+            else if (s_latchSawForward) IOS_ClearSprintLatch("moveY<0.5");
+        }
         // Run zone: the move finger inside the Run button's frame holds
         // sprint (L3). Leaving the frame releases it (walk again).
         // fix-36: log ENTER/EXIT so the next test proves the zone fires
@@ -399,7 +457,7 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
             int inZone = (s_runW > 0 && x >= s_runX - pad && x <= s_runX + s_runW + pad &&
                           y >= s_runY - pad && y <= s_runY + s_runH + pad) ? 1 : 0;
             if (inZone && !s_runZoneActive) {
-                IOS_Verdict(19, "run-sprint", "ARMED", "zoneEnter=1 hysteresisPad=28 sprintHeld=1 event=engagement-pending");
+                IOS_LatchSprint("zone-enter");
                 printf("bazomba diag: RUN zone ENTER (slide to %.0f,%.0f in zone %.0f,%.0f %.0fx%.0f)\n",
                        x, y, s_runX, s_runY, s_runW, s_runH);
                 fflush(stdout);
@@ -409,6 +467,16 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
                 fflush(stdout);
             }
             s_runZoneActive = inZone;
+        }
+        // VIDFIX1 floor: while latched+forward, s_moveY>=0.95 so
+        // forwardmove=127*0.95^2~=114 > sprintForwardMinimum 105,
+        // bypassing radiusComp trap only while sprinting. Cap |x|
+        // so magnitude stays <=1 (gamepad assert).
+        if (s_sprintLatched && s_rawMoveY > 0.5f && s_moveY < 0.95f) {
+            s_moveY = 0.95f;
+            float maxX = sqrtf(1.0f - 0.95f * 0.95f);
+            if (s_moveX > maxX) s_moveX = maxX;
+            if (s_moveX < -maxX) s_moveX = -maxX;
         }
     } else if (touchId == s_viewTouch) {
         // MENUVIEW: drag-to-look in gameplay AND in the UI3D
@@ -438,7 +506,8 @@ extern "C" void IOS_TouchUp(int touchId, float x, float y) {
             // (e.g. "Press Any Key").
             if (!IOS_InMenu()) IOS_QueueKey(0xD);
         }
-        s_moveTouch = -1; s_moveX = 0; s_moveY = 0; s_runZoneActive = 0;
+        s_moveTouch = -1; s_moveX = 0; s_moveY = 0; s_rawMoveY = 0; s_runZoneActive = 0;
+        IOS_ClearSprintLatch("touch-up");
         s_movePositional = 0;
     }
     if (touchId == s_viewTouch) {

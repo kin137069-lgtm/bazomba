@@ -115,6 +115,10 @@ int IOS_UseHeld(void);
 void IOS_SetButtonRun(int held);
 int IOS_RunButtonHeld(void);
 int IOS_SprintHeld(void);
+// VIDFIX1 RUN latch: ios_main samples engagement at latch+300ms.
+void IOS_SprintLatchInfo(unsigned *latchMs, int *latched, const char **source,
+                         float *radius, float *centerX, float *centerY,
+                         float *enterMoveY, float *moveY);
 
 // AIM two-mode toggle (user order 2026-12-09): the AIM button is a
 // MODE toggle, not hold-to-aim. Mode ON ("scope with fire"): the

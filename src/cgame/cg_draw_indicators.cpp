@@ -41,10 +41,11 @@ void __cdecl CG_DrawFlashDamage(const cg_s *cgameGlob)
         if ( redFlash > 5.0 )
             redFlash = 5.0f;
 #ifdef KISAK_IOS
-        // HITRED: stock (0.2,0,0,0.70) deletes 70% of scene, adds 0.14
-        // red = black/gray frame on this darker scene (logs-0203).
-        col[0] = 0.65f; col[1] = 0.0f; col[2] = 0.0f;
-        col[3] = (float)(redFlash / 5.0) * 0.45f;
+        // VIDFIX1 hit (vidC): HITRED (0.65,0,0,0.45) kept opacity class:
+        // 55% scene contrast retained = solid dark red (0236, predRB 8.8).
+        // Alpha cap is the lever: (0.85,0.05,0.05) at 0.28 retains 72%.
+        col[0] = 0.85f; col[1] = 0.05f; col[2] = 0.05f;
+        col[3] = (float)(redFlash / 5.0) * 0.28f;
 #else
         col[0] = 0.2f; col[1] = 0.0f; col[2] = 0.0f;
         col[3] = (float)(redFlash / 5.0) * 0.69999999;

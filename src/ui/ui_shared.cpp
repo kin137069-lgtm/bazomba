@@ -11058,26 +11058,78 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
             }
 #endif
 #ifdef KISAK_IOS
-            { // FIXALL item16 textitem: once per distinct UI3D text+branch
+            { // VIDFIX1 item16: brighten UI3D text + per-copy Online verdict
                 if (item->parent && item->parent->ui3dWindowId >= 0 && textPtr) {
+                    // foreColor 0.69 grey + focusColor (0,0,0,0) on
+                    // main_online = dim vs PC sharp white (vidB). Grey/
+                    // white UI3D text only: focused -> 1.0, else >=0.85.
+                    // Coloured text (warnings) untouched.
+                    int focused = Window_HasFocus(dc->contextIndex, &item->window) ? 1 : 0;
+                    float cmax = color[0], cmin = color[0];
+                    for (int ci = 1; ci < 3; ++ci) {
+                        if (color[ci] > cmax) cmax = color[ci];
+                        if (color[ci] < cmin) cmin = color[ci];
+                    }
+                    float drawn[4] = { color[0], color[1], color[2], color[3] };
+                    if (cmax - cmin < 0.05f && color[3] > 0.0f) {
+                        float target = focused ? 1.0f : 0.85f;
+                        for (int ci = 0; ci < 3; ++ci)
+                            if (color[ci] < target) color[ci] = target;
+                        drawn[0] = color[0]; drawn[1] = color[1]; drawn[2] = color[2];
+                        static bool s_brightLogged = false;
+                        if (!s_brightLogged) { s_brightLogged = true;
+                            Com_Printf(14, "textbright: UI3D grey text focused->1.0 unfocused>=0.85 fore=(%.2f,%.2f,%.2f) focusCol=(%.2f,%.2f,%.2f,%.2f)\n",
+                                       item->window.foreColor[0], item->window.foreColor[1], item->window.foreColor[2],
+                                       item->parent->focusColor[0], item->parent->focusColor[1],
+                                       item->parent->focusColor[2], item->parent->focusColor[3]); }
+                    }
                     static char s_seen[64][48]; static int s_seenN = 0;
                     const char *branch = subtitle ? "subtitle" : (glowAlpha == 0.0 ? "sharp" : "glow-routed-plain");
                     char key[48]; snprintf(key, sizeof(key), "%.31s|%s", textPtr, branch);
                     bool seen=false; for(int i=0;i<s_seenN;i++) if(!strcmp(s_seen[i],key)) seen=true;
-                    if (!strcmp(textPtr,"Online") || !strcmp(textPtr,"ONLINE") || !strcmp(textPtr,"SOLO")) {
-                        static unsigned s_onlinePaints=0, s_soloPaints=0;
-                        unsigned &cnt = !strcmp(textPtr,"SOLO") ? s_soloPaints : s_onlinePaints;
-                        if ((++cnt % 300) == 0)
-                            Com_Printf(14, "textitem: paints text=%s count=%u branch=%s glowAlpha=%.3f\n", textPtr, cnt, branch, glowAlpha);
-                    }
                     if (!seen && s_seenN < 64) {
                         snprintf(s_seen[s_seenN++], 48, "%s", key);
-                        Com_Printf(14, "textitem: text=%s glowAlpha=%.3f style=%d winId=%d branch=%s\n",
-                            textPtr, glowAlpha, textDefPtr->textStyle, item->parent->ui3dWindowId, branch);
-                        if (!strcmp(textPtr, "Online") || !strcmp(textPtr, "ONLINE"))
-                            IOS_Verdict(16, "online-single", "ARMED",
-                                "text=%s branch=%s glowAlpha=%.3f style=%d styleUsed=0 winId=%d plainDraw=1 photoDoubled=pending",
-                                textPtr, branch, glowAlpha, textDefPtr->textStyle, item->parent->ui3dWindowId);
+                        Com_Printf(14, "textitem: text=%s glowAlpha=%.3f style=%d winId=%d branch=%s focused=%d fore=(%.2f,%.2f,%.2f,%.2f) drawn=(%.2f,%.2f,%.2f)\n",
+                            textPtr, glowAlpha, textDefPtr->textStyle, item->parent->ui3dWindowId, branch, focused,
+                            item->window.foreColor[0], item->window.foreColor[1], item->window.foreColor[2], item->window.foreColor[3],
+                            drawn[0], drawn[1], drawn[2]);
+                    }
+                    // Per-copy paints: distinct Online item pointers
+                    // painting in a 1s window. PASS = exactly one copy.
+                    if (!strcmp(textPtr,"Online") || !strcmp(textPtr,"ONLINE")) {
+                        struct CopyInfo { const void *ptr; char name[32]; int focused; int visible;
+                                          float fore[4]; float focusCol[4]; float drawn[3]; };
+                        static CopyInfo s_copies[8]; static int s_copyN = 0;
+                        static int s_windowStart = 0, s_lastEmit = 0, s_lastCopies = -1;
+                        int nowMs = dc->realTime;
+                        if (s_windowStart == 0) s_windowStart = nowMs;
+                        if (nowMs - s_windowStart >= 1000) {
+                            if (s_copyN != s_lastCopies || nowMs - s_lastEmit >= 5000) {
+                                s_lastCopies = s_copyN; s_lastEmit = nowMs;
+                                char ev[512]; int used = snprintf(ev, sizeof(ev),
+                                    "copies=%d windowMs=%d styleUsed=0 glowAlpha=%.3f", s_copyN, nowMs - s_windowStart, glowAlpha);
+                                for (int i = 0; i < s_copyN && used < (int)sizeof(ev) - 120; ++i)
+                                    used += snprintf(ev + used, sizeof(ev) - used,
+                                        " copy%d ptr=%p name=%s focused=%d visible=%d fore=(%.2f,%.2f,%.2f) focusCol=(%.2f,%.2f,%.2f,%.2f) drawn=(%.2f,%.2f,%.2f)",
+                                        i, s_copies[i].ptr, s_copies[i].name, s_copies[i].focused, s_copies[i].visible,
+                                        s_copies[i].fore[0], s_copies[i].fore[1], s_copies[i].fore[2],
+                                        s_copies[i].focusCol[0], s_copies[i].focusCol[1], s_copies[i].focusCol[2], s_copies[i].focusCol[3],
+                                        s_copies[i].drawn[0], s_copies[i].drawn[1], s_copies[i].drawn[2]);
+                                IOS_Verdict(16, "online-single", s_copyN == 1 ? "PASS" : "FAIL", "%s", ev);
+                            }
+                            s_copyN = 0; s_windowStart = nowMs;
+                        }
+                        bool known = false;
+                        for (int i = 0; i < s_copyN; ++i) if (s_copies[i].ptr == (const void*)item) known = true;
+                        if (!known && s_copyN < 8) {
+                            CopyInfo &c = s_copies[s_copyN++];
+                            c.ptr = (const void*)item;
+                            snprintf(c.name, sizeof(c.name), "%s", item->window.name ? item->window.name : "(null)");
+                            c.focused = focused;
+                            c.visible = Item_IsVisible(localClientNum, dc->contextIndex, item) ? 1 : 0;
+                            for (int ci = 0; ci < 4; ++ci) { c.fore[ci] = item->window.foreColor[ci]; c.focusCol[ci] = item->parent->focusColor[ci]; }
+                            c.drawn[0] = drawn[0]; c.drawn[1] = drawn[1]; c.drawn[2] = drawn[2];
+                        }
                     }
                 }
             }

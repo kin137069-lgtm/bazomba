@@ -1214,6 +1214,7 @@ extern "C" int IOS_CarMode(void);
 // kbutton_t playersKb[MAX_LOCAL_CLIENTS][47] (MAX_LOCAL_CLIENTS is 1);
 // KB_SPRINT is 30 (0x1E) there. C++ linkage (not extern "C").
 extern kbutton_t playersKb[1][47];
+unsigned int Sys_Milliseconds(); // win_shared.h, C++ linkage
 
 static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
@@ -1356,6 +1357,44 @@ static void IOS_UpdateButtonVisibility(int force) {
         printf("bazomba diag: CA_ACTIVE — enqueued ios_freeload (menu eviction)\n");
     }
     s_prevConnstate = connstate;
+    // VIDFIX1 RUN verdict (vidC item19): edge-triggered on sprint
+    // latch, sample engagement at latch+300ms (this timer is 0.1s).
+    // PASS iff pm_flags sprint bit 0x8000 set, or lastSprintStart
+    // advanced past the baseline captured at latch detection.
+    // FAIL carries kb30/cmd/forwardmove/radius/centre/moveY evidence.
+    {
+        static unsigned s_seenLatchMs = 0, s_pendingLatchMs = 0;
+        static int s_baseSprintStart = -1, s_verdictDoneFor = 0;
+        unsigned latchMs = 0; int latched = 0; const char *latchSrc = "none";
+        float latchRadius = 0, latchCX = 0, latchCY = 0, latchEnterY = 0, latchMoveY = 0;
+        IOS_SprintLatchInfo(&latchMs, &latched, &latchSrc, &latchRadius,
+                            &latchCX, &latchCY, &latchEnterY, &latchMoveY);
+        if (latched && latchMs != s_seenLatchMs) {
+            s_seenLatchMs = latchMs; s_pendingLatchMs = latchMs;
+            float bs = -1; int bf = 0, bb = -1, be = -1, bd = -1;
+            IOS_RunProbeState(0, &bs, &bf, &bb, &s_baseSprintStart, &be, &bd);
+        }
+        if (s_pendingLatchMs && Sys_Milliseconds() - s_pendingLatchMs >= 300
+            && s_verdictDoneFor != (int)s_pendingLatchMs) {
+            s_verdictDoneFor = (int)s_pendingLatchMs;
+            float rpSpeed = -1; int rpFlags = 0, rpBtn = -1, rpStart = -1, rpEnd = -1, rpDur = -1;
+            int rpOk = IOS_RunProbeState(0, &rpSpeed, &rpFlags, &rpBtn, &rpStart, &rpEnd, &rpDur);
+            usercmd_s vcmd; int vcmdOk = CL_GetUserCmd(0, CL_GetCurrentCmdNumber(0), &vcmd);
+            int sprintBit = (rpFlags & 0x8000) ? 1 : 0;
+            int started = (rpStart >= 0 && s_baseSprintStart >= 0 && rpStart > s_baseSprintStart) ? 1 : 0;
+            IOS_Verdict(19, "run-sprint",
+                (rpOk && (sprintBit || started)) ? "PASS" : "FAIL",
+                "map=%s source=%s latchAgeMs=%u latchedNow=%d pmFlags=0x%x sprintBit=%d lastSprintStart=%d baseSprintStart=%d kb30=%d cmdBit1=%d forwardmove=%d speed=%.1f radius=%.0f centre=%.0f,%.0f enterMoveY=%.3f moveY=%.3f sprintHeld=%d",
+                map, latchSrc, Sys_Milliseconds() - s_pendingLatchMs, latched,
+                (unsigned)rpFlags, sprintBit, rpStart, s_baseSprintStart,
+                playersKb[0][KB_SPRINT].active ? 1 : 0,
+                vcmdOk ? (vcmd.button_bits.testBit(1) ? 1 : 0) : -1,
+                vcmdOk ? (int)vcmd.forwardmove : 0, rpSpeed,
+                latchRadius, latchCX, latchCY, latchEnterY, latchMoveY,
+                IOS_SprintHeld() ? 1 : 0);
+            s_pendingLatchMs = 0;
+        }
+    }
     // 6h round (RUN sprint in Campaign): verify the L3 -> +breath_sprint
     // chain live while RUN is held — binding, kb state, cmd bit and
     // forwardmove. This function runs on the 0.1 s timer, so every

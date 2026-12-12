@@ -571,6 +571,32 @@ int s_savedReadDue = 0; // FLASHPROBE2: forced saved-screen reads left
 int s_presentedDue = 0, s_presentedItem = 0, s_presentedReadFrames = 0;
 float s_presentedMaxWhite = 0, s_presentedMaxMean = 0;
 unsigned s_hitSigDraws = 0, s_hitVbCol = 0; char s_hitMap[64] = "?";
+unsigned s_hitBlendEn = 0, s_hitBlendSrc = 0, s_hitBlendDst = 0; // measured at veil DIP
+bool s_hitPeakDone = false; // VIDFIX1: one verdict per flash, at peak
+// VIDFIX1 white-flash envelope episode (vidA): authored fullscreen
+// white fade held alpha=1 for up to ~3.8s; FLASHSLEW capped rate only.
+struct FlashEpisode {
+    bool active = false, spent = false, readOk = false;
+    double start = 0, lastSeen = 0, lastUpdate = 0, holdStart = 0;
+    double fullWhiteMs = 0, authoredHoldMs = 0;
+    float presented = 0, target = 0, coverage = 0, peak = 0, maxWhiteFrac = 0;
+    int phase = 0; // 0 ramp, 1 hold, 2 decay/spent
+    unsigned consecWhite = 0, maxConsecWhite = 0, frames = 0;
+    char map[64] = "?"; char ctx[16] = "?"; char readWhy[32] = "none"; char readRt[16] = "none";
+};
+FlashEpisode s_flash;
+void Metal_FlashEmitVerdict(const char *endReason) {
+    if (!s_flash.active) return;
+    double now = CFAbsoluteTimeGetCurrent();
+    bool pass = s_flash.readOk && s_flash.fullWhiteMs <= 400.0 && s_flash.maxConsecWhite <= 15;
+    IOS_Verdict(4, "white-flash", pass ? "PASS" : "FAIL",
+        "map=%s context=%s coverage=%.3f episodeMs=%.0f fullWhiteMs=%.0f maxWhiteFrac=%.3f consecWhiteFrames=%u peakPresented=%.3f authoredHoldMs=%.0f frames=%u end=%s readRt=%s readOk=%d why=%s",
+        s_flash.map, s_flash.ctx, s_flash.coverage,
+        (now - s_flash.start) * 1000.0, s_flash.fullWhiteMs, s_flash.maxWhiteFrac,
+        s_flash.maxConsecWhite, s_flash.peak, s_flash.authoredHoldMs, s_flash.frames,
+        endReason, s_flash.readRt, s_flash.readOk ? 1 : 0, s_flash.readWhy);
+    s_flash = FlashEpisode();
+}
 unsigned s_replayBuildsTotal = 0; double s_replayMsTotal = 0;
 unsigned s_midNewKey = 0, s_midEvicted = 0;
 // PROBES1 P7 (skydraw): engine arm, backend DIP consume.
@@ -2974,7 +3000,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -3767,7 +3793,8 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         static float s_rsGrid[128 * 64], s_scGrid[128 * 64];
         unsigned rsFmt = 0, scFmt = 0;
         bool rsok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE, rsr, rsg, rsb, rsmax, rsw, rsh, &rswhy, nullptr, nullptr, nullptr, rsc, &rsFmt, s_rsGrid);
-        bool baok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, bar, bag, bab, bamax, baw, bah, &bawhy, nullptr, nullptr, nullptr, bac, &scFmt, s_scGrid);
+        float baWhite = 0;
+        bool baok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, bar, bag, bab, bamax, baw, bah, &bawhy, nullptr, nullptr, nullptr, bac, &scFmt, s_scGrid, false, &baWhite);
         float diffCentX = 0, diffCentY = 0, diffMean = 0;
         if (rsok && baok) {
             double dw = 0, dx = 0, dy = 0, dsum = 0;
@@ -3870,11 +3897,41 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                         "pingMean=(%.3f,%.3f,%.3f) pingMax=%.3f sceneMean=(%.3f,%.3f,%.3f) resolvedMean=(%.3f,%.3f,%.3f) diffMean=%.4f c130=(%.4f,%.4f,%.4f,%.4f) c135=(%.3f,%.3f,%.3f) c136=(%.3f,%.3f,%.3f) loGainX=0.35 sceneWhy=%s photo=pending pcBar=0.375 pcShaft=0.177 pcTopR=0.513",
                         pgr,pgg,pgb,pgmax,bar,bag,bab,rsr,rsg,rsb,diffMean,
                         c130[0],c130[1],c130[2],c130[3],c135[0],c135[1],c135[2],c136[0],c136[1],c136[2],bawhy);
-                    extern int g_iosGradeApplied; extern unsigned g_iosGradeFrames, g_iosGradeAppliedFrames;
-                    float gfrac = g_iosGradeFrames ? (float)g_iosGradeAppliedFrames/(float)g_iosGradeFrames : 0.0f;
-                    IOS_Verdict(18, "menugrade", (gfrac > 0.5f) ? "ARMED" : "FAIL",
-                        "gradeApplied=%d gradeAppliedFrac=%.3f grade=(0.88,1.22,1.18) lift=0.09 sceneMean=(%.3f,%.3f,%.3f) pcWhole=(0.179,0.192,0.177) photo=pending",
-                        g_iosGradeApplied, gfrac, bar, bag, bab);
+                    // VIDFIX1: frontend-only count (cumulative all-map
+                    // frac could never pass after gameplay, vidB).
+                    extern int g_iosGradeApplied, g_iosGradeLatched;
+                    extern unsigned g_iosGradeFrontendFrames, g_iosGradeFrontendApplied;
+                    float gfrac = g_iosGradeFrontendFrames ? (float)g_iosGradeFrontendApplied/(float)g_iosGradeFrontendFrames : 0.0f;
+                    float sceneMeanAvg = (bar + bag + bab) / 3.0f;
+                    float pcMeanAvg = (0.179f + 0.192f + 0.177f) / 3.0f;
+                    IOS_Verdict(18, "menugrade",
+                        (gfrac > 0.95f && fabsf(sceneMeanAvg - pcMeanAvg) <= 0.02f) ? "PASS" : "FAIL",
+                        "map=%s latched=%d gradeApplied=%d gradeFracFrontend=%.3f gradeFrontend=%u/%u grade=(0.88,1.22,1.18) lift=0.09 sceneMean=(%.3f,%.3f,%.3f) sceneMeanAvg=%.3f pcWhole=(0.179,0.192,0.177) pcMeanAvg=%.3f photo=pending",
+                        vmap, g_iosGradeLatched, g_iosGradeApplied, gfrac,
+                        g_iosGradeFrontendApplied, g_iosGradeFrontendFrames,
+                        bar, bag, bab, sceneMeanAvg, pcMeanAvg);
+                }
+            }
+            { // VIDFIX1 item3 presented verdict (vidB): glow displacement
+              // measured on presented SCENE (diff vs RESOLVED) vs PONG
+              // bloom centroid. Offset ~41x40px = glowshift leak FAIL;
+              // aligned = PASS; no bloom diff = ARMED (nothing to judge).
+                static unsigned s_lastSkyVerdictFrame = 0;
+                char smap2[64]; const char *sctx2 = "menu";
+                Metal_CurrentMapAndContext(smap2, sizeof(smap2), &sctx2);
+                if (strcmp(sctx2, "menu") != 0 && s_frameIndex - s_lastSkyVerdictFrame >= 900) {
+                    s_lastSkyVerdictFrame = s_frameIndex;
+                    extern int g_iosGlowShiftOn, g_iosGlowTuneOn;
+                    float offX = diffCentX - poc[4], offY = diffCentY - poc[5];
+                    const char *res = (!baok || !rsok) ? "FAIL"
+                        : (diffMean <= 0.0005f ? "ARMED"
+                        : (fabsf(offX) <= 0.01f && fabsf(offY) <= 0.01f && !g_iosGlowShiftOn && !g_iosGlowTuneOn) ? "PASS" : "FAIL");
+                    IOS_Verdict(3, "white-sky", res,
+                        "map=%s context=%s glowshift=%s glowtune=%s presentedWhiteFrac=%.4f sceneMean=(%.3f,%.3f,%.3f) resolvedMean=(%.3f,%.3f,%.3f) diffMean=%.4f diffCent=(%.4f,%.4f) pongCentT=(%.4f,%.4f) glowOffset=(%.4f,%.4f) pingMean=%.4f photoStreaks=pending why=%s/%s",
+                        smap2, sctx2, g_iosGlowShiftOn ? "frontend" : "off",
+                        g_iosGlowTuneOn ? "frontend" : "off", baWhite, bar, bag, bab,
+                        rsr, rsg, rsb, diffMean, diffCentX, diffCentY, poc[4], poc[5],
+                        offX, offY, (pgr + pgg + pgb) / 3.0f, bawhy, rswhy);
                 }
             }
             // Phase 2 (blacksum): the black-screen verdict — resolve
@@ -4061,7 +4118,39 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         s_savedOk = svOk;
         s_savedFrame = s_frameIndex;
     }
-    // FIXALL presented probe: flashframe (item4) / hit RB (item14)
+    // VIDFIX1 item4: sample presented backbuffer whiteFrac every frame
+    // of a fade episode (FRAME_BUFFER, fallback retained-swapchain
+    // SCENE read); verdict at episode end. PASS fullWhiteMs<=400 and
+    // consecWhiteFrames<=15 -- measured, can FAIL (0236 would: ~3800).
+    if (s_flash.active) {
+        float fr=0,fg=0,fb=0,fmax=0,fwhite=0; unsigned fw=0,fh=0;
+        const char *fwhy = "none";
+        bool fok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_FRAME_BUFFER, fr,fg,fb,fmax,fw,fh,&fwhy,
+                                         nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,false,&fwhite);
+        const char *rtUsed = "FRAME_BUFFER";
+        if (!fok) {
+            fok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, fr,fg,fb,fmax,fw,fh,&fwhy,
+                                        nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,false,&fwhite);
+            rtUsed = "SCENE-presented";
+        }
+        s_flash.readOk = fok;
+        snprintf(s_flash.readWhy, sizeof(s_flash.readWhy), "%s", fwhy ? fwhy : "?");
+        snprintf(s_flash.readRt, sizeof(s_flash.readRt), "%s", rtUsed);
+        if (fok) {
+            if (fwhite > s_flash.maxWhiteFrac) s_flash.maxWhiteFrac = fwhite;
+            if (fwhite > 0.8f) { if (++s_flash.consecWhite > s_flash.maxConsecWhite) s_flash.maxConsecWhite = s_flash.consecWhite; }
+            else s_flash.consecWhite = 0;
+        }
+        double fnow = CFAbsoluteTimeGetCurrent();
+        if (fnow - s_flash.lastSeen > 1.5)
+            Metal_FlashEmitVerdict("absent>1.5s");
+        else if (s_flash.target < 0.05f && s_flash.presented < 0.05f)
+            Metal_FlashEmitVerdict("authored-fade-out");
+        else if (s_flash.spent && s_flash.presented <= 0.001f && s_flash.target > 0.5f
+                 && fnow - s_flash.lastSeen > 0.5)
+            Metal_FlashEmitVerdict("envelope-spent");
+    }
+    // FIXALL presented probe: flashframe (shock, log-only) / hit RB (item14)
     if (s_presentedDue > 0) {
         --s_presentedDue; ++s_presentedReadFrames;
         float pr=0,pg=0,pb=0,pmax=0,pwhite=0; unsigned pw=0,ph=0;
@@ -4083,21 +4172,34 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         }
         if (s_presentedDue == 0) {
             if (s_presentedItem == 4)
-                IOS_Verdict(4, "white-flash", !pok ? "FAIL" : (s_presentedMaxWhite < 0.05f ? "PASS" : "FAIL"),
-                    "frames=%u maxWhiteFrac=%.3f maxMean=%.3f savedMean=(%.3f,%.3f,%.3f) why=%s",
+                // VIDFIX1: shock-window verdict retired (blind: SCENE
+                // read, armed on shock; PASSed 0.2s before a 33-frame
+                // full-white hold). Item4 verdict is the fade-episode
+                // backbuffer verdict above. Log-only here.
+                IOS_DiagNote("shockflash: frames=%u maxWhiteFrac=%.3f maxMean=%.3f savedMean=(%.3f,%.3f,%.3f) why=%s verdict=episode-item4",
                     s_presentedReadFrames, s_presentedMaxWhite, s_presentedMaxMean,
                     s_savedMean[0],s_savedMean[1],s_savedMean[2],pwhy);
             else if (s_presentedItem == 14) {
-                // HITRED: SCENE read is pre-veil scene; predict presented.
+                // VIDFIX1 hit verdict (vidC): peak-only, translucency
+                // criteria, R range pattern (0xa5 exact was off-by-one
+                // FAIL x29), measured blend from veil DIP (not literal).
                 float va = ((s_hitVbCol>>24)&0xff)/255.0f;
                 float vr = ((s_hitVbCol>>16)&0xff)/255.0f;
-                float predR = va*vr + (1-va)*pr, predG = (1-va)*pg, predB = (1-va)*pb;
+                float vg = ((s_hitVbCol>>8)&0xff)/255.0f;
+                float vb = (s_hitVbCol&0xff)/255.0f;
+                float predR = va*vr + (1-va)*pr, predG = va*vg + (1-va)*pg, predB = va*vb + (1-va)*pb;
                 float predRB = predB > 0.001f ? predR/predB : 0.0f;
-                int pattern = (((s_hitVbCol>>16)&0xff)==0xa5 && ((s_hitVbCol>>8)&0xff)==0 && (s_hitVbCol&0xff)==0);
-                IOS_Verdict(14, "hit-veil",
-                    !pok ? "FAIL" : ((s_hitSigDraws==1 && pattern && predR>0.35f && predRB>2.2f) ? "PASS" : "FAIL"),
-                    "map=%s vbCol=0x%08x sigDrawsFrame=%u blend=src5/dst6 sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f why=%s",
-                    s_hitMap, s_hitVbCol, s_hitSigDraws, pr,pg,pb,predR,predG,predB,predRB,pwhy);
+                unsigned rB = (s_hitVbCol>>16)&0xff, gB = (s_hitVbCol>>8)&0xff, bB = s_hitVbCol&0xff;
+                int pattern = (rB >= 0xd0 && rB <= 0xda && gB >= 0x08 && gB <= 0x12 && bB >= 0x08 && bB <= 0x12);
+                float retained = 1.0f - va;
+                int pass = pok && s_hitSigDraws==1 && pattern && va <= 0.30f
+                           && retained >= 0.70f && predRB >= 2.5f && predRB <= 7.0f
+                           && s_hitBlendEn && s_hitBlendSrc == 5 && s_hitBlendDst == 6;
+                IOS_Verdict(14, "hit-veil", pass ? "PASS" : "FAIL",
+                    "map=%s vbCol=0x%08x alpha=%.3f retained=%.3f sigDrawsFrame=%u blendEn=%u blend=src%u/dst%u pattern=%d sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f why=%s",
+                    s_hitMap, s_hitVbCol, va, retained, s_hitSigDraws,
+                    s_hitBlendEn, s_hitBlendSrc, s_hitBlendDst, pattern,
+                    pr,pg,pb,predR,predG,predB,predRB,pwhy);
             }
         }
     }
@@ -5500,6 +5602,170 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
     return D3D_OK;
 }
 
+// VIDFIX1 white-flash envelope (vidA): coverage-gated, time-based.
+// Ramp 3/s, hold peak <=0.25s, decay 3/s, latch spent while authored
+// target >0.5; re-arm target<0.05 or absent >1.5s. Authored fade-out
+// followed immediately (presented=min(envelope,target)). Clone DIP
+// verts into scratch VB ring, bind clone for this draw only; shared
+// dynamic VB never mutated. Called BEFORE drawIndexedPrimitives.
+static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIndex,
+                                       UINT startIndex, UINT primCount) {
+    if (g_metalCurrentTechType != 4 || !g_metalCurrentMaterialName
+        || strcmp(g_metalCurrentMaterialName, "white") != 0
+        || primCount < 2 || primCount > 4
+        || (state->renderTarget
+            && Metal_Unwrap<MetalSurface>(state->renderTarget) != Metal_BackbufferSurface(state))
+        || !state->viewportSet
+        || state->viewport.Width * 2 < state->backBufferWidth)
+        return;
+    MetalVertexDecl *decl = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
+    int colOff = -1, posOff = -1, posType = -1;
+    if (decl) for (unsigned i = 0; i < decl->count && i < 64; ++i) {
+        const D3DVERTEXELEMENT9 &e = decl->elements[i];
+        if (e.Stream != 0) continue;
+        if (e.Usage == D3DDECLUSAGE_COLOR && colOff < 0) colOff = e.Offset;
+        if ((e.Usage == D3DDECLUSAGE_POSITION || e.Usage == D3DDECLUSAGE_POSITIONT) && posOff < 0) {
+            posOff = e.Offset; posType = e.Type;
+        }
+    }
+    if (colOff < 0 || posOff < 0 || !state->streamSource[0] || !state->streamStride[0])
+        return;
+    MetalBuffer *vb = Metal_Unwrap<MetalBuffer>(state->streamSource[0]);
+    if (!vb || !vb->buf || !vb->buf.contents) return;
+    MetalBuffer *ib = state->indexBuffer ? Metal_Unwrap<MetalBuffer>(state->indexBuffer) : nullptr;
+    unsigned stride = state->streamStride[0];
+    unsigned vcount = primCount * 3;
+    unsigned whiteVerts = 0, whiteCol = 0;
+    unsigned minVert = 0xffffffffu, maxVert = 0;
+    float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
+    for (unsigned vi = 0; vi < vcount; ++vi) {
+        unsigned vertIdx = vi;
+        if (ib && ib->buf && ib->buf.contents) {
+            size_t ioff = ((size_t)startIndex + vi) * 2;
+            if (ioff + 2 > ib->buf.length) return;
+            unsigned short idx; memcpy(&idx, (const char*)ib->buf.contents + ioff, 2);
+            vertIdx = idx;
+        }
+        unsigned absVert = (unsigned)((baseVertexIndex > 0 ? baseVertexIndex : 0) + (int)vertIdx);
+        size_t base = (size_t)state->streamOffset[0] + (size_t)absVert * stride;
+        if (base + stride > vb->buf.length) return;
+        unsigned c; memcpy(&c, (const char*)vb->buf.contents + base + colOff, 4);
+        if ((c & 0x00ffffffu) != 0x00ffffffu || ((c >> 24) & 0xff) == 0) continue;
+        ++whiteVerts; whiteCol = c;
+        if (absVert < minVert) minVert = absVert;
+        if (absVert > maxVert) maxVert = absVert;
+        if (posType == D3DDECLTYPE_FLOAT2 || posType == D3DDECLTYPE_FLOAT3 || posType == D3DDECLTYPE_FLOAT4) {
+            float xy[2]; memcpy(xy, (const char*)vb->buf.contents + base + posOff, 8);
+            if (xy[0] < minX) minX = xy[0]; if (xy[0] > maxX) maxX = xy[0];
+            if (xy[1] < minY) minY = xy[1]; if (xy[1] > maxY) maxY = xy[1];
+        }
+    }
+    if (whiteVerts < 3) return;
+    float target = ((whiteCol >> 24) & 0xff) / 255.0f;
+    // Coverage from POSITION bbox: pixel-space (tess 2D) or NDC.
+    float coverage = 0;
+    float bw = maxX - minX, bh = maxY - minY;
+    if (bw > 0 && bh > 0) {
+        if (minX >= -2.5f && maxX <= 2.5f && minY >= -2.5f && maxY <= 2.5f) {
+            if (minX <= 0 && maxX >= 0 && minY <= 0 && maxY >= 0)
+                coverage = fminf(bw / 2.0f, 1.0f) * fminf(bh / 2.0f, 1.0f);
+        } else {
+            float vpW = state->viewport.Width ? (float)state->viewport.Width : (float)state->backBufferWidth;
+            float vpH = state->viewport.Height ? (float)state->viewport.Height : (float)state->backBufferHeight;
+            if (vpW > 0 && vpH > 0 && minX <= vpW * 0.5f && maxX >= vpW * 0.5f
+                && minY <= vpH * 0.5f && maxY >= vpH * 0.5f)
+                coverage = fminf(bw / vpW, 1.0f) * fminf(bh / vpH, 1.0f);
+        }
+    }
+    double now = CFAbsoluteTimeGetCurrent();
+    if (coverage <= 0.9f) {
+        static double s_flashQuadLog = 0;
+        if (now - s_flashQuadLog >= 1.0) {
+            s_flashQuadLog = now;
+            IOS_DiagNote("flashquad: coverage=%.3f prims=%u target=%.3f bbox=(%.1f,%.1f)-(%.1f,%.1f) gated=0 log-only",
+                         coverage, primCount, target, minX, minY, maxX, maxY);
+        }
+        return;
+    }
+    if (s_flash.active && now - s_flash.lastSeen > 1.5)
+        Metal_FlashEmitVerdict("absent>1.5s-before-new");
+    if (!s_flash.active) {
+        s_flash = FlashEpisode();
+        s_flash.active = true; s_flash.start = now; s_flash.lastUpdate = now;
+        const char *ctx = "menu";
+        Metal_CurrentMapAndContext(s_flash.map, sizeof(s_flash.map), &ctx);
+        snprintf(s_flash.ctx, sizeof(s_flash.ctx), "%s", ctx);
+    }
+    double dt = now - s_flash.lastUpdate;
+    if (dt < 0) dt = 0; if (dt > 10.0) dt = 10.0;
+    if (s_flash.presented >= 0.99f) s_flash.fullWhiteMs += dt * 1000.0;
+    if (target > 0.5f) s_flash.authoredHoldMs += dt * 1000.0;
+    float peakTarget = fminf(target, 1.0f);
+    if (target < 0.05f) {
+        s_flash.presented = fminf(s_flash.presented, target);
+        s_flash.spent = false; s_flash.phase = 0;
+    } else if (s_flash.spent) {
+        s_flash.phase = 2;
+        s_flash.presented = fmaxf(0.0f, s_flash.presented - 3.0f * (float)dt);
+    } else if (s_flash.phase == 1) {
+        if (now - s_flash.holdStart >= 0.25) {
+            s_flash.phase = 2; s_flash.spent = true;
+            s_flash.presented = fmaxf(0.0f, s_flash.presented - 3.0f * (float)dt);
+        }
+    } else {
+        s_flash.presented = fminf(peakTarget, s_flash.presented + 3.0f * (float)dt);
+        if (s_flash.presented >= peakTarget - 0.0001f && target > 0.5f) {
+            s_flash.phase = 1; s_flash.holdStart = now;
+        }
+    }
+    if (s_flash.presented > target) s_flash.presented = target; // authored fade-out immediate
+    if (s_flash.presented > s_flash.peak) s_flash.peak = s_flash.presented;
+    s_flash.target = target; s_flash.coverage = coverage;
+    s_flash.lastSeen = now; s_flash.lastUpdate = now; ++s_flash.frames;
+    IOS_DiagNote("flashenv: frame=%u target=%.3f presented=%.3f coverage=%.3f phase=%d spent=%d fullWhiteMs=%.0f",
+                 s_frameIndex, target, s_flash.presented, coverage, s_flash.phase,
+                 s_flash.spent ? 1 : 0, s_flash.fullWhiteMs);
+    unsigned presentedA = (unsigned)(s_flash.presented * 255.0f + 0.5f);
+    if (presentedA == ((whiteCol >> 24) & 0xff)) return;
+    // Scratch clone: dest offset = absVert*stride, bind offset 0.
+    size_t bytes = (size_t)(maxVert + 1) * stride;
+    if (bytes == 0 || bytes > 8 * 1024 * 1024) {
+        IOS_DiagNote("flashenv: scratch too big bytes=%zu presented=authored", bytes);
+        return;
+    }
+    static id<MTLBuffer> s_scratch[4] = {nil, nil, nil, nil};
+    static size_t s_scratchCap[4] = {0, 0, 0, 0};
+    static unsigned s_scratchIdx = 0;
+    unsigned slot = (s_scratchIdx++) & 3;
+    if (!s_scratch[slot] || s_scratchCap[slot] < bytes) {
+        id<MTLBuffer> buf = [state->device newBufferWithLength:bytes
+                                                       options:MTLResourceStorageModeShared];
+        if (!buf) return;
+        buf.label = @"MetalFlashScratch";
+        s_scratch[slot] = buf; s_scratchCap[slot] = bytes;
+    }
+    char *dst = (char*)s_scratch[slot].contents;
+    const char *src = (const char*)vb->buf.contents;
+    for (unsigned vi = 0; vi < vcount; ++vi) {
+        unsigned vertIdx = vi;
+        if (ib && ib->buf && ib->buf.contents) {
+            size_t ioff = ((size_t)startIndex + vi) * 2;
+            unsigned short idx; memcpy(&idx, (const char*)ib->buf.contents + ioff, 2);
+            vertIdx = idx;
+        }
+        unsigned absVert = (unsigned)((baseVertexIndex > 0 ? baseVertexIndex : 0) + (int)vertIdx);
+        size_t srcOff = (size_t)state->streamOffset[0] + (size_t)absVert * stride;
+        size_t dstOff = (size_t)absVert * stride;
+        memcpy(dst + dstOff, src + srcOff, stride);
+        unsigned c; memcpy(&c, dst + dstOff + colOff, 4);
+        if ((c & 0x00ffffffu) == 0x00ffffffu) {
+            c = (presentedA << 24) | 0x00ffffffu;
+            memcpy(dst + dstOff + colOff, &c, 4);
+        }
+    }
+    [state->encoder setVertexBuffer:s_scratch[slot] offset:0 atIndex:0];
+}
+
 HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVertexIndex, UINT minVertexIndex,
                                                UINT numVertices, UINT startIndex, UINT primCount)
 {
@@ -5536,6 +5802,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
         ++s_frameSkipped;
         return D3D_OK;
     }
+    Metal_FlashEnvelopePrepare(state, baseVertexIndex, startIndex, primCount);
     [state->encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                                indexCount:(NSUInteger)primCount * 3
                                 indexType:MTLIndexTypeUInt16
@@ -5609,7 +5876,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                     (const void *)state->boundTexture[3],
                     (const void *)state->boundTexture[4]);
                 { char smap[64]; const char *sctx="menu"; Metal_CurrentMapAndContext(smap,sizeof(smap),&sctx);
-                  IOS_Verdict(3, "white-sky", "ARMED",
+                  IOS_DiagSummary("skyevidence",
                     "map=%s context=%s mat=%s tech=%d s0=%ux%u fmt=%u s0ptr=%p vsC36=(%.4g,%.4g,%.4g,%.4g) psC10=%.4g psC20=(%.4g,%.4g,%.4g,%.4g) psC21=(%.4g,%.4g,%.4g,%.4g) psC22=(%.4g,%.4g,%.4g,%.4g) psC23=(%.4g,%.4g,%.4g,%.4g) photoStreaks=pending",
                     smap, sctx, s_skyArmMat, s_skyArmTech, snap.tex[0].w, snap.tex[0].h, snap.tex[0].fmt,
                     (const void*)state->boundTexture[0],
@@ -5673,13 +5940,20 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                         if (off + 4 > vb6->buf.length) break;
                         unsigned c; memcpy(&c, (const char *)vb6->buf.contents + off, 4);
                         unsigned A=(c>>24)&0xff, R=(c>>16)&0xff, G=(c>>8)&0xff, B=c&0xff;
-                        if (A > 0 && R != 0 && G == 0 && B == 0) { ++sigVerts; sigCol = c; if (firstVert < 0) firstVert = (int)vi; }
+                        if (A > 0 && R >= 0xa0 && G <= 0x20 && B <= 0x20) { ++sigVerts; sigCol = c; if (firstVert < 0) firstVert = (int)vi; } // VIDFIX1 veil (0.85,0.05,0.05)
                     }
                     if (sigVerts) {
                         ++s_hv6Draws;
                         { char hmap[64]; const char *hctx="menu"; Metal_CurrentMapAndContext(hmap,sizeof(hmap),&hctx);
-                          if (strcmp(hmap,"frontend")!=0 && strcmp(hmap,"?")!=0) {
+                          float sigAlpha = ((sigCol>>24)&0xff)/255.0f;
+                          if (sigAlpha < 0.05f) s_hitPeakDone = false;
+                          if (strcmp(hmap,"frontend")!=0 && strcmp(hmap,"?")!=0
+                              && sigAlpha >= 0.252f && !s_hitPeakDone) { // peak >=0.9*cap, once
+                              s_hitPeakDone = true;
                               s_hitSigDraws = s_hv6Draws; s_hitVbCol = sigCol;
+                              s_hitBlendEn = unsigned(state->renderState[D3DRS_ALPHABLENDENABLE]);
+                              s_hitBlendSrc = unsigned(state->renderState[D3DRS_SRCBLEND]);
+                              s_hitBlendDst = unsigned(state->renderState[D3DRS_DESTBLEND]);
                               snprintf(s_hitMap, sizeof(s_hitMap), "%s", hmap);
                               IOS_ProbeRequestPresentedRead(1, 14);
                           } }
@@ -5691,79 +5965,8 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                             unsigned(state->renderState[D3DRS_SRCBLEND]),
                             unsigned(state->renderState[D3DRS_DESTBLEND]));
                     }
-                    // FLASHSLEW (item4): fullscreen white fade quad
-                    // (R=G=B=255) alpha slew cap 0.08/presented frame.
-                    // Logs-0203: authored white fade alpha=1.0 held
-                    // >=37 frames, stepped by 100-180ms framedrops =
-                    // white flashing. Interpolate presented alpha only;
-                    // authored end state unchanged, no quality cut.
-                    {
-                        static float s_fadeAlpha = -1.0f;
-                        static unsigned s_fadeFrame = 0, s_fadeWhiteFrames = 0, s_fadeMaxStepMilli = 0, s_fadeLastSeen = 0;
-                        unsigned whiteVerts = 0; unsigned whiteCol = 0;
-                        for (unsigned vi = 0; vi < vcount; ++vi) {
-                            unsigned vertIdx = vi;
-                            if (ib6 && ib6->buf && ib6->buf.contents) {
-                                size_t ioff = ((size_t)startIndex + vi) * 2;
-                                if (ioff + 2 > ib6->buf.length) break;
-                                unsigned short idx; memcpy(&idx, (const char*)ib6->buf.contents + ioff, 2);
-                                vertIdx = idx;
-                            }
-                            size_t off = (size_t)state->streamOffset[0]
-                                + (size_t)((baseVertexIndex > 0 ? baseVertexIndex : 0) + vertIdx) * state->streamStride[0]
-                                + (size_t)hv6Off;
-                            if (off + 4 > vb6->buf.length) break;
-                            unsigned c; memcpy(&c, (const char *)vb6->buf.contents + off, 4);
-                            if ((c & 0x00ffffffu) == 0x00ffffffu && ((c>>24)&0xff) > 0) { ++whiteVerts; whiteCol = c; }
-                        }
-                        if (whiteVerts >= 3 && primCount <= 4) {
-                            float target = ((whiteCol>>24)&0xff)/255.0f;
-                            if (s_fadeAlpha < 0 || s_frameIndex - s_fadeLastSeen > 90) {
-                                s_fadeAlpha = 0.0f; s_fadeWhiteFrames = 0; s_fadeMaxStepMilli = 0;
-                            }
-                            if (s_fadeFrame != s_frameIndex) {
-                                s_fadeFrame = s_frameIndex;
-                                float step = target - s_fadeAlpha;
-                                if (step > 0.08f) step = 0.08f;
-                                if (step < -0.08f) step = -0.08f;
-                                s_fadeAlpha += step;
-                                unsigned stepMilli = (unsigned)(step < 0 ? -step*1000 : step*1000);
-                                if (stepMilli > s_fadeMaxStepMilli) s_fadeMaxStepMilli = stepMilli;
-                                ++s_fadeWhiteFrames;
-                                IOS_DiagNote("flashslew: frame=%u target=%.3f presented=%.3f whiteFrames=%u",
-                                             s_frameIndex, target, s_fadeAlpha, s_fadeWhiteFrames);
-                            }
-                            s_fadeLastSeen = s_frameIndex;
-                            unsigned presentedA = (unsigned)(s_fadeAlpha*255.0f+0.5f);
-                            if (presentedA != ((whiteCol>>24)&0xff)) {
-                                for (unsigned vi = 0; vi < vcount; ++vi) {
-                                    unsigned vertIdx = vi;
-                                    if (ib6 && ib6->buf && ib6->buf.contents) {
-                                        size_t ioff = ((size_t)startIndex + vi) * 2;
-                                        if (ioff + 2 > ib6->buf.length) break;
-                                        unsigned short idx; memcpy(&idx, (const char*)ib6->buf.contents + ioff, 2);
-                                        vertIdx = idx;
-                                    }
-                                    size_t off = (size_t)state->streamOffset[0]
-                                        + (size_t)((baseVertexIndex > 0 ? baseVertexIndex : 0) + vertIdx) * state->streamStride[0]
-                                        + (size_t)hv6Off;
-                                    if (off + 4 > vb6->buf.length) break;
-                                    unsigned c; memcpy(&c, (const char *)vb6->buf.contents + off, 4);
-                                    if ((c & 0x00ffffffu) == 0x00ffffffu) {
-                                        c = (presentedA<<24) | 0x00ffffffu;
-                                        memcpy((char *)vb6->buf.contents + off, &c, 4);
-                                    }
-                                }
-                            }
-                            if (target < 0.05f && s_fadeAlpha < 0.05f && s_fadeWhiteFrames > 6) {
-                                IOS_Verdict(4, "white-flash",
-                                    s_fadeMaxStepMilli <= 81 ? "PASS" : "FAIL",
-                                    "trigger=fadequad whiteFrames=%u maxAlphaStep=%.3f presentedPeakSlew=0.08",
-                                    s_fadeWhiteFrames, s_fadeMaxStepMilli/1000.0f);
-                                s_fadeWhiteFrames = 0; s_fadeMaxStepMilli = 0; s_fadeAlpha = -1.0f;
-                            }
-                        }
-                    }
+                    // VIDFIX1: FLASHSLEW in-place VB slew removed;
+                    // envelope+scratch VB in Metal_FlashEnvelopePrepare (pre-draw).
                 }
             }
         }
