@@ -542,39 +542,7 @@ void __cdecl RB_DrawCoronaQuerySprite(Corona *corona)
                 targetVisibility = 0.0f;
             }
             if ( !error )
-            {
-#ifdef KISAK_IOS
-                // BOXFLICKER (2026-12-12, Hamza: mystery-box blue light /
-                // guns disappear-appear flicker): queryIndex alternates
-                // 0/1 every frame (dx.gpuCount=1), so one slot returning
-                // occluded (pass without depth, encoder churn) while the
-                // other returns visible flips targetVisibility at frame
-                // rate and R_UpdateOverTime's 100 ms swing makes the
-                // light strobe. Smooth the target (alpha 0.35) so a
-                // single alternating slot cannot strobe; a real occlusion
-                // still fades in ~3 query cycles. Flip counter in the
-                // 1/s corona log proves/refutes the alternation.
-                // REVERT RULE: flicker unchanged -> restore direct assign.
-                {
-                    static unsigned int s_flips = 0;
-                    const float prev = corona->targetVisibility;
-                    if ((prev > 0.5f) != (targetVisibility > 0.5f))
-                        ++s_flips;
-                    corona->targetVisibility = prev + (targetVisibility - prev) * 0.35f;
-                    static unsigned int s_flipLogMs = 0;
-                    unsigned int nowMs2 = Sys_Milliseconds();
-                    if (nowMs2 - s_flipLogMs >= 1000)
-                    {
-                        s_flipLogMs = nowMs2;
-                        Com_Printf(14, "boxflicker: flips=%u target=%.2f raw=%.2f verdict=item22-box-flicker build=EXITCINE\n",
-                                   s_flips, corona->targetVisibility, targetVisibility);
-                        s_flips = 0;
-                    }
-                }
-#else
                 corona->targetVisibility = targetVisibility;
-#endif
-            }
             RB_HW_BeginOcclusionQuery(corona->query[queryIndex]);
             RB_DrawCoronaSprite(corona, rgp.additiveMaterial, (GfxColor)-16777216, 10.0, 1);
             corona->query[queryIndex]->Issue(1u);
