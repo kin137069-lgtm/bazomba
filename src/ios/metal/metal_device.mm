@@ -3957,7 +3957,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                     float pcMeanAvg = (0.179f + 0.192f + 0.177f) / 3.0f;
                     IOS_Verdict(18, "menugrade",
                         (gfrac > 0.95f && fabsf(sceneMeanAvg - pcMeanAvg) <= 0.02f) ? "PASS" : "FAIL",
-                        "map=%s latched=%d gradeApplied=%d gradeFracFrontend=%.3f gradeFrontend=%u/%u grade=(0.96,1.06,1.04) lift=0.05 sceneMean=(%.3f,%.3f,%.3f) sceneMeanAvg=%.3f pcWhole=(0.179,0.192,0.177) pcMeanAvg=%.3f photo=pending",
+                        "map=%s latched=%d gradeApplied=%d gradeFracFrontend=%.3f gradeFrontend=%u/%u grade=(1.00,1.00,1.00) lift=0.06 sceneMean=(%.3f,%.3f,%.3f) sceneMeanAvg=%.3f pcWhole=(0.179,0.192,0.177) pcMeanAvg=%.3f photo=pending",
                         vmap, g_iosGradeLatched, g_iosGradeApplied, gfrac,
                         g_iosGradeFrontendApplied, g_iosGradeFrontendFrames,
                         bar, bag, bab, sceneMeanAvg, pcMeanAvg);
