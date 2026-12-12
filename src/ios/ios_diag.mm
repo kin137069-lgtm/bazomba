@@ -782,6 +782,7 @@ void IOS_DiagTick(void) {
         fps, presentFps, frameMs,
         unitUp, (unsigned long long)played, (unsigned long long)submitted,
         ringUsed, starved);
+    { static int s_fpsTick=0; if (++s_fpsTick % 15 == 0 && fps > 0) { char mb[64]="?"; const char *cx="menu"; Metal_CurrentMapAndContext(mb,sizeof(mb),&cx); IOS_Verdict(16,"fps-lag", fps>=30.0?"PASS":"FAIL", "fps=%.1f,presentFps=%.1f,frameMs=%.1f,footprintMB=%llu,availMB=%llu,map=%s,context=%s", fps,presentFps,frameMs,(unsigned long long)footprintMB,(unsigned long long)availMB,mb,cx); } }
     // LOGSYS pipecache: per-interval hit/miss/evict deltas (2 s tick)
     // so thrash is visible as a rate, not only a session total.
     {
