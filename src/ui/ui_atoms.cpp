@@ -13,6 +13,7 @@
 #include <bgame/bg_misc.h>
 #endif
 
+extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...); // VIDFIX2
 void __cdecl UI_DrawHandlePic(
                 const ScreenPlacement *scrPlace,
                 float x,
@@ -63,6 +64,28 @@ void __cdecl UI_DrawHandlePic(
         t0 = 1.0f;
         t1 = 0.0f;
     }
+#ifdef KISAK_IOS
+    // VIDFIX2 bink-seam/intro-wash probe (video 0:14-0:27 seam at
+    // drawable x~1024, 3:50/5:58 seam x~512, green/white Bink;
+    // FINDINGS-0232-binkwidth: quad fills width, seam is inside it,
+    // owner unknown, no rect/dims ever logged). Log the cinematic
+    // item rect+aligns once per distinct rect; verdict PASS only
+    // when the quad is full virtual width (640, align 4) — eyes
+    // still govern the seam itself.
+    if (material && !strcmp(Material_GetName(material), "cinematic")) {
+        static float sx=-9999, sy=0, sw=0, sh=0; static int sha=-1, sva=-1;
+        if (x!=sx || y!=sy || w!=sw || h!=sh || horzAlign!=sha || vertAlign!=sva) {
+            sx=x; sy=y; sw=w; sh=h; sha=horzAlign; sva=vertAlign;
+            int full = (w >= 639.0f && horzAlign == 4) ? 1 : 0;
+            IOS_Verdict(22, "bink-seam", full ? "PASS" : "FAIL",
+                "quad=(%.1f,%.1f,%.1f,%.1f) align=(%d,%d) fullWidth=%d seamOwner=probe",
+                x, y, w, h, horzAlign, vertAlign, full);
+            IOS_Verdict(24, "intro-wash", full ? "ARMED" : "FAIL",
+                "quad=(%.1f,%.1f,%.1f,%.1f) align=(%d,%d) note=seam/wash-eyes-decide",
+                x, y, w, h, horzAlign, vertAlign);
+        }
+    }
+#endif
     CL_DrawStretchPic(scrPlace, x, y, w, h, horzAlign, vertAlign, s0, t0, s1, t1, color, material);
 }
 

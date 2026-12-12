@@ -1875,7 +1875,33 @@ int __cdecl UI_IsFullscreen(int localClientNum)
     uiInfo_s *uiInfo; // [esp+0h] [ebp-4h]
 
     uiInfo = UI_GetInfo(localClientNum);
-    return Menus_AnyFullScreenVisible(&uiInfo->uiDC);
+    if (!Menus_AnyFullScreenVisible(&uiInfo->uiDC))
+        return 0;
+#ifdef KISAK_IOS
+    // VIDFIX2 online/host black tiny screens (video 4:04-4:28,
+    // logs-0229 draws 2100->6): renderScreen=!UI_IsFullscreen
+    // (cl_scrn_mp.cpp) + CG_DrawActiveFrame early-return meant a
+    // fullscreen frontend submenu (openblops_zombie_host /
+    // menu_xboxlive / mission select) killed the whole menu-room
+    // scene, leaving ~6 item draws on cleared black. In the
+    // frontend map the scene IS the menu background (main menu
+    // already renders it), so report not-fullscreen there and let
+    // the room render behind the submenu. Menu_PaintAll still
+    // starts painting at the fullscreen menu, so main/UI3D text
+    // does not double-paint over it. Gameplay fullscreen menus
+    // (pause etc, non-frontend map) keep stock behaviour.
+    {
+        const char *map = Dvar_GetString("mapname");
+        if (CL_GetLocalClientConnectionState(localClientNum) == CA_ACTIVE
+            && (!map || !map[0] || !strcmp(map, "frontend") || !strcmp(map, "?"))) {
+            static int s_logged = 0;
+            if (!s_logged) { s_logged = 1;
+                Com_Printf(14, "onlineblack: frontend fullscreen menu keeps scene (renderScreen=1)\n"); }
+            return 0;
+        }
+    }
+#endif
+    return 1;
 }
 
 // PROBES1 P2 (blacktrans), Variant S: menu-stack snapshot sampled on

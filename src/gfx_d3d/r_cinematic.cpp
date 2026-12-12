@@ -268,6 +268,16 @@ void R_Cinematic_MakeBinkDrawTextures()
         if (cinematicGlob.binkTextureSet.bink_buffers.Frames[frameIter].APlane.Allocate)
             useAlpha = 1;
     }
+#ifdef KISAK_IOS
+    // VIDFIX2 bink-seam probe: movie/plane dims were never logged.
+    Com_Printf(14, "binkdims: name=%s YA=%ux%u cRcB=%ux%u useAlpha=%d\n",
+        cinematicGlob.currentCinematicName,
+        cinematicGlob.binkTextureSet.bink_buffers.YABufferWidth,
+        cinematicGlob.binkTextureSet.bink_buffers.YABufferHeight,
+        cinematicGlob.binkTextureSet.bink_buffers.cRcBBufferWidth,
+        cinematicGlob.binkTextureSet.bink_buffers.cRcBBufferHeight,
+        useAlpha ? 1 : 0);
+#endif
     textureSet = &cinematicGlob.textureSets[cinematicGlob.activeTextureSet];
     cinematicGlob.binkTextureSet.tex_draw.Ytexture = R_Cinematic_MakeBinkTexture_PC(
         &textureSet->drawImageY,

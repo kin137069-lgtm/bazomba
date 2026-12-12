@@ -218,22 +218,28 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // 2% that made the original glow, but the wash mechanisms are
   // still off (c128=0 hi-branch kill, streak skipped), so the wash
   // should not return. If the wash returns, the floor goes back up.
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0) >= 0.8 )
+  // VIDFIX2 no-PC-bloom/Zombies washed (video 4:54-5:51, logs-0229
+  // temple PING mean=0.000 max=0.001-0.002, MIP mean~0.015): floor
+  // 0.2 put knee 0.025 above the whole downsample, lo gain trimmed
+  // 0.25 — bloom dead, cores clip hard, scene flat/washed. Floor
+  // back to stock temple bp (0.63/4=0.158, knee 0.0197) and lo
+  // gain 0.25->0.5; wash guards stay (c128=0 hi kill, streak OFF).
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0) >= 0.63f )
     v17 = viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0;
   else
-    v17 = 0.8f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0) >= 0.8 )
+    v17 = 0.63f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0) >= 0.63f )
     v16 = viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0;
   else
-    v16 = 0.8f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0) >= 0.8 )
+    v16 = 0.63f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0) >= 0.63f )
     v15 = viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0;
   else
-    v15 = 0.8f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0) >= 0.8 )
+    v15 = 0.63f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0) >= 0.63f )
     v14 = viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0;
   else
-    v14 = 0.8f;
+    v14 = 0.63f;
   if ( v17 <= 32.0 )
     v13 = v17;
   else
@@ -358,10 +364,10 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // re-opening the wash (the wash came from the hi branch + the
   // streak, both still off). Campaign is still bit-identical
   // (bp 1.0 -> no channel qualifies).
-  gfxCmdBufSourceState.input.consts[129][0] = (viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f) ? (float)((32.0 - v13) / 32.0) * 0.25f : (float)(32.0 - v13) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][1] = (viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f) ? (float)((32.0 - v12) / 32.0) * 0.25f : (float)(32.0 - v12) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) * 0.25f : (float)(32.0 - v11) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) * 0.25f : (float)(32.0 - v10) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][0] = (viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f) ? (float)((32.0 - v13) / 32.0) * 0.5f : (float)(32.0 - v13) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][1] = (viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f) ? (float)((32.0 - v12) / 32.0) * 0.5f : (float)(32.0 - v12) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) * 0.5f : (float)(32.0 - v11) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) * 0.5f : (float)(32.0 - v10) / 32.0;
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8);
   // glowtune2 stronger (2026-12-11: GLOWTUNE never reached device, logs-2301 subst ends HITVEIL5; exponent 1.5 convex + gain x0.35 so halo hugs bright cores, diffuse wall blob ~0.1x)
   // glowtune (2026-12-11, Hamza's eyes): menu halo sits as a diffuse
@@ -399,15 +405,15 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
       gfxCmdBufSourceState.input.consts[126][1] = 1.5f;
       gfxCmdBufSourceState.input.consts[126][2] = 1.5f;
       R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL5);
-      gfxCmdBufSourceState.input.consts[129][0] *= 0.35f;
-      gfxCmdBufSourceState.input.consts[129][1] *= 0.35f;
-      gfxCmdBufSourceState.input.consts[129][2] *= 0.35f;
+      gfxCmdBufSourceState.input.consts[129][0] *= 0.6f;
+      gfxCmdBufSourceState.input.consts[129][1] *= 0.6f;
+      gfxCmdBufSourceState.input.consts[129][2] *= 0.6f;
       R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8);
       static bool s_glowtuneLogged = false;
       if ( !s_glowtuneLogged )
       {
           s_glowtuneLogged = true;
-          Com_Printf(14, "glowtune2: loExp=1.5 loGainX=0.35 cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f)\n",
+          Com_Printf(14, "glowtune2: loExp=1.5 loGainX=0.6 VIDFIX2 menu shafts (vidB: pingMean~0.000-0.003, no teal shafts) cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f)\n",
                      viewInfo->bloom.bloomColorScale[0],
                      viewInfo->bloom.bloomColorScale[1],
                      viewInfo->bloom.bloomColorScale[2],

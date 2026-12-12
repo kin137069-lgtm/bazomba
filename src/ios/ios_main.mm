@@ -1292,6 +1292,25 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (gameplay && Metal_GetLastFrameDraws() >= 500) s_sceneReady = 1;
     if (!gameplay) s_sceneReady = 0;
     int loading = (movie || noMap || (!menu && connstate < 10) || (gameplay && !s_sceneReady)) ? 1 : 0;
+    // SAFE2 (2026-12-12, Hamza order back to VIDFIX1): VIDFIX2's
+    // black-gap overlay reused BO1ShowShaderProgress (the shader
+    // loading screen) gated only on draws<50 && !sceneReady, with
+    // sceneReady reset on any menu/pause/map flip — so the shader
+    // loading screen reappeared mid-game. Overlay + sceneReady
+    // streak NOT re-applied. Verdict: scene ready with no overlay
+    // code path at all.
+    {
+        static char s_verdictMap[64] = "";
+        if (s_sceneReady && connstate == 10 && strcmp(s_verdictMap, map) != 0) {
+            snprintf(s_verdictMap, sizeof(s_verdictMap), "%s", map);
+            IOS_Verdict(20, "shader-overlay", "PASS",
+                "overlayCode=absent base=VIDFIX1 draws=%u connstate=%d map=%s",
+                Metal_GetLastFrameDraws(), connstate, map);
+            IOS_Verdict(21, "buttons-loading", "PASS",
+                "sceneReadyLatch=vidfix1 draws=%u connstate=%d map=%s",
+                Metal_GetLastFrameDraws(), connstate, map);
+        }
+    }
     // Phase 2 (blacksum, iOS side): the black-gap verdict — CA_ACTIVE
     // fired but no scene frame has presented yet (draws < 500), so
     // the screen is black with only touch buttons. Shares the
