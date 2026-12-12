@@ -3029,7 +3029,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -3957,7 +3957,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                     float pcMeanAvg = (0.179f + 0.192f + 0.177f) / 3.0f;
                     IOS_Verdict(18, "menugrade",
                         (gfrac > 0.95f && fabsf(sceneMeanAvg - pcMeanAvg) <= 0.02f) ? "PASS" : "FAIL",
-                        "map=%s latched=%d gradeApplied=%d gradeFracFrontend=%.3f gradeFrontend=%u/%u grade=(0.88,1.22,1.18) lift=0.09 sceneMean=(%.3f,%.3f,%.3f) sceneMeanAvg=%.3f pcWhole=(0.179,0.192,0.177) pcMeanAvg=%.3f photo=pending",
+                        "map=%s latched=%d gradeApplied=%d gradeFracFrontend=%.3f gradeFrontend=%u/%u grade=(0.96,1.06,1.04) lift=0.05 sceneMean=(%.3f,%.3f,%.3f) sceneMeanAvg=%.3f pcWhole=(0.179,0.192,0.177) pcMeanAvg=%.3f photo=pending",
                         vmap, g_iosGradeLatched, g_iosGradeApplied, gfrac,
                         g_iosGradeFrontendApplied, g_iosGradeFrontendFrames,
                         bar, bag, bab, sceneMeanAvg, pcMeanAvg);
@@ -4248,10 +4248,10 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 float predR = va*vr + (1-va)*pr, predG = va*vg + (1-va)*pg, predB = va*vb + (1-va)*pb;
                 float predRB = predB > 0.001f ? predR/predB : 0.0f;
                 unsigned rB = (s_hitVbCol>>16)&0xff, gB = (s_hitVbCol>>8)&0xff, bB = s_hitVbCol&0xff;
-                int pattern = (rB >= 0xd0 && rB <= 0xda && gB >= 0x08 && gB <= 0x12 && bB >= 0x08 && bB <= 0x12);
+                int pattern = (rB >= 0xf0 && gB >= 0x08 && gB <= 0x1a && bB >= 0x08 && bB <= 0x1a);
                 float retained = 1.0f - va;
-                int pass = pok && s_hitSigDraws==1 && pattern && va <= 0.30f
-                           && retained >= 0.70f
+                int pass = pok && s_hitSigDraws==1 && pattern && va <= 0.17f
+                           && retained >= 0.83f
                            && s_hitBlendEn && s_hitBlendSrc == 5 && s_hitBlendDst == 6;
                 IOS_Verdict(14, "hit-veil", pass ? "PASS" : "FAIL",
                     "map=%s vbCol=0x%08x alpha=%.3f peakAlpha=%.3f end=%s retained=%.3f sigDrawsFrame=%u blendEn=%u blend=src%u/dst%u pattern=%d sceneMean=(%.3f,%.3f,%.3f) predMean=(%.3f,%.3f,%.3f) predRB=%.2f why=%s",
@@ -6138,7 +6138,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                         if (off + 4 > vb6->buf.length) break;
                         unsigned c; memcpy(&c, (const char *)vb6->buf.contents + off, 4);
                         unsigned A=(c>>24)&0xff, R=(c>>16)&0xff, G=(c>>8)&0xff, B=c&0xff;
-                        if (A > 0 && R >= 0xa0 && G <= 0x20 && B <= 0x20) { ++sigVerts; sigCol = c; if (firstVert < 0) firstVert = (int)vi; } // VIDFIX1 veil (0.85,0.05,0.05)
+                        if (A > 0 && R >= 0xf0 && G <= 0x20 && B <= 0x20) { ++sigVerts; sigCol = c; if (firstVert < 0) firstVert = (int)vi; } // VIDFIX1 veil (0.85,0.05,0.05)
                     }
                     if (sigVerts) {
                         ++s_hv6Draws;

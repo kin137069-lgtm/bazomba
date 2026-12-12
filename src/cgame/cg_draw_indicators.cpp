@@ -41,11 +41,11 @@ void __cdecl CG_DrawFlashDamage(const cg_s *cgameGlob)
         if ( redFlash > 5.0 )
             redFlash = 5.0f;
 #ifdef KISAK_IOS
-        // VIDFIX1 hit (vidC): HITRED (0.65,0,0,0.45) kept opacity class:
-        // 55% scene contrast retained = solid dark red (0236, predRB 8.8).
-        // Alpha cap is the lever: (0.85,0.05,0.05) at 0.28 retains 72%.
-        col[0] = 0.85f; col[1] = 0.05f; col[2] = 0.05f;
-        col[3] = (float)(redFlash / 5.0) * 0.28f;
+        // HITGREEN (logs-0330): cap 0.28 verdict PASS (alpha0.278
+        // retained0.722, SCENE mean red) but Hamza eyes: still fucked.
+        // Eyes govern: cap 0.15, brighter red, 85% scene retained.
+        col[0] = 1.0f; col[1] = 0.08f; col[2] = 0.08f;
+        col[3] = (float)(redFlash / 5.0) * 0.15f;
 #else
         col[0] = 0.2f; col[1] = 0.0f; col[2] = 0.0f;
         col[3] = (float)(redFlash / 5.0) * 0.69999999;

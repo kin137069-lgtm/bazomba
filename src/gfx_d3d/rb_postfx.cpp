@@ -1418,7 +1418,7 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
         float lightRB = (filmSum->filmLightTint[2] != 0.0f)
             ? filmSum->filmLightTint[0] / filmSum->filmLightTint[2] : 0.0f;
         IOS_DiagSummary("film",
-            "filmsum: t=%.1f map=%s cs=(%.3f,%.3f,%.3f) bp=%.3f latched=%d temp=(%.0f,%.0f,%.0f) darkT_RB=%.2f midT_RB=%.2f lightT_RB=%.2f contrast=%.2f sat=%.2f filmEn=%d gradeApplied=%d grade=(0.88,1.22,1.18) gradeFracFrontend=%.3f gradeFrontend=%u/%u hue=(%.2f,%.2f,%.2f) bleach=(%.2f,%.2f,%.2f) lut=%.1f sCurve=%.0f/%.2f/%.2f/%.2f mid=%.2f-%.2f feather=%.2f/%.2f postEmissive=%.3f vision=%s channel=%d exposure=%.3f expTarget=%.3f expVolume=%d remapMul=%.4f xpoLoaded=%d xpoMap=%s",
+            "filmsum: t=%.1f map=%s cs=(%.3f,%.3f,%.3f) bp=%.3f latched=%d temp=(%.0f,%.0f,%.0f) darkT_RB=%.2f midT_RB=%.2f lightT_RB=%.2f contrast=%.2f sat=%.2f filmEn=%d gradeApplied=%d grade=(0.96,1.06,1.04) gradeFracFrontend=%.3f gradeFrontend=%u/%u hue=(%.2f,%.2f,%.2f) bleach=(%.2f,%.2f,%.2f) lut=%.1f sCurve=%.0f/%.2f/%.2f/%.2f mid=%.2f-%.2f feather=%.2f/%.2f postEmissive=%.3f vision=%s channel=%d exposure=%.3f expTarget=%.3f expVolume=%d remapMul=%.4f xpoLoaded=%d xpoMap=%s",
             (double)Sys_Milliseconds() / 1000.0,
             Dvar_GetString("mapname") ? Dvar_GetString("mapname") : "?",
             viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1],
@@ -1512,12 +1512,12 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     {
         for ( int ci = 0; ci < 3; ++ci )
             if ( filmContrastEff[ci] > 1.15f ) filmContrastEff[ci] = 1.15f;
-        filmLift = 0.09f;
-        menuGrade[0] = 0.88f; menuGrade[1] = 1.22f; menuGrade[2] = 1.18f;
+        filmLift = 0.05f; // HITGREEN: 0.09+strong gains = green wash pic 03:29
+        menuGrade[0] = 0.96f; menuGrade[1] = 1.06f; menuGrade[2] = 1.04f; // HITGREEN mild
         g_iosGradeApplied = 1; ++g_iosGradeAppliedFrames; ++g_iosGradeFrontendApplied;
         static bool s_menudarkLogged = false;
         if ( !s_menudarkLogged ) { s_menudarkLogged = true;
-            Com_Printf(14, "menudark: contrastCap=1.15 lift=0.09 grade=(0.88,1.22,1.18) cs=(%.3f,%.3f,%.3f)\n",
+            Com_Printf(14, "menudark: contrastCap=1.15 lift=0.05 grade=(0.96,1.06,1.04) cs=(%.3f,%.3f,%.3f)\n",
                 viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1], viewInfo->bloom.bloomColorScale[2]); }
     }
     if (r_filmTweakRangeDebug->current.enabled)
