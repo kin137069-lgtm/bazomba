@@ -18,6 +18,8 @@
 // (both logs, 1/s). Precedent: r_image.cpp includes this header.
 #include <ios/ios_diag.h>
 extern "C" void IOS_ProbeRequestPresentedRead(int,int);
+const char *Dvar_GetString(const char *name); // REGRESSFIX grade gate
+static int IOS_IsFrontendMap(){ const char *m=Dvar_GetString("mapname"); return (!m||!m[0]||!strcmp(m,"frontend")||!strcmp(m,"?"))?1:0; }
 float RB_ProbeBlurAlpha(void); // PROBES1 P3 (rb_backend.cpp)
 #endif
 
@@ -1356,7 +1358,7 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
             darkRB, midRB, lightRB,
             filmSum->filmContrast[0], filmSum->filmSaturation[0],
             filmSum->enabled ? 1 : 0,
-            (viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f && viewInfo->bloom.bloomColorScale[0] < 0.55f
+            (IOS_IsFrontendMap() && viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f && viewInfo->bloom.bloomColorScale[0] < 0.55f
              && viewInfo->bloom.bloomColorScale[1] < 0.55f && viewInfo->bloom.bloomColorScale[2] < 0.55f) ? 1 : 0,
             g_iosGradeFrames ? (float)g_iosGradeAppliedFrames / (float)g_iosGradeFrames : 0.0f);
     }
@@ -1396,7 +1398,11 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     // sat on the old gate edge, so grade applied only ~half the frames.
     // Gate widened cs<0.55, film.enabled dropped (constants graded whenever
     // the matrix is used), gains strengthened toward measured PC ratios.
-    if ( viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
+    // REGRESSFIX (logs-0203): grade leaked into Cuba gameplay
+    // (filmsum gradeApplied=1 in cuba, green-teal pic). cs gate alone
+    // matches gameplay vision. Frontend map only, hard gate.
+    if ( IOS_IsFrontendMap()
+         && viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
          && viewInfo->bloom.bloomColorScale[0] < 0.55f
          && viewInfo->bloom.bloomColorScale[1] < 0.55f
          && viewInfo->bloom.bloomColorScale[2] < 0.55f )

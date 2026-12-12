@@ -392,9 +392,14 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
         // fix-36: log ENTER/EXIT so the next test proves the zone fires
         // (and at which size) instead of guessing from the sprint feel.
         {
-            int inZone = (s_runW > 0 && x >= s_runX && x <= s_runX + s_runW &&
-                          y >= s_runY && y <= s_runY + s_runH) ? 1 : 0;
+            // REGRESSFIX RUN (logs-0203): 26 zone ENTER/EXIT toggles,
+            // sprint chattered at zone edge and never engaged.
+            // Hysteresis: enter at frame, exit only 28pt outside it.
+            float pad = s_runZoneActive ? 28.0f : 0.0f;
+            int inZone = (s_runW > 0 && x >= s_runX - pad && x <= s_runX + s_runW + pad &&
+                          y >= s_runY - pad && y <= s_runY + s_runH + pad) ? 1 : 0;
             if (inZone && !s_runZoneActive) {
+                IOS_Verdict(19, "run-sprint", "ARMED", "zoneEnter=1 hysteresisPad=28 sprintHeld=1 event=engagement-pending");
                 printf("bazomba diag: RUN zone ENTER (slide to %.0f,%.0f in zone %.0f,%.0f %.0fx%.0f)\n",
                        x, y, s_runX, s_runY, s_runW, s_runH);
                 fflush(stdout);

@@ -11076,7 +11076,7 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                             textPtr, glowAlpha, textDefPtr->textStyle, item->parent->ui3dWindowId, branch);
                         if (!strcmp(textPtr, "Online") || !strcmp(textPtr, "ONLINE"))
                             IOS_Verdict(16, "online-single", "ARMED",
-                                "text=%s branch=%s glowAlpha=%.3f style=%d winId=%d plainDraw=1 photoDoubled=pending",
+                                "text=%s branch=%s glowAlpha=%.3f style=%d styleUsed=0 winId=%d plainDraw=1 photoDoubled=pending",
                                 textPtr, branch, glowAlpha, textDefPtr->textStyle, item->parent->ui3dWindowId);
                     }
                 }
@@ -11128,7 +11128,7 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                         rect->vertAlign,
                         textDefPtr->textscale,
                         color,
-                        textDefPtr->textStyle == 6 ? 3 : textDefPtr->textStyle);
+                        0 /*REGRESSFIX no shadow: style3 shadow still doubled Online in pic*/);
                 }
                 else
 #endif
@@ -11171,7 +11171,7 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                     UI_DrawText(&scrPlaceView[dc->contextIndex], textPtr, 0x7FFFFFFF,
                         font, textX, textRect->y, rect->horzAlign, rect->vertAlign,
                         textDefPtr->textscale, color,
-                        textDefPtr->textStyle == 6 ? 3 : textDefPtr->textStyle);
+                        0 /*REGRESSFIX no shadow: style3 shadow still doubled Online in pic*/);
                 else
 #endif
                 UI_DrawTextWithGlow(
