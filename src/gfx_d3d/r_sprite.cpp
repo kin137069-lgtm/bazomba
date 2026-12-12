@@ -1,4 +1,6 @@
 #include "r_sprite.h"
+#include <math.h>
+#include <stdio.h>
 #include <xanim/xanim.h>
 #include "fxprimitives.h"
 #include "r_drawsurf.h"
@@ -47,6 +49,17 @@ void __cdecl R_BuildQuadStampCodeMeshVerts(
     unsigned __int16 baseVertex; // [esp+1A0h] [ebp-10h] BYREF
     float leftUp[3]; // [esp+1A4h] [ebp-Ch]
 
+#ifdef KISAK_IOS
+    { /*GLOWDOWN stringsprobe: corona+streak refuted; next mechanism fx
+         sprite quad geometry — a stretched quad reads as a string.
+         Count + widest left/up + material, 1/s window via counter.*/
+      static unsigned s_n=0; static float s_maxL=0,s_maxU=0; static const char *s_mat="?";
+      float ll=left[0]*left[0]+left[1]*left[1]+left[2]*left[2];
+      float uu=up[0]*up[0]+up[1]*up[1]+up[2]*up[2];
+      ++s_n; if(ll>s_maxL){s_maxL=ll; s_mat=(material&&material->info.name)?material->info.name:"?";}
+      if(uu>s_maxU)s_maxU=uu;
+      if(s_n>=600){ printf("stringsprobe: sprites=%u maxLeft=%.1f maxUp=%.1f widestMat=%s corona=stock streak=stock verdict=item2-white-strings build=GLOWDOWN\n",s_n,sqrtf(s_maxL),sqrtf(s_maxU),s_mat); fflush(stdout); s_n=0;s_maxL=0;s_maxU=0; } }
+#endif
     if ( R_ReserveCodeMeshVerts(4, &baseVertex) && R_ReserveCodeMeshIndices(6, &indices) )
     {
         Vec3Cross((const float *)viewAxis, left, testBinormal);

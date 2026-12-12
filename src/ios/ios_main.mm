@@ -594,6 +594,7 @@ static UITouch *s_runFallbackTouch = nil;
         label.textAlignment = NSTextAlignmentCenter;
         label.textColor = [UIColor whiteColor];
         label.font = [UIFont boldSystemFontOfSize:18];
+        label.adjustsFontSizeToFitWidth = YES; label.minimumScaleFactor = 0.4;
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self addSubview:label];
         UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc]
@@ -869,6 +870,7 @@ static UITouch *s_runFallbackTouch = nil;
         label.textAlignment = NSTextAlignmentCenter;
         label.textColor = [UIColor whiteColor];
         label.font = [UIFont boldSystemFontOfSize:16];
+        label.adjustsFontSizeToFitWidth = YES; label.minimumScaleFactor = 0.4; /*names adapt, no truncation*/
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self addSubview:label];
         UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc]
@@ -1842,7 +1844,7 @@ static void BO1SaveButtonLayout(void) {
         [d setFloat:(float)s_grenadeButton.alpha forKey:@"BO1GrenadeOpacity"];
     }
     { const char *names[1]={"BO1Crouch"};
-      for(int i=0;i<1;++i) if(s_extraButtons[i]){ NSString *pf=[NSString stringWithUTF8String:names[i]]; BO1SaveOneButton(d,pf,s_extraButtons[i],i<2?0:1); [d setFloat:(float)s_extraButtons[i].alpha forKey:[pf stringByAppendingString:@"Opacity"]]; } }
+      for(int i=0;i<1;++i) if(s_extraButtons[i]){ NSString *pf=[NSString stringWithUTF8String:names[i]]; BO1SaveOneButton(d,pf,s_extraButtons[i],1) /*CROUCH anchorRight: left-anchor save clamped/moved it onto stick pics1747*/; [d setFloat:(float)s_extraButtons[i].alpha forKey:[pf stringByAppendingString:@"Opacity"]]; } }
     // fix-16: menu nav buttons (arrows + Enter) — rect version, so the
     // ENTER pill keeps its 120x60 shape. Each gets its own opacity too.
     if (s_menuUpButton) {
@@ -2776,7 +2778,7 @@ static void BO1UpdateHideButton(void) {
     BO1ApplySavedOpacity(grenade, layoutDefaults, @"BO1Grenade");
     { /*EXTRA defaults in Hamza layout, saved layout overrides per-button*/
       struct { const char *name; const char *title; unsigned short bit; CGRect frame; UIColor *color; int anchorRight; } ex[1]={
-        {"BO1Crouch","CROUCH",0x2000,CGRectMake(112,screen.size.height-160,85,85),[UIColor systemIndigoColor],0},};
+        {"BO1Crouch","CROUCH",0x2000,CGRectMake(screen.size.width-100,screen.size.height-100,85,85),[UIColor systemIndigoColor],1},};
       for(int i=0;i<1;++i){ CGRect f=ex[i].frame; NSString *pf=[NSString stringWithUTF8String:ex[i].name];
         BO1LoadOneButton(layoutDefaults,pf,screen.size.width,screen.size.height,&f,ex[i].anchorRight);
         unsigned short bit=ex[i].bit;

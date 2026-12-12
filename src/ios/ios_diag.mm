@@ -208,7 +208,7 @@ void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
 // HITONLY: one shared build tag + session epoch on EVERY verdict
 // line. ios-diag.log is append-only across installs; untagged stale
 // FAILs from a previous build read as current (FINDINGS-0312 s1).
-static const char *kVerdictBuildTag = "CORONATEST";
+static const char *kVerdictBuildTag = "GLOWDOWN";
 static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
     char ev[768]; va_list ap; va_start(ap, evidenceFmt);
@@ -782,7 +782,7 @@ void IOS_DiagTick(void) {
         fps, presentFps, frameMs,
         unitUp, (unsigned long long)played, (unsigned long long)submitted,
         ringUsed, starved);
-    { static int s_fpsTick=0; if (++s_fpsTick % 15 == 0 && fps > 0) { char mb[64]="?"; const char *cx="menu"; Metal_CurrentMapAndContext(mb,sizeof(mb),&cx); IOS_Verdict(16,"fps-lag", fps>=30.0?"PASS":"FAIL", "fps=%.1f,presentFps=%.1f,frameMs=%.1f,footprintMB=%llu,availMB=%llu,map=%s,context=%s", fps,presentFps,frameMs,(unsigned long long)footprintMB,(unsigned long long)availMB,mb,cx); } }
+    { static int s_fpsTick=0; static double s_minFps=1e9,s_sumFps=0; if(fps>0){ if(fps<s_minFps)s_minFps=fps; s_sumFps+=fps; } if (++s_fpsTick % 15 == 0 && fps > 0) { char mb[64]="?"; const char *cx="menu"; Metal_CurrentMapAndContext(mb,sizeof(mb),&cx); IOS_Verdict(16,"fps-lag", s_minFps>=30.0?"PASS":"FAIL", "fps=%.1f,minFps30s=%.1f,avgFps30s=%.1f,presentFps=%.1f,frameMs=%.1f,footprintMB=%llu,availMB=%llu,map=%s,context=%s,logs1747=cuba19-32fps", fps,s_minFps,s_sumFps/15.0,presentFps,frameMs,(unsigned long long)footprintMB,(unsigned long long)availMB,mb,cx); s_minFps=1e9; s_sumFps=0; } }
     // LOGSYS pipecache: per-interval hit/miss/evict deltas (2 s tick)
     // so thrash is visible as a rate, not only a session total.
     {
