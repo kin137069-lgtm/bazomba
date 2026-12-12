@@ -2062,10 +2062,26 @@ extern "C" void Metal_PrewarmAllZones(void) {
                   inv.loadableBytes, inv.sourceFiles, inv.infoFiles);
     }
 
+    // SHADERSTUCK (2026-12-12, logs-2242 + Hamza photo Zone 2/38
+    // frontend 1109): the app container changed (reinstall), so the
+    // 28 MB archive did not carry over (111 KB play archive) but the
+    // source cache did (1,599 .metal/.info pairs). Decision was
+    // build-sweep and the fused fill crawled: builtins alone took
+    // 9,729 adds / 66 s with 3-4 s archive serializes and gpuarchiver
+    // pack failures, pausing on every background — Hamza sat on a
+    // stuck-looking building screen across launches. A source cache
+    // this size proves shaders were already built once; they compile
+    // fast from source on demand and the journal/session archive
+    // re-fills pipelines during play. Never trap a launch in the
+    // building screen when the source cache is adequate. A true
+    // fresh install (source ~0) still builds once.
+    const bool sourceSkip = sourceAdequate;
     const char *decision;
     const char *reason;
     if (strongAdequate) {
         decision = "skip"; reason = healedMarkers ? "strong-archive-healed-markers" : "strong-archive";
+    } else if (sourceSkip) {
+        decision = "skip"; reason = "source-cache-adequate-no-rebuild";
     } else if (sweepClaim && fillClaim && assetsAdequate && sweepTerminal && fillTerminal) {
         decision = "skip"; reason = "markers-valid-assets-adequate";
     } else if (sweepClaim && fillClaim && assetsAdequate) {
@@ -2099,7 +2115,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
         IOS_DiagNote("%s", line);
     }
     { // FIXALL items 13 + fillverdict 28/46 every launch
-        bool consistent = !(strcmp(decision,"skip")==0 && !strongAdequate && (!assetsAdequate || !sweepTerminal || !fillTerminal));
+        bool consistent = !(strcmp(decision,"skip")==0 && !strongAdequate && !sourceSkip && (!assetsAdequate || !sweepTerminal || !fillTerminal));
         IOS_Verdict(13, "empty-archive-skip", consistent ? "PASS" : "FAIL",
             "decision=%s reason=%s loadableBytes=%lld unloadableFiles=%u sourceFiles=%u infoFiles=%u sourceBytes=%lld sweepPending=%u fillPending=%u",
             decision, reason, inv.loadableBytes, inv.unloadableFiles, inv.sourceFiles, inv.infoFiles, inv.sourceBytes, sweepPending, fillPending);

@@ -1533,7 +1533,12 @@ bool Metal_MaybeSerializeArchive(bool force) {
             return false;
         }
     } else {
-        if (dirtyTotal < 512) return false;
+        // SHADERSTUCK: during archive fill each serialize rewrites the
+        // whole archive (3-4 s + gpuarchiver pack failures at 512-add
+        // batches, logs-2242) and stalls the building screen. Batch
+        // 4096 adds while filling; forced zone-end/background flushes
+        // still bound durability per zone.
+        if (dirtyTotal < (Metal_ArchiveFillActive() ? 4096u : 512u)) return false;
         // FILLHARDEN H: serialize rewrites the WHOLE archive (~0.4 s/MB
         // measured), so a fixed 512-add batch makes the serialize duty
         // cycle grow with archive size. Scale the batch with the archive
