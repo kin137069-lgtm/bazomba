@@ -103,30 +103,59 @@ static int s_fireHeld = 0;
 // XInput (ios_xinput.cpp). This replaces the fix-17 sticky /
 // double-tap-lock behaviour entirely.
 static int s_aimScopeWithFire=0; /*legacy persisted auto-armed*/
-static int s_aimMode=0; /*0 off 1 click-toggle 2 double-tap auto*/
+static int s_aimMode=0; /*0 off 1 click-toggle 2 double-tap auto (RED)*/
 static int s_aimActive=0; /*latched ADS, pistols stay*/
-static int s_aimButtonHeld=0; static unsigned s_aimPressMs=0,s_aimLastClickMs=0;
-static void IOS_AimLog(const char *ev){printf("verdict: item=14 name=aim-spec result=ARMED evidence=event=%s mode=%d active=%d held=%d fire=%d build=AIMSPEC\n",ev,s_aimMode,s_aimActive,s_aimButtonHeld,s_fireHeld);fflush(stdout);}
+static int s_aimButtonHeld=0; static unsigned s_aimPressMs=0,s_aimLastClickMs=0,s_aimPendingClickMs=0;
+/*AIMRED (Hamza 2026-12-12): auto mode button RED, auto untoggles ONLY by
+  another double tap. Single click deferred 400ms (pending, applied in
+  IOS_AimHeld poll) so a double tap never flashes click-toggle first --
+  that flash + single-click killing auto was the "weird" behaviour.
+  RUN/reload: active=0 only, auto mode persists, next FIRE re-aims.*/
+static void IOS_AimLog(const char *ev){printf("verdict: item=14 name=aim-spec result=ARMED evidence=event=%s mode=%d active=%d held=%d fire=%d build=AIMRED\n",ev,s_aimMode,s_aimActive,s_aimButtonHeld,s_fireHeld);fflush(stdout);}
 static void IOS_AimUntoggle(const char *ev){ if(s_aimMode==1)s_aimMode=0; s_aimActive=0; IOS_AimLog(ev); }
 extern "C" int IOS_AimScopeWithFire(void){return s_aimMode==2;}
-extern "C" void IOS_SetAimScopeWithFire(int on){s_aimMode=on?2:0;s_aimActive=0;}
-extern "C" int IOS_AimVisualState(void){return (s_aimActive||s_aimButtonHeld)?2:(s_aimMode==2?1:0);}
+extern "C" void IOS_SetAimScopeWithFire(int on){s_aimMode=on?2:0;s_aimActive=0;s_aimPendingClickMs=0;}
 static int s_carMode=0;
+/*visual: 3 auto+active(red bright) 1 auto armed(red) 2 toggle/held(teal bright) 0 off*/
+extern "C" int IOS_AimVisualState(void){ if(s_carMode)return s_aimButtonHeld?2:0; if(s_aimMode==2)return (s_aimActive||s_aimButtonHeld)?3:1; return (s_aimActive||s_aimButtonHeld)?2:0; }
 extern "C" int IOS_CarMode(void){return s_carMode;}
-extern "C" void IOS_SetCarMode(int on){s_carMode=on?1:0;if(on)s_aimButtonHeld=0;}
+extern "C" void IOS_SetCarMode(int on){s_carMode=on?1:0;if(on){s_aimButtonHeld=0;s_aimPendingClickMs=0;}}
+static void IOS_AimApplySingleClick(void){
+ if(s_aimMode==2){IOS_AimLog("auto-single-ignored");return;} /*auto exits only double tap*/
+ if(s_aimMode==1||s_aimActive){s_aimMode=0;s_aimActive=0;IOS_AimLog("click-untoggle");}
+ else{s_aimMode=1;s_aimActive=1;IOS_AimLog("click-toggle");}
+}
 extern "C" void IOS_SetAimButtonHeld(int held){
  held=held?1:0; if(held==s_aimButtonHeld)return; s_aimButtonHeld=held;
  if(s_carMode){IOS_AimLog(held?"brake-down":"brake-up");return;}
  unsigned now=Sys_Milliseconds();
  if(held){s_aimPressMs=now;IOS_AimLog("press");return;}
  unsigned dur=now-s_aimPressMs;
- if(dur>=300){IOS_AimLog("long-press-release");return;} /*hold only, prior state restored*/
- if(s_aimLastClickMs&&now-s_aimLastClickMs<=400){s_aimMode=2;s_aimLastClickMs=0;IOS_AimLog("double-tap-auto");return;}
- s_aimLastClickMs=now;
- if(s_aimMode==2||s_aimActive){s_aimMode=0;s_aimActive=0;IOS_AimLog("click-untoggle");}
- else{s_aimMode=1;s_aimActive=1;IOS_AimLog("click-toggle");}
+ if(dur>=300){s_aimPendingClickMs=0;s_aimLastClickMs=0;IOS_AimLog("long-press-release");return;} /*hold only, prior state restored*/
+ if(s_aimPendingClickMs&&now-s_aimLastClickMs<=400){
+   s_aimPendingClickMs=0;s_aimLastClickMs=0;
+   if(s_aimMode==2){s_aimMode=0;s_aimActive=0;IOS_AimLog("double-tap-auto-off");}
+   else{s_aimMode=2;s_aimActive=0;IOS_AimLog("double-tap-auto");} /*armed red, FIRE aims*/
+   return;
+ }
+ s_aimLastClickMs=now;s_aimPendingClickMs=now;IOS_AimLog("click-pending");
 }
-extern "C" int IOS_AimHeld(void){ if(s_carMode)return s_aimButtonHeld; return (s_aimActive||s_aimButtonHeld)?1:0; }
+extern "C" int IOS_AimHeld(void){
+ if(s_carMode)return s_aimButtonHeld;
+ if(s_aimPendingClickMs&&!s_aimButtonHeld&&Sys_Milliseconds()-s_aimPendingClickMs>400){s_aimPendingClickMs=0;s_aimLastClickMs=0;IOS_AimApplySingleClick();}
+ return (s_aimActive||s_aimButtonHeld)?1:0;
+}
+/*RUNSTAND (Hamza 2026-12-12): running breaks crouch/prone, stand up.
+  Stock sprint never resets client stance (cl_input_mp IN_SprintDown
+  only keys kb[30]); stance state lives in clientActive, CL_SetStance
+  STAND=0 (cl_main_mp.h). Called on RUN press + sprint latch.*/
+enum StanceState : int;
+void CL_SetStance(int localClientNum, StanceState stance);
+static void IOS_StandUp(const char *reason){
+ if(s_carMode)return;
+ CL_SetStance(0,(StanceState)0);
+ printf("verdict: item=extra-buttons name=run-stand result=ARMED evidence=reason=%s stance=stand build=AIMRED\n",reason);fflush(stdout);
+}
 extern "C" void IOS_SetFire(int held){int h=held?1:0;if(h&&!s_fireHeld&&s_aimMode==2&&!s_carMode){s_aimActive=1;IOS_AimLog("auto-fire");}s_fireHeld=h;}
 extern "C" int IOS_FireHeld(void) { return s_fireHeld; }
 
@@ -203,7 +232,7 @@ extern "C" void IOS_SetButtonRun(int held) {
         fflush(stdout);
     }
     s_buttonRunHeld = held ? 1 : 0;
-    if (held) {IOS_AimUntoggle("run"); IOS_LatchSprint("run-press");}
+    if (held) {IOS_AimUntoggle("run"); IOS_StandUp("run-press"); IOS_LatchSprint("run-press");}
     else if (s_rawMoveY < 0.5f && !s_runZoneActive) IOS_ClearSprintLatch("run-release-neutral");
 }
 extern "C" int IOS_RunButtonHeld(void) { return s_buttonRunHeld; }
@@ -269,7 +298,7 @@ static float s_viewLastX = 0, s_viewLastY = 0; // last touch position
 static float s_moveRadius = 70.0f; // stick radius (px); deflection -1..1
 static void IOS_LatchSprint(const char *source) {
     /*RUNLATCH2 latch re-enabled: zone transits <=100ms, forwardmove gate; revert if RUN still fails*/
-    if (s_sprintLatched) return; IOS_AimUntoggle("run-zone");
+    if (s_sprintLatched) return; IOS_AimUntoggle("run-zone"); IOS_StandUp("run-zone");
     s_sprintLatched = 1;
     s_sprintLatchMs = Sys_Milliseconds();
     s_sprintLatchSource = source;

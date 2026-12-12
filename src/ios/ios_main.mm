@@ -1730,8 +1730,9 @@ static void BO1SelectForEdit(UIView *view, NSString *name) {
 // re-applied when the controls are reshown.
 static void BO1UpdateAimButton(void) {
     if (!s_aimButton) return;
-    int vs=IOS_AimVisualState(); CGFloat alpha=vs==2?1.0f:(vs==1?0.65f:0.35f); static int s_savedAuto=-1; int au=IOS_AimScopeWithFire(); if(au!=s_savedAuto){s_savedAuto=au; [[NSUserDefaults standardUserDefaults] setBool:(au?YES:NO) forKey:@"BO1AimScopeWithFire"];}
-    s_aimButton.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:alpha];
+    /*AIMRED: double-tap auto = RED (bright aiming, dimmer armed), toggle teal*/
+    int vs=IOS_AimVisualState(); CGFloat alpha=(vs==2||vs==3)?1.0f:(vs==1?0.65f:0.35f); static int s_savedAuto=-1; int au=IOS_AimScopeWithFire(); if(au!=s_savedAuto){s_savedAuto=au; [[NSUserDefaults standardUserDefaults] setBool:(au?YES:NO) forKey:@"BO1AimScopeWithFire"];}
+    s_aimButton.backgroundColor = [((vs==1||vs==3)?[UIColor systemRedColor]:[UIColor systemTealColor]) colorWithAlphaComponent:alpha];
 }
 
 // fix-17: per-button hide helpers. The flag lives in NSUserDefaults
@@ -3204,6 +3205,7 @@ static void BO1UpdateHideButton(void) {
         // the fill/sweep owns the engine + DB hash lock (see above).
         if (s_shaderProgressActive.load(std::memory_order_acquire)) return;
         IOS_UpdateButtonVisibility(0);
+        BO1UpdateAimButton(); /*AIMRED: RUN/reload/fire changes show on button*/
     }];
     // Baseline sample right away: the app has been dying in under 10 s,
     // so a 10 s first tick never fires and the memory trend is lost.
