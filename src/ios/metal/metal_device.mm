@@ -64,6 +64,7 @@
 #include <ios/ios_diag.h> // Phase 2: IOS_DiagSummary (both-log 1/s summaries)
 
 #include <gfx_d3d/r_rendertarget.h> // gfxRenderTargets (bloomdiag MIP3 dump)
+#include <sys/stat.h>
 
 namespace kisak_d3d9 {
 // Device-caps filler (defined in metal_factory.mm).
@@ -567,7 +568,7 @@ bool s_savedOk = false;
 unsigned s_savedFrame = 0;
 int s_savedReadDue = 0; // FLASHPROBE2: forced saved-screen reads left
 // FIXALL presented probe (items 4 flash / 14 hit)
-int s_presentedDue = 0, s_presentedItem = 0, s_presentedFrames = 0;
+int s_presentedDue = 0, s_presentedItem = 0, s_presentedReadFrames = 0;
 float s_presentedMaxWhite = 0, s_presentedMaxMean = 0;
 unsigned s_hitSigDraws = 0, s_hitVbCol = 0; char s_hitMap[64] = "?";
 unsigned s_replayBuildsTotal = 0; double s_replayMsTotal = 0;
@@ -4059,7 +4060,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     }
     // FIXALL presented probe: flashframe (item4) / hit RB (item14)
     if (s_presentedDue > 0) {
-        --s_presentedDue; ++s_presentedFrames;
+        --s_presentedDue; ++s_presentedReadFrames;
         float pr=0,pg=0,pb=0,pmax=0,pwhite=0; unsigned pw=0,ph=0;
         const char *pwhy = "none";
         bool pok = Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, pr,pg,pb,pmax,pw,ph,&pwhy,
@@ -4081,7 +4082,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             if (s_presentedItem == 4)
                 IOS_Verdict(4, "white-flash", !pok ? "FAIL" : (s_presentedMaxWhite < 0.05f ? "PASS" : "FAIL"),
                     "frames=%u maxWhiteFrac=%.3f maxMean=%.3f savedMean=(%.3f,%.3f,%.3f) why=%s",
-                    s_presentedFrames, s_presentedMaxWhite, s_presentedMaxMean,
+                    s_presentedReadFrames, s_presentedMaxWhite, s_presentedMaxMean,
                     s_savedMean[0],s_savedMean[1],s_savedMean[2],pwhy);
             else if (s_presentedItem == 14) {
                 float rb = pb > 0.001f ? pr/pb : 0.0f;
@@ -4265,7 +4266,7 @@ extern "C" void IOS_ProbeRequestPresentedRead(int frames, int item)
 {
     if (frames > s_presentedDue) {
         s_presentedDue = frames; s_presentedItem = item;
-        s_presentedFrames = 0; s_presentedMaxWhite = 0; s_presentedMaxMean = 0;
+        s_presentedReadFrames = 0; s_presentedMaxWhite = 0; s_presentedMaxMean = 0;
     }
 }
 
