@@ -739,7 +739,9 @@ static UITouch *s_runFallbackTouch = nil;
         label.text = @"JUMP";
         label.textAlignment = NSTextAlignmentCenter;
         label.textColor = [UIColor whiteColor];
-        label.font = [UIFont boldSystemFontOfSize:28];
+        label.font = [UIFont boldSystemFontOfSize:20];
+        label.adjustsFontSizeToFitWidth = YES;
+        label.minimumScaleFactor = 0.5; // GLOWDOWN: JU... truncation fix, JUMP fits button
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self addSubview:label];
         UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc]
