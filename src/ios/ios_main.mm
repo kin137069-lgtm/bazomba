@@ -736,7 +736,7 @@ static UITouch *s_runFallbackTouch = nil;
         self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.6].CGColor;
         self.layer.borderWidth = 2;
         UILabel *label = [[UILabel alloc] initWithFrame:self.bounds];
-        label.text = @"A";
+        label.text = @"JUMP";
         label.textAlignment = NSTextAlignmentCenter;
         label.textColor = [UIColor whiteColor];
         label.font = [UIFont boldSystemFontOfSize:28];
@@ -777,7 +777,7 @@ static UITouch *s_runFallbackTouch = nil;
         _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
         // fix-16: per-button opacity — touching A in edit mode selects
         // it, so the Opacity slider now shows/adjusts A's opacity alone.
-        BO1SelectForEdit(self, @"A");
+        BO1SelectForEdit(self, @"JUMP");
         return;
     }
     (void)touches; (void)event;
