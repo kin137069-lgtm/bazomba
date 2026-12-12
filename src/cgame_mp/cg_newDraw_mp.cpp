@@ -1772,6 +1772,21 @@ void __cdecl CG_DrawPlayerLowHealthOverlay(int localClientNum, const rectDef_s *
     {
         CG_PulseLowHealthOverlay(cgameGlob, healthRatio);
         color[3] = CG_FadeLowHealthOverlay(cgameGlob);
+#if defined(__APPLE__)
+        // HITHEALTH (logs-1229): additive veil still presented
+        // G/B ~1/3 scene; audit: low-health overlay alpha pulses
+        // to 1.0 fullscreen and stacks under veil, health 40 in
+        // its active range. Single change: cap overlay alpha
+        // 0.35. If Hamza eyes say not fixed, cap returns to 1.0.
+        if (color[3] > 0.35f) color[3] = 0.35f;
+        {
+            static int s_hitHealthLog = 0;
+            if (color[3] > 0.0f && (s_hitHealthLog++ % 120) == 0)
+                Com_Printf(14, "hithealth: healthRatio=%.2f overlayAlpha=%.3f mat=%s\n",
+                           healthRatio, color[3],
+                           material && material->info.name ? material->info.name : "?");
+        }
+#endif
         if ( color[3] != 0.0
             && !CG_KillCamEntityEnabled(localClientNum)
             && !Demo_IsThirdPersonCamera()

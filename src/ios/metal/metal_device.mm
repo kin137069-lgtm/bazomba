@@ -3045,7 +3045,7 @@ const char *Metal_TexSumSubst()
     // opened and the archive was never written); tag bumped to msl4 so
     // the sweep rebuilds once in the new location; archive hit/miss
     // logging + flush on background added.
-    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD";
+    return "SCOPELOG+BLOOMFIX3+DOFKILL+LINEFIX3+HEADLOG2+HITLOG+BLOOMDIAG+FLASHPROBE+LIFECYCLE+CARCTL+PROMPT+FRAMESLOT3+SNDPAUSE+SLOTLOG+GLOWFIX+STREAKOFF+PROMPT2+QUITFIX+LINEPROBE2+BLOOMDIAG2+PROMPT3+GLOWFIX2+PROMPT4+FILMLOG+RUNBIND+UNGATE+EDGEPAINT+DIAGSUM+PREWARM+COPYDRAIN+PRINTSAFE+TICKER+XMODEL2K+XGLOBFIX+SHARP2+FPSCAP+EDITMOVE+UNLOADFIX+FPSCAPFIX+UNLOADFIX2+UNLOADFIX3+XANIM10K+POOLS6+MAPENTS32+TEXSUMFIX+SWEEPUNLOAD+LINKFIX+INSTALLDET+FREEFIX+OVERRIDEFIX+VDESCFIX+PATHFIX+WHITEFIX+AUDITFIX+LOADFIX+ARCHIVEFIX+ARCHIVEFIX2+WIPEMSL5+SHADERPROGRESS+FIXA+S14SWAP+CENSUSFIX+POOLFIX+SHADERMEM+LOCKFIX+PIPEKEY+WIPEOFF+POSTSWEEP+ONEBUILD+NOWATCHDOG+PROBES1+OCCQ+DEDUPHARDEN+BOUNDFIX+BLOOMPROBE+FILLFIX+FILLSPEED+FILLPAINT+FILLHARDEN+FILLPOOL+FPSFREE+BGRETURN+PIPECACHE+SESSIONARCHIVE+COVERAGE+BLOOMVP+LOGSYS+HITVEIL+SHOCKBURST+UI3DSUM+SKYSAMP+AUTOBUILD+MAGENTABAND+MAGENTA2+STRETCHBG+RUNPROBE+HITVEIL2+GLOWOFF+GLOWOFF2+DATAINV+ERRPOP+GLOWCENT+GLOWCENT2+GLOWCONST+GLOWAPPLY+HITVEIL3+GLOWAPPLY2+HITVEIL4+GLOWSWEEP+HITVEIL5+UI3DWIN+READBACK2+GLOWTUNE2+LOGHDR+SUNCAP+FLASHPROBE2+GLOWSHIFT+GLOWSHIFT2+GLOWSHIFT3+MENUDARK+HITVEIL6+ONLINEGLOW+TEXTSHARP+MENUVIEW+MENUGRADE+FIXALL+REGRESSFIX+HITRED+FLASHSLEW+SKYDISC+VIDFIX1+SAFE2+VIDFIX3+HITONLY+CRASHFIX+HITGREEN+HITSTOCK+AUDITREVERT+GLOWALIGN+HITADD+HITHEALTH";
 }
 
 // bloomdiag (O): MIP3-content dump. Once per second, at end of frame,
@@ -4282,13 +4282,13 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 float predRB = predB > 0.001f ? predR/predB : 0.0f;
                 unsigned rB = (s_hitVbCol>>16)&0xff, gB = (s_hitVbCol>>8)&0xff, bB = s_hitVbCol&0xff;
                 int pattern = (rB >= 0x28 && rB <= 0x40 && gB <= 0x08 && bB <= 0x08); // stock (0.2,0,0)
-                float retained = 1.0f; // HITADD additive: scene retained 100%
+                float retained = 1.0f - va; // HITHEALTH: additive reverted, stock dst
                 // HITSTOCK: PASS is presented-frame based. Stock veil
                 // alpha up to 0.70 is authored; FAIL only if a
                 // presented frame during the hit went near-black
                 // (mean<0.05) or no presented sample could be read.
                 int pass = pok && s_hitSigDraws==1 && pattern
-                           && s_hitBlendEn && s_hitBlendSrc == 5 && s_hitBlendDst == 2
+                           && s_hitBlendEn && s_hitBlendSrc == 5 && s_hitBlendDst == 6
                            && s_hitVerdictPresSamples > 0
                            && s_hitVerdictPresDark == 0
                            && s_hitVerdictPresMin >= 0.05f;
@@ -6073,13 +6073,10 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
         return D3D_OK;
     // The single funnel (R_DrawSurfs -> R_DrawIndexedPrimitive): always
     // TRIANGLELIST, 16-bit indices.
-    bool hitAdd = Metal_HitVeilSignature(state, baseVertexIndex, startIndex, primCount);
-    DWORD savedDstBlend = state->renderState[D3DRS_DESTBLEND];
-    if (hitAdd) state->renderState[D3DRS_DESTBLEND] = D3DBLEND_ONE;
-    if (!Metal_SetupDrawState(state)) {
-        if (hitAdd) state->renderState[D3DRS_DESTBLEND] = savedDstBlend;
+    bool hitAdd = false; // HITHEALTH: additive dst reverted to stock INVSRCALPHA (failed Hamza eyes)
+    (void)Metal_HitVeilSignature;
+    if (!Metal_SetupDrawState(state))
         return D3D_OK;
-    }
     if (!Metal_BindVertexBuffers(state, 0)) {
         ++s_frameSkipped;
         return D3D_OK;
@@ -6104,7 +6101,6 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                                baseVertex:(NSInteger)baseVertexIndex
                                baseInstance:0];
     ++s_frameDraws;
-    if (hitAdd) state->renderState[D3DRS_DESTBLEND] = savedDstBlend;
     // PROBES1 P7 (skydraw): consume an armed skybox probe on the
     // first DIP after the arm, same frame only. <=1/s. Log-only.
     if (s_skyArmed) {
@@ -6249,7 +6245,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
                                   s_hitPeakSigDraws = s_hv6Draws;
                                   s_hitPeakBlendEn = unsigned(state->renderState[D3DRS_ALPHABLENDENABLE]);
                                   s_hitPeakBlendSrc = unsigned(state->renderState[D3DRS_SRCBLEND]);
-                                  s_hitPeakBlendDst = hitAdd ? (unsigned)D3DBLEND_ONE : unsigned(state->renderState[D3DRS_DESTBLEND]); // HITADD actual dst
+                                  s_hitPeakBlendDst = unsigned(state->renderState[D3DRS_DESTBLEND]);
                                   snprintf(s_hitPeakMap, sizeof(s_hitPeakMap), "%s", hmap);
                                   s_hitPeakTime = CFAbsoluteTimeGetCurrent();
                                   s_hitPeakFrame = s_frameIndex;
