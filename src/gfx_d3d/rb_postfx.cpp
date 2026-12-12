@@ -1510,14 +1510,25 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     // matches gameplay vision. Frontend map only, hard gate.
     if ( g_iosGradeLatched )
     {
-        for ( int ci = 0; ci < 3; ++ci )
-            if ( filmContrastEff[ci] > 1.15f ) filmContrastEff[ci] = 1.15f;
-        filmLift = 0.06f; // menudark confirmed; grade gains reverted neutral (failed green, no stacking)
+        // ZOMCOLOUR (2026-12-12 pics/logs-1624-metal vs 1633-old):
+        // ONE value change: menudark contrast cap 1.15 REMOVED, stock
+        // contrast restored (settled zombie 1.50, transition 1.23).
+        // Proof: timelines/colours/lightCap identical both apps, only
+        // Metal filmsum gradeApplied=1 lift0.06 contrastCap1.15; pic
+        // Metal mean (0.342,0.240,0.156) RB2.20 washed sepia, dark TV
+        // (0.308,0.218,0.133) vs old (0.214,0.139,0.072) RB2.95, dark
+        // TV (0.052,0.026,0.004) blacks crushed. Cap moved film offset
+        // (1-c)/2 from -0.25 (stock 1.50) to -0.075 = +0.175 lift on
+        // darks, vs lift term only +0.06: cap is the wash. Lift 0.06
+        // KEPT unchanged (one value only). REVERT RULE: if Hamza pic
+        // says not closer to old / too dark, restore cap 1.15 exactly;
+        // do not stack a lift change on top.
+        filmLift = 0.06f; // kept; grade gains neutral (failed green, no stacking)
         menuGrade[0] = 1.0f; menuGrade[1] = 1.0f; menuGrade[2] = 1.0f; // reverted: gains failed
         g_iosGradeApplied = 1; ++g_iosGradeAppliedFrames; ++g_iosGradeFrontendApplied;
         static bool s_menudarkLogged = false;
         if ( !s_menudarkLogged ) { s_menudarkLogged = true;
-            Com_Printf(14, "menudark: contrastCap=1.15 lift=0.06 grade=(1.00,1.00,1.00) cs=(%.3f,%.3f,%.3f)\n",
+            Com_Printf(14, "menudark: contrastCap=stock lift=0.06 build=ZOMCOLOUR grade=(1.00,1.00,1.00) cs=(%.3f,%.3f,%.3f)\n",
                 viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1], viewInfo->bloom.bloomColorScale[2]); }
     }
     if (r_filmTweakRangeDebug->current.enabled)

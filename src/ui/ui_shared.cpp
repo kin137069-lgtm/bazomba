@@ -10625,7 +10625,7 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                 const float presMean = (g_iosZomtransPresR + g_iosZomtransPresG + g_iosZomtransPresB) / 3.0f;
                 char zline[1792];
                 snprintf(zline, sizeof(zline),
-                    "zomtrans-timeline: build=ZOMTRANS relMs=%d t=%d sample=%d stack=[%s] openCount=%d menu=%s itemCount=%d cursor=%d fade=(amount=%.3f,in=%.3f,clamp=%.3f,cycle=%d,openMs=%d,closeMs=%d,fadeAgeMs=%d) slide=(openSpeed=%d,closeSpeed=%d,ageMs=%d) parentFore=(%.3f,%.3f,%.3f,%.3f) parentBack=(%.3f,%.3f,%.3f,%.3f) focusColor=(%.3f,%.3f,%.3f,%.3f) disableColor=(%.3f,%.3f,%.3f,%.3f) censusItems=%d lightCap=(sm_maxLights=%d,sm_enable=%d,sm_sunEnable=%d,sm_spotEnable=%d,sunLight=%.3f,ambient=%.3f,spotShadowCap=4,dlightCap=4) presOk=%d presAgeMs=%d presMean=%.4f presRGB=(%.4f,%.4f,%.4f) gametype=%s zombiemode=%d",
+                    "zomtrans-timeline: build=ZOMCOLOUR relMs=%d t=%d sample=%d stack=[%s] openCount=%d menu=%s itemCount=%d cursor=%d fade=(amount=%.3f,in=%.3f,clamp=%.3f,cycle=%d,openMs=%d,closeMs=%d,fadeAgeMs=%d) slide=(openSpeed=%d,closeSpeed=%d,ageMs=%d) parentFore=(%.3f,%.3f,%.3f,%.3f) parentBack=(%.3f,%.3f,%.3f,%.3f) focusColor=(%.3f,%.3f,%.3f,%.3f) disableColor=(%.3f,%.3f,%.3f,%.3f) censusItems=%d lightCap=(sm_maxLights=%d,sm_enable=%d,sm_sunEnable=%d,sm_spotEnable=%d,sunLight=%.3f,ambient=%.3f,spotShadowCap=4,dlightCap=4) presOk=%d presAgeMs=%d presMean=%.4f presRGB=(%.4f,%.4f,%.4f) gametype=%s zombiemode=%d",
                     nowMs - s_transT0, nowMs, s_timeline, stack, dc->openMenuCount, mnm, parent->itemCount, parent->cursorItem[0],
                     parent->fadeAmount, parent->fadeInAmount, parent->fadeClamp, parent->fadeCycle,
                     parent->openFadingTime, parent->closeFadingTime, fadeAge,
@@ -10646,10 +10646,23 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                 IOS_DiagNote("%s", zline);
                 Com_Printf(14, "%s\n", zline);
                 if (s_timeline == 1 || (s_timeline % 25) == 0) {
-                    char vline[512];
+                    // ZOMCOLOUR item15 verdict: presented RGB vs old-app
+                    // pic target (0.214,0.139,0.072) RB2.95. PASS only
+                    // if every channel within 0.05 and RB>=2.6; ARMED
+                    // when no fresh readback. Eyes govern over PASS.
+                    const float pR = g_iosZomtransPresR, pG = g_iosZomtransPresG, pB = g_iosZomtransPresB;
+                    const float dR = pR > 0.214f ? pR - 0.214f : 0.214f - pR;
+                    const float dG = pG > 0.139f ? pG - 0.139f : 0.139f - pG;
+                    const float dB = pB > 0.072f ? pB - 0.072f : 0.072f - pB;
+                    const float pRB = (presOk && pB > 0.001f) ? pR / pB : 0.0f;
+                    const char *vres = !presOk ? "ARMED"
+                        : (dR <= 0.05f && dG <= 0.05f && dB <= 0.05f && pRB >= 2.6f) ? "PASS" : "FAIL";
+                    char vline[640];
                     snprintf(vline, sizeof(vline),
-                        "verdict: item=15 name=zombie-tab result=ARMED evidence=transSamples=%d censusItems=%d relMs=%d presOk=%d lightCap=sm_maxLights:%d build=ZOMTRANS",
-                        s_timeline, s_seenCount, nowMs - s_transT0, presOk, Dvar_GetInt("sm_maxLights"));
+                        "verdict: item=15 name=zombie-tab result=%s evidence=transSamples=%d censusItems=%d relMs=%d presOk=%d presRGB=(%.3f,%.3f,%.3f) presRB=%.2f targetOld=(0.214,0.139,0.072)RB2.95 contrastCap=stock lift=0.06 lightCap=sm_maxLights:%d note=eyes-govern build=ZOMCOLOUR",
+                        vres, s_timeline, s_seenCount, nowMs - s_transT0, presOk,
+                        presOk ? pR : -1.0f, presOk ? pG : -1.0f, presOk ? pB : -1.0f, pRB,
+                        Dvar_GetInt("sm_maxLights"));
                     IOS_DiagNote("%s", vline);
                     Com_Printf(14, "%s\n", vline);
                 }
