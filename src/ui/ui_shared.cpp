@@ -10530,7 +10530,7 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
         const bool onlineItem = strstr(inm, "online") || strstr(mnm, "online")
             || strstr(txt, "ONLINE") || strstr(txt, "SOLO") || strstr(inm, "zombie");
         if (zombieMenu || onlineItem) {
-            struct ZomSeen { const itemDef_s *item; const menuDef_t *parent; int visible; int focus; int logs; int settled; float firstDeltaY; };
+            struct ZomSeen { const itemDef_s *item; const menuDef_t *parent; int visible; int focus; int logs; };
             static ZomSeen s_seen[1024];
             static int s_seenCount = 0, s_timeline = 0, s_lastTimelineMs = 0;
             static unsigned s_lastStackHash = 0;
@@ -10541,14 +10541,11 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
             const bool firstSeen = !seen;
             if (firstSeen && s_seenCount < 1024) {
                 seen = &s_seen[s_seenCount++];
-                seen->item = item; seen->parent = parent; seen->visible = -1; seen->focus = -1; seen->logs = 0; seen->settled = 0; seen->firstDeltaY = item->window.rectClient.y - item->window.rect.y;
+                seen->item = item; seen->parent = parent; seen->visible = -1; seen->focus = -1; seen->logs = 0;
             }
-            if (seen && seen->logs < 5) {
+            if (seen && seen->logs < 4) {
                 const int visible = Item_IsVisible(localClientNum, dc->contextIndex, item) ? 1 : 0;
-                const float deltaY = item->window.rectClient.y - item->window.rect.y;
-                const bool justSettled = !seen->settled && seen->firstDeltaY != 0.0f && deltaY == 0.0f;
-                if (justSettled) seen->settled = 1;
-                if (firstSeen || justSettled || visible != seen->visible || focus != seen->focus) {
+                if (firstSeen || visible != seen->visible || focus != seen->focus) {
                     seen->visible = visible; seen->focus = focus; seen->logs++;
                     const float forePreA = item->window.foreColor[3];
                     const int foreAExpPresent = item->forecolorAExp.filename ? 1 : 0;
@@ -10556,8 +10553,8 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                         ? GetExpressionFloat(localClientNum, item, &item->forecolorAExp) : -1.0f;
                     char zline[1536];
                     snprintf(zline, sizeof(zline),
-                        "zomcensus-item: build=ZOMSETTLED settled=%d deltaY=%.1f parentPtr=%p menuRect=(%.1f,%.1f,%.1f,%.1f) slide=(openSpeed=%d,closeSpeed=%d)  menu=%s item=%s ptr=%p text=%s type=%d dataType=%d rect=(%.1f,%.1f,%.1f,%.1f) rectClient=(%.1f,%.1f,%.1f,%.1f) fore=(%.3f,%.3f,%.3f,%.3f) forePreA=%.3f foreAExp=%d foreAExpResult=%.3f foreAExpSrc=%s:%d foreAExpRpn=%d back=(%.3f,%.3f,%.3f,%.3f) borderCol=(%.3f,%.3f,%.3f,%.3f) outlineCol=(%.3f,%.3f,%.3f,%.3f) winStyle=%d border=%d textStyle=%d font=%d scale=%.3f align=%d focus=%d visible=%d dynFlags=0x%x staticFlags=0x%x ownerDraw=%d ownerDrawFlags=0x%x dvarFlags=0x%x showBits=0x%llx hideBits=0x%llx visibleExp=%d visibleExpRpn=%d ui3d=%d animating=%d bg=%p parentFade=(amount=%.3f,in=%.3f,clamp=%.3f,cycle=%d) parentFore=(%.3f,%.3f,%.3f,%.3f) parentBack=(%.3f,%.3f,%.3f,%.3f) focusColor=(%.3f,%.3f,%.3f,%.3f) disableColor=(%.3f,%.3f,%.3f,%.3f) gametype=%s zombiemode=%d censusItems=%d",
-                        seen->settled, deltaY, (void *)parent, parent->window.rect.x, parent->window.rect.y, parent->window.rect.w, parent->window.rect.h, parent->openSlideSpeed, parent->closeSlideSpeed, mnm, inm, (void *)item, txt, item->type, item->dataType,
+                        "zomcensus-item: build=ZOMCENSUS menu=%s item=%s ptr=%p text=%s type=%d dataType=%d rect=(%.1f,%.1f,%.1f,%.1f) rectClient=(%.1f,%.1f,%.1f,%.1f) fore=(%.3f,%.3f,%.3f,%.3f) forePreA=%.3f foreAExp=%d foreAExpResult=%.3f foreAExpSrc=%s:%d foreAExpRpn=%d back=(%.3f,%.3f,%.3f,%.3f) borderCol=(%.3f,%.3f,%.3f,%.3f) outlineCol=(%.3f,%.3f,%.3f,%.3f) winStyle=%d border=%d textStyle=%d font=%d scale=%.3f align=%d focus=%d visible=%d dynFlags=0x%x staticFlags=0x%x ownerDraw=%d ownerDrawFlags=0x%x dvarFlags=0x%x showBits=0x%llx hideBits=0x%llx visibleExp=%d visibleExpRpn=%d ui3d=%d animating=%d bg=%p parentFade=(amount=%.3f,in=%.3f,clamp=%.3f,cycle=%d) parentFore=(%.3f,%.3f,%.3f,%.3f) parentBack=(%.3f,%.3f,%.3f,%.3f) focusColor=(%.3f,%.3f,%.3f,%.3f) disableColor=(%.3f,%.3f,%.3f,%.3f) gametype=%s zombiemode=%d censusItems=%d",
+                        mnm, inm, (void *)item, txt, item->type, item->dataType,
                         item->window.rect.x, item->window.rect.y, item->window.rect.w, item->window.rect.h,
                         item->window.rectClient.x, item->window.rectClient.y, item->window.rectClient.w, item->window.rectClient.h,
                         item->window.foreColor[0], item->window.foreColor[1], item->window.foreColor[2], item->window.foreColor[3],
@@ -10609,7 +10606,7 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                 }
                 char zline[1536];
                 snprintf(zline, sizeof(zline),
-                    "zomcensus-timeline: build=ZOMSETTLED t=%d sample=%d stack=[%s] openCount=%d menu=%s itemCount=%d cursor=%d fade=(amount=%.3f,in=%.3f,clamp=%.3f,cycle=%d,openMs=%d,closeMs=%d,fadeAgeMs=%d) slide=(openSpeed=%d,closeSpeed=%d,ageMs=%d) parentFore=(%.3f,%.3f,%.3f,%.3f) parentBack=(%.3f,%.3f,%.3f,%.3f) focusColor=(%.3f,%.3f,%.3f,%.3f) disableColor=(%.3f,%.3f,%.3f,%.3f) censusItems=%d censusMenus=%d lightCap=(sm_maxLights=%d,sm_enable=%d,sm_sunEnable=%d,sm_spotEnable=%d,sunLight=%.3f,ambient=%.3f,spotShadowCap=4,dlightCap=4) presMean=na gametype=%s zombiemode=%d",
+                    "zomcensus-timeline: build=ZOMCENSUS t=%d sample=%d stack=[%s] openCount=%d menu=%s itemCount=%d cursor=%d fade=(amount=%.3f,in=%.3f,clamp=%.3f,cycle=%d,openMs=%d,closeMs=%d,fadeAgeMs=%d) slide=(openSpeed=%d,closeSpeed=%d,ageMs=%d) parentFore=(%.3f,%.3f,%.3f,%.3f) parentBack=(%.3f,%.3f,%.3f,%.3f) focusColor=(%.3f,%.3f,%.3f,%.3f) disableColor=(%.3f,%.3f,%.3f,%.3f) censusItems=%d censusMenus=%d lightCap=(sm_maxLights=%d,sm_enable=%d,sm_sunEnable=%d,sm_spotEnable=%d,sunLight=%.3f,ambient=%.3f,spotShadowCap=4,dlightCap=4) presMean=na gametype=%s zombiemode=%d",
                     nowMs, s_timeline, stack, dc->openMenuCount, mnm, parent->itemCount, parent->cursorItem[0],
                     parent->fadeAmount, parent->fadeInAmount, parent->fadeClamp, parent->fadeCycle,
                     parent->openFadingTime, parent->closeFadingTime, nowMs - parent->fadeTimeCounter,
@@ -10628,7 +10625,7 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                 if (s_timeline == 1 || (s_timeline % 25) == 0) {
                     char vline[512];
                     snprintf(vline, sizeof(vline),
-                        "verdict: item=15 name=zombie-tab result=ARMED evidence=censusItems=%d censusMenus=%d timelineSamples=%d lightCap=sm_maxLights:%d settledSnapshot=armed build=ZOMSETTLED",
+                        "verdict: item=15 name=zombie-tab result=ARMED evidence=censusItems=%d censusMenus=%d timelineSamples=%d lightCap=sm_maxLights:%d build=ZOMCENSUS",
                         s_seenCount, censusMenus, s_timeline, Dvar_GetInt("sm_maxLights"));
                     IOS_DiagNote("%s", vline);
                     Com_Printf(14, "%s\n", vline);
