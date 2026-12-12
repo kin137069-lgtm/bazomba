@@ -107,7 +107,7 @@ static int s_aimMode=0; /*0 off 1 click-toggle 2 double-tap auto (RED)*/
 static int s_aimActive=0; /*latched ADS, pistols stay*/
 static int s_aimButtonHeld=0; static unsigned s_aimPressMs=0,s_aimLastClickMs=0,s_aimPendingClickMs=0;
 /*AIMRED (Hamza 2026-12-12): auto mode button RED, auto untoggles ONLY by
-  another double tap. Single click deferred 400ms (pending, applied in
+  another double tap. Single click deferred 220ms (LAGFIX: 400 felt laggy switching) (pending, applied in
   IOS_AimHeld poll) so a double tap never flashes click-toggle first --
   that flash + single-click killing auto was the "weird" behaviour.
   RUN/reload: active=0 only, auto mode persists, next FIRE re-aims.*/
@@ -132,7 +132,7 @@ extern "C" void IOS_SetAimButtonHeld(int held){
  if(held){s_aimPressMs=now;IOS_AimLog("press");return;}
  unsigned dur=now-s_aimPressMs;
  if(dur>=300){s_aimPendingClickMs=0;s_aimLastClickMs=0;IOS_AimLog("long-press-release");return;} /*hold only, prior state restored*/
- if(s_aimPendingClickMs&&now-s_aimLastClickMs<=400){
+ if(s_aimPendingClickMs&&now-s_aimLastClickMs<=220){
    s_aimPendingClickMs=0;s_aimLastClickMs=0;
    if(s_aimMode==2){s_aimMode=0;s_aimActive=0;IOS_AimLog("double-tap-auto-off");}
    else{s_aimMode=2;s_aimActive=0;IOS_AimLog("double-tap-auto");} /*armed red, FIRE aims*/
@@ -142,7 +142,7 @@ extern "C" void IOS_SetAimButtonHeld(int held){
 }
 extern "C" int IOS_AimHeld(void){
  if(s_carMode)return s_aimButtonHeld;
- if(s_aimPendingClickMs&&!s_aimButtonHeld&&Sys_Milliseconds()-s_aimPendingClickMs>400){s_aimPendingClickMs=0;s_aimLastClickMs=0;IOS_AimApplySingleClick();}
+ if(s_aimPendingClickMs&&!s_aimButtonHeld&&Sys_Milliseconds()-s_aimPendingClickMs>220){s_aimPendingClickMs=0;s_aimLastClickMs=0;IOS_AimApplySingleClick();}
  return (s_aimActive||s_aimButtonHeld)?1:0;
 }
 /*RUNSTAND (Hamza 2026-12-12): running breaks crouch/prone, stand up.
