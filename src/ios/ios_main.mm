@@ -1730,7 +1730,7 @@ static void BO1SelectForEdit(UIView *view, NSString *name) {
 // re-applied when the controls are reshown.
 static void BO1UpdateAimButton(void) {
     if (!s_aimButton) return;
-    CGFloat alpha = IOS_AimScopeWithFire() ? 1.0f : 0.35f;
+    int vs=IOS_AimVisualState(); CGFloat alpha=vs==2?1.0f:(vs==1?0.65f:0.35f); static int s_savedAuto=-1; int au=IOS_AimScopeWithFire(); if(au!=s_savedAuto){s_savedAuto=au; [[NSUserDefaults standardUserDefaults] setBool:(au?YES:NO) forKey:@"BO1AimScopeWithFire"];}
     s_aimButton.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:alpha];
 }
 
@@ -2732,24 +2732,7 @@ static void BO1UpdateHideButton(void) {
     // (BO1UpdateAimButton). Teal so it stands out from the other
     // buttons.
     BO1ActionButton *aim = [[BO1ActionButton alloc] initWithFrame:aimFrame
-        title:@"AIM" color:[UIColor systemTealColor] held:^(BOOL held) {
-            // Build Q (car mode): in a vehicle the AIM button is BRAKE
-            // and becomes a HOLD button (hold to brake/reverse), not a
-            // mode toggle. IOS_AimHeld returns the physical hold state
-            // in car mode (ios_touch.cpp).
-            if (IOS_CarMode()) {
-                IOS_SetAimButtonHeld(held ? 1 : 0);
-                return;
-            }
-            if (held) {
-                int on = !IOS_AimScopeWithFire();
-                IOS_SetAimScopeWithFire(on);
-                [[NSUserDefaults standardUserDefaults] setBool:(on ? YES : NO) forKey:@"BO1AimScopeWithFire"];
-                printf("bazomba diag: AIM scope-with-fire %s (tap)\n", on ? "ON" : "OFF");
-                fflush(stdout);
-            }
-            BO1UpdateAimButton();
-        }];
+        title:@"AIM" color:[UIColor systemTealColor] held:^(BOOL held){ IOS_SetAimButtonHeld(held?1:0); BO1UpdateAimButton(); }];
     aim.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [aim setEditName:@"AIM"];
     [root addSubview:aim];

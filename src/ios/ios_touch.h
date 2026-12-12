@@ -137,6 +137,7 @@ void IOS_SetAimScopeWithFire(int on);
 int IOS_CarMode(void);
 void IOS_SetCarMode(int on);
 void IOS_SetAimButtonHeld(int held);
+int IOS_AimVisualState(void);
 
 // fix-17 (new buttons): Change gun (weapon switch, gamepad Y) and
 // Grenade (frag grenade, gamepad right shoulder). Tap buttons — held
