@@ -111,6 +111,16 @@ void __cdecl UI_DrawHandlePic(
         }
     }
 #endif
+    // COMPAREPROBE log-only, identical old/Metal: white fullscreen draws
+    if (material && color && w > 300.0f && h > 200.0f) {
+        const char *mn = Material_GetName(material);
+        if (mn && (!strcmp(mn, "white") || color[0] > 0.9f)) {
+            static int s_cpWhite = 0;
+            if ((s_cpWhite++ % 30) == 0)
+                Com_Printf(14, "compareprobe-white: mat=%s x=%.1f y=%.1f w=%.1f h=%.1f align=%d/%d col=(%.3f,%.3f,%.3f,%.3f)\n",
+                           mn, x, y, w, h, horzAlign, vertAlign, color[0], color[1], color[2], color[3]);
+        }
+    }
     CL_DrawStretchPic(scrPlace, x, y, w, h, horzAlign, vertAlign, s0, t0, s1, t1, color, material);
 }
 

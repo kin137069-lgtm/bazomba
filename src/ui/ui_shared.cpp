@@ -10511,6 +10511,27 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
     int savedregs; // [esp+A0h] [ebp+0h] BYREF
 
     parent = item->parent;
+    // COMPAREPROBE log-only, identical old/Metal: Online/zombie tab items
+    if (item && parent) {
+        const char *inm = item->window.name ? item->window.name : "";
+        const char *mnm = parent->window.name ? parent->window.name : "";
+        const char *txt = (item->type == 1 && item->typeData.textDef && item->typeData.textDef->text) ? item->typeData.textDef->text : "";
+        if (strstr(inm, "online") || strstr(inm, "zombie") || strstr(mnm, "zombie") || strstr(mnm, "online")
+            || strstr(txt, "ONLINE") || strstr(txt, "ZOMBIE") || strstr(txt, "SOLO")) {
+            static int s_cpItem = 0;
+            if ((s_cpItem++ % 120) == 0)
+                Com_Printf(14, "compareprobe-item: menu=%s item=%s text=%s type=%d rect=(%.1f,%.1f,%.1f,%.1f) fore=(%.3f,%.3f,%.3f,%.3f) back=(%.3f,%.3f,%.3f,%.3f) style=%d font=%d scale=%.3f focus=%d gametype=%s zombiemode=%d\n",
+                           mnm, inm, txt, item->type,
+                           item->window.rect.x, item->window.rect.y, item->window.rect.w, item->window.rect.h,
+                           item->window.foreColor[0], item->window.foreColor[1], item->window.foreColor[2], item->window.foreColor[3],
+                           item->window.backColor[0], item->window.backColor[1], item->window.backColor[2], item->window.backColor[3],
+                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->textStyle : -1,
+                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->fontEnum : -1,
+                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->textscale : 0.0f,
+                           (int)(item->window.dynamicFlags[0] & 2),
+                           Dvar_GetString("ui_gametype"), Dvar_GetBool("zombiemode") ? 1 : 0);
+        }
+    }
     if ( item )
     {
         if ( item->window.ownerDrawFlags )
