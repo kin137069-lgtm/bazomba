@@ -182,6 +182,16 @@ set_source_files_properties("${IOS_DIR}/LaunchScreen.storyboard" PROPERTIES
     MACOSX_PACKAGE_LOCATION "Resources")
 target_sources(${BIN_NAME} PRIVATE "${IOS_DIR}/LaunchScreen.storyboard")
 
+# SHARE2: app icon PNG set (generated, src/ios/icon-master-1024.png is
+# the master). Loose PNGs + CFBundleIcons in Info.plist; iOS selects
+# @2x/@3x and ~ipad variants by filename. Same bundle-location rule as
+# the launch screen above: MACOSX_PACKAGE_LOCATION Resources is what
+# puts them in the .app root.
+file(GLOB IOS_APP_ICONS "${IOS_DIR}/AppIcon*.png")
+set_source_files_properties(${IOS_APP_ICONS} PROPERTIES
+    MACOSX_PACKAGE_LOCATION "Resources")
+target_sources(${BIN_NAME} PRIVATE ${IOS_APP_ICONS})
+
 # Renderer: DXVK Sarek d3d9 -> Vulkan -> static MoltenVK -> Metal.
 # There is no prebuilt libdxvk_d3d9.a for iOS: DXVK Sarek is built from
 # source like on Switch (cmake/dxvk-sarek-ios.cmake), from the pinned
