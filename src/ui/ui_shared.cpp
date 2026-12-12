@@ -10512,35 +10512,127 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
     int savedregs; // [esp+A0h] [ebp+0h] BYREF
 
     parent = item->parent;
-    // COMPAREPROBE log-only, identical old/Metal: Online/zombie tab items
+    // ZOMCENSUS log-only, identical old/Metal (2026-12-12): decisive census
+    // replacing COMPAREPROBE %120 sampling (phase-biased by type, foreColor
+    // logged BEFORE forecolorAExp, transition vs settled timing). Every
+    // distinct item ptr in a zombie menu (all items) and online/solo items
+    // is logged once per session (+ re-log on visible/focus flip, max 4),
+    // with forecolorAExp evaluated here (result only, no write) and actual
+    // Item_IsVisible. Timeline: menu stack + parent fade/colours + light
+    // capacity dvars every 200ms while such a menu paints. No visual change,
+    // no alpha/type tuning, sm_maxLights stays 4 (log only).
     if (item && parent) {
         const char *inm = item->window.name ? item->window.name : "";
         const char *mnm = parent->window.name ? parent->window.name : "";
-        const char *txt = (item->type == 1 && item->typeData.textDef && item->typeData.textDef->text) ? item->typeData.textDef->text : "";
-        if (strstr(inm, "online") || strstr(inm, "zombie") || strstr(mnm, "zombie") || strstr(mnm, "online")
-            || strstr(txt, "ONLINE") || strstr(txt, "ZOMBIE") || strstr(txt, "SOLO")) {
-            static int s_cpItem = 0;
-            if ((s_cpItem++ % 120) == 0) {
-                IOS_DiagNote("compareprobe-item: menu=%s item=%s text=%s type=%d rect=(%.1f,%.1f,%.1f,%.1f) fore=(%.3f,%.3f,%.3f,%.3f) back=(%.3f,%.3f,%.3f,%.3f) style=%d font=%d scale=%.3f focus=%d gametype=%s zombiemode=%d",
-                           mnm, inm, txt, item->type,
-                           item->window.rect.x, item->window.rect.y, item->window.rect.w, item->window.rect.h,
-                           item->window.foreColor[0], item->window.foreColor[1], item->window.foreColor[2], item->window.foreColor[3],
-                           item->window.backColor[0], item->window.backColor[1], item->window.backColor[2], item->window.backColor[3],
-                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->textStyle : -1,
-                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->fontEnum : -1,
-                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->textscale : 0.0f,
-                           (int)(item->window.dynamicFlags[0] & 2),
-                           Dvar_GetString("ui_gametype"), Dvar_GetBool("zombiemode") ? 1 : 0);
-                Com_Printf(14, "compareprobe-item: menu=%s item=%s text=%s type=%d rect=(%.1f,%.1f,%.1f,%.1f) fore=(%.3f,%.3f,%.3f,%.3f) back=(%.3f,%.3f,%.3f,%.3f) style=%d font=%d scale=%.3f focus=%d gametype=%s zombiemode=%d\n",
-                           mnm, inm, txt, item->type,
-                           item->window.rect.x, item->window.rect.y, item->window.rect.w, item->window.rect.h,
-                           item->window.foreColor[0], item->window.foreColor[1], item->window.foreColor[2], item->window.foreColor[3],
-                           item->window.backColor[0], item->window.backColor[1], item->window.backColor[2], item->window.backColor[3],
-                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->textStyle : -1,
-                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->fontEnum : -1,
-                           (item->type == 1 && item->typeData.textDef) ? item->typeData.textDef->textscale : 0.0f,
-                           (int)(item->window.dynamicFlags[0] & 2),
-                           Dvar_GetString("ui_gametype"), Dvar_GetBool("zombiemode") ? 1 : 0);
+        const bool isText = (item->type == 1 || item->type == 3) && item->typeData.textDef;
+        const char *txt = (isText && item->typeData.textDef->text) ? item->typeData.textDef->text : "";
+        const bool zombieMenu = strstr(mnm, "zombie") != NULL;
+        const bool onlineItem = strstr(inm, "online") || strstr(mnm, "online")
+            || strstr(txt, "ONLINE") || strstr(txt, "SOLO") || strstr(inm, "zombie");
+        if (zombieMenu || onlineItem) {
+            struct ZomSeen { const itemDef_s *item; const menuDef_t *parent; int visible; int focus; int logs; };
+            static ZomSeen s_seen[1024];
+            static int s_seenCount = 0, s_timeline = 0, s_lastTimelineMs = 0;
+            static unsigned s_lastStackHash = 0;
+            const int focus = (item->window.dynamicFlags[0] & 2) ? 1 : 0;
+            ZomSeen *seen = NULL;
+            for (int i = 0; i < s_seenCount; ++i)
+                if (s_seen[i].item == item && s_seen[i].parent == parent) { seen = &s_seen[i]; break; }
+            const bool firstSeen = !seen;
+            if (firstSeen && s_seenCount < 1024) {
+                seen = &s_seen[s_seenCount++];
+                seen->item = item; seen->parent = parent; seen->visible = -1; seen->focus = -1; seen->logs = 0;
+            }
+            if (seen && seen->logs < 4) {
+                const int visible = Item_IsVisible(localClientNum, dc->contextIndex, item) ? 1 : 0;
+                if (firstSeen || visible != seen->visible || focus != seen->focus) {
+                    seen->visible = visible; seen->focus = focus; seen->logs++;
+                    const float forePreA = item->window.foreColor[3];
+                    const int foreAExpPresent = item->forecolorAExp.filename ? 1 : 0;
+                    const float foreAExpResult = foreAExpPresent
+                        ? GetExpressionFloat(localClientNum, item, &item->forecolorAExp) : -1.0f;
+                    char line[1536];
+                    snprintf(line, sizeof(line),
+                        "zomcensus-item: build=ZOMCENSUS menu=%s item=%s ptr=%p text=%s type=%d dataType=%d rect=(%.1f,%.1f,%.1f,%.1f) rectClient=(%.1f,%.1f,%.1f,%.1f) fore=(%.3f,%.3f,%.3f,%.3f) forePreA=%.3f foreAExp=%d foreAExpResult=%.3f foreAExpSrc=%s:%d foreAExpRpn=%d back=(%.3f,%.3f,%.3f,%.3f) borderCol=(%.3f,%.3f,%.3f,%.3f) outlineCol=(%.3f,%.3f,%.3f,%.3f) winStyle=%d border=%d textStyle=%d font=%d scale=%.3f align=%d focus=%d visible=%d dynFlags=0x%x staticFlags=0x%x ownerDraw=%d ownerDrawFlags=0x%x dvarFlags=0x%x showBits=0x%llx hideBits=0x%llx visibleExp=%d visibleExpRpn=%d ui3d=%d animating=%d bg=%p parentFade=(amount=%.3f,in=%.3f,clamp=%.3f,cycle=%d) parentFore=(%.3f,%.3f,%.3f,%.3f) parentBack=(%.3f,%.3f,%.3f,%.3f) focusColor=(%.3f,%.3f,%.3f,%.3f) disableColor=(%.3f,%.3f,%.3f,%.3f) gametype=%s zombiemode=%d censusItems=%d",
+                        mnm, inm, (void *)item, txt, item->type, item->dataType,
+                        item->window.rect.x, item->window.rect.y, item->window.rect.w, item->window.rect.h,
+                        item->window.rectClient.x, item->window.rectClient.y, item->window.rectClient.w, item->window.rectClient.h,
+                        item->window.foreColor[0], item->window.foreColor[1], item->window.foreColor[2], item->window.foreColor[3],
+                        forePreA, foreAExpPresent, foreAExpResult,
+                        foreAExpPresent ? item->forecolorAExp.filename : "-", foreAExpPresent ? item->forecolorAExp.line : 0,
+                        foreAExpPresent ? item->forecolorAExp.numRpn : 0,
+                        item->window.backColor[0], item->window.backColor[1], item->window.backColor[2], item->window.backColor[3],
+                        item->window.borderColor[0], item->window.borderColor[1], item->window.borderColor[2], item->window.borderColor[3],
+                        item->window.outlineColor[0], item->window.outlineColor[1], item->window.outlineColor[2], item->window.outlineColor[3],
+                        item->window.style, item->window.border,
+                        isText ? item->typeData.textDef->textStyle : -1,
+                        isText ? item->typeData.textDef->fontEnum : -1,
+                        isText ? item->typeData.textDef->textscale : 0.0f,
+                        isText ? item->typeData.textDef->alignment : -1,
+                        focus, visible, item->window.dynamicFlags[0], item->window.staticFlags,
+                        item->window.ownerDraw, item->window.ownerDrawFlags, item->dvarFlags,
+                        (unsigned long long)item->showBits, (unsigned long long)item->hideBits,
+                        item->visibleExp.filename ? 1 : 0, item->visibleExp.filename ? item->visibleExp.numRpn : 0,
+                        item->ui3dWindowId, (item->animInfo && item->animInfo->animating) ? 1 : 0,
+                        (void *)item->window.background,
+                        parent->fadeAmount, parent->fadeInAmount, parent->fadeClamp, parent->fadeCycle,
+                        parent->window.foreColor[0], parent->window.foreColor[1], parent->window.foreColor[2], parent->window.foreColor[3],
+                        parent->window.backColor[0], parent->window.backColor[1], parent->window.backColor[2], parent->window.backColor[3],
+                        parent->focusColor[0], parent->focusColor[1], parent->focusColor[2], parent->focusColor[3],
+                        parent->disableColor[0], parent->disableColor[1], parent->disableColor[2], parent->disableColor[3],
+                        Dvar_GetString("ui_gametype"), Dvar_GetBool("zombiemode") ? 1 : 0, s_seenCount);
+                    IOS_DiagNote("%s", line);
+                    Com_Printf(14, "%s
+", line);
+                }
+            }
+            // Transition timeline + colours + light capacity (log only).
+            const int nowMs = Sys_Milliseconds();
+            unsigned stackHash = (unsigned)dc->openMenuCount * 2654435761u;
+            for (int i = 0; i < dc->openMenuCount && i < 16; ++i)
+                stackHash = stackHash * 33u + (unsigned)(size_t)(void *)dc->menuStack[i].menu;
+            if (s_timeline < 300 && (stackHash != s_lastStackHash || nowMs - s_lastTimelineMs >= 200)) {
+                s_lastStackHash = stackHash; s_lastTimelineMs = nowMs; s_timeline++;
+                char stack[512]; size_t used = 0; stack[0] = 0;
+                for (int i = 0; i < dc->openMenuCount && i < 16 && used + 70 < sizeof(stack); ++i) {
+                    const menuDef_t *m = dc->menuStack[i].menu;
+                    used += snprintf(stack + used, sizeof(stack) - used, "%s%s",
+                                     i ? ">" : "", (m && m->window.name) ? m->window.name : "?");
+                }
+                int censusMenus = 0;
+                for (int i = 0; i < s_seenCount; ++i) {
+                    bool dup = false;
+                    for (int j = 0; j < i && !dup; ++j) dup = s_seen[j].parent == s_seen[i].parent;
+                    if (!dup) censusMenus++;
+                }
+                char line[1536];
+                snprintf(line, sizeof(line),
+                    "zomcensus-timeline: build=ZOMCENSUS t=%d sample=%d stack=[%s] openCount=%d menu=%s itemCount=%d cursor=%d fade=(amount=%.3f,in=%.3f,clamp=%.3f,cycle=%d,openMs=%d,closeMs=%d,fadeAgeMs=%d) slide=(openSpeed=%d,closeSpeed=%d,ageMs=%d) parentFore=(%.3f,%.3f,%.3f,%.3f) parentBack=(%.3f,%.3f,%.3f,%.3f) focusColor=(%.3f,%.3f,%.3f,%.3f) disableColor=(%.3f,%.3f,%.3f,%.3f) censusItems=%d censusMenus=%d lightCap=(sm_maxLights=%d,sm_enable=%d,sm_sunEnable=%d,sm_spotEnable=%d,sunLight=%.3f,ambient=%.3f,spotShadowCap=4,dlightCap=4) presMean=na gametype=%s zombiemode=%d",
+                    nowMs, s_timeline, stack, dc->openMenuCount, mnm, parent->itemCount, parent->cursorItem[0],
+                    parent->fadeAmount, parent->fadeInAmount, parent->fadeClamp, parent->fadeCycle,
+                    parent->openFadingTime, parent->closeFadingTime, nowMs - parent->fadeTimeCounter,
+                    parent->openSlideSpeed, parent->closeSlideSpeed, nowMs - parent->slideTimeCounter,
+                    parent->window.foreColor[0], parent->window.foreColor[1], parent->window.foreColor[2], parent->window.foreColor[3],
+                    parent->window.backColor[0], parent->window.backColor[1], parent->window.backColor[2], parent->window.backColor[3],
+                    parent->focusColor[0], parent->focusColor[1], parent->focusColor[2], parent->focusColor[3],
+                    parent->disableColor[0], parent->disableColor[1], parent->disableColor[2], parent->disableColor[3],
+                    s_seenCount, censusMenus,
+                    Dvar_GetInt("sm_maxLights"), Dvar_GetBool("sm_enable") ? 1 : 0,
+                    Dvar_GetBool("sm_sunEnable") ? 1 : 0, Dvar_GetBool("sm_spotEnable") ? 1 : 0,
+                    Dvar_GetFloat("r_lightTweakSunLight"), Dvar_GetFloat("r_lightTweakAmbient"),
+                    Dvar_GetString("ui_gametype"), Dvar_GetBool("zombiemode") ? 1 : 0);
+                IOS_DiagNote("%s", line);
+                Com_Printf(14, "%s
+", line);
+                if (s_timeline == 1 || (s_timeline % 25) == 0) {
+                    char vline[512];
+                    snprintf(vline, sizeof(vline),
+                        "verdict: item=15 name=zombie-tab result=ARMED evidence=censusItems=%d censusMenus=%d timelineSamples=%d lightCap=sm_maxLights:%d build=ZOMCENSUS",
+                        s_seenCount, censusMenus, s_timeline, Dvar_GetInt("sm_maxLights"));
+                    IOS_DiagNote("%s", vline);
+                    Com_Printf(14, "%s
+", vline);
+                }
             }
         }
     }
