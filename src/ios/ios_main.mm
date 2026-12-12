@@ -2602,27 +2602,27 @@ static void BO1UpdateHideButton(void) {
     // resized the buttons before; otherwise use these defaults.
     CGRect screen = self.window.bounds;
     CGRect fireFrame = CGRectMake(
-        screen.size.width - 130, screen.size.height - 210, 110, 110);
+        screen.size.width - 186, screen.size.height - 184, 120, 120);
     CGRect skipFrame = CGRectMake(
-        screen.size.width - 248, screen.size.height - 210, 110, 110);
+        screen.size.width - 268, screen.size.height - 96, 90, 90);
     CGRect knifeFrame = CGRectMake(
-        screen.size.width - 130, screen.size.height - 330, 110, 110);
+        screen.size.width - 125, screen.size.height - 254, 95, 95);
     CGRect useFrame = CGRectMake(
-        screen.size.width - 248, screen.size.height - 330, 110, 110);
+        screen.size.width - 210, screen.size.height - 254, 95, 95);
     CGRect runFrame = CGRectMake(
-        60, screen.size.height - 270, 100, 100);
+        112, screen.size.height - 256, 85, 85);
     CGRect escFrame = CGRectMake(
-        screen.size.width - 80, screen.size.height - 355, 80, 80);
+        screen.size.width - 89, screen.size.height - 370, 80, 80);
     // fix-17: AIM toggle (446,165, bottom row left of A), Change gun
     // (446,45, top row left of USE), Grenade (170,105, left side right
     // of RUN). All 110 pt like the other action buttons (Grenade 100
     // like RUN). Draggable/resizable in edit mode like the rest.
     CGRect aimFrame = CGRectMake(
-        screen.size.width - 366, screen.size.height - 210, 110, 110);
+        screen.size.width - 277, screen.size.height - 193, 100, 100);
     CGRect changeGunFrame = CGRectMake(
-        screen.size.width - 366, screen.size.height - 330, 110, 110);
+        screen.size.width - 305, screen.size.height - 379, 90, 90);
     CGRect grenadeFrame = CGRectMake(
-        170, screen.size.height - 270, 100, 100);
+        300, screen.size.height - 391, 130, 130);
     // fix-16: menu nav button defaults (same frames as fix-15); the
     // saved layout overrides them when the player moved them.
     CGRect menuUpFrame = CGRectMake(screen.size.width - 202, screen.size.height - 315, 80, 80);
@@ -2660,6 +2660,9 @@ static void BO1UpdateHideButton(void) {
                         &menuLeftFrame, &menuRightFrame,
                         &menuEnterFrame,
                         screen.size.width, screen.size.height);
+    /*LAYOUTEXPORT: exact layout in log for export/bake; saved user layout already applied above, defaults only first launch/no saved keys.*/
+    printf("layoutexport: screen=%.0fx%.0f fire=%.0f,%.0f,%.0f skip=%.0f,%.0f,%.0f knife=%.0f,%.0f,%.0f use=%.0f,%.0f,%.0f run=%.0f,%.0f,%.0f esc=%.0f,%.0f,%.0f aim=%.0f,%.0f,%.0f gun=%.0f,%.0f,%.0f nade=%.0f,%.0f,%.0f stickDefault=171,270\n",
+      screen.size.width,screen.size.height,fireFrame.origin.x,fireFrame.origin.y,fireFrame.size.width,skipFrame.origin.x,skipFrame.origin.y,skipFrame.size.width,knifeFrame.origin.x,knifeFrame.origin.y,knifeFrame.size.width,useFrame.origin.x,useFrame.origin.y,useFrame.size.width,runFrame.origin.x,runFrame.origin.y,runFrame.size.width,escFrame.origin.x,escFrame.origin.y,escFrame.size.width,aimFrame.origin.x,aimFrame.origin.y,aimFrame.size.width,changeGunFrame.origin.x,changeGunFrame.origin.y,changeGunFrame.size.width,grenadeFrame.origin.x,grenadeFrame.origin.y,grenadeFrame.size.width);
     BO1FireButton *fire = [[BO1FireButton alloc] initWithFrame:fireFrame];
     fire.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [root addSubview:fire];
@@ -2904,7 +2907,7 @@ static void BO1UpdateHideButton(void) {
             stick.center = CGPointMake(px, py);
             IOS_SetMoveStickCenter((float)px, (float)py);
         } else {
-            IOS_SetMoveStickCenter(110.0f, 265.0f);
+            IOS_SetMoveStickCenter(171.0f, 270.0f) /*LAYOUTEXPORT Hamza pic default, saved centre overrides*/;
         }
         if ([d objectForKey:@"BO1MoveStickVisible"])
             IOS_SetMoveStickVisible([d boolForKey:@"BO1MoveStickVisible"] ? 1 : 0);

@@ -71,6 +71,9 @@ void __cdecl RB_DrawCoronas(unsigned int localClientNum)
         coronaMaterial = rgp.world->coronaMaterial;
     else
         coronaMaterial = rgp.lightCoronaMaterial;
+#ifdef KISAK_IOS
+    { static int s_last=0; int now=Sys_Milliseconds(); if(now-s_last>=1000){s_last=now; float sv=0,mr=0; int act=0; for(i=0;i<16;++i) if(state->active[i].inUse){act++; sv+=state->active[i].currentVisibility; if(state->active[i].info&&state->active[i].info->radius>mr)mr=state->active[i].info->radius;} Com_Printf(14,"coronatest: active=%d pending=%d sumVis=%.2f maxRadius=%.1f mat=%s skipped=1\n",act,state->numPending,sv,mr,coronaMaterial&&coronaMaterial->info.name?coronaMaterial->info.name:"(null)");} }
+#endif
     for (i = 0; i < 16; ++i)
         RB_DrawCorona(&state->active[i], frameTime, coronaMaterial);
     for (j = 0; j < 16; ++j)
@@ -217,6 +220,10 @@ void __cdecl RB_DrawCorona(Corona *corona, int frameTime, const Material *corona
         RB_SetIdentity();
         RB_DrawCoronaQuerySprite(corona);
         scale = (float)(corona->currentVisibility * corona->info->intensity) * 255.0;
+#ifdef KISAK_IOS
+        /*CORONATEST strings: skip visible sprite only, query stock. Photo decides; restore if strings remain.*/
+        if (0)
+#endif
         RB_DrawCoronaSprite(
             corona,
             coronaMat,
