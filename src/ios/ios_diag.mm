@@ -209,9 +209,9 @@ void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
 // line. ios-diag.log is append-only across installs; untagged stale
 // FAILs from a previous build read as current (FINDINGS-0312 s1).
 <<<<<<< HEAD
-static const char *kVerdictBuildTag = "FILLPROGRESS";
+static const char *kVerdictBuildTag = "BUILDSTART";
 =======
-static const char *kVerdictBuildTag = "FILLPROGRESS";
+static const char *kVerdictBuildTag = "BUILDSTART";
 >>>>>>> parent of 35a8388 (Metal: SHADERWIPE2 one-time wipe again (new done marker), building runs with live progress)
 static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {

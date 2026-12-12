@@ -2053,52 +2053,16 @@ extern "C" void Metal_PrewarmAllZones(void) {
     }
     if (!st.headerValid) remove(markerPath);
 
-    // SHADERSKIP (2026-12-12, logs-2218): a strong loadable archive +
-    // source cache proves the build already happened even when the
-    // markers/manifests were lost (15.1 MB archive, 2,422 sources,
-    // sweepDone=3/pending=35 — decision was build-sweep and Hamza sat
-    // in building again, paused at 7.9% on background). Skip and heal
-    // the markers so later launches take the normal skip path. The
-    // thresholds sit far above a partial first build.
-    const bool strongAdequate =
-        inv.loadableBytes >= 8000000 && inv.unloadableFiles == 0 &&
-        inv.sourceFiles >= 2000 && inv.infoFiles >= 2000;
-    bool healedMarkers = false;
-    if (strongAdequate && !(sweepClaim && fillClaim && sweepTerminal && fillTerminal)) {
-        for (int &status : st.status) if (status == 0 || status == 3) status = 1;
-        for (int &status : fillSt.status) if (status == 0 || status == 2 || status == 3) status = 1;
-        PrewarmWriteManifest(st);
-        FillWriteManifest(fillSt);
-        FILE *mf = fopen(markerPath, "wb");
-        if (mf) { fprintf(mf, "healed=strong-archive\n"); fclose(mf); }
-        FILE *ff = fopen(fillMarkerPath, "wb");
-        if (ff) { fprintf(ff, "healed=strong-archive\n"); fclose(ff); }
-        healedMarkers = true;
-        Metal_Log("autobuild: healed markers from strong archive loadableBytes=%lld sourceFiles=%u infoFiles=%u",
-                  inv.loadableBytes, inv.sourceFiles, inv.infoFiles);
-    }
-
-    // SHADERSTUCK (2026-12-12, logs-2242 + Hamza photo Zone 2/38
-    // frontend 1109): the app container changed (reinstall), so the
-    // 28 MB archive did not carry over (111 KB play archive) but the
-    // source cache did (1,599 .metal/.info pairs). Decision was
-    // build-sweep and the fused fill crawled: builtins alone took
-    // 9,729 adds / 66 s with 3-4 s archive serializes and gpuarchiver
-    // pack failures, pausing on every background — Hamza sat on a
-    // stuck-looking building screen across launches. A source cache
-    // this size proves shaders were already built once; they compile
-    // fast from source on demand and the journal/session archive
-    // re-fills pipelines during play. Never trap a launch in the
-    // building screen when the source cache is adequate. A true
-    // fresh install (source ~0) still builds once.
-    const bool sourceSkip = sourceAdequate;
+    // BUILDSTART (2026-12-12, logs-2302 + Hamza order): building is
+    // NEVER skipped by archive size or source-cache size. Those two
+    // shortcuts (SHADERSKIP strong-archive heal, SHADERSTUCK source
+    // skip) are removed: Hamza launched, no building appeared, and he
+    // ordered building to start and never get stuck, never skip.
+    // Only a completed build (both markers + terminal manifests +
+    // adequate assets) skips on later launches.
     const char *decision;
     const char *reason;
-    if (strongAdequate) {
-        decision = "skip"; reason = healedMarkers ? "strong-archive-healed-markers" : "strong-archive";
-    } else if (sourceSkip) {
-        decision = "skip"; reason = "source-cache-adequate-no-rebuild";
-    } else if (sweepClaim && fillClaim && assetsAdequate && sweepTerminal && fillTerminal) {
+    if (sweepClaim && fillClaim && assetsAdequate && sweepTerminal && fillTerminal) {
         decision = "skip"; reason = "markers-valid-assets-adequate";
     } else if (sweepClaim && fillClaim && assetsAdequate) {
         decision = fillTerminal ? "build-sweep" : "build-fill"; reason = "marker-manifest-mismatch";
@@ -2130,8 +2094,10 @@ extern "C" void Metal_PrewarmAllZones(void) {
         Metal_Log("%s", line);
         IOS_DiagNote("%s", line);
     }
+    IOS_Verdict(23, "building-start", strcmp(decision,"skip")==0 ? "ARMED" : "PASS",
+        "decision=%s reason=%s neverSkip=1 markersValidSkipOnly=1", decision, reason);
     { // FIXALL items 13 + fillverdict 28/46 every launch
-        bool consistent = !(strcmp(decision,"skip")==0 && !strongAdequate && !sourceSkip && (!assetsAdequate || !sweepTerminal || !fillTerminal));
+        bool consistent = !(strcmp(decision,"skip")==0 && (!assetsAdequate || !sweepTerminal || !fillTerminal));
         IOS_Verdict(13, "empty-archive-skip", consistent ? "PASS" : "FAIL",
             "decision=%s reason=%s loadableBytes=%lld unloadableFiles=%u sourceFiles=%u infoFiles=%u sourceBytes=%lld sweepPending=%u fillPending=%u",
             decision, reason, inv.loadableBytes, inv.unloadableFiles, inv.sourceFiles, inv.infoFiles, inv.sourceBytes, sweepPending, fillPending);
