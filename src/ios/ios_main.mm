@@ -2632,7 +2632,7 @@ static void BO1UpdateHideButton(void) {
     CGRect changeGunFrame = CGRectMake(
         screen.size.width - 365, screen.size.height - 379, 150, 64);
     CGRect grenadeFrame = CGRectMake(
-        300, screen.size.height - 391, 130, 130);
+        screen.size.width - 250, 84, 90, 90); /*GRENADEVIS: was y=sh-391 offscreen*/
     // fix-16: menu nav button defaults (same frames as fix-15); the
     // saved layout overrides them when the player moved them.
     CGRect menuUpFrame = CGRectMake(screen.size.width - 202, screen.size.height - 315, 80, 80);
@@ -2670,6 +2670,7 @@ static void BO1UpdateHideButton(void) {
                         &menuLeftFrame, &menuRightFrame,
                         &menuEnterFrame,
                         screen.size.width, screen.size.height);
+    BO1ClampFrameToScreen(&grenadeFrame, screen.size.width, screen.size.height, "GRENADE"); /*saved offscreen clamp*/
     /*LAYOUTEXPORT: exact layout in log for export/bake; saved user layout already applied above, defaults only first launch/no saved keys.*/
     printf("layoutexport: screen=%.0fx%.0f fire=%.0f,%.0f,%.0f skip=%.0f,%.0f,%.0f knife=%.0f,%.0f,%.0f use=%.0f,%.0f,%.0f run=%.0f,%.0f,%.0f esc=%.0f,%.0f,%.0f aim=%.0f,%.0f,%.0f gun=%.0f,%.0f,%.0f nade=%.0f,%.0f,%.0f stickDefault=171,270\n",
       screen.size.width,screen.size.height,fireFrame.origin.x,fireFrame.origin.y,fireFrame.size.width,skipFrame.origin.x,skipFrame.origin.y,skipFrame.size.width,knifeFrame.origin.x,knifeFrame.origin.y,knifeFrame.size.width,useFrame.origin.x,useFrame.origin.y,useFrame.size.width,runFrame.origin.x,runFrame.origin.y,runFrame.size.width,escFrame.origin.x,escFrame.origin.y,escFrame.size.width,aimFrame.origin.x,aimFrame.origin.y,aimFrame.size.width,changeGunFrame.origin.x,changeGunFrame.origin.y,changeGunFrame.size.width,grenadeFrame.origin.x,grenadeFrame.origin.y,grenadeFrame.size.width);
@@ -2754,9 +2755,9 @@ static void BO1UpdateHideButton(void) {
     s_changeGunButton = changeGun;
     BO1ApplySavedOpacity(changeGun, layoutDefaults, @"BO1ChangeGun");
     BO1ActionButton *grenade = [[BO1ActionButton alloc] initWithFrame:grenadeFrame
-        title:@"NADE" color:[UIColor systemGreenColor] held:^(BOOL held) { IOS_SetButtonGrenade(held ? 1 : 0); }];
+        title:@"GRENADE" color:[UIColor systemGreenColor] held:^(BOOL held) { IOS_SetButtonGrenade(held ? 1 : 0); }];
     grenade.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
-    [grenade setEditName:@"NADE"];
+    [grenade setEditName:@"GRENADE"];
     [root addSubview:grenade];
     s_grenadeButton = grenade;
     BO1ApplySavedOpacity(grenade, layoutDefaults, @"BO1Grenade");

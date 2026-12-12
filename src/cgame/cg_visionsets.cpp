@@ -1845,7 +1845,7 @@ void CG_DeathQuoteVision_SP(int localClientNum)
     if (enabled)
     {
         cg->deathQuoteTime = cg->time;
-        Dvar_SetFromStringByNameFromSource("ui_deadquote", (char *)Cmd_Argv(2), DVAR_SOURCE_EXTERNAL, 0);
+        { const char *q=Cmd_Argv(2); if(!q||!q[0]) q="You were killed."; /*DEATHQUOTE fallback: script arg empty logs2006*/ Dvar_SetFromStringByNameFromSource("ui_deadquote", (char *)q, DVAR_SOURCE_EXTERNAL, 0); }
         if (I_stricmp(ui_gametype->current.string, "vs"))
             cg->lowHealthVision = true;
         cg->visionSetLerpData[VISIONSETMODE_LOWHEALTH].style = VISIONSETLERP_TO_SMOOTH;
