@@ -1462,6 +1462,22 @@ uint64_t FillTupleHash(uint64_t vs, uint64_t ps, uint64_t decl,
 void FillProgressCadence(FillCtx *ctx) {
     FillWaitWhileBackgrounded(ctx->zone);
     const unsigned nowMs = Sys_Milliseconds();
+    // RESUME memory checkpoint (logs-2319 crash mid-building): inside
+    // one big zone (cuba) footprint climbed 1320 -> 1715 MB and iOS
+    // killed the app. Every 10 s, if footprint is high, evict cached
+    // shader libraries and flush the archive so dirty pipelines are
+    // persisted and library memory is returned before jetsam.
+    static unsigned s_lastMemCheckMs = 0;
+    if (nowMs - s_lastMemCheckMs >= 10000) {
+        s_lastMemCheckMs = nowMs;
+        const long long fp = FillFootprintMB();
+        if (fp >= 1350) {
+            Metal_Log("archivefill: memory checkpoint zone=%s footprintMB=%lld — evicting function cache + flushing archive", ctx->zone, fp);
+            IOS_DiagNote("archivefill: memory checkpoint zone=%s footprintMB=%lld", ctx->zone, fp);
+            Metal_EvictFunctionCache();
+            Metal_FlushShaderCache();
+        }
+    }
     if (nowMs - ctx->lastProgressLogMs < 10000) return;
     FillShowProgress(ctx->zone);
     const double windowSec =
@@ -1663,6 +1679,25 @@ void FillLogPoolUsage(const char *zone) {
     }
 }
 
+// RESUME: zones whose work finished but whose zone-end flush failed
+// (serialize pack failure / backoff, logs-2319 builtins+common+
+// common_zombie+patch dirty=993). Their pipelines are in the same
+// session archive, so the next successful flush (frontend, same run)
+// makes them durable too — mark them done then, or resume redoes
+// finished zones every launch and building never advances.
+std::vector<std::string> g_fillPendingDurable;
+void FillRetroMarkDurable(const char *currentZone) {
+    for (const std::string &z : g_fillPendingDurable) {
+        if (currentZone && z == currentZone) continue;
+        if (FillZoneStatus(z.c_str()) == 2) {
+            FillMarkZone(z.c_str(), 1);
+            Metal_Log("archivefill: zone=%s retro-durable — later flush persisted it, marked done", z.c_str());
+            IOS_DiagNote("archivefill: zone=%s retro-durable marked done", z.c_str());
+        }
+    }
+    g_fillPendingDurable.clear();
+}
+
 bool FillEnumerateZone(const char *zone, bool collectPrecompile) {
     FillCtx ctx;
     ctx.device = FillDevice();
@@ -1703,6 +1738,12 @@ bool FillEnumerateZone(const char *zone, bool collectPrecompile) {
     Metal_Log("%s", line);
     IOS_DiagNote("%s", line);
     FillLogPoolUsage(zone); // FILLPOOL: prove pool headroom per zone
+    if (flushed) FillRetroMarkDurable(zone);
+    else if (ctx.failed == 0) {
+        bool known = false;
+        for (const std::string &z : g_fillPendingDurable) if (z == zone) known = true;
+        if (!known) g_fillPendingDurable.push_back(zone);
+    }
     if (!flushed || ctx.failed > 0) { ++g_fvNonDurable; ++g_fvRetryable;
         Metal_Log("archivefill: zone=%s NOT durable (flushed=%d failedPipes=%u) — marking retryable, not done",
                   zone, flushed ? 1 : 0, ctx.failed); }
@@ -2128,14 +2169,19 @@ extern "C" void Metal_PrewarmAllZones(void) {
         return;
     }
 
-    // A zone left "~" (in progress) by a previous run means that run
-    // died or was killed while loading it: never retry it. Its shaders
-    // compile on demand later, exactly like today.
+    // RESUME (2026-12-12, logs-2319): a zone left "~" means the last
+    // run died mid-building (cuba, memory warning at 391 s, killed in
+    // foreground). It must RETRY on this launch, never skip
+    // permanently — permanent skip left cuba unbuilt while the fill
+    // retried it, and building never finished. Zones already done
+    // stay done, so each launch resumes where the last one stopped.
     for (unsigned i = 0; i < kPrewarmZoneCount; ++i) {
         if (st.status[i] == 3) {
-            st.status[i] = 2;
-            Metal_Log("prewarm: zone %s was interrupted last run — skipping permanently",
+            st.status[i] = 0;
+            Metal_Log("prewarm: zone %s was interrupted last run — resuming it this run",
                       kPrewarmZones[i]);
+            IOS_DiagNote("prewarm: zone %s was interrupted last run — resuming it this run",
+                         kPrewarmZones[i]);
         }
     }
     PrewarmWriteManifest(st);
@@ -2302,7 +2348,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
 
             // Mark in-progress BEFORE the load: if the process dies
             // (jetsam, user kill) mid-load, the next launch sees "~"
-            // and skips this zone instead of retrying it forever.
+            // and resumes this zone instead of skipping it forever.
             st.status[i] = 3;
             PrewarmWriteManifest(st);
 
@@ -2375,7 +2421,13 @@ extern "C" void Metal_PrewarmAllZones(void) {
             FillFusedZone(zone);
             // Persist what this zone built before moving on, then free
             // the zone so at most one sweep zone is resident.
-            Metal_FlushShaderCache();
+            if (Metal_FlushShaderCache()) FillRetroMarkDurable(zone);
+            // RESUME memory bound: drop cached shader libraries at
+            // every zone boundary so they cannot accumulate across
+            // zones into a jetsam kill mid-building (logs-2319:
+            // footprint 1016 MB after frontend -> 1715 MB in cuba).
+            // Next zone recompiles from the source cache (hits).
+            Metal_EvictFunctionCache();
             PrewarmUnloadSweepZone(zone);
 
             st.status[i] = 1;
