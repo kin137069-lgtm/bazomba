@@ -2760,7 +2760,7 @@ static void BO1UpdateHideButton(void) {
     BO1ActionButton *changeGun = [[BO1ActionButton alloc] initWithFrame:changeGunFrame
         title:@"WEAPON SWAP" color:[UIColor brownColor] held:^(BOOL held) { IOS_SetButtonChangeGun(held ? 1 : 0); }];
     changeGun.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
-    [changeGun setEditName:@"WEAPON SWAP"]
+    [changeGun setEditName:@"WEAPON SWAP"];
     changeGun.layer.cornerRadius=12; { CGRect f=changeGun.frame; f.origin.x+=f.size.width-150; f.origin.y+=f.size.height-64; f.size=CGSizeMake(150,64); changeGun.frame=f; } /*rectangle*/;
     [root addSubview:changeGun];
     s_changeGunButton = changeGun;
