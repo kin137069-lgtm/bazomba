@@ -273,7 +273,11 @@ set_target_properties(${BIN_NAME} PROPERTIES
     MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0.0"
     XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "17.0"
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
-    XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
+    # ICONPNG: no ASSETCATALOG_COMPILER_APPICON_NAME — with it, Xcode
+    # actool converted the loose iPhone @2x/@3x PNGs into multi-rep
+    # AppIcon*.tiff in the bundle (verified by unzipping SHARE2 IPA),
+    # and LiveContainer cannot read TIFF icons -> white icon. Loose
+    # PNGs + CFBundleIcons only, so plain PNGs ship in the .app root.
     # Increased Memory Limit entitlement is REQUIRED, not optional:
     # iOS jetsams a foreground app at ~2.4 GB even with it; without it,
     # lower. The workflow signs the .app with this entitlement placeholder.
