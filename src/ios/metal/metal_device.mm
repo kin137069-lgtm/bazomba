@@ -6076,6 +6076,7 @@ static bool Metal_HitVeilSignature(MetalDeviceState *state, INT baseVertexIndex,
 // DrawPrimitive fan + UP strip) while hit active / 2s after peak,
 // deduped, emitted at verdict. Shellshock blur/flash, vision film,
 // frame overlay, fades all land here if they draw.
+} // namespace kisak_d3d9
 namespace {
 void Metal_HitCensusNote(MetalDeviceState *state, INT baseVertexIndex,
                                 UINT startIndex, UINT primCount, int path) {
@@ -6135,6 +6136,7 @@ void Metal_HitCensusNote(MetalDeviceState *state, INT baseVertexIndex,
 }
 
 } // namespace
+namespace kisak_d3d9 {
 HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVertexIndex, UINT minVertexIndex,
                                                UINT numVertices, UINT startIndex, UINT primCount)
 {
