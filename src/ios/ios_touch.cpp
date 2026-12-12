@@ -260,6 +260,7 @@ static float s_viewLastX = 0, s_viewLastY = 0; // last touch position
 // radius as the drawn base (see IOS_SetMoveStickRadius).
 static float s_moveRadius = 70.0f; // stick radius (px); deflection -1..1
 static void IOS_LatchSprint(const char *source) {
+    (void)source; return; /*AUDITREVERT RUN latch unverified, Campaign RUN still broken -> zone/press only (confirmed 00:19 behaviour)*/
     if (s_sprintLatched) return;
     s_sprintLatched = 1;
     s_sprintLatchMs = Sys_Milliseconds();
@@ -453,7 +454,7 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
             // REGRESSFIX RUN (logs-0203): 26 zone ENTER/EXIT toggles,
             // sprint chattered at zone edge and never engaged.
             // Hysteresis: enter at frame, exit only 28pt outside it.
-            float pad = s_runZoneActive ? 28.0f : 0.0f;
+            float pad = 0.0f; /*AUDITREVERT hysteresis 28pt unverified*/
             int inZone = (s_runW > 0 && x >= s_runX - pad && x <= s_runX + s_runW + pad &&
                           y >= s_runY - pad && y <= s_runY + s_runH + pad) ? 1 : 0;
             if (inZone && !s_runZoneActive) {

@@ -40,16 +40,13 @@ void __cdecl CG_DrawFlashDamage(const cg_s *cgameGlob)
         redFlash = fabs((float)((float)(cgameGlob->v_dmg_time - cgameGlob->time) * cgameGlob->v_dmg_pitch) / 500.0);
         if ( redFlash > 5.0 )
             redFlash = 5.0f;
-#ifdef KISAK_IOS
-        // HITGREEN (logs-0330): cap 0.28 verdict PASS (alpha0.278
-        // retained0.722, SCENE mean red) but Hamza eyes: still fucked.
-        // Eyes govern: cap 0.15, brighter red, 85% scene retained.
-        col[0] = 1.0f; col[1] = 0.08f; col[2] = 0.08f;
-        col[3] = (float)(redFlash / 5.0) * 0.15f;
-#else
+        // HITSTOCK (logs-0340): veil alpha caps 0.28 then 0.15 both
+        // failed Hamza's eyes (alpha0.149 PASS, hit still black).
+        // Per his rule failed values return to original: stock veil
+        // restored exactly. Black frame mechanism is elsewhere;
+        // presented-frame verdict in metal_device.mm decides.
         col[0] = 0.2f; col[1] = 0.0f; col[2] = 0.0f;
         col[3] = (float)(redFlash / 5.0) * 0.69999999;
-#endif
         // flashlog (O): whiteprobe. The gray-dim flash is the designed
         // dark-red damage veil (col above) reaching the framebuffer with
         // RGB zeroed while alpha blends correctly (pixel proof: G/B fit a

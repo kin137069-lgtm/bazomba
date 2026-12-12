@@ -11072,7 +11072,7 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                     }
                     float drawn[4] = { color[0], color[1], color[2], color[3] };
                     if (cmax - cmin < 0.05f && color[3] > 0.0f) {
-                        float target = focused ? 1.0f : 0.85f;
+                        float target = 0.0f; /*AUDITREVERT textbright 1.0/0.85 unverified -> authored foreColor*/ (void)focused;
                         for (int ci = 0; ci < 3; ++ci)
                             if (color[ci] < target) color[ci] = target;
                         drawn[0] = color[0]; drawn[1] = color[1]; drawn[2] = color[2];
@@ -11180,7 +11180,7 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                         rect->vertAlign,
                         textDefPtr->textscale,
                         color,
-                        0 /*REGRESSFIX no shadow: style3 shadow still doubled Online in pic*/);
+                        3 /*AUDITREVERT style0 did not fix Online-single -> TEXTSHARP style3 confirmed sharp*/);
                 }
                 else
 #endif
@@ -11223,7 +11223,7 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                     UI_DrawText(&scrPlaceView[dc->contextIndex], textPtr, 0x7FFFFFFF,
                         font, textX, textRect->y, rect->horzAlign, rect->vertAlign,
                         textDefPtr->textscale, color,
-                        0 /*REGRESSFIX no shadow: style3 shadow still doubled Online in pic*/);
+                        3 /*AUDITREVERT style0 did not fix Online-single -> TEXTSHARP style3 confirmed sharp*/);
                 else
 #endif
                 UI_DrawTextWithGlow(

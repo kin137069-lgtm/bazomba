@@ -265,22 +265,22 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // 0.25 — bloom dead, cores clip hard, scene flat/washed. Floor
   // back to stock temple bp (0.63/4=0.158, knee 0.0197) and lo
   // gain 0.25->0.5; wash guards stay (c128=0 hi kill, streak OFF).
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0) >= 0.63f )
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0) >= 0.0f ) /*AUDITREVERT bp floor stock*/
     v17 = viewInfo->bloom.bloomCurveBreakpoint[0] * 4.0;
   else
-    v17 = 0.63f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0) >= 0.63f )
+    v17 = 0.0f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0) >= 0.0f ) /*AUDITREVERT bp floor stock*/
     v16 = viewInfo->bloom.bloomCurveBreakpoint[1] * 4.0;
   else
-    v16 = 0.63f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0) >= 0.63f )
+    v16 = 0.0f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0) >= 0.0f ) /*AUDITREVERT bp floor stock*/
     v15 = viewInfo->bloom.bloomCurveBreakpoint[2] * 4.0;
   else
-    v15 = 0.63f;
-  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0) >= 0.63f )
+    v15 = 0.0f;
+  if ( (float)(viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0) >= 0.0f ) /*AUDITREVERT bp floor stock*/
     v14 = viewInfo->bloom.bloomCurveBreakpoint[3] * 4.0;
   else
-    v14 = 0.63f;
+    v14 = 0.0f;
   if ( v17 <= 32.0 )
     v13 = v17;
   else
@@ -405,10 +405,10 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // re-opening the wash (the wash came from the hi branch + the
   // streak, both still off). Campaign is still bit-identical
   // (bp 1.0 -> no channel qualifies).
-  gfxCmdBufSourceState.input.consts[129][0] = (viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f) ? (float)((32.0 - v13) / 32.0) * 0.5f : (float)(32.0 - v13) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][1] = (viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f) ? (float)((32.0 - v12) / 32.0) * 0.5f : (float)(32.0 - v12) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) * 0.5f : (float)(32.0 - v11) / 32.0;
-  gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) * 0.5f : (float)(32.0 - v10) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][0] = (viewInfo->bloom.bloomCurveBreakpoint[0] < 1.0f) ? (float)((32.0 - v13) / 32.0) : (float)(32.0 - v13) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][1] = (viewInfo->bloom.bloomCurveBreakpoint[1] < 1.0f) ? (float)((32.0 - v12) / 32.0) : (float)(32.0 - v12) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][2] = (viewInfo->bloom.bloomCurveBreakpoint[2] < 1.0f) ? (float)((32.0 - v11) / 32.0) : (float)(32.0 - v11) / 32.0;
+  gfxCmdBufSourceState.input.consts[129][3] = (viewInfo->bloom.bloomCurveBreakpoint[3] < 1.0f) ? (float)((32.0 - v10) / 32.0) : (float)(32.0 - v10) / 32.0;
   R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL8);
   // glowtune2 stronger (2026-12-11: GLOWTUNE never reached device, logs-2301 subst ends HITVEIL5; exponent 1.5 convex + gain x0.35 so halo hugs bright cores, diffuse wall blob ~0.1x)
   // glowtune (2026-12-11, Hamza's eyes): menu halo sits as a diffuse
@@ -426,7 +426,7 @@ bool __cdecl RB_SetBloomConstants(const GfxViewInfo *viewInfo)
   // VIDFIX1 white strings (vidB): glowtune gate matched Cuba (cs 0.238)
   // as well as menu, crushing gameplay bloom (PING~0.001, hard white
   // lamp cores). Menu calibration is frontend-only, like the grade.
-  g_iosGlowTuneOn = ( IOS_IsFrontendMap()
+  g_iosGlowTuneOn = ( 0 && IOS_IsFrontendMap() /*AUDITREVERT glowtune exp1.5/gain0.6 not fixed (photo identical) -> stock*/
        && viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f
        && viewInfo->bloom.bloomColorScale[0] < 0.5f
        && viewInfo->bloom.bloomColorScale[1] < 0.5f
@@ -1869,7 +1869,8 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     // the fix. The soft bloom glow comes from the blur (PING/PONG),
     // not the streak, so skipping it removes the lines without
     // removing the glow.
-    bool streakSkipped = true;
+    bool streakSkipped = false; /*AUDITREVERT streak-off did not fix white strings -> stock streak*/
+    RB_BloomStreak(viewInfo, &srcRt, &dstRt);
     // (RB_BloomStreak not called — the streak is off everywhere.)
     // Phase 2: streakskip retired from 1/s to once-per-session —
     // skipped=1 always since build T, so the per-second line proved
