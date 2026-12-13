@@ -1332,8 +1332,8 @@ id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
         struct stat st;
         long long bytes = (stat(path, &st) == 0) ? (long long)st.st_size : -1;
         if (fileExists)
-            Metal_Log("shader cache: pipeline archive loaded from %s (%lld bytes) — fail-on-miss counting on (shadersum archive=/miss=)",
-                      path, bytes);
+            Metal_Log("shader cache: pipeline archive loaded from %s (%lld bytes) footprintMB=%llu build=RAMTRICKS3 — fail-on-miss counting on (shadersum archive=/miss=)",
+                      path, bytes, IOS_RamCapCleanNow("archive-load"));
         else
             Metal_Log("shader cache: no pipeline archive file at %s — starting empty in memory (first launch; pipelines built in play will populate it)",
                       path);
@@ -1425,6 +1425,18 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
                           ents[i].path.c_str(), ents[i].bytes, kKeep);
                 continue;
             }
+            // RAMTRICKS3: archive loads are footprint-gated one at a
+            // time. Friend 16 Pro Max post-building launches explode
+            // before first frame with no prior-archive log line, i.e.
+            // inside this load set; stop loading more above 1400 MB
+            // (files stay on disk, source cache + journal cover the
+            // residue, building markers untouched, never skipped).
+            unsigned long long fpBefore = IOS_RamCapCleanNow("archive-load");
+            if (fpBefore >= 1400) {
+                Metal_Log("ramtricks3: prior archive load gated footprintMB=%llu loaded=%zu remaining=%zu build=RAMTRICKS3",
+                          fpBefore, g_priorSessionArchives.size(), ents.size() - i);
+                break;
+            }
             MTLBinaryArchiveDescriptor *desc =
                 [[MTLBinaryArchiveDescriptor alloc] init];
             desc.url = [NSURL fileURLWithPath:
@@ -1432,6 +1444,8 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             NSError *err = nil;
             id<MTLBinaryArchive> a =
                 [device newBinaryArchiveWithDescriptor:desc error:&err];
+            Metal_Log("ramtricks3: prior archive load bytes=%lld footprintBeforeMB=%llu footprintAfterMB=%llu ok=%d build=RAMTRICKS3",
+                      ents[i].bytes, fpBefore, IOS_RamCapCleanNow("archive-load"), a ? 1 : 0);
             if (a) {
                 g_priorSessionArchives.push_back(a);
                 totalBytes += ents[i].bytes;

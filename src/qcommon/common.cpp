@@ -1899,7 +1899,10 @@ void __cdecl Com_InitUIAndCommonXAssets()
 
 unsigned int __cdecl Com_CalculateStreamBuffer()
 {
-    return 402653184;
+    // RAMTRICKS3 (2026-12-13): 384->192 MB, cherry-pick of pre-Metal
+    // fix-34/35 that never merged to Metal. Largest single fixed
+    // allocation before first frame; headroom, no quality cut.
+    return 201326592;
 }
 
 #if defined(KISAK_IOS) && defined(IOS_METAL)

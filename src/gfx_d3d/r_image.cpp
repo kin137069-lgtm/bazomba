@@ -1338,7 +1338,12 @@ void __cdecl R_FreeLoadImagesExcept(const char *exclude)
     ctx.exclude = exclude;
     ctx.total = 0;
     ctx.matched = 0;
-    R_EnumImages(R_FreeLoadImageCB, &ctx);
+    // RAMTRICKS3: R_EnumImages saw 0 images (pre-Metal fix-31 proof);
+    // R_GetImageList (DB_EnumXAssets) sees thousands. Without this the
+    // CA_ACTIVE/memwarn freeload triggers freed nothing.
+    { ImageList imageList; R_GetImageList(&imageList);
+      for (unsigned int i = 0; i < imageList.count; ++i)
+          R_FreeLoadImageCB(imageList.image[i], &ctx); }
     int freed = 0;
     long freedBytes = 0;
     for (int i = 0; i < ctx.count; ++i) {

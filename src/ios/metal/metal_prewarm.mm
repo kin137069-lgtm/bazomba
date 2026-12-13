@@ -1263,7 +1263,7 @@ void FillBegin() {
         char marker[1024];
         FillMarkerPath(marker, sizeof(marker));
         bool claimExists = PrewarmFileExists(marker);
-        const AutobuildInventory inv = AutobuildScan(claimExists); // FIXALL corrupt-large
+        const AutobuildInventory inv = AutobuildScan(false); // RAMTRICKS3 stat-only, see PrewarmAllZones
         bool allTerminal = true;
         for (int status : g_fill.status)
             if (status != 1 && status != 4) allTerminal = false;
@@ -2098,10 +2098,13 @@ extern "C" void Metal_PrewarmAllZones(void) {
     // Validate archive loadability whenever a marker could make us skip
     // or the bytes alone look adequate: a corrupt archive must build,
     // not masquerade as done (same class as missing/empty).
+    // RAMTRICKS3: stat-only scan. Validating by loading every binary
+    // archive before the decision log is itself an archive-load pass
+    // before first frame (friend 16 Pro Max: decision never logged,
+    // footprint 490->2932 MB between 2 s and 4 s ticks). Markers +
+    // terminal manifests + sizes still gate skip; a corrupt archive
+    // fails at pipeline creation and source cache carries on.
     AutobuildInventory inv = AutobuildScan(false);
-    if (sweepClaim || fillClaim ||
-        inv.archiveBytes >= kAutobuildArchiveMinBytes)
-        inv = AutobuildScan(true);
     const bool archiveAdequate = AutobuildArchiveAdequate(inv);
     const bool sourceAdequate = AutobuildSourceAdequate(inv);
     const bool assetsAdequate = archiveAdequate && sourceAdequate;
