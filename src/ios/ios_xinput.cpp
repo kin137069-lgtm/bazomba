@@ -21,6 +21,7 @@
 #include <client/cl_gamepad.h>
 #include <win32/win_shared.h>
 #include "ios_diag.h" // BUILD175 menu-dpad verdict
+extern "C" void IOS_QueueKey(int key);
 
 // Minimal XInput shape, matching src/nx/compat/XInput.h (no Win32 headers
 // on iOS). Keep the field layout the engine expects.
@@ -294,7 +295,6 @@ extern "C" void IOS_GPadUpdate(void)
     {
         bool Key_IsCatcherActive(int localClientNum, int mask);
         int UI_IsFullscreen(int localClientNum);
-        extern "C" void IOS_QueueKey(int key);
         if (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) {
             static const struct { GamePadButton b; int arrow; } s_dpad[4] = {
                 { GPAD_UP, 0x9A }, { GPAD_DOWN, 0x9B },
