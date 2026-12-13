@@ -49,6 +49,7 @@ struct dvar_s;
 extern "C" void IOS_SetButtons(unsigned short buttons);
 #ifdef IOS_METAL
 extern "C" void NX_MetalConfigure(const char *executable);
+extern "C" void NX_MetalRebindCacheDir(void); // BLACKFIX2
 #endif
 #ifdef IOS_DXVK
 extern "C" void NX_DxvkConfigure(const char *executable);
@@ -3815,7 +3816,7 @@ static void BO1UpdateHideButton(void) {
         IOS_DataInventoryGate(s_gameDir);
         // PEOPLEFIX: root may have changed while popup waited.
 #ifdef IOS_METAL
-        { extern "C" void NX_MetalRebindCacheDir(void); NX_MetalRebindCacheDir(); } // BLACKFIX2
+        NX_MetalRebindCacheDir(); // BLACKFIX2
 #endif
         chdir(s_gameDir);
         Sys_SetInstallPath(s_gameDir);
