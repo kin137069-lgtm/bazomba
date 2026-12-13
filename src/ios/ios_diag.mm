@@ -131,6 +131,15 @@ static void diagWrite(const char *line) {
 // 60 s); over 2 MB it renames to ios-diag-old.log exactly like the
 // init rotation. The header is written directly, not via diagWrite,
 // so rotation can never recurse.
+// LOGTAG (logs-1808): Hamza installed FPSCOUNT (FPS counter in photo)
+// but ios-diag rotated at 60 s, so startup device/storage lines went
+// to ios-diag-old.log and the sent log read as old BLACKFIX2. Cache
+// the storage summary and re-emit device+storage after every rotation
+// and every 60 s tick, so any sent log tail proves build/device/storage.
+static char s_storageSummary[1024] = "";
+void IOS_SetStorageSummary(const char *line) {
+    if (line) snprintf(s_storageSummary, sizeof(s_storageSummary), "%s", line);
+}
 static void diagRotateNow(void) {
     remove(s_diagOld);
     rename(s_diagLog, s_diagOld);
@@ -138,6 +147,10 @@ static void diagRotateNow(void) {
     if (f) {
         fprintf(f, "[%6.1fs] --- ios-diag.log rotated at 2 MB; previous content kept in ios-diag-old.log ---\n",
                 diagNow() - s_t0);
+        char deviceLine[768]; IOS_DeviceInfoLine(deviceLine, sizeof(deviceLine));
+        fprintf(f, "[%6.1fs] %s build=LOGTAG\n", diagNow() - s_t0, deviceLine);
+        if (s_storageSummary[0])
+            fprintf(f, "[%6.1fs] %s\n", diagNow() - s_t0, s_storageSummary);
         fclose(f);
     }
 }
@@ -245,7 +258,7 @@ extern "C" void IOS_RamCapStart(void) {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
     }).detach();
-    IOS_DiagNote("ramtricks: peak sampler started sampleMs=250 cleans=0 capMB=2500 build=BLACKFIX");
+    IOS_DiagNote("ramtricks: peak sampler started sampleMs=250 cleans=0 capMB=2500 build=LOGTAG");
 }
 // FIXALL verdict hub + shared counters.
 static unsigned s_bgCounters[5] = {0,0,0,0,0};
@@ -265,7 +278,7 @@ void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
 // HITONLY: one shared build tag + session epoch on EVERY verdict
 // line. ios-diag.log is append-only across installs; untagged stale
 // FAILs from a previous build read as current (FINDINGS-0312 s1).
-static const char *kVerdictBuildTag = "SENSFIX";
+static const char *kVerdictBuildTag = "LOGTAG";
 static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
     char ev[768]; va_list ap; va_start(ap, evidenceFmt);
@@ -592,7 +605,7 @@ void IOS_DiagInit(const char *docsDir, const char *gameDir) {
     }
     diagWrite("diag tool started (ios-diag.log, append-only)");
     IOS_Verdict(29, "blackfix-logs", "PASS",
-                "diag=%s docs=%s gameDir=%s logsTogether=Documents build=BLACKFIX",
+                "diag=%s docs=%s gameDir=%s logsTogether=Documents build=LOGTAG",
                 s_diagLog, docs, gameDir ? gameDir : "?");
     IOS_RamCapStart(); // RAMCAP1MS: cap tool from first launch second
     s_verdictSessEpoch = (long long)time(NULL); // HITONLY session tag
@@ -747,6 +760,13 @@ void IOS_DiagRunButton(void *runButton, int runHiddenFlag) {
 }
 
 void IOS_DiagTick(void) {
+    { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
+      if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
+        char deviceLine[768]; IOS_DeviceInfoLine(deviceLine, sizeof(deviceLine));
+        IOS_DiagNote("%s build=LOGTAG", deviceLine);
+        if (s_storageSummary[0]) IOS_DiagNote("%s", s_storageSummary);
+        IOS_Verdict(41, "logtag", "PASS", "identityReemit=60s rotationProof=1 build=LOGTAG");
+      } }
     // fix-12 (perk songs): check the music volume once. The perk
     // jingles are music-category sounds, so if the gamer profile muted
     // the music (snd_menu_music = 0) they are silent while gunshots
@@ -937,11 +957,11 @@ void IOS_DiagTick(void) {
             { static CFAbsoluteTime s_lastRelief=0; // RAMTRICKS bounded relief 1/10s over 1800MB, not watchdog
               if (footprintMB>=1800 && nowT-s_lastRelief>=10.0){ s_lastRelief=nowT;
                 size_t ret=malloc_zone_pressure_relief(nullptr,(size_t)(footprintMB-1800)*1024*1024);
-                IOS_DiagNote("ramtricks: relief footprintMB=%llu returnedBytes=%zu build=BLACKFIX",(unsigned long long)footprintMB,ret); } }
+                IOS_DiagNote("ramtricks: relief footprintMB=%llu returnedBytes=%zu build=LOGTAG",(unsigned long long)footprintMB,ret); } }
             unsigned lazyD=0,lazyU=0,lazyE=0; Metal_LazyShaderStats(&lazyD,&lazyU,&lazyE);
             unsigned drawsNow = Metal_GetLastFrameDraws();
             unsigned long long peakMB = s_ramCapPeakMB.load(std::memory_order_relaxed);
-            IOS_DiagNote("ramtricks: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 build=BLACKFIX",
+            IOS_DiagNote("ramtricks: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 build=LOGTAG",
                          (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
             {
                 const char *ramResult = peakMB >= 2500 ? "FAIL" : (drawsNow > 0 ? "PASS" : "ARMED");
@@ -951,7 +971,7 @@ void IOS_DiagTick(void) {
                     snprintf(s_lastRamResult, sizeof(s_lastRamResult), "%s", ramResult);
                     s_lastRamVerdict = nowT;
                     IOS_Verdict(27, "ram-cap", ramResult,
-                                "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=BLACKFIX",
+                                "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=LOGTAG",
                                 (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
                 }
             }

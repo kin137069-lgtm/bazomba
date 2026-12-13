@@ -44,6 +44,7 @@ void IOS_DiagInit(const char *docsDir, const char *gameDir); // BLACKFIX: logs a
 // (SideStore/LiveContainer + detection signals). Safe before
 // IOS_DiagInit so crash-report.log can carry it in its header too.
 void IOS_DeviceInfoLine(char *buf, size_t size);
+void IOS_SetStorageSummary(const char *line); // LOGTAG re-emit cache
 
 // Log the full display geometry: screen, window, root view, game view,
 // Metal layer bounds + drawableSize, interface orientation, key/visible,

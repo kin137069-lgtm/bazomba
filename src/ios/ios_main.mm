@@ -797,6 +797,14 @@ static void BO1DataUnusedLog(const char *gameDir) {
                  L.reviewFiles, L.reviewBytes, projected, L.metalFiles, L.metalBytes,
                  L.entryStay, L.entryGo, L.entryGoBytes, L.entryReview, L.entryReviewBytes,
                  reportPath);
+    { char sumLine[1024];
+      snprintf(sumLine, sizeof(sumLine),
+               "storage: summary totalBytes=%lld goBytes=%lld reviewBytes=%lld "
+               "projectedAfterGoBytes=%lld metalBytes=%lld entryGoBytes=%lld "
+               "entryReviewBytes=%lld deletes=0 build=STORAGE build=LOGTAG",
+               L.totalBytes, L.goBytes, L.reviewBytes, projected, L.metalBytes,
+               L.entryGoBytes, L.entryReviewBytes);
+      IOS_SetStorageSummary(sumLine); }
     IOS_Verdict(34, "storage", "PASS",
                 "totalBytes=%lld goBytes=%lld reviewBytes=%lld projectedAfterGoBytes=%lld "
                 "metalBytes=%lld entryGoBytes=%lld entryReviewBytes=%lld deletes=0 build=STORAGE",
