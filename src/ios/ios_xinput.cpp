@@ -7,6 +7,7 @@
 // finger never keeps the aim moving.
 #include "ios_touch.h"
 #include "ios_gamecontroller.h"
+#include <math.h> // 172 CTRLPLUG magnitude clamp
 #include <universal/dvar.h>
 // fix-10 (link run 47714419998): include the engine headers instead of
 // hand-declaring the functions. The local declarations inside the
@@ -110,10 +111,14 @@ extern "C" DWORD XInputGetState(DWORD /*userIndex*/, XINPUT_STATE *state) {
         unsigned char glt = 0, grt = 0;
         if (IOS_GameControllerState(&gcButtons, &glx, &gly, &grx, &gry, &glt, &grt)) {
             state->Gamepad.wButtons |= gcButtons;
-            if ((glx * glx + gly * gly) >= (mx * mx + my * my)) {
+            // 172 CTRLPLUG: belt-and-braces vector clamp — diagonal
+            // magnitude >1 trips CL_GamepadAxisValue assert (SIGTRAP).
+            { float m = sqrtf(grx*grx + gry*gry); if (m > 1.0f) { grx /= m; gry /= m; } }
+            { float m = sqrtf(glx*glx + gly*gly); if (m > 1.0f) { glx /= m; gly /= m; }
+              if ((glx*glx+gly*gly) >= (mx*mx+my*my)) {
                 state->Gamepad.sThumbLX = (SHORT)(glx * 32767.0f);
                 state->Gamepad.sThumbLY = (SHORT)(gly * 32767.0f);
-            }
+              } }
             state->Gamepad.sThumbRX = (SHORT)(grx * 32767.0f);
             state->Gamepad.sThumbRY = (SHORT)(gry * 32767.0f);
             if (glt > state->Gamepad.bLeftTrigger) state->Gamepad.bLeftTrigger = glt;
