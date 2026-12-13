@@ -502,6 +502,12 @@ struct BO1DataLog {
     unsigned dupCopy = 0; long long dupCopyBytes = 0;
     unsigned refImg = 0; long long refImgBytes = 0;
     unsigned sndFiles = 0; long long sndBytes = 0;
+    // STORAGE (2026-12-13, Hamza): file-level decision totals.
+    unsigned stayFiles=0, goFiles=0, reviewFiles=0;
+    long long stayBytes=0, goBytes=0, reviewBytes=0, totalBytes=0;
+    unsigned metalFiles=0; long long metalBytes=0;
+    unsigned entryStay=0, entryGo=0, entryReview=0;
+    long long entryStayBytes=0, entryGoBytes=0, entryReviewBytes=0;
     // seen iwd entry hashes (name+CRC) for DUP-COPY, fixed table
     uint64_t seen[1 << 17];
     BO1DataLog() { memset(seen, 0, sizeof(seen)); }
@@ -521,6 +527,23 @@ static void BO1LogUnused(const char *cls, const char *rel, long long bytes) {
     printf("[ios-diag] dataunused: class=%s file=%s bytes=%lld\n", cls, rel, bytes);
     fflush(stdout);
     IOS_DiagNote("dataunused: class=%s file=%s bytes=%lld", cls, rel, bytes);
+}
+static FILE *s_storageReport = nullptr;
+static void BO1StorageLine(const char *decision, const char *reason,
+                           const char *rel, long long bytes) {
+    if (s_storageReport)
+        fprintf(s_storageReport, "%s\treason=%s\tbytes=%lld\tfile=%s\n",
+                decision, reason, bytes, rel);
+}
+static void BO1Decide(BO1DataLog &L, const char *decision, const char *reason,
+                      const char *rel, long long bytes) {
+    L.totalBytes += bytes;
+    if (!strcmp(decision,"GO")) { ++L.goFiles; L.goBytes += bytes; }
+    else if (!strcmp(decision,"REVIEW")) { ++L.reviewFiles; L.reviewBytes += bytes; }
+    else { ++L.stayFiles; L.stayBytes += bytes; }
+    BO1StorageLine(decision, reason, rel, bytes);
+    IOS_DiagNote("storage: decision=%s reason=%s bytes=%lld file=%s build=STORAGE",
+                 decision, reason, bytes, rel);
 }
 // Parse one .iwd (zip) central directory; log unref images + dup copies.
 static void BO1ScanIwd(BO1DataLog &L, const char *path, const char *rel) {
@@ -560,6 +583,8 @@ static void BO1ScanIwd(BO1DataLog &L, const char *path, const char *rel) {
         char relEntry[900]; snprintf(relEntry, sizeof(relEntry), "%s!%s", rel, name);
         if (dup) {
             ++L.dupCopy; L.dupCopyBytes += comp;
+            ++L.entryGo; L.entryGoBytes += comp;
+            BO1StorageLine("GO","iwd-duplicate-copy-same-name-crc",relEntry,comp);
             BO1LogUnused("DUP-COPY", relEntry, comp);
             continue;
         }
@@ -568,12 +593,21 @@ static void BO1ScanIwd(BO1DataLog &L, const char *path, const char *rel) {
             && strcasecmp(name + len - 4, ".iwi") == 0) {
             if (BO1ImageReferenced(name + 7, len - 11)) {
                 ++L.refImg; L.refImgBytes += comp;
+                ++L.entryStay; L.entryStayBytes += comp;
+                BO1StorageLine("STAY","image-referenced-by-kbz",relEntry,comp);
             } else {
                 ++L.unrefImg; L.unrefImgBytes += comp;
+                ++L.entryReview; L.entryReviewBytes += comp;
+                BO1StorageLine("REVIEW","image-unreferenced-by-sp-kbz-mp-unconverted",relEntry,comp);
                 BO1LogUnused("UNREF-IMAGE", relEntry, comp);
             }
         } else if (len > 4 && strcasecmp(name + len - 4, ".wav") == 0) {
-            ++L.sndFiles; L.sndBytes += comp; // counted, never judged unused
+            ++L.sndFiles; L.sndBytes += comp; // sound banks reference these
+            ++L.entryStay; L.entryStayBytes += comp;
+            BO1StorageLine("STAY","sound-bank-referenced",relEntry,comp);
+        } else {
+            ++L.entryStay; L.entryStayBytes += comp;
+            BO1StorageLine("STAY","iwd-game-entry",relEntry,comp);
         }
     }
     free(cd);
@@ -594,10 +628,50 @@ static void BO1ScanDir(BO1DataLog &L, const char *gameDir, const char *absDir,
             // metal/ = shader cache, players/ = saves: counted as used,
             // never listed, never candidates for deletion.
             if (!strcasecmp(ent->d_name, "metal") || !strcasecmp(ent->d_name, "players")) {
-                printf("[ios-diag] dataused: dir=%s kept=1 reason=%s\n", rel,
-                       !strcasecmp(ent->d_name, "metal") ? "shader-cache" : "saves");
-                fflush(stdout);
-                IOS_DiagNote("dataused: dir=%s kept=1", rel);
+                // STORAGE: count every cache/save file; report decides,
+                // nothing deleted. Cache is rebuildable, saves stay.
+                bool isMetal = !strcasecmp(ent->d_name, "metal");
+                // iterative-ish recursion via scan with depth guard:
+                // reuse BO1ScanDir would misclassify, so walk manually
+                // with a small explicit stack of dirs (bounded).
+                char stack[64][1400]; char rstack[64][900]; int sp=0;
+                snprintf(stack[sp],1400,"%s",abs); snprintf(rstack[sp],900,"%s",rel); ++sp;
+                while (sp>0) {
+                    --sp; char cur[1400], rcur[900];
+                    snprintf(cur,sizeof(cur),"%s",stack[sp]);
+                    snprintf(rcur,sizeof(rcur),"%s",rstack[sp]);
+                    DIR *dd=opendir(cur); if(!dd) continue;
+                    struct dirent *e2;
+                    while((e2=readdir(dd))!=NULL){
+                        if(e2->d_name[0]=='.') continue;
+                        char a2[1400],r2[900];
+                        snprintf(a2,sizeof(a2),"%s/%s",cur,e2->d_name);
+                        snprintf(r2,sizeof(r2),"%s/%s",rcur,e2->d_name);
+                        struct stat st2; if(stat(a2,&st2)!=0) continue;
+                        if(S_ISDIR(st2.st_mode)){
+                            if(sp<64){snprintf(stack[sp],1400,"%s",a2);snprintf(rstack[sp],900,"%s",r2);++sp;}
+                            continue;
+                        }
+                        if(!S_ISREG(st2.st_mode)) continue;
+                        long long b2=(long long)st2.st_size;
+                        size_t l2=strlen(e2->d_name);
+                        if(isMetal){++L.metalFiles;L.metalBytes+=b2;}
+                        if(l2>4 && !strcasecmp(e2->d_name+l2-4,".tmp")){
+                            ++L.goFiles;L.goBytes+=b2;L.totalBytes+=b2;
+                            BO1StorageLine("GO","stale-tmp-partial-write",r2,b2);
+                        } else if(isMetal && b2>24LL*1024*1024 &&
+                                  strstr(e2->d_name,"archive")){
+                            ++L.goFiles;L.goBytes+=b2;L.totalBytes+=b2;
+                            BO1StorageLine("GO","prior-archive-over-24mb-skipped-lookup-only",r2,b2);
+                        } else {
+                            ++L.stayFiles;L.stayBytes+=b2;L.totalBytes+=b2;
+                            BO1StorageLine("STAY",isMetal?"shader-cache-rebuildable-keep":"save-keep",r2,b2);
+                        }
+                    }
+                    closedir(dd);
+                }
+                IOS_DiagNote("storage: dir=%s files-counted=1 reason=%s build=STORAGE",
+                             rel, isMetal?"shader-cache":"saves");
                 continue;
             }
             BO1ScanDir(L, gameDir, abs, rel, depth + 1);
@@ -618,6 +692,7 @@ static void BO1ScanDir(BO1DataLog &L, const char *gameDir, const char *absDir,
             if (stat(kbzPath, &kst) == 0) {
                 ++L.dupFf; L.dupFfBytes += bytes;
                 ++L.unusedFiles; L.unusedBytes += bytes;
+                BO1Decide(L,"GO","ff-duplicate-kbz-loads-instead",rel,bytes);
                 BO1LogUnused("UNUSED-DUP-FF", rel, bytes);
             } else {
                 ++L.noKbzFf; L.noKbzFfBytes += bytes;
@@ -625,15 +700,20 @@ static void BO1ScanDir(BO1DataLog &L, const char *gameDir, const char *absDir,
                 printf("[ios-diag] dataused: class=USED-NO-KBZ file=%s bytes=%lld\n", rel, bytes);
                 fflush(stdout);
                 IOS_DiagNote("dataused: class=USED-NO-KBZ file=%s bytes=%lld", rel, bytes);
+                BO1Decide(L,"STAY","ff-no-kbz-yet-mp-needed",rel,bytes);
             }
         } else if (isKbz || isIwd
                    || !strcasecmp(leaf, "localization.txt")
                    || !strcasecmp(leaf, "fileSysCheck.cfg")
                    || (ll > 4 && strcasecmp(leaf + ll - 4, ".bik") == 0)) {
             ++L.usedFiles; L.usedBytes += bytes;
+            BO1Decide(L,"STAY",isKbz?"kbz-zone-loaded":isIwd?"iwd-container-entries-below":"game-required",rel,bytes);
             if (isIwd) BO1ScanIwd(L, abs, rel);
         } else {
             ++L.unknownFiles; L.unknownBytes += bytes;
+            bool junk = (ll>4 && (!strcasecmp(leaf+ll-4,".tmp")||!strcasecmp(leaf+ll-4,".log")||!strcasecmp(leaf+ll-4,".old")||!strcasecmp(leaf+ll-4,".bak")))
+                        || !strcasecmp(leaf,"storage-report.txt");
+            BO1Decide(L,junk?"GO":"REVIEW",junk?"junk-temp-log-backup":"unknown-not-referenced-by-known-loaders",rel,bytes);
             BO1LogUnused("UNKNOWN", rel, bytes);
         }
     }
@@ -654,15 +734,17 @@ static void BO1DataUnusedLog(const char *gameDir) {
     // EVERY launch in the menu-load window (logs-0227 footprint
     // explosion). Run once per install; marker in metal/ cache dir.
     // Deletes nothing; first launch still logs unused vs used.
-    char marker[1400];
-    snprintf(marker, sizeof(marker), "%s/metal/datalog-done.marker", gameDir);
-    struct stat mst;
-    if (stat(marker, &mst) == 0) {
-        IOS_DiagNote("dataunused: skipped once-per-install marker=1 build=ALLPHONES");
-        delete Lp;
-        return;
-    }
-    IOS_DiagNote("dataunused: begin build=ALLPHONES gameDir=%s", gameDir);
+    // STORAGE (Hamza): detailed inventory EVERY launch, decides
+    // STAY/GO/REVIEW itself from loaders/references, no whole-game
+    // play needed, deletes NOTHING. Full per-file + per-iwd-entry
+    // list in BO1/storage-report.txt; summary in ios-diag.
+    char reportPath[1400];
+    snprintf(reportPath, sizeof(reportPath), "%s/storage-report.txt", gameDir);
+    s_storageReport = fopen(reportPath, "w");
+    if (s_storageReport)
+        fprintf(s_storageReport, "bazomba STORAGE report build=STORAGE gameDir=%s\n"
+                "GO=safe to delete (proven) REVIEW=candidate, do not delete yet STAY=needed\n", gameDir);
+    IOS_DiagNote("storage: begin build=STORAGE gameDir=%s report=%s", gameDir, reportPath);
     BO1ScanDir(L, gameDir, gameDir, "", 0);
     printf("[ios-diag] dataunused: summary usedFiles=%u usedBytes=%lld "
            "unusedFiles=%u unusedBytes=%lld unknownFiles=%u unknownBytes=%lld "
@@ -678,13 +760,31 @@ static void BO1DataUnusedLog(const char *gameDir) {
     IOS_Verdict(24, "data-unused", "PASS",
                 "usedBytes=%lld unusedDupFfBytes=%lld dupFf=%u noKbzFf=%u "
                 "unrefImg=%u unrefImgBytes=%lld dupCopy=%u dupCopyBytes=%lld "
-                "unknownFiles=%u build=KBZPROBE",
+                "unknownFiles=%u build=STORAGE",
                 L.usedBytes, L.dupFfBytes, L.dupFf, L.noKbzFf,
                 L.unrefImg, L.unrefImgBytes, L.dupCopy, L.dupCopyBytes,
                 L.unknownFiles);
-    { char md[1400]; snprintf(md, sizeof(md), "%s/metal", gameDir);
-      mkdir(md, 0755);
-      FILE *mf = fopen(marker, "w"); if (mf) { fputs("done\n", mf); fclose(mf); } }
+    long long projected = L.totalBytes - L.goBytes;
+    IOS_DiagNote("storage: summary totalBytes=%lld stayFiles=%u stayBytes=%lld "
+                 "goFiles=%u goBytes=%lld reviewFiles=%u reviewBytes=%lld "
+                 "projectedAfterGoBytes=%lld metalFiles=%u metalBytes=%lld "
+                 "entryStay=%u entryGo=%u entryGoBytes=%lld entryReview=%u entryReviewBytes=%lld "
+                 "report=%s build=STORAGE",
+                 L.totalBytes, L.stayFiles, L.stayBytes, L.goFiles, L.goBytes,
+                 L.reviewFiles, L.reviewBytes, projected, L.metalFiles, L.metalBytes,
+                 L.entryStay, L.entryGo, L.entryGoBytes, L.entryReview, L.entryReviewBytes,
+                 reportPath);
+    IOS_Verdict(34, "storage", "PASS",
+                "totalBytes=%lld goBytes=%lld reviewBytes=%lld projectedAfterGoBytes=%lld "
+                "metalBytes=%lld entryGoBytes=%lld entryReviewBytes=%lld deletes=0 build=STORAGE",
+                L.totalBytes, L.goBytes, L.reviewBytes, projected, L.metalBytes,
+                L.entryGoBytes, L.entryReviewBytes);
+    if (s_storageReport) {
+        fprintf(s_storageReport, "SUMMARY total=%lld stay=%lld go=%lld review=%lld projectedAfterGo=%lld metal=%lld entryGo=%lld entryReview=%lld deletes=0\n",
+                L.totalBytes, L.stayBytes, L.goBytes, L.reviewBytes, projected,
+                L.metalBytes, L.entryGoBytes, L.entryReviewBytes);
+        fclose(s_storageReport); s_storageReport = nullptr;
+    }
     delete Lp;
 }
 
