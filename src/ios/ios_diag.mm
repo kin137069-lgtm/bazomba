@@ -25,6 +25,7 @@
 #include <chrono>
 #include <mutex>
 #include <os/proc.h>
+#include <sys/sysctl.h>
 #include "ios_diag.h"
 #include "ios_texmem.h"
 #include "ios_geomem.h"
@@ -478,6 +479,68 @@ static void IOS_DetectInstall(char *method, size_t methodLen,
     }
 }
 
+
+// DEVICELOG (2026-12-13, Hamza: logs must say which iPhone): exact
+// marketing model + hardware identifier, chip, physical RAM, iOS
+// version and installer on EVERY launch, in ios-diag.log,
+// kisakblack.log and crash-report.log. Identifier from hw.machine;
+// model/chip from the table (iPhone 11 and up, the supported range);
+// unknown/future identifiers still log identifier + RAM + iOS +
+// installer with model/chip=unknown rather than guessing. RAM is the
+// measured NSProcessInfo physicalMemory, not the table value.
+struct IOSDeviceModel { const char *identifier; const char *model; const char *chip; };
+static const IOSDeviceModel kIOSDeviceModels[] = {
+    {"iPhone12,1", "iPhone 11", "A13"}, {"iPhone12,3", "iPhone 11 Pro", "A13"},
+    {"iPhone12,5", "iPhone 11 Pro Max", "A13"}, {"iPhone12,8", "iPhone SE (2nd generation)", "A13"},
+    {"iPhone13,1", "iPhone 12 mini", "A14"}, {"iPhone13,2", "iPhone 12", "A14"},
+    {"iPhone13,3", "iPhone 12 Pro", "A14"}, {"iPhone13,4", "iPhone 12 Pro Max", "A14"},
+    {"iPhone14,2", "iPhone 13 Pro", "A15"}, {"iPhone14,3", "iPhone 13 Pro Max", "A15"},
+    {"iPhone14,4", "iPhone 13 mini", "A15"}, {"iPhone14,5", "iPhone 13", "A15"},
+    {"iPhone14,6", "iPhone SE (3rd generation)", "A15"},
+    {"iPhone14,7", "iPhone 14", "A15"}, {"iPhone14,8", "iPhone 14 Plus", "A15"},
+    {"iPhone15,2", "iPhone 14 Pro", "A16"}, {"iPhone15,3", "iPhone 14 Pro Max", "A16"},
+    {"iPhone15,4", "iPhone 15", "A16"}, {"iPhone15,5", "iPhone 15 Plus", "A16"},
+    {"iPhone16,1", "iPhone 15 Pro", "A17 Pro"}, {"iPhone16,2", "iPhone 15 Pro Max", "A17 Pro"},
+    {"iPhone17,1", "iPhone 16 Pro", "A18 Pro"}, {"iPhone17,2", "iPhone 16 Pro Max", "A18 Pro"},
+    {"iPhone17,3", "iPhone 16", "A18"}, {"iPhone17,4", "iPhone 16 Plus", "A18"},
+    {"iPhone17,5", "iPhone 16e", "A18"},
+    {"iPhone18,1", "iPhone 17 Pro", "A19 Pro"}, {"iPhone18,2", "iPhone 17 Pro Max", "A19 Pro"},
+    {"iPhone18,3", "iPhone 17", "A19"}, {"iPhone18,4", "iPhone Air", "A19 Pro"},
+};
+void IOS_DeviceInfoLine(char *buf, size_t size) {
+    if (!buf || size == 0) return;
+    static char cached[768];
+    if (!cached[0]) {
+        char identifier[64] = "unknown";
+        size_t idLen = sizeof(identifier);
+        if (sysctlbyname("hw.machine", identifier, &idLen, NULL, 0) != 0 || !identifier[0])
+            snprintf(identifier, sizeof(identifier), "unknown");
+        const char *model = "unknown";
+        const char *chip = "unknown";
+        for (const IOSDeviceModel &entry : kIOSDeviceModels) {
+            if (strcmp(identifier, entry.identifier) == 0) {
+                model = entry.model;
+                chip = entry.chip;
+                break;
+            }
+        }
+        unsigned long long ramBytes =
+            (unsigned long long)[[NSProcessInfo processInfo] physicalMemory];
+        NSString *iosVersion = [[UIDevice currentDevice] systemVersion] ?: @"unknown";
+        char installMethod[32], installSignals[256];
+        IOS_DetectInstall(installMethod, sizeof(installMethod),
+                          installSignals, sizeof(installSignals));
+        snprintf(cached, sizeof(cached),
+                 "device: iphone=\"%s\" identifier=%s chip=\"%s\" ramGB=%.1f ramMB=%llu ios=%s installer=%s signals=%s build=DEVICELOG",
+                 model, identifier, chip,
+                 (double)ramBytes / (1024.0 * 1024.0 * 1024.0),
+                 ramBytes / (1024ULL * 1024ULL),
+                 [iosVersion UTF8String] ?: "unknown",
+                 installMethod, installSignals);
+    }
+    snprintf(buf, size, "%s", cached);
+}
+
 void IOS_DiagInit(const char *docsDir, const char *gameDir) {
     s_t0 = diagNow();
     // BLACKFIX (logs-1520): diag log always in real Documents, next to
@@ -547,6 +610,14 @@ void IOS_DiagInit(const char *docsDir, const char *gameDir) {
             ? "LiveContainer" : "SideStore (direct sideload)";
         snprintf(iline, sizeof(iline), "install: method=%s signals=%s", full, installSignals);
         diagWrite(iline);
+    }
+    {
+        char deviceLine[768];
+        IOS_DeviceInfoLine(deviceLine, sizeof(deviceLine));
+        diagWrite(deviceLine);              // ios-diag.log
+        printf("%s\n", deviceLine);         // kisakblack.log
+        fflush(stdout);
+        IOS_Verdict(36, "device-log", "PASS", "%s", deviceLine);
     }
     // Phase 2 session header: build label + caps + streak state.
     // (The streakskip 1/s line retired to this once-per-session note:

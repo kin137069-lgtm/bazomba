@@ -182,12 +182,15 @@ void IOS_InstallCrashReporter(const char *docsDir, const char *gameDir)
 
     char ts[16];
     crash_timestamp(ts, sizeof(ts));
-    char header[1400];
+    char deviceLine[768];
+    IOS_DeviceInfoLine(deviceLine, sizeof(deviceLine));
+    char header[2200];
     snprintf(header, sizeof(header),
              "\n===== bazomba crash report — launch %s (reporter v1) =====\n"
+             "%s\n"
              "game dir: %s\n"
              "report file: %s (append-only, never truncated)\n",
-             ts, gameDir ? gameDir : "?", path);
+             ts, deviceLine, gameDir ? gameDir : "?", path);
     crash_write_both(header);
 
     struct sigaction sa;

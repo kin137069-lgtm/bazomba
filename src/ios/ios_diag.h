@@ -39,6 +39,11 @@ extern "C" {
 // abnormally (killed in the foreground — the marker file was left behind).
 // Call once at startup, after the game dir is known.
 void IOS_DiagInit(const char *docsDir, const char *gameDir); // BLACKFIX: logs always in Documents
+// DEVICELOG: one cached launch line naming the exact iPhone model +
+// identifier, chip, physical RAM, iOS version and installer
+// (SideStore/LiveContainer + detection signals). Safe before
+// IOS_DiagInit so crash-report.log can carry it in its header too.
+void IOS_DeviceInfoLine(char *buf, size_t size);
 
 // Log the full display geometry: screen, window, root view, game view,
 // Metal layer bounds + drawableSize, interface orientation, key/visible,
