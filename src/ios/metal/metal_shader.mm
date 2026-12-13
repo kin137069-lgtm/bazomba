@@ -1890,7 +1890,7 @@ id<MTLRenderPipelineState> Metal_CreateRenderPipeline(id<MTLDevice> device,
     @autoreleasepool {
         NSError *err = nil;
         id<MTLRenderPipelineState> p = Metal_CreateRenderPipelineInner(device, desc, &err);
-        if (outError) *outError = [err retain];
+        if (outError) *outError = err; /*ARC*/
         return p; /*new* = +1, survives drain*/
     }
 }

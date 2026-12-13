@@ -1382,8 +1382,16 @@ static UITouch *s_runFallbackTouch = nil;
     _bit = bit;
     if (_bit) IOS_SetExtraButton(_bit, 1);
     _label.text = label;
-    self.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:_bit ? 0.75 : 0.35];
-    printf("verdict: item=32 name=dpad-stick result=ARMED evidence=bit=0x%04x held=%d seamless=1 longPress=stay build=DPADSTICK\n", _bit, _bit ? 1 : 0);
+    /*DPADCOLOR: direction colour, prompt arrow same colour as direction.*/
+    UIColor *c = [UIColor systemTealColor];
+    if (_bit == 0x0001) c = [UIColor systemOrangeColor];
+    else if (_bit == 0x0002) c = [UIColor systemBlueColor];
+    else if (_bit == 0x0004) c = [UIColor systemGreenColor];
+    else if (_bit == 0x0008) c = [UIColor systemPurpleColor];
+    _label.textColor = c;
+    self.layer.borderColor = [c colorWithAlphaComponent:0.9].CGColor;
+    self.backgroundColor = [c colorWithAlphaComponent:_bit ? 0.45 : 0.35];
+    printf("verdict: item=32 name=dpad-stick result=ARMED evidence=bit=0x%04x held=%d seamless=1 longPress=stay colored=1 promptArrowSameColor=1 build=DPADSTICK\n", _bit, _bit ? 1 : 0);
     fflush(stdout);
 }
 - (void)updateFromTouch:(UITouch *)touch {
