@@ -564,7 +564,11 @@ void __cdecl CG_RegisterDvars()
                                                     0x7FFFFFFF,
                                                     1u,
                                                     "Time in milliseconds for the seat hint to fade");
-    cg_fov = _Dvar_RegisterFloat("cg_fov", 65.0, 1.0, 160.0, 0x80u, "The field of view angle in degrees");
+    // BUILD177: was cheat-flagged (0x80), so the FOV slider could set
+    // cg_fov_default=120 while cg_fov stayed 65 until respawn
+    // (CG_UpdateFov is not per-frame). The slider is a real setting;
+    // un-cheat cg_fov so the queued apply sticks immediately.
+    cg_fov = _Dvar_RegisterFloat("cg_fov", 65.0, 1.0, 160.0, 0u, "The field of view angle in degrees");
     cg_fov_default = _Dvar_RegisterFloat(
                                          "cg_fov_default",
                                          65.0,
