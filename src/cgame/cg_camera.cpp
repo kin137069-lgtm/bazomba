@@ -594,7 +594,6 @@ extern "C" int IOS_RunProbeState179(int localClientNum, int *weaponState,
     if (!cgameGlob || !cgameGlob->snap)
         return 0;
     playerState_s *ps = &cgameGlob->predictedPlayerState;
-    int BG_GetMaxSprintTime(const playerState_s *ps);
     *weaponState = (int)ps->weaponstate;
     *weaponTime = ps->weaponTime;
     *weaponDelay = ps->weaponDelay;
