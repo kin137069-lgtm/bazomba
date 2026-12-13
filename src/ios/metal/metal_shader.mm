@@ -1437,9 +1437,15 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             // newBinaryArchiveWithDescriptor was invisible.
             Metal_Log("blackfix2: prior archive load start path=%s bytes=%lld footprintMB=%llu build=BLACKFIX2",
                       ents[i].path.c_str(), ents[i].bytes, fpBefore);
-            /*MEMFIX projected gate: total priors <=256MB and fp+fileMB<1800; file stays on disk, building never skipped.*/
-            if (fpBefore >= 1400 || totalBytes + ents[i].bytes > (256ll<<20) ||
-                fpBefore + (unsigned long long)(ents[i].bytes>>20) >= 1800) {
+            /*MEMFIX2 logs1555: 81MB prior archive load never returned (562MB->6639MB draws0).
+              Skip priors >24MB/file or >32MB total; file stays on disk, source/journal cover
+              misses, building never skipped. This is a lookup cache, not building.*/
+            if (ents[i].bytes > (24ll<<20) || totalBytes + ents[i].bytes > (32ll<<20)) {
+                Metal_Log("memfix2: prior archive skipped bytes=%lld capMB=24 totalBytes=%lld footprintMB=%llu build=MEMFIX2",
+                          ents[i].bytes, totalBytes, fpBefore);
+                continue;
+            }
+            if (fpBefore >= 1400 || fpBefore + (unsigned long long)(ents[i].bytes>>20) >= 1800) {
                 Metal_Log("ramtricks3: prior archive load gated footprintMB=%llu loaded=%zu remaining=%zu build=RAMTRICKS3",
                           fpBefore, g_priorSessionArchives.size(), ents.size() - i);
                 break;

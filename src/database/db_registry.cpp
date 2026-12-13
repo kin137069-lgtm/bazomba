@@ -5837,7 +5837,7 @@ void __cdecl DB_EnableInUseCache(unsigned __int16 *data)
     s_inuseCacheHits = 0;
     s_inuseCacheMisses = 0;
     s_inuseCache = data;
-    *(unsigned int *)data = -1;
+    memset(data, 0xFF, 16386 * sizeof(unsigned __int16)); /*MEMFIX2 stale cache skipped marking live assets*/
 }
 
 bool DB_DisableInUseCache()

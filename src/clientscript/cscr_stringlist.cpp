@@ -1298,34 +1298,27 @@ unsigned int __cdecl SL_GetStringForVector(scriptInstance_t inst, const float *v
 
 void __cdecl SL_ShutdownSystem(scriptInstance_t inst, unsigned int user)
 {
-    unsigned int hash; // [esp+0h] [ebp-Ch]
-    HashEntry *entry; // [esp+4h] [ebp-8h]
-    RefString *refStr; // [esp+8h] [ebp-4h]
-
-    if ( !user
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\clientscript\\cscr_stringlist.cpp", 1147, 0, "%s", "user") )
-    {
-        __debugbreak();
-    }
+    /*MEMFIX2 MT root leak: old code walked only hash heads and broke on
+      first head without user bit, leaking every movable collision-chain
+      string forever (MT filled to 65535 across zone cycles). Snapshot ALL
+      entries with user bit, then clear+remove each once. Static snapshot
+      (not stack), under recursive CRITSECT_SCRIPT_STRING.*/
+    static unsigned int snapshot[0x8000];
+    unsigned int count = 0;
+    const unsigned int size = (inst != SCRIPTINSTANCE_SERVER ? 0x4000 : 0x8000);
     Sys_EnterCriticalSection(CRITSECT_SCRIPT_STRING);
-    for ( hash = 1; hash < (inst != SCRIPTINSTANCE_SERVER ? 0x4000 : 0x8000); ++hash )
-    {
-        do
-        {
-            entry = &gScrStringGlob[inst].hashTable[hash];
-            if ( (entry->status_next & 0x30000) == 0 )
-                break;
-            refStr = GetRefString(inst, entry->u.prev);
-            //if ( ((unsigned __int8)user & (unsigned __int8)BYTE2(*(unsigned int *)&refStr->0)) == 0 )
-            //    break;
-            if (((unsigned __int8)user & refStr->user) == 0)
-                break;
-            //refStr->0 = ($119B815E6C15BED54461C272BD343858)(((unsigned __int8)(~(_BYTE)user & HIWORD(*(unsigned int *)&refStr->0)) << 16) | *(unsigned int *)&refStr->0 & 0xFF00FFFF);
-            refStr->data = ((unsigned __int8)(~(BYTE)user & HIWORD(refStr->data)) << 16) | refStr->data & 0xFF00FFFF;
-
-            gScrStringGlob[inst].nextFreeEntry = 0;
-            SL_RemoveRefToString(inst, entry->u.prev);
-        } while (gScrStringGlob[inst].nextFreeEntry);
+    for (unsigned int hash = 1; hash < size; ++hash) {
+        HashEntry *entry = &gScrStringGlob[inst].hashTable[hash];
+        if ((entry->status_next & 0x30000) == 0) continue;
+        RefString *refStr = GetRefString(inst, entry->u.prev);
+        if (((unsigned __int8)user & refStr->user) != 0 && count < 0x8000)
+            snapshot[count++] = entry->u.prev;
+    }
+    for (unsigned int i = 0; i < count; ++i) {
+        RefString *refStr = GetRefString(inst, snapshot[i]);
+        if (((unsigned __int8)user & refStr->user) == 0) continue;
+        refStr->data = ((unsigned __int8)(~(BYTE)user & HIWORD(refStr->data)) << 16) | refStr->data & 0xFF00FFFF;
+        SL_RemoveRefToString(inst, snapshot[i]);
     }
     Sys_LeaveCriticalSection(CRITSECT_SCRIPT_STRING);
 }
@@ -1337,35 +1330,16 @@ void __cdecl Scr_ShutdownGameStrings(scriptInstance_t inst)
 
 void __cdecl SL_TransferSystem(unsigned int from, unsigned int to, scriptInstance_t inst)
 {
-    unsigned int hash; // [esp+0h] [ebp-Ch]
-    HashEntry *entry; // [esp+4h] [ebp-8h]
-    RefString *refStr; // [esp+8h] [ebp-4h]
-
-    if ( !from
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\clientscript\\cscr_stringlist.cpp", 1191, 0, "%s", "from") )
-    {
-        __debugbreak();
-    }
-    if ( !to
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\clientscript\\cscr_stringlist.cpp", 1192, 0, "%s", "to") )
-    {
-        __debugbreak();
-    }
+    /*MEMFIX2: transfer ALL entries incl movable collision chain, in place.*/
+    const unsigned int size = (inst != SCRIPTINSTANCE_SERVER ? 0x4000 : 0x8000);
     Sys_EnterCriticalSection(CRITSECT_SCRIPT_STRING);
-    for ( hash = 1; hash < (inst != SCRIPTINSTANCE_SERVER ? 0x4000 : 0x8000); ++hash )
-    {
-        entry = &gScrStringGlob[inst].hashTable[hash];
-        if ( (entry->status_next & 0x30000) != 0 )
-        {
-            refStr = GetRefString(inst, entry->u.prev);
-            //if ( ((unsigned __int8)from & (unsigned __int8)BYTE2(*(unsigned int *)&refStr->0)) != 0 )
-            if (((unsigned __int8)from & refStr->user) != 0)
-            {
-                //refStr->0 = ($119B815E6C15BED54461C272BD343858)(((unsigned __int8)(~(_BYTE)from & HIWORD(*(unsigned int *)&refStr->0)) << 16) | *(unsigned int *)&refStr->0 & 0xFF00FFFF);
-                refStr->data = ((unsigned __int8)(~(BYTE)from & HIWORD(refStr->data)) << 16) | refStr->data & 0xFF00FFFF;
-                //refStr->0 = ($119B815E6C15BED54461C272BD343858)(((unsigned __int8)(to | HIWORD(*(unsigned int *)&refStr->0)) << 16) | *(unsigned int *)&refStr->0 & 0xFF00FFFF);
-                refStr->data = ((unsigned __int8)(to | HIWORD(refStr->data)) << 16) | refStr->data & 0xFF00FFFF;
-            }
+    for (unsigned int hash = 1; hash < size; ++hash) {
+        HashEntry *entry = &gScrStringGlob[inst].hashTable[hash];
+        if ((entry->status_next & 0x30000) == 0) continue;
+        RefString *refStr = GetRefString(inst, entry->u.prev);
+        if (((unsigned __int8)from & refStr->user) != 0) {
+            refStr->data = ((unsigned __int8)(~(BYTE)from & HIWORD(refStr->data)) << 16) | refStr->data & 0xFF00FFFF;
+            refStr->data = ((unsigned __int8)(to | HIWORD(refStr->data)) << 16) | refStr->data & 0xFF00FFFF;
         }
     }
     Sys_LeaveCriticalSection(CRITSECT_SCRIPT_STRING);
