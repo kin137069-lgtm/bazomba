@@ -1923,7 +1923,7 @@ void Metal_FnCacheInsertLocked(uint64_t hash, uint64_t hash2,
     g_metalMemFnCacheCount.fetch_add(1, std::memory_order_relaxed); // P8
     if ((unsigned)g_fnCache.size() > g_fnCachePeak)
         g_fnCachePeak = (unsigned)g_fnCache.size(); // DEDUPHARDEN retention
-    while (g_fnCache.size() > (Metal_ArchiveFillActive() ? kFnCacheCap : (size_t)768)) { // RAMTRICKS
+    while (g_fnCache.size() > (Metal_ArchiveFillActive() ? kFnCacheCap : (size_t)2048)) { // FOV173 Temple thrash
         const uint64_t victim = g_fnCacheLru.back();
         g_fnCacheLru.pop_back();
         g_fnCache.erase(victim);

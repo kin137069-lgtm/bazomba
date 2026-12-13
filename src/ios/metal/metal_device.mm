@@ -176,7 +176,7 @@ constexpr size_t kConstRingSize = 8 * 1024 * 1024;
 // whole map session; worst-case RAM at ~8 KB/PSO ~= +10 MB over the
 // old cap (~3% of worst observed avail 374 MB), likely ~2-3 MB.
 // Memory warning trims back to 300 (Metal_TrimPipelineCache).
-constexpr unsigned kPipelineCacheCap = 1536;
+constexpr unsigned kPipelineCacheCap = 2048; // FOV173 Temple distinct=1764
 constexpr unsigned kPipelineCacheTrimCap = 300;
 constexpr unsigned kSamplerCacheCap = 128;
 // D3DVERTEXTEXTURESAMPLER0..3 are stages 257..260 (D3D9 standard; the
@@ -1147,7 +1147,7 @@ void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline
     entry.lruIt = s_pipelineLRU.begin();
     s_pipelineCache.emplace(key, entry);
     g_metalMemPipeCount.fetch_add(1, std::memory_order_relaxed); // P8
-    while (s_pipelineCache.size() > (Metal_ArchiveFillActive() ? kPipelineCacheCap : 768u)) { // RAMTRICKS
+    while (s_pipelineCache.size() > kPipelineCacheCap) { // FOV173: 768 thrashed Temple (distinct 1764, evict 996)
         const uint64_t victim = s_pipelineLRU.back();
         s_pipelineLRU.pop_back();
         s_pipelineCache.erase(victim);

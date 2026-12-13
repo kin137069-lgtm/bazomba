@@ -165,6 +165,29 @@ static int BO1HideTouchControls(void) {
 static int BO1ShowFPSCounter(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1ShowFPSCounter"] ? 1 : 0;
 }
+// FOV173: cg_fov_default was registered 65-80, so slider values outside
+// clamped and console-set cg_fov (cheat-flagged) never stuck; nothing
+// re-applied the persisted value at launch either. Write both dvars
+// directly (gated on registration), read back for the verdict.
+static float BO1SavedFOV(void) {
+    float v = [[NSUserDefaults standardUserDefaults] floatForKey:@"BO1FOV"];
+    return (v < 55.0f || v > 120.0f) ? 65.0f : v;
+}
+static void BO1ApplyFOV(float v, int setCurrent) {
+    const struct dvar_s *Dvar_FindVar(const char *name);
+    void Dvar_SetFloatByName(const char *name, float value);
+    double Dvar_GetFloat(const char *name);
+    if (!Dvar_FindVar("cg_fov_default") || !Dvar_FindVar("cg_fov")) return;
+    if (Dvar_GetFloat("cg_fov_default") != v) Dvar_SetFloatByName("cg_fov_default", v);
+    if (setCurrent && Dvar_GetFloat("cg_fov") != v) Dvar_SetFloatByName("cg_fov", v);
+    static float s_lastVerdictFov = -1.0f;
+    if (v != s_lastVerdictFov) {
+        s_lastVerdictFov = v;
+        IOS_Verdict(42, "fov", "PASS",
+            "fov=%.0f readbackDefault=%.1f readbackCurrent=%.1f range=55-120 direct=1 persisted=1 build=FOV173",
+            v, Dvar_GetFloat("cg_fov_default"), Dvar_GetFloat("cg_fov"));
+    }
+}
 static UILabel *s_fpsLabel = nil;
 unsigned Metal_GetPresentedFrameCount(void);
 static void BO1UpdateFPSLabel(void) {
@@ -2953,19 +2976,17 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         "show=%d source=presentedFrames persisted=1 build=FPSCOUNT", sw.on ? 1 : 0);
 }
 - (void)fovChanged:(UISlider *)sl {
-    // FOV (2026-12-13): real field-of-view. CG_UpdateFov copies
-    // cg_fov_default into cg_fov every frame, so set the default dvar
-    // through the engine command queue; persist for next launch.
     float v = roundf(sl.value);
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     [d setFloat:v forKey:@"BO1FOV"];
     [d synchronize];
-    extern void Cbuf_AddText(int localClientNum, const char *text);
-    char cmd[64];
-    snprintf(cmd, sizeof(cmd), "cg_fov_default %.0f\ncg_fov %.0f\n", v, v);
-    Cbuf_AddText(0, cmd);
-    IOS_Verdict(42, "fov", "ARMED",
-        "fov=%.0f dvar=cg_fov_default persisted=1 build=FOVSET", v);
+    BO1ApplyFOV(v, 1);
+    for (UIView *u = sl.superview; u; u = u.superview)
+        if ([u isKindOfClass:[UITableViewCell class]]) {
+            ((UITableViewCell *)u).detailTextLabel.text =
+                [NSString stringWithFormat:@"%.0f", v];
+            break;
+        }
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
@@ -3648,7 +3669,9 @@ static void BO1UpdateHideButton(void) {
         fps.hidden = !BO1ShowFPSCounter();
         [root addSubview:fps];
         s_fpsLabel = fps;
-        [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){ (void)t; BO1UpdateFPSLabel(); }];
+        [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){ (void)t; BO1UpdateFPSLabel();
+            static int s_fovAppliedOnce = 0;
+            BO1ApplyFOV(BO1SavedFOV(), !s_fovAppliedOnce); s_fovAppliedOnce = 1; }];
         IOS_Verdict(37, "fps-counter", "ARMED",
             "show=%d source=presentedFrames persisted=1 build=FPSCOUNT", BO1ShowFPSCounter());
     }

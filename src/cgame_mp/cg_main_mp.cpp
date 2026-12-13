@@ -568,8 +568,8 @@ void __cdecl CG_RegisterDvars()
     cg_fov_default = _Dvar_RegisterFloat(
                                          "cg_fov_default",
                                          65.0,
-                                         65.0,
-                                         80.0,
+                                         55.0,
+                                         120.0,
                                          1u,
                                          "User default field of view angle in degrees");
     cg_fov_default_thirdperson = _Dvar_RegisterFloat(

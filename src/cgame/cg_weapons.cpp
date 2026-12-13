@@ -4015,11 +4015,14 @@ void __cdecl CG_CalculateWeaponMovement_Debug(const cg_s *cgameGlob, float *orig
     float fovcomp_z; // [esp+28h] [ebp-Ch]
     float fovCoeff; // [esp+2Ch] [ebp-8h]
 
+    // FOV173: slider range reaches cg_fovCompMax (85); guard div-by-zero.
+    float fovCompDenom = cg_fovCompMax->current.value - cg_fov_default->current.value;
+    if ( fovCompDenom < 1.0f ) fovCompDenom = 1.0f;
     v6 = (float)(cg_fov->current.value - cg_fov_default->current.value)
-         * (float)(1.0 / (float)(cg_fovCompMax->current.value - cg_fov_default->current.value));
+         * (float)(1.0 / fovCompDenom);
     if ( (float)(v6 - 1.0) < 0.0 )
         v7 = (float)(cg_fov->current.value - cg_fov_default->current.value)
-             * (float)(1.0 / (float)(cg_fovCompMax->current.value - cg_fov_default->current.value));
+             * (float)(1.0 / fovCompDenom);
     else
         v7 = 1.0f;
     if ( (float)(0.0 - v6) < 0.0 )
