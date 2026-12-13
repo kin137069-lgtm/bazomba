@@ -166,7 +166,7 @@ static int BO1ShowFPSCounter(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1ShowFPSCounter"] ? 1 : 0;
 }
 static UILabel *s_fpsLabel = nil;
-extern "C" unsigned Metal_GetPresentedFrameCount(void);
+unsigned Metal_GetPresentedFrameCount(void);
 static void BO1UpdateFPSLabel(void) {
     if (!s_fpsLabel) return;
     if (!BO1ShowFPSCounter()) { s_fpsLabel.hidden = YES; return; }
