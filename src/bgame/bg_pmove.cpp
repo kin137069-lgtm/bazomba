@@ -2333,6 +2333,29 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
     if ( !pm->ps && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_pmove.cpp", 934, 0, "%s", "ps") )
         __debugbreak();
     p_sprintState = &ps->sprintState;
+    // BUILD179 (Hamza, RUN dead again in Campaign): Campaign checkpoints
+    // restore sprint timestamps, but a map/checkpoint restart can put
+    // cmd.serverTime behind them. Future lastSprintStart/End then makes
+    // sprintLeft/cooldown negative forever and RUN never engages, even
+    // though Zombies (no checkpoint restore) works. Sanitise only the
+    // impossible restored state; script duration/cooldown are kept,
+    // clamped to the script command's own <16383ms range.
+    if ( ps->sprintState.lastSprintStart > pm->cmd.serverTime
+        || ps->sprintState.lastSprintEnd > pm->cmd.serverTime
+        || ps->sprintState.sprintStartMaxLength < 0
+        || ps->sprintState.sprintStartMaxLength > 0x3FFF )
+    {
+        ps->pm_flags &= ~0x8000u;
+        ps->sprintState.sprintButtonUpRequired = 0;
+        ps->sprintState.sprintDelay = 0;
+        ps->sprintState.lastSprintStart = 0;
+        ps->sprintState.lastSprintEnd = 0;
+        ps->sprintState.sprintStartMaxLength = 0;
+    }
+    if ( ps->sprintState.sprintCooldown < 0 )
+        ps->sprintState.sprintCooldown = 0;
+    else if ( ps->sprintState.sprintCooldown > 0x3FFF )
+        ps->sprintState.sprintCooldown = 0x3FFF;
     if ( ps->sprintState.sprintButtonUpRequired && !pm->cmd.button_bits.testBit(1u) )
         p_sprintState->sprintButtonUpRequired = 0;
     if ( ps->pm_type < 2u && (ps->weaponstate < 47 || ps->weaponstate > 49) && BG_GetMaxSprintTime(ps) > 0 )
@@ -2446,14 +2469,18 @@ bool __cdecl PM_SprintStartInterferingButtons(const playerState_s *ps, int forwa
         return 1;
     if ( (ps->pm_flags & 0x4000) != 0 && !ps->pm_time )
         return 0;
-    // BUILD175 (Hamza): hitting RUN while reloading must not cancel
-    // the reload. Sprint cannot start during reload states 8-11
-    // (right/left/reloading/interrupt); the held RUN latch starts
-    // sprint by itself the frame the reload completes. Walking
-    // continues meanwhile.
-    if ( ps->weaponstate >= 8 && ps->weaponstate <= 11 )
+    // BUILD175/179 (Hamza): hitting RUN while reloading must not cancel
+    // the reload: keep walking until it completes, then the held RUN
+    // latch starts sprint by itself. Block only an ACTIVE reload
+    // (full reload family 8-16 with time/delay still remaining).
+    // Build 175 blocked on state alone; a stale/checkpoint-restored
+    // reload state with no time left then blocked Campaign RUN
+    // forever. A finished reload must never keep RUN dead.
+    if ( ps->weaponstate >= 8 && ps->weaponstate <= 16
+        && (ps->weaponTime > 0 || ps->weaponDelay > 0) )
         return 1;
-    if ( ps->weaponstateLeft >= 8 && ps->weaponstateLeft <= 11 )
+    if ( ps->weaponstateLeft >= 8 && ps->weaponstateLeft <= 16
+        && (ps->weaponTimeLeft > 0 || ps->weaponDelayLeft > 0) )
         return 1;
     if ( ps->weaponstate == 17
         || ps->weaponstate == 18
