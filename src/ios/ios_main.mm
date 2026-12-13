@@ -14,6 +14,7 @@
 #import <AVFoundation/AVFoundation.h> // build Q: AVAudioSessionInterruptionNotification
 #include <stdio.h>
 #include <atomic>
+#include <new>
 #include <mutex>
 #include <stdlib.h>
 #include <string.h>
@@ -489,8 +490,13 @@ struct BO1DataLog {
     bool seenBefore(uint64_t h) {
         if (!h) h = 1;
         size_t mask = (1 << 17) - 1, i = (size_t)(h & mask);
-        while (seen[i]) { if (seen[i] == h) return true; i = (i + 1) & mask; }
-        seen[i] = h; return false;
+        // DATALOGFIX: bounded probe — a full table must never hang launch.
+        for (size_t probes = 0; probes <= mask; ++probes) {
+            if (!seen[i]) { seen[i] = h; return false; }
+            if (seen[i] == h) return true;
+            i = (i + 1) & mask;
+        }
+        return false; // table full: treat as new, never loop forever
     }
 };
 static void BO1LogUnused(const char *cls, const char *rel, long long bytes) {
@@ -619,8 +625,14 @@ static void BO1DataUnusedLog(const char *gameDir) {
     static bool done = false;
     if (done) return;
     done = true;
-    BO1DataLog L;
-    IOS_DiagNote("dataunused: begin build=DATALOG gameDir=%s", gameDir);
+    // DATALOGFIX (2026-12-13): BO1DataLog holds a 1 MB seen[] table.
+    // It was on the stack of a GCD worker thread (512 KB stack) ->
+    // SIGBUS stack overflow at launch (logs-0106, IOS_DataInventoryGate).
+    // Heap-allocate it; never put this struct on any thread stack.
+    BO1DataLog *Lp = new (std::nothrow) BO1DataLog();
+    if (!Lp) { IOS_DiagNote("dataunused: alloc-failed build=DATALOGFIX"); return; }
+    BO1DataLog &L = *Lp;
+    IOS_DiagNote("dataunused: begin build=DATALOGFIX gameDir=%s", gameDir);
     BO1ScanDir(L, gameDir, gameDir, "", 0);
     printf("[ios-diag] dataunused: summary usedFiles=%u usedBytes=%lld "
            "unusedFiles=%u unusedBytes=%lld unknownFiles=%u unknownBytes=%lld "
@@ -636,10 +648,11 @@ static void BO1DataUnusedLog(const char *gameDir) {
     IOS_Verdict(24, "data-unused", "PASS",
                 "usedBytes=%lld unusedDupFfBytes=%lld dupFf=%u noKbzFf=%u "
                 "unrefImg=%u unrefImgBytes=%lld dupCopy=%u dupCopyBytes=%lld "
-                "unknownFiles=%u build=DATALOG",
+                "unknownFiles=%u build=DATALOGFIX",
                 L.usedBytes, L.dupFfBytes, L.dupFf, L.noKbzFf,
                 L.unrefImg, L.unrefImgBytes, L.dupCopy, L.dupCopyBytes,
                 L.unknownFiles);
+    delete Lp;
 }
 extern "C" void IOS_DataInventoryGate(const char *gameDir) {
     int waitedSec = 0;
