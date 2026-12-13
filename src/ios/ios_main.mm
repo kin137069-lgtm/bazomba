@@ -644,7 +644,7 @@ static void BO1Decide(BO1DataLog &L, const char *decision, const char *reason,
     // diag log only carries GO decisions (86k STAY lines made the
     // first-launch check slow and the logs unreadable).
     if (!strcmp(decision,"GO"))
-        IOS_DiagNote("storage: decision=%s reason=%s bytes=%lld file=%s build=181",
+        IOS_DiagNote("storage: decision=%s reason=%s bytes=%lld file=%s build=183",
                      decision, reason, bytes, rel);
     if (abs) {
         BO1DataLog::FileRec fr; memset(&fr,0,sizeof(fr));
@@ -1064,7 +1064,7 @@ static void BO1Storage181Progress(const char *phase, float fraction) {
              "When this is done, you need to restart the game.",
              phase);
     IOS_ShaderProgress(text, fraction);
-    IOS_DiagNote("storage181: screen phase=%s fraction=%.2f build=181", phase, (double)fraction);
+    IOS_DiagNote("storage181: screen phase=%s fraction=%.2f build=183", phase, (double)fraction);
 }
 static void BO1DataUnusedLog(const char *gameDir) {
     static bool done = false;
@@ -1091,7 +1091,7 @@ static void BO1DataUnusedLog(const char *gameDir) {
     if (s_storageReport)
         fprintf(s_storageReport, "bazomba STORAGE report build=STORAGE gameDir=%s\n"
                 "GO=safe to delete (proven) REVIEW=candidate, do not delete yet STAY=needed\n", gameDir);
-    IOS_DiagNote("storage: begin build=181 gameDir=%s report=%s", gameDir, reportPath);
+    IOS_DiagNote("storage: begin build=183 gameDir=%s report=%s", gameDir, reportPath);
     BO1Storage181Progress("Checking your game files...", -1.0f);
     BO1ScanDir(L, gameDir, gameDir, "", 0);
     { char phase[256];
@@ -1195,12 +1195,12 @@ static void BO1DataUnusedLog(const char *gameDir) {
                 (deleteFails==0 && deletedFiles>0) ? "PASS" : "ARMED",
                 "deletedFiles=%u deletedBytes=%lld deleteFails=%u repackedIwd=%u "
                 "entrySavedBytes=%lld totalBefore=%lld totalAfter=%lld "
-                "mpKeptFiles=%u mpKeptBytes=%lld entryReviewBytes=%lld build=181",
+                "mpKeptFiles=%u mpKeptBytes=%lld entryReviewBytes=%lld build=183",
                 deletedFiles,deletedBytes,deleteFails,repacked,entrySaved,
                 L.totalBytes,totalAfter,L.mpKeptFiles,L.mpKeptBytes,
                 L.entryReviewBytes);
     IOS_DiagNote("storage174: summary deletedFiles=%u deletedBytes=%lld repackedIwd=%u "
-                 "entrySavedBytes=%lld totalBefore=%lld totalAfter=%lld mpKept=%u/%lld build=181",
+                 "entrySavedBytes=%lld totalBefore=%lld totalAfter=%lld mpKept=%u/%lld build=183",
                  deletedFiles,deletedBytes,repacked,entrySaved,L.totalBytes,
                  totalAfter,L.mpKeptFiles,L.mpKeptBytes);
     printf("[ios-diag] dataunused: summary usedFiles=%u usedBytes=%lld "
@@ -1235,7 +1235,7 @@ static void BO1DataUnusedLog(const char *gameDir) {
       snprintf(sumLine, sizeof(sumLine),
                "storage: summary totalBytes=%lld goBytes=%lld reviewBytes=%lld "
                "projectedAfterGoBytes=%lld metalBytes=%lld entryGoBytes=%lld "
-               "entryReviewBytes=%lld deletes=%u deletedBytes=%lld totalAfter=%lld build=181 build=LOGTAG",
+               "entryReviewBytes=%lld deletes=%u deletedBytes=%lld totalAfter=%lld build=183 build=LOGTAG",
                L.totalBytes, L.goBytes, L.reviewBytes, projected, L.metalBytes,
                L.entryGoBytes, L.entryReviewBytes, deletedFiles, deletedBytes,
                totalAfter);
@@ -1243,7 +1243,7 @@ static void BO1DataUnusedLog(const char *gameDir) {
     IOS_Verdict(34, "storage", "PASS",
                 "totalBytes=%lld goBytes=%lld reviewBytes=%lld projectedAfterGoBytes=%lld "
                 "metalBytes=%lld entryGoBytes=%lld entryReviewBytes=%lld deletes=%u "
-                "deletedBytes=%lld totalAfter=%lld mpKept=%u build=181",
+                "deletedBytes=%lld totalAfter=%lld mpKept=%u build=183",
                 L.totalBytes, L.goBytes, L.reviewBytes, projected, L.metalBytes,
                 L.entryGoBytes, L.entryReviewBytes, deletedFiles, deletedBytes,
                 totalAfter, L.mpKeptFiles);
@@ -1267,11 +1267,11 @@ static bool BO1Storage181FirstLaunch(const char *gameDir) {
     struct stat mst;
     if (stat(marker, &mst) == 0) {
         IOS_Verdict(60, "storage181-firstlaunch", "PASS",
-                    "alreadyDone=1 checkedThisLaunch=0 deletesThisLaunch=0 restartRequired=0 build=181");
-        IOS_DiagNote("storage181: already done marker=%s normal launch build=181", marker);
+                    "alreadyDone=1 checkedThisLaunch=0 deletesThisLaunch=0 restartRequired=0 build=183");
+        IOS_DiagNote("storage181: already done marker=%s normal launch build=183", marker);
         return true;
     }
-    IOS_DiagNote("storage181: first launch check begin gameDir=%s build=181", gameDir);
+    IOS_DiagNote("storage181: first launch check begin gameDir=%s build=183", gameDir);
     BO1Storage181Progress("Checking your game files...", -1.0f);
     // Give the main queue a moment to paint the screen before the
     // heavy scan starts on this (engine/gate) thread.
@@ -1291,7 +1291,7 @@ static bool BO1Storage181FirstLaunch(const char *gameDir) {
                 markerOk ? "PASS" : "ARMED",
                 "alreadyDone=0 checkedThisLaunch=1 deletedFiles=%u deletedBytes=%lld "
                 "deleteFails=%u repackedIwd=%u entrySavedBytes=%lld totalBefore=%lld "
-                "totalAfter=%lld markerWritten=%d restartRequired=1 screenShown=1 build=181",
+                "totalAfter=%lld markerWritten=%d restartRequired=1 screenShown=1 build=183",
                 s_storage181DeletedFiles, s_storage181DeletedBytes,
                 s_storage181DeleteFails, s_storage181Repacked,
                 s_storage181EntrySaved, s_storage181TotalBefore,
@@ -1307,7 +1307,7 @@ static bool BO1Storage181FirstLaunch(const char *gameDir) {
              s_storage181DeletedFiles,
              (double)(s_storage181DeletedBytes + s_storage181EntrySaved)/1073741824.0);
     IOS_ShaderProgress(done, 1.0f);
-    IOS_DiagNote("storage181: done restart screen shown markerOk=%d build=181", markerOk);
+    IOS_DiagNote("storage181: done restart screen shown markerOk=%d build=183", markerOk);
     for (;;) sleep(3600); // restart required: this launch goes no further
     return false;
 }
@@ -2554,7 +2554,7 @@ static void IOS_UpdateButtonVisibility(int force) {
                 &rpMaxSprintTime, &rpPmType);
             int sprintBit = (rpPmFlags & 0x8000) ? 1 : 0;
             IOS_DiagSummary("runbind",
-                "bazomba runbind: map=%s touchHeld=%d binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d rightmove=%d speed=%.1f pmFlags=0x%x sprintBtnUpReq=%d lastSprintStart=%d lastSprintEnd=%d sprintDuration=%d serverTime=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d sprintBit=%d build=181%s%s%s",
+                "bazomba runbind: map=%s touchHeld=%d binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d rightmove=%d speed=%.1f pmFlags=0x%x sprintBtnUpReq=%d lastSprintStart=%d lastSprintEnd=%d sprintDuration=%d serverTime=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d sprintBit=%d build=183%s%s%s",
                    map, IOS_SprintHeld() ? 1 : 0,
                    runBind ? runBind : "(none)",
                    playersKb[0][KB_SPRINT].active ? 1 : 0,
@@ -2570,7 +2570,7 @@ static void IOS_UpdateButtonVisibility(int force) {
                    cmdOk ? "" : " (no cmd)", rpOk ? "" : " (no ps)",
                    rp179Ok ? "" : " (no ps179)");
             IOS_Verdict(58, "run-campaign180", sprintBit ? "PASS" : "FAIL",
-                "map=%s touchHeld=%d kb30=%d cmdBit1=%d forwardmove=%d speed=%.1f pmFlags=0x%x sprintBit=%d serverTime=%d lastSprintStart=%d lastSprintEnd=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d build=181",
+                "map=%s touchHeld=%d kb30=%d cmdBit1=%d forwardmove=%d speed=%.1f pmFlags=0x%x sprintBit=%d serverTime=%d lastSprintStart=%d lastSprintEnd=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d build=183",
                 map, IOS_SprintHeld() ? 1 : 0,
                 playersKb[0][KB_SPRINT].active ? 1 : 0,
                 cmdOk ? (cmd.button_bits.testBit(1) ? 1 : 0) : -1,
