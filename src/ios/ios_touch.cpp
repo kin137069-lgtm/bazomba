@@ -90,7 +90,7 @@ extern "C" void IOS_QueueKey(int key) {
 
 // Accumulated look deltas (pixels, sensitivity already applied).
 static float s_lookDx = 0.0f, s_lookDy = 0.0f;
-static float s_sensitivity = 1.8f; // touch Look slider, 0.25-3.0, default 1.8
+static float s_sensitivity = 1.8f; // touch Look slider, 0.25-6.0, default 1.8 (BUILD180: max 3.0 felt weak at max)
 /*SENSFIX: game Options sensitivity writes input_viewSensitivity, but
   touch drag used only s_sensitivity, so changing game sensitivity did
   nothing to touch look. Effective = Look slider x profile sensitivity.
@@ -352,7 +352,7 @@ static void IOS_ClearSprintLatch(const char *reason) {
 extern "C" float IOS_TouchSensitivity(void) { return s_sensitivity; }
 extern "C" void IOS_SetTouchSensitivity(float v) {
     if (v < 0.25f) v = 0.25f;
-    if (v > 3.0f) v = 3.0f;
+    if (v > 6.0f) v = 6.0f; // BUILD180
     s_sensitivity = v;
     IOS_Verdict(40,"sensitivity","ARMED",
       "lookSlider=%.3f profile=%.3f effective=%.3f saved=immediate build=SENSFIX",

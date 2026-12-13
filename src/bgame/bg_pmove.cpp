@@ -2352,6 +2352,23 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
         ps->sprintState.lastSprintEnd = 0;
         ps->sprintState.sprintStartMaxLength = 0;
     }
+    // BUILD180 (Hamza, RUN still dead in Campaign on 179): two more
+    // impossible restored states. (1) lastSprintStart ahead of
+    // lastSprintEnd while not sprinting makes PM_GetSprintLeft return
+    // <= sprintMinTime forever. (2) sprintButtonUpRequired set by
+    // PM_EndSprint while the touch RUN latch holds bit1: the latch
+    // pulse may never be sampled at Campaign frame rates, so sprint
+    // never restarts. Touch RUN is hold-to-run; a held RUN with
+    // forward input and no interfering state must always re-engage.
+    if ( !(ps->pm_flags & 0x8000)
+        && ps->sprintState.lastSprintStart > ps->sprintState.lastSprintEnd
+        && ps->sprintState.lastSprintEnd != 0 )
+    {
+        ps->sprintState.sprintDelay = 0;
+        ps->sprintState.lastSprintStart = 0;
+        ps->sprintState.lastSprintEnd = 0;
+        ps->sprintState.sprintStartMaxLength = 0;
+    }
     if ( ps->sprintState.sprintCooldown < 0 )
         ps->sprintState.sprintCooldown = 0;
     else if ( ps->sprintState.sprintCooldown > 0x3FFF )
@@ -2387,11 +2404,11 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
             if ( pm->cmd.button_bits.testBit(1u) )
             {
                 if ( (ps->pm_flags & 0x40000) == 0
-                    && !p_sprintState->sprintButtonUpRequired
                     && !PM_SprintStartInterferingButtons(ps, pm->cmd.forwardmove, &pm->cmd.button_bits)
                     && PM_CanCrouch(ps, pm)
                     && PM_CanStand(ps, pm) )
                 {
+                    p_sprintState->sprintButtonUpRequired = 0; // BUILD180
                     sprintLeft = PM_GetSprintLeft(ps, pm->cmd.serverTime);
                     if ( (float)sprintLeft > (float)(player_sprintMinTime->current.value * 1000.0) )
                         PM_StartSprint(ps, pm, pml, sprintLeft);

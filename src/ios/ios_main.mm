@@ -2436,7 +2436,7 @@ static void IOS_UpdateButtonVisibility(int force) {
                 &rpMaxSprintTime, &rpPmType);
             int sprintBit = (rpPmFlags & 0x8000) ? 1 : 0;
             IOS_DiagSummary("runbind",
-                "bazomba runbind: map=%s touchHeld=%d binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d rightmove=%d speed=%.1f pmFlags=0x%x sprintBtnUpReq=%d lastSprintStart=%d lastSprintEnd=%d sprintDuration=%d serverTime=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d sprintBit=%d build=179%s%s%s",
+                "bazomba runbind: map=%s touchHeld=%d binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d rightmove=%d speed=%.1f pmFlags=0x%x sprintBtnUpReq=%d lastSprintStart=%d lastSprintEnd=%d sprintDuration=%d serverTime=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d sprintBit=%d build=180%s%s%s",
                    map, IOS_SprintHeld() ? 1 : 0,
                    runBind ? runBind : "(none)",
                    playersKb[0][KB_SPRINT].active ? 1 : 0,
@@ -2451,8 +2451,8 @@ static void IOS_UpdateButtonVisibility(int force) {
                    rpMaxSprintTime, rpPmType, sprintBit,
                    cmdOk ? "" : " (no cmd)", rpOk ? "" : " (no ps)",
                    rp179Ok ? "" : " (no ps179)");
-            IOS_Verdict(57, "run-campaign179", sprintBit ? "PASS" : "FAIL",
-                "map=%s touchHeld=%d kb30=%d cmdBit1=%d forwardmove=%d speed=%.1f pmFlags=0x%x sprintBit=%d serverTime=%d lastSprintStart=%d lastSprintEnd=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d build=179",
+            IOS_Verdict(58, "run-campaign180", sprintBit ? "PASS" : "FAIL",
+                "map=%s touchHeld=%d kb30=%d cmdBit1=%d forwardmove=%d speed=%.1f pmFlags=0x%x sprintBit=%d serverTime=%d lastSprintStart=%d lastSprintEnd=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d build=180",
                 map, IOS_SprintHeld() ? 1 : 0,
                 playersKb[0][KB_SPRINT].active ? 1 : 0,
                 cmdOk ? (cmd.button_bits.testBit(1) ? 1 : 0) : -1,
@@ -3435,7 +3435,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         cell.accessoryType = UITableViewCellAccessoryNone;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 150, 30)];
-        sl.minimumValue = 0.25f; sl.maximumValue = 3.0f; sl.value = cur;
+        sl.minimumValue = 0.25f; sl.maximumValue = 6.0f; sl.value = cur; // BUILD180
         [sl addTarget:self action:@selector(sensitivitySettingChanged:)
      forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sl;
@@ -4241,7 +4241,7 @@ static void BO1UpdateHideButton(void) {
             lab.text = @"Size — FIRE";
             s_sizeLabel = lab;
         } else if (i == 2) {
-            sl.minimumValue = 0.25f; sl.maximumValue = 3.0f;
+            sl.minimumValue = 0.25f; sl.maximumValue = 6.0f; // BUILD180
             sl.value = IOS_TouchSensitivity();
             [sl addTarget:self action:@selector(sensitivityChanged:) forControlEvents:UIControlEventValueChanged];
             s_sensitivitySlider = sl;
