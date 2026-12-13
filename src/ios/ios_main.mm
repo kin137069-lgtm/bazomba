@@ -9,7 +9,7 @@
 // moved it out of Library/Caches so iOS cannot purge it) — precache
 // OFF, on-demand pipelines only, live-pipeline cap 300.
 #import <UIKit/UIKit.h>
-#import <objc/objc.h> /*MEMFIX autoreleasePoolPush/Pop ARC*/
+extern "C" void *objc_autoreleasePoolPush(void); extern "C" void objc_autoreleasePoolPop(void *); /*MEMFIX ARC pool*/
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <AVFoundation/AVFoundation.h> // build Q: AVAudioSessionInterruptionNotification
