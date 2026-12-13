@@ -2575,13 +2575,13 @@ static void IOS_UpdateButtonVisibility(int force) {
             unsigned cmdBits184 = 0;
             if (cmdOk) for (int b = 0; b < 31; ++b)
                 if (cmd.button_bits.testBit((unsigned)b)) cmdBits184 |= (1u << b);
-            IOS_Verdict(63, "run184-aimblock", sprintBit ? "PASS" : "FAIL",
-                "map=%s cmdBits=0x%x adsBit10=%d fireBit0=%d aimHeld=%d fireHeld=%d sprintBit=%d forwardmove=%d build=184",
+            IOS_Verdict(64, "run185-restore", sprintBit ? "PASS" : "FAIL",
+                "map=%s cmdBits=0x%x adsBit10=%d fireBit0=%d aimHeld=%d fireHeld=%d sprintBit=%d forwardmove=%d sprintMaxLength=%d maxSprintTime=%d build=185",
                 map, cmdBits184, (cmdBits184 & (1u<<10)) ? 1 : 0,
                 (cmdBits184 & 1u) ? 1 : 0, IOS_AimHeld(), IOS_FireHeld(),
-                sprintBit, cmdOk ? (int)cmd.forwardmove : 0);
+                sprintBit, cmdOk ? (int)cmd.forwardmove : 0, rpSprintMaxLength, rpMaxSprintTime);
             IOS_Verdict(58, "run-campaign180", sprintBit ? "PASS" : "FAIL",
-                "map=%s touchHeld=%d kb30=%d cmdBit1=%d cmdBits=0x%x forwardmove=%d speed=%.1f pmFlags=0x%x sprintBit=%d serverTime=%d lastSprintStart=%d lastSprintEnd=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d build=184",
+                "map=%s touchHeld=%d kb30=%d cmdBit1=%d cmdBits=0x%x forwardmove=%d speed=%.1f pmFlags=0x%x sprintBit=%d serverTime=%d lastSprintStart=%d lastSprintEnd=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d build=185",
                 map, IOS_SprintHeld() ? 1 : 0,
                 playersKb[0][KB_SPRINT].active ? 1 : 0,
                 cmdOk ? (cmd.button_bits.testBit(1) ? 1 : 0) : -1, cmdBits184,

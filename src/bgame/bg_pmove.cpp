@@ -2375,6 +2375,25 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
         ps->sprintState.sprintCooldown = 0x3FFF;
     if ( ps->sprintState.sprintButtonUpRequired && !pm->cmd.button_bits.testBit(1u) )
         p_sprintState->sprintButtonUpRequired = 0;
+    // BUILD185 RUN restore (Hamza: look at old logs where RUN worked
+    // and make back the values). Working build180 Cuba PASS lines:
+    // aim active=0, sprintMaxLength=4000, maxSprintTime=4000,
+    // sprintBit=1. Broken build183 lines: red AIM active=1 latched
+    // after auto-fire, sprintStartMaxLength=0, start/end=0/0,
+    // sprintBit=0 with RUN+forward126 held. Restore exactly those
+    // two values at the engine boundary when RUN is held moving
+    // forward: ADS bit10 cleared (RUN untoggles AIM; red mode itself
+    // persists in the touch layer and next FIRE re-aims), and a zero
+    // sprintStartMaxLength restored to BG_GetMaxSprintTime (4000).
+    // Reload/use/fire bits are untouched, so RUN during reload still
+    // walks until the reload completes, then runs.
+    if ( pm->cmd.button_bits.testBit(1u)
+        && pm->cmd.forwardmove > player_sprintForwardMinimum->current.integer )
+    {
+        pm->cmd.button_bits.resetBit(0xAu);
+        if ( !ps->sprintState.sprintStartMaxLength )
+            ps->sprintState.sprintStartMaxLength = BG_GetMaxSprintTime(ps);
+    }
     if ( ps->pm_type < 2u && (ps->weaponstate < 47 || ps->weaponstate > 49) && BG_GetMaxSprintTime(ps) > 0 )
     {
         if ( (ps->pm_flags & 0x8000) != 0 )
