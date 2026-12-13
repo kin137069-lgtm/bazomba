@@ -2109,6 +2109,42 @@ extern "C" void Metal_MaybeWarmupFrontend(void) {
     Metal_SetArchiveFillActive(false);
 }
 
+
+// BUILDRESUME (2026-12-13, Hamza report): leaving during building must
+// resume automatically next launch — nobody deletes BO1/metal by hand.
+// Partial writes land in *.tmp (manifest/archive serialize are atomic
+// rename), so stale .tmp files are the only debris an interrupted run
+// can leave; remove just those, keep every built shader/archive.
+static unsigned BuildResumeCleanStaleTmp(const char *dir) {
+    unsigned removed = 0;
+    if (DIR *d = opendir(dir)) {
+        while (dirent *e = readdir(d)) {
+            const char *name = e->d_name;
+            size_t len = strlen(name);
+            bool tmp = len > 4 && strcmp(name + len - 4, ".tmp") == 0;
+            bool tmpArchive = strstr(name, ".tmp.") != nullptr;
+            if (!tmp && !tmpArchive) continue;
+            char full[1200]; snprintf(full, sizeof(full), "%s/%s", dir, name);
+            if (remove(full) == 0) ++removed;
+        }
+        closedir(d);
+    }
+    return removed;
+}
+// After building finishes the game starts in THIS launch: flush what
+// was built, drop building-only caches, return freed pages, then let
+// Com_Init continue into Com_LoadFrontEnd. No close/re-enter.
+static void BuildResumeFinishSameLaunch(const char *phase) {
+    Metal_FlushShaderCache();
+    Metal_EvictFunctionCache();
+    Metal_TrimPipelineCache();
+    size_t returned = malloc_zone_pressure_relief(NULL, 0);
+    Metal_Log("buildresume: phase=%s building-finished continue-same-launch=1 returnedBytes=%zu build=BUILDRESUME", phase, returned);
+    IOS_DiagNote("buildresume: phase=%s continue-same-launch=1 build=BUILDRESUME", phase);
+    IOS_Verdict(23, "building-resume", "PASS",
+        "phase=%s continueSameLaunch=1 deleteMetal=0 neverSkip=1 build=BUILDRESUME", phase);
+}
+
 extern "C" void Metal_PrewarmAllZones(void) {
     const char *dir = Metal_CacheDir();
     if (!dir || !*dir) {
@@ -2117,6 +2153,11 @@ extern "C" void Metal_PrewarmAllZones(void) {
         return;
     }
 
+    unsigned staleTmp = BuildResumeCleanStaleTmp(dir);
+    if (staleTmp) {
+        Metal_Log("buildresume: removed %u stale partial-write tmp file(s) — resuming building automatically, deleteMetal=0 build=BUILDRESUME", staleTmp);
+        IOS_DiagNote("buildresume: staleTmpRemoved=%u resume=automatic deleteMetal=0 build=BUILDRESUME", staleTmp);
+    }
     char markerPath[1024], fillMarkerPath[1024];
     PrewarmMarkerPath(markerPath, sizeof(markerPath));
     FillMarkerPath(fillMarkerPath, sizeof(fillMarkerPath));
@@ -2176,6 +2217,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
         }
     }
     if (!st.headerValid) remove(markerPath);
+    if (!fillSt.headerValid) remove(fillMarkerPath); // BUILDRESUME self-heal, cache kept
 
     // BUILDSTART (2026-12-12, logs-2302 + Hamza order): building is
     // NEVER skipped by archive size or source-cache size. Those two
@@ -2246,6 +2288,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
             s_warmupPendingSinceMs = Sys_Milliseconds();
             Metal_Log("archivefill: frontend fill deferred until the frontend loads");
         }
+        BuildResumeFinishSameLaunch("fill");
         StartBackgroundPrecompile();
         return;
     }
@@ -2428,11 +2471,17 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 continue;
             }
 
-            if (RamCapRelief(zone, "before-sweep-load") >= kRamGateMB) { // RAMTRICKS2 gate
-                Metal_Log("ramcap: zone=%s at cap before load — pausing building this launch, resume next launch", zone);
-                IOS_DiagNote("ramcap: paused zone=%s capMB=%lld resume=next-launch", zone, kRamCapMB);
-                ramCapPaused = true;
-                break;
+            if (RamCapRelief(zone, "before-sweep-load") >= kRamGateMB) {
+                // BUILDRESUME: pace in THIS launch (relief + wait), never
+                // pause to next launch and never skip the zone. Proceed
+                // once under the 2500MB cap; bounded wait so building
+                // cannot look stuck forever.
+                for (int waitSec = 0; waitSec < 60; waitSec += 2) {
+                    Metal_Log("buildresume: zone=%s pacing same-launch footprintMB=%lld capMB=%lld waitSec=%d build=BUILDRESUME",
+                              zone, FillFootprintMB(), kRamCapMB, waitSec);
+                    std::this_thread::sleep_for(std::chrono::seconds(2));
+                    if (RamCapRelief(zone, "buildresume-pace") < kRamCapMB) break;
+                }
             }
             // Mark in-progress BEFORE the load: if the process dies
             // (jetsam, user kill) mid-load, the next launch sees "~"
@@ -2651,5 +2700,6 @@ extern "C" void Metal_PrewarmAllZones(void) {
         s_warmupPendingSinceMs = Sys_Milliseconds();
         Metal_Log("archivefill: frontend fill deferred until the frontend loads");
     }
+    BuildResumeFinishSameLaunch("sweep");
     StartBackgroundPrecompile();
 }

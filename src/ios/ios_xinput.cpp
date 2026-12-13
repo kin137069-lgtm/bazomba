@@ -177,6 +177,10 @@ struct IosGamePadState {
     float moveY;
     float lastMoveX;
     float lastMoveY;
+    float lookX; // BUILDRESUME merged extendedGamepad right stick
+    float lookY;
+    float lastLookX;
+    float lastLookY;
 };
 static IosGamePadState s_pad = {};
 
@@ -235,19 +239,27 @@ extern "C" void IOS_GPadUpdate(void)
     // Analog axes into gaGlobs[0] (host player). LSTICK = the move
     // stick (left 45% of screen); RSTICK = 0 (drag-look is the mouse
     // path, handled by IN_MouseMove); triggers = FIRE / left trigger.
-    float mx = 0, my = 0;
-    IOS_MoveStick(&mx, &my);
-    // fix-10 (link run 47716324046): keep the move-stick deflection
-    // (this frame + last frame) so GPad_IsStickPressed / Released can
-    // report the direction edge.
+    // BUILDRESUME: poll merged axes from XInputGetState — it already
+    // merges touch + extendedGamepad sticks/dpad/buttons/triggers.
+    // Before, this update re-read touch only and sent RX/RY=0, so a
+    // physical controller's sticks never reached CL_GamepadMove.
+    if (gpad_enabled) Dvar_SetBool((dvar_s *)gpad_enabled, 1);
+    float mx = state.Gamepad.sThumbLX / 32767.0f;
+    float my = state.Gamepad.sThumbLY / 32767.0f;
+    float lookX = state.Gamepad.sThumbRX / 32767.0f;
+    float lookY = state.Gamepad.sThumbRY / 32767.0f;
     s_pad.lastMoveX = s_pad.moveX;
     s_pad.lastMoveY = s_pad.moveY;
     s_pad.moveX = mx;
     s_pad.moveY = my;
+    s_pad.lastLookX = s_pad.lookX;
+    s_pad.lastLookY = s_pad.lookY;
+    s_pad.lookX = lookX;
+    s_pad.lookY = lookY;
     int lx = (int)(mx * 65535.0f);
     int ly = (int)(my * 65535.0f);
-    int rx = 0;
-    int ry = 0;
+    int rx = (int)(lookX * 65535.0f);
+    int ry = (int)(lookY * 65535.0f);
     int leftTrig = (int)(GPad_GetButton(0, GPAD_L_TRIG) * 65535.0);
     int rightTrig = (int)(GPad_GetButton(0, GPAD_R_TRIG) * 65535.0);
     CL_GamepadEvent(0, 0, rx);        // GPAD_PHYSAXIS_RSTICK_X
@@ -401,15 +413,13 @@ bool __cdecl GPad_IsButtonReleased(int portIndex, GamePadButton button)
 double __cdecl GPad_GetStick(int portIndex, GamePadStick stick)
 {
     if (portIndex != 0) return 0.0;
-    // Left stick is the touch move stick; the right stick is drag-look
-    // (IOS_PollMouseDelta), so it reads 0 here by design.
-    float mx = 0, my = 0;
-    IOS_MoveStick(&mx, &my);
+    // BUILDRESUME: merged touch + extendedGamepad axes (s_pad is
+    // refreshed every frame by IOS_GPadUpdate from XInputGetState).
     switch (stick) {
-    case GPAD_LX: return mx;
-    case GPAD_LY: return my;
-    case GPAD_RX:
-    case GPAD_RY:
+    case GPAD_LX: return s_pad.moveX;
+    case GPAD_LY: return s_pad.moveY;
+    case GPAD_RX: return s_pad.lookX;
+    case GPAD_RY: return s_pad.lookY;
     default: return 0.0;
     }
 }
@@ -439,7 +449,9 @@ bool __cdecl GPad_IsStickPressed(int portIndex, GamePadStick stick, GamePadStick
     switch (stick) {
     case GPAD_LX: now = s_pad.moveX; last = s_pad.lastMoveX; break;
     case GPAD_LY: now = s_pad.moveY; last = s_pad.lastMoveY; break;
-    default: return false; // GPAD_RX / GPAD_RY read 0 on iOS
+    case GPAD_RX: now = s_pad.lookX; last = s_pad.lastLookX; break;
+    case GPAD_RY: now = s_pad.lookY; last = s_pad.lastLookY; break;
+    default: return false;
     }
     return IOS_StickDown(now, stickDir, threshold)
         && !IOS_StickDown(last, stickDir, threshold);
@@ -454,7 +466,9 @@ bool __cdecl GPad_IsStickReleased(int portIndex, GamePadStick stick, GamePadStic
     switch (stick) {
     case GPAD_LX: now = s_pad.moveX; last = s_pad.lastMoveX; break;
     case GPAD_LY: now = s_pad.moveY; last = s_pad.lastMoveY; break;
-    default: return false; // GPAD_RX / GPAD_RY read 0 on iOS
+    case GPAD_RX: now = s_pad.lookX; last = s_pad.lastLookX; break;
+    case GPAD_RY: now = s_pad.lookY; last = s_pad.lastLookY; break;
+    default: return false;
     }
     return !IOS_StickDown(now, stickDir, threshold)
         && IOS_StickDown(last, stickDir, threshold);
