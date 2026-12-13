@@ -126,6 +126,7 @@ bool DB_KbzExists(const char *zoneName); // KBZPROBE, db_kbz.cpp
 #include <pthread.h>
 #include <sys/qos.h>
 #include <mach/mach.h>
+#include <malloc/malloc.h>
 
 #include <gfx_d3d/r_material.h> // Material/technique/stateBits (archive fill enumeration)
 
@@ -976,6 +977,30 @@ long long FillFootprintMB() {
         return (long long)(info.phys_footprint / (1024 * 1024));
     return -1;
 }
+// RAMCAP2500 (2026-12-13, Hamza: cap RAM 2500MB; friend 16 Pro Max
+// black menu draws=0, footprint 5093MB jetsam, texmem33 metal85):
+// freed kbz zone blocks stay in malloc arenas, so footprint climbs
+// across building zones even though zones unload. Relief returns
+// free pages to iOS; hard cap pauses building this launch with
+// progress saved (resume next launch — never skipped permanently).
+const long long kRamCapMB = 2500;
+long long RamCapRelief(const char *zone, const char *phase) {
+    long long before = FillFootprintMB();
+    if (before < 1800) return before;
+    Metal_EvictFunctionCache();
+    Metal_TrimPipelineCache();
+    Metal_FlushShaderCache();
+    size_t returned = malloc_zone_pressure_relief(NULL, 0);
+    long long after = FillFootprintMB();
+    Metal_Log("ramcap: zone=%s phase=%s beforeMB=%lld afterMB=%lld returnedBytes=%zu capMB=%lld",
+              zone ? zone : "?", phase, before, after, returned, kRamCapMB);
+    IOS_DiagNote("ramcap: zone=%s phase=%s beforeMB=%lld afterMB=%lld capMB=%lld",
+                 zone ? zone : "?", phase, before, after, kRamCapMB);
+    IOS_Verdict(27, "ram-cap", after >= 0 && after < kRamCapMB ? "PASS" : "FAIL",
+                "zone=%s phase=%s beforeMB=%lld afterMB=%lld capMB=%lld build=PEOPLEFIX",
+                zone ? zone : "?", phase, before, after, kRamCapMB);
+    return after;
+}
 
 void FillShowProgress(const char *zone) {
     if (g_fillFused) return; // sweep ticker owns the overlay text
@@ -1472,10 +1497,10 @@ void FillProgressCadence(FillCtx *ctx) {
     // shader libraries and flush the archive so dirty pipelines are
     // persisted and library memory is returned before jetsam.
     static unsigned s_lastMemCheckMs = 0;
-    if (nowMs - s_lastMemCheckMs >= 10000) {
+    if (nowMs - s_lastMemCheckMs >= 2000) {
         s_lastMemCheckMs = nowMs;
-        const long long fp = FillFootprintMB();
-        if (fp >= 1350) {
+        const long long fp = RamCapRelief(ctx->zone, "fill-cadence");
+        if (false) {
             Metal_Log("archivefill: memory checkpoint zone=%s footprintMB=%lld — evicting function cache + flushing archive", ctx->zone, fp);
             IOS_DiagNote("archivefill: memory checkpoint zone=%s footprintMB=%lld", ctx->zone, fp);
             Metal_EvictFunctionCache();
@@ -1774,6 +1799,10 @@ int FillLoadAndEnumerateZone(const char *zone) {
         return -1;
     }
     FillWaitWhileBackgrounded(zone);
+    if (RamCapRelief(zone, "before-fill-load") >= kRamCapMB) {
+        Metal_Log("ramcap: zone=%s at cap before load — pausing building this launch, resume next launch", zone);
+        return 0; // retryable, never permanent skip
+    }
     FillShowProgress(zone);
     Metal_Log("archivefill: zone=%s load=start", zone);
     XZoneInfo zi;
@@ -1792,6 +1821,7 @@ int FillLoadAndEnumerateZone(const char *zone) {
     const bool durable =
         FillEnumerateZone(zone, FillCollectsPrecompile(zone));
     PrewarmUnloadSweepZone(zone); // shared zones skip inside; frontend unloads
+    RamCapRelief(zone, "fill-zone-unloaded");
     return durable ? 1 : 0;
 }
 
@@ -2200,6 +2230,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
                   alreadyDone, alreadyFailed,
                   kPrewarmZoneCount - alreadyDone - alreadyFailed);
 
+    bool ramCapPaused = false;
     const unsigned int sweepT0 = Sys_Milliseconds();
     unsigned zonesDone = alreadyDone, zonesFailed = alreadyFailed;
     MetalShaderCompileStats baseStats;
@@ -2350,6 +2381,12 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 continue;
             }
 
+            if (RamCapRelief(zone, "before-sweep-load") >= kRamCapMB) {
+                Metal_Log("ramcap: zone=%s at cap before load — pausing building this launch, resume next launch", zone);
+                IOS_DiagNote("ramcap: paused zone=%s capMB=%lld resume=next-launch", zone, kRamCapMB);
+                ramCapPaused = true;
+                break;
+            }
             // Mark in-progress BEFORE the load: if the process dies
             // (jetsam, user kill) mid-load, the next launch sees "~"
             // and resumes this zone instead of skipping it forever.
@@ -2433,6 +2470,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
             // Next zone recompiles from the source cache (hits).
             Metal_EvictFunctionCache();
             PrewarmUnloadSweepZone(zone);
+            RamCapRelief(zone, "sweep-zone-unloaded");
 
             st.status[i] = 1;
             ++zonesDone;
@@ -2484,19 +2522,22 @@ extern "C" void Metal_PrewarmAllZones(void) {
     Metal_GetShaderCompileStats(&endStats);
 
     // All zones done or permanently skipped: write the marker so later
-    // launches skip the sweep entirely.
-    FILE *mf = fopen(markerPath, "wb");
+    // launches skip the sweep entirely. RAMCAP pause writes NO marker:
+    // building resumes next launch, never skipped.
+    FILE *mf = ramCapPaused ? nullptr : fopen(markerPath, "wb");
     if (mf) {
         fprintf(mf, "tag=%s\nzones=%016llx\ncompleted=%u\nfailed=%u\n"
                     "distinctShaders=%u\nseconds=%.1f\n",
                 kPrewarmTag, (unsigned long long)st.zonesHash,
                 zonesDone, zonesFailed, endStats.distinct, sweepSec);
         fclose(mf);
+    } else if (ramCapPaused) {
+        Metal_Log("ramcap: building paused at cap — no marker, resumes next launch");
     } else {
         Metal_Log("prewarm: marker write failed (%s) — sweep will repeat next launch",
                   markerPath);
     }
-
+    RamCapRelief("menu", "building-end");
     IOS_PrewarmOverlay(nullptr);
     // AUDITFIX (2026-12-10): name the failed zones in the DONE line.
     // The 2026-12-10 20:06 fresh-install sweep ended "done=35 failed=3"

@@ -22,6 +22,7 @@
 #include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <malloc/malloc.h>
 #include <win32/win_common.h>
 #include "ios_touch.h"
 #include "ios_crash_reporter.h"
@@ -55,6 +56,7 @@ extern "C" void NX_DxvkConfigure(const char *executable);
 
 // Game directory, for the engine's file layer.
 static char s_gameDir[1024];
+static char s_docsDir[1024];
 extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
 
 // The game view's CAMetalLayer: the MoltenVK surface target for DXVK.
@@ -392,11 +394,12 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
     printf("[ios-diag] datainv: gameDir=%s\n", gameDir); fflush(stdout);
     IOS_DiagNote("datainv: gameDir=%s", gameDir);
     unsigned f; long long b;
-    // FIXALL item15 dir floors ~50% healthy (main319 kbz95 Common86 English72, 2026-12-11)
+    // PEOPLEFIX: share set is main58 kbz94; old main<150 floor falsely
+    // reported missing files for every correct people install.
     BO1InventoryDir(gameDir, "main", &f, &b);
-    if (f < 150) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"main/ (only %u files, expected ~319 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
+    if (f < 40) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"main/ (only %u files, expected ~58 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
     BO1InventoryDir(gameDir, "kbz", &f, &b);
-    if (f < 45) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"kbz/ (only %u files, expected ~95 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
+    if (f < 80) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"kbz/ (only %u files, expected ~94 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
     // KBZPROBE (2026-12-13): inventory is kbz-based. The 94 dup .ff
     // (2.34 GB) may be deleted; zone/ floors only apply to the MP
     // .ff that have no .kbz yet, so they are informational now and
@@ -658,9 +661,76 @@ static void BO1DataUnusedLog(const char *gameDir) {
                 L.unknownFiles);
     delete Lp;
 }
+
+// PEOPLEFIX (2026-12-13): people put data in every plausible place:
+// SideStore ON MY IPHONE/BO1/BO1 (= Documents/BO1), LiveContainer guest
+// Documents/BO1, contents directly in Documents, or BO1 nested inside
+// BO1. Score each candidate by the real key files and use the best;
+// re-score while the popup waits so copying files unblocks live.
+static int BO1DataRootScore(const char *root) {
+    static const char *keys[] = {
+        "localization.txt", "main/fileSysCheck.cfg", "kbz/common.kbz",
+        "kbz/frontend.kbz", "kbz/en_frontend.kbz", "kbz/code_post_gfx.kbz",
+    };
+    int score = 0;
+    for (const char *key : keys) {
+        char dir[1200], found[1200], rel[256];
+        snprintf(dir, sizeof(dir), "%s", root);
+        snprintf(rel, sizeof(rel), "%s", key);
+        char *slash = strrchr(rel, '/');
+        const char *leaf = slash ? slash + 1 : rel;
+        bool ok = true;
+        if (slash) {
+            *slash = 0;
+            for (char *tok = strtok(rel, "/"); tok; tok = strtok(NULL, "/")) {
+                if (!BO1FindCaseInsensitive(dir, tok, found, sizeof(found), NULL)) { ok = false; break; }
+                snprintf(dir, sizeof(dir), "%s", found);
+            }
+        }
+        long long sz = -1;
+        if (ok && BO1FindCaseInsensitive(dir, leaf, found, sizeof(found), &sz) && sz > 0)
+            score += 10;
+    }
+    unsigned f; long long b;
+    // Quiet counts only (BO1InventoryDir logs; do it manually here).
+    const char *dirs[] = {"main", "kbz"};
+    for (const char *rel : dirs) {
+        char dir[1200], found[1200];
+        if (!BO1FindCaseInsensitive(root, rel, found, sizeof(found), NULL)) continue;
+        snprintf(dir, sizeof(dir), "%s", found);
+        DIR *d = opendir(dir); unsigned n = 0;
+        if (d) { struct dirent *e; while ((e = readdir(d))) if (e->d_name[0] != '.') ++n; closedir(d); }
+        score += n > 90 ? 9 : (int)(n / 10);
+        (void)f; (void)b;
+    }
+    return score;
+}
+static void BO1SelectDataRoot(void) {
+    if (!s_docsDir[0]) return;
+    char candidates[4][1200];
+    snprintf(candidates[0], sizeof(candidates[0]), "%s/BO1", s_docsDir);
+    snprintf(candidates[1], sizeof(candidates[1]), "%s", s_docsDir);
+    snprintf(candidates[2], sizeof(candidates[2]), "%s/BO1/BO1", s_docsDir);
+    snprintf(candidates[3], sizeof(candidates[3]), "%s/bo1", s_docsDir);
+    int best = 0, bestScore = -1;
+    for (int i = 0; i < 4; ++i) {
+        // Resolve BO1 component case-insensitively where possible.
+        int score = BO1DataRootScore(candidates[i]);
+        IOS_DiagNote("dataroot: candidate=%s score=%d", candidates[i], score);
+        if (score > bestScore) { bestScore = score; best = i; }
+    }
+    if (strcmp(s_gameDir, candidates[best]) != 0) {
+        IOS_DiagNote("dataroot: selected=%s score=%d previous=%s", candidates[best], bestScore, s_gameDir);
+        snprintf(s_gameDir, sizeof(s_gameDir), "%s", candidates[best]);
+    }
+    IOS_Verdict(26, "data-root", bestScore >= 60 ? "PASS" : "ARMED",
+                "selected=%s score=%d docs=%s build=PEOPLEFIX", s_gameDir, bestScore, s_docsDir);
+}
 extern "C" void IOS_DataInventoryGate(const char *gameDir) {
     int waitedSec = 0;
     for (;;) {
+        BO1SelectDataRoot();
+        gameDir = s_gameDir;
         char missing[1024];
         int miss = BO1DataInventoryCheck(gameDir, missing, sizeof(missing));
         if (miss == 0) {
@@ -679,7 +749,8 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
         snprintf(text, sizeof(text),
                  "Game files missing — the game cannot start yet.\n\n"
                  "Put the BO1 folder here:\n"
-                 "ON MY IPHONE/BO1/BO1\n\n"
+                 "SideStore: ON MY IPHONE/BO1/BO1\n"
+                 "LiveContainer: BO1 Documents/BO1\n\n"
                  "Waiting — this screen clears by itself when the files arrive.");
         IOS_ShaderProgress(text, -1.0f);
         IOS_DiagNote("errpop: waiting for missing data missing=%d waitedSec=%d", miss, waitedSec);
@@ -2796,7 +2867,9 @@ static void BO1UpdateHideButton(void) {
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *gameDir = [[docs firstObject] stringByAppendingPathComponent:@"BO1"];
     [[NSFileManager defaultManager] createDirectoryAtPath:gameDir withIntermediateDirectories:YES attributes:nil error:nil];
+    strncpy(s_docsDir, [[docs firstObject] UTF8String], sizeof(s_docsDir) - 1);
     strncpy(s_gameDir, [gameDir UTF8String], sizeof(s_gameDir) - 1);
+    BO1SelectDataRoot();
     // FPSFREE: drop the removed cap's saved value so nothing reads it.
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"BO1FpsCap"];
 
@@ -3736,6 +3809,9 @@ static void BO1UpdateHideButton(void) {
     // thread so UIKit keeps pumping touch / lifecycle events.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         IOS_DataInventoryGate(s_gameDir);
+        // PEOPLEFIX: root may have changed while popup waited.
+        chdir(s_gameDir);
+        Sys_SetInstallPath(s_gameDir);
         WinMain((HINSTANCE__ *)1, NULL, cmdline, 1);
     });
     return YES;
@@ -3916,6 +3992,7 @@ extern "C" int IOS_AppInBackground(void) {
     // retained only as a compile shortcut; live shaders keep their own
     // refs). Non-blocking — defers if a compile is in flight.
     Metal_EvictFunctionCache();
+    malloc_zone_pressure_relief(NULL, 0); // RAMCAP2500: return freed pages
     // PIPECACHE: trim the pipeline cache back to 300 on memory
     // warning (flag consumed on the render thread; never blocks).
     Metal_TrimPipelineCache();

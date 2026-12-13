@@ -52,13 +52,16 @@ void Metal_EnsureCacheDir()
 {
     if (!s_cacheDir.empty())
         return;
+    extern "C" const char *IOS_GetGameDir(void);
+    const char *gameDir = IOS_GetGameDir();
     const char *home = getenv("HOME");
     // ARCHIVEFIX: Documents/BO1/metal (persistent — survives app
     // deletion under LiveContainer, like the game data and logs).
     // Was: $HOME/Library/Application Support/BO1/metal (wiped with the
     // cache on every delete-and-reinstall test, so the archive never
     // survived to serve a second launch).
-    std::string base = home ? std::string(home) + "/Documents/BO1" : std::string("BO1");
+    std::string base = (gameDir && gameDir[0]) ? std::string(gameDir)
+        : home ? std::string(home) + "/Documents/BO1" : std::string("BO1");
     if (home) {
         mkdir((std::string(home) + "/Documents").c_str(), 0777);
     }
