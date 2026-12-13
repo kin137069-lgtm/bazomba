@@ -22,6 +22,8 @@
 #include <win32/win_shared.h>
 #include "ios_diag.h" // BUILD175 menu-dpad verdict
 extern "C" void IOS_QueueKey(int key);
+bool Key_IsCatcherActive(int localClientNum, int mask);
+int UI_IsFullscreen(int localClientNum);
 
 // Minimal XInput shape, matching src/nx/compat/XInput.h (no Win32 headers
 // on iOS). Keep the field layout the engine expects.
@@ -293,8 +295,6 @@ extern "C" void IOS_GPadUpdate(void)
     // not move the frontend menu; touch arrows queue 0x9A-0x9D and
     // work. In a menu, also queue the arrow key on d-pad press.
     {
-        bool Key_IsCatcherActive(int localClientNum, int mask);
-        int UI_IsFullscreen(int localClientNum);
         if (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) {
             static const struct { GamePadButton b; int arrow; } s_dpad[4] = {
                 { GPAD_UP, 0x9A }, { GPAD_DOWN, 0x9B },
