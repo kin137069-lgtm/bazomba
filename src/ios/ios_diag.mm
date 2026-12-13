@@ -865,12 +865,7 @@ void IOS_DiagTick(void) {
             IOS_Verdict(27, "ram-cap", peakMB >= 2500 ? "FAIL" : (drawsNow > 0 ? "PASS" : "ARMED"),
                         "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=RAMTRICKS",
                         (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
-            if (afterMB >= 2500 && nowT - s_lastRamFreeload >= 5.0) {
-                s_lastRamFreeload = nowT;
-                extern void Cbuf_AddText(int localClientNum, const char *text);
-                Cbuf_AddText(0, "ios_freeload\n");
-                IOS_DiagNote("ramtricks: at cap — enqueued ios_freeload build=RAMTRICKS");
-            }
+            (void)afterMB; (void)s_lastRamFreeload; // RAMTRICKS2: no freeload loop before first frame
         }
     }
     IOS_DiagNote("tick: mem footprint=%llu MB (internal=%llu external=%llu) avail=%llu MB | fps=%.1f presentFps=%.1f frameMs=%.1f | snd unit=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",

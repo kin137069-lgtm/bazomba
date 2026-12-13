@@ -407,7 +407,7 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
     // floor above + kbz keyFiles below are the real gate.
     BO1InventoryDir(gameDir, "zone/Common", &f, &b);
     BO1InventoryDir(gameDir, "zone/English", &f, &b);
-    BO1InventoryDir(gameDir, "metal", &f, &b); // informational: shader cache state
+    IOS_DiagNote("datainv: dir=metal skipped-count build=RAMTRICKS2"); // RAMTRICKS2: 21k cache files stat churn before first frame
     static const char *keyFiles[] = {
         "localization.txt", "main/fileSysCheck.cfg",
         "kbz/code_pre_gfx.kbz", "kbz/code_post_gfx.kbz",

@@ -985,9 +985,10 @@ long long FillFootprintMB() {
 // free pages to iOS; hard cap pauses building this launch with
 // progress saved (resume next launch — never skipped permanently).
 const long long kRamCapMB = 2500;
+const long long kRamGateMB = 1700; // RAMTRICKS2: pause/resume before zone load, 800MB headroom (single zone jump jetsammed at 4930)
 long long RamCapRelief(const char *zone, const char *phase) {
     long long before = FillFootprintMB();
-    if (before < 1800) return before;
+    if (before < 1400) return before; // RAMTRICKS2
     Metal_EvictFunctionCache();
     Metal_TrimPipelineCache();
     Metal_FlushShaderCache();
@@ -1810,7 +1811,7 @@ int FillLoadAndEnumerateZone(const char *zone) {
         return -1;
     }
     FillWaitWhileBackgrounded(zone);
-    if (RamCapRelief(zone, "before-fill-load") >= kRamCapMB) {
+    if (RamCapRelief(zone, "before-fill-load") >= kRamGateMB) { // RAMTRICKS2 gate
         Metal_Log("ramcap: zone=%s at cap before load — pausing building this launch, resume next launch", zone);
         return 0; // retryable, never permanent skip
     }
@@ -2392,7 +2393,7 @@ extern "C" void Metal_PrewarmAllZones(void) {
                 continue;
             }
 
-            if (RamCapRelief(zone, "before-sweep-load") >= kRamCapMB) {
+            if (RamCapRelief(zone, "before-sweep-load") >= kRamGateMB) { // RAMTRICKS2 gate
                 Metal_Log("ramcap: zone=%s at cap before load — pausing building this launch, resume next launch", zone);
                 IOS_DiagNote("ramcap: paused zone=%s capMB=%lld resume=next-launch", zone, kRamCapMB);
                 ramCapPaused = true;
