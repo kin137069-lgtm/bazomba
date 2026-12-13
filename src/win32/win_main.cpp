@@ -55,6 +55,7 @@ const dvar_t *sys_SSE;
 // could not match to ios_diag.o (exit code 65). Declared here at file
 // scope, never inside a function body.
 extern "C" void IOS_DiagNote(const char *fmt, ...);
+extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*MEMFIX*/
 // LOADFIX: deferred marker-valid warm-up (metal_prewarm.mm) — runs the
 // frontend's shader warm-up once, the first time the frontend's
 // technique sets are registered. C linkage.
@@ -1194,6 +1195,9 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
 
                 // run the game
                 unsigned int frameStartMs = Sys_Milliseconds();
+#ifdef KISAK_IOS
+                void *iosPool = IOS_PoolPush(); /*MEMFIX drain per frame*/
+#endif
                 Com_Frame();
 #ifdef KISAK_IOS
                 // LOADFIX: deferred marker-valid warm-up — the frontend's
@@ -1226,6 +1230,7 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
                         fflush(stdout);
                     }
                 }
+                IOS_PoolPop(iosPool); /*MEMFIX*/
 #endif
 
 #ifdef KISAK_SP

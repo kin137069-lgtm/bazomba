@@ -41,6 +41,7 @@ extern int g_trackLoadProgress;
 #include <malloc/malloc.h>
 #include <unistd.h>
 extern "C" unsigned long long IOS_RamCapCleanNow(const char *phase);
+extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*MEMFIX*/
 #endif
 
 
@@ -476,8 +477,11 @@ static void flushImages(KbzBuildCtx &ctx)
         }
         Image_Kbz_LockImageLoad(true);
         Sys_KbzHoldDeviceLock(true);
-        for (size_t i = 0; i < ctx.pendingFiles.size(); ++i)
+        for (size_t i = 0; i < ctx.pendingFiles.size(); ++i) {
+            void *iosPool = IOS_PoolPush(); /*MEMFIX drain per texture create*/
             Image_Kbz_CreateFromFileData(&ctx.pendingFiles[i].file);
+            IOS_PoolPop(iosPool);
+        }
         Sys_KbzHoldDeviceLock(false);
         Image_Kbz_LockImageLoad(false);
         ctx.pendingFiles.clear();
@@ -555,10 +559,15 @@ static void queueImage(XAssetHeader h, KbzBuildCtx &ctx)
     const bool holdDevice = image->texture.loadDef->resourceSize != 0 || image->category == 5;
     if (holdDevice)
         Sys_KbzHoldDeviceLock(true);
+#if defined(__APPLE__)
+    { void *iosPool = IOS_PoolPush(); Load_Texture(&image->texture, image); IOS_PoolPop(iosPool); } /*MEMFIX*/
+#else
     Load_Texture(&image->texture, image);
+#endif
     if (holdDevice)
         Sys_KbzHoldDeviceLock(false);
     ctx.pendingImages.push_back(image);
+    if (ctx.pendingImages.size() >= 16) flushImages(ctx); /*MEMFIX bound non-file path*/
 }
 static unsigned buildGfxWorld(XAssetHeader h, KbzBuildCtx &)
 {

@@ -59,6 +59,15 @@ extern "C" void NX_DxvkConfigure(const char *executable);
 static char s_gameDir[1024];
 static char s_docsDir[1024];
 extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
+extern "C" void *IOS_PoolPush(void) { return [[NSAutoreleasePool alloc] init]; }
+extern "C" unsigned IOS_PoolPop(void *pool) {
+    static std::atomic<unsigned> drains{0};
+    [(NSAutoreleasePool *)pool drain];
+    unsigned n = drains.fetch_add(1) + 1;
+    if (n == 1 || (n % 500) == 0)
+        printf("verdict: item=33 name=memfix-pool result=ARMED evidence=drains=%u build=MEMFIX\n", n), fflush(stdout);
+    return n;
+}
 
 // The game view's CAMetalLayer: the MoltenVK surface target for DXVK.
 // Retained here so the renderer can fetch it (src/ios/dxvk/ios_horizon.cpp).
@@ -93,7 +102,7 @@ static BO1ActionButton *s_escButton; // fix-12: ESC (pause / back), always visib
 static BO1ActionButton *s_aimButton;
 static BO1ActionButton *s_changeGunButton;
 static BO1ActionButton *s_grenadeButton;
-static BO1ActionButton *s_extraButtons[1]; /*CROUCH TACT SLOTup/down/left/right*/
+static UIView *s_extraButtons[2]; /*0 CROUCH, 1 DPAD stick top whole game*/
 // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
 // tap-to-click did nothing (the engine ignores the synthetic mouse
 // event), so menus are navigated with real arrow/Enter keys instead.
@@ -980,6 +989,8 @@ static UITouch *s_runFallbackTouch = nil;
     // the button the user actually aims with while shooting.
     UITouch *t = [touches anyObject];
     _aimLast = [t locationInView:self.superview];
+    _touchCount += (int)[touches count];
+    if (_touchCount > (int)[touches count]) return; /*second finger: already held*/
     [self setHeld:YES];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1021,7 +1032,10 @@ static UITouch *s_runFallbackTouch = nil;
         BO1SaveButtonLayout();
         return;
     }
-    (void)touches; (void)event;
+    (void)event;
+    _touchCount -= (int)[touches count];
+    if (_touchCount > 0) return; /*other finger still holds*/
+    _touchCount = 0;
     [self setHeld:NO];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1029,7 +1043,10 @@ static UITouch *s_runFallbackTouch = nil;
         BO1SaveButtonLayout();
         return;
     }
-    (void)touches; (void)event;
+    (void)event;
+    _touchCount -= (int)[touches count];
+    if (_touchCount > 0) return; /*other finger still holds*/
+    _touchCount = 0;
     [self setHeld:NO];
 }
 @end
@@ -1166,6 +1183,7 @@ static UITouch *s_runFallbackTouch = nil;
 // new buttons. The block calls the matching IOS_SetButton* (ios_touch.cpp),
 // which the XInput layer reads (ios_xinput.cpp).
 @interface BO1ActionButton : UIView {
+    int _touchCount; /*USEFIX first-press/final-release only*/
     CGPoint _dragOffset; // touch point minus button centre, for dragging
     CGPoint _aimLast;    // fix-14: last touch point for slide-to-aim
     void (^_heldBlock)(BOOL held);
@@ -1283,6 +1301,8 @@ static UITouch *s_runFallbackTouch = nil;
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!IOS_TouchEditMode()) {
+        /*USEFIX: USE/DPAD slide must not move camera off Moon mask prompt.*/
+        if (_editName && ([_editName isEqualToString:@"USE"] || [_editName hasPrefix:@"DPAD"])) return;
         // fix-14 (FIRE does not aim while shooting): slide-to-aim.
         // Before this, touchesMoved did nothing in gameplay, so a
         // finger holding FIRE could not aim at all — the button
@@ -1329,6 +1349,76 @@ static UITouch *s_runFallbackTouch = nil;
     }
     (void)touches; (void)event;
     [self setHeld:NO];
+}
+@end
+
+/*DPADSTICK Hamza: ONE small top dpad stick. Drag selects direction
+  seamlessly (quadrant by angle, deadzone centre); staying in a direction
+  keeps that dpad bit held = long press. Release/centre clears. No camera
+  slide. Edit mode drags to move like other buttons.*/
+@interface BO1DpadStick : UIView { UILabel *_label; unsigned short _bit; CGPoint _dragOffset; }
+@end
+@implementation BO1DpadStick
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.multipleTouchEnabled = NO;
+        self.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:0.35];
+        self.layer.cornerRadius = frame.size.width / 2;
+        self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.6].CGColor;
+        self.layer.borderWidth = 2;
+        _label = [[UILabel alloc] initWithFrame:self.bounds];
+        _label.text = @"✚"; _label.textAlignment = NSTextAlignmentCenter;
+        _label.textColor = [UIColor whiteColor];
+        _label.font = [UIFont boldSystemFontOfSize:20];
+        _label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self addSubview:_label];
+    }
+    return self;
+}
+- (void)setBit:(unsigned short)bit label:(NSString *)label {
+    if (_bit == bit) return;
+    if (_bit) IOS_SetExtraButton(_bit, 0);
+    _bit = bit;
+    if (_bit) IOS_SetExtraButton(_bit, 1);
+    _label.text = label;
+    self.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:_bit ? 0.75 : 0.35];
+    printf("verdict: item=32 name=dpad-stick result=ARMED evidence=bit=0x%04x held=%d seamless=1 longPress=stay build=DPADSTICK\n", _bit, _bit ? 1 : 0);
+    fflush(stdout);
+}
+- (void)updateFromTouch:(UITouch *)touch {
+    CGPoint p = [touch locationInView:self];
+    CGFloat dx = p.x - self.bounds.size.width / 2;
+    CGFloat dy = p.y - self.bounds.size.height / 2;
+    if (dx * dx + dy * dy < 64) { [self setBit:0 label:@"✚"]; return; }
+    if (fabs(dx) > fabs(dy)) [self setBit:(dx > 0 ? 0x0008 : 0x0004) label:(dx > 0 ? @"▶" : @"◀")];
+    else [self setBit:(dy > 0 ? 0x0002 : 0x0001) label:(dy > 0 ? @"▼" : @"▲")];
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (IOS_TouchEditMode()) {
+        CGPoint p = [[touches anyObject] locationInView:self.superview];
+        _dragOffset = CGPointMake(p.x - self.center.x, p.y - self.center.y);
+        BO1SelectForEdit(self, @"DPAD");
+        return;
+    }
+    [self updateFromTouch:[touches anyObject]];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!IOS_TouchEditMode()) { [self updateFromTouch:[touches anyObject]]; return; }
+    CGPoint p = [[touches anyObject] locationInView:self.superview];
+    if (!self.superview) return;
+    CGFloat hw = self.bounds.size.width / 2, hh = self.bounds.size.height / 2;
+    CGFloat cx = MIN(MAX(p.x - _dragOffset.x, hw), self.superview.bounds.size.width - hw);
+    CGFloat cy = MIN(MAX(p.y - _dragOffset.y, hh), self.superview.bounds.size.height - hh);
+    self.center = CGPointMake(cx, cy);
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (IOS_TouchEditMode()) { BO1SaveButtonLayout(); return; }
+    [self setBit:0 label:@"✚"];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (IOS_TouchEditMode()) { BO1SaveButtonLayout(); return; }
+    [self setBit:0 label:@"✚"];
 }
 @end
 
@@ -1853,7 +1943,7 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (s_aimButton) s_aimButton.hidden = hideAll || !inGame || BO1ButtonHidden(@"BO1Aim");
     if (s_changeGunButton) s_changeGunButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1ChangeGun");
     if (s_grenadeButton) s_grenadeButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1Grenade");
-    for(int i=0;i<1;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=hideAll||!inGame||inCar;
+    for(int i=0;i<2;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=hideAll||!inGame||(i==0&&inCar); /*DPAD top whole game incl car*/
     // Re-apply the AIM button's appearance (bright while the
     // "scope with fire" mode is ON, dim while OFF) whenever
     // visibility is refreshed.
@@ -2172,8 +2262,8 @@ static void BO1SaveButtonLayout(void) {
         BO1SaveOneButton(d, @"BO1Grenade", s_grenadeButton, 1);
         [d setFloat:(float)s_grenadeButton.alpha forKey:@"BO1GrenadeOpacity"];
     }
-    { const char *names[1]={"BO1Crouch"};
-      for(int i=0;i<1;++i) if(s_extraButtons[i]){ NSString *pf=[NSString stringWithUTF8String:names[i]]; BO1SaveOneButton(d,pf,s_extraButtons[i],1) /*CROUCH anchorRight: left-anchor save clamped/moved it onto stick pics1747*/; [d setFloat:(float)s_extraButtons[i].alpha forKey:[pf stringByAppendingString:@"Opacity"]]; } }
+    { const char *names[2]={"BO1Crouch","BO1DpadStick"};
+      for(int i=0;i<2;++i) if(s_extraButtons[i]){ NSString *pf=[NSString stringWithUTF8String:names[i]]; BO1SaveOneButton(d,pf,s_extraButtons[i],1) /*CROUCH anchorRight: left-anchor save clamped/moved it onto stick pics1747*/; [d setFloat:(float)s_extraButtons[i].alpha forKey:[pf stringByAppendingString:@"Opacity"]]; } }
     // fix-16: menu nav buttons (arrows + Enter) — rect version, so the
     // ENTER pill keeps its 120x60 shape. Each gets its own opacity too.
     if (s_menuUpButton) {
@@ -2485,7 +2575,7 @@ static void BO1SetEditTab(int menu) {
     if (s_aimButton) s_aimButton.hidden = showMenu;
     if (s_changeGunButton) s_changeGunButton.hidden = showMenu;
     if (s_grenadeButton) s_grenadeButton.hidden = showMenu;
-    for(int i=0;i<1;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=showMenu;
+    for(int i=0;i<2;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=showMenu;
     // fix-23 (no stick): on the Gameplay tab the stick must be visible
     // AND on top — the edit panel sits at the bottom and can cover it,
     // and a stale hidden flag from gameplay can leave it hidden even
@@ -2560,8 +2650,9 @@ static void BO1SetEditModeUI(int on) {
     // too, so it is obvious they can be moved.
     UIView *buttons[] = { s_fireButton, s_skipButton, s_knifeButton, s_useButton, s_runButton, s_escButton,
                           s_aimButton, s_changeGunButton, s_grenadeButton, s_extraButtons[0],
+                          s_extraButtons[1],
                           s_menuUpButton, s_menuDownButton, s_menuLeftButton, s_menuRightButton, s_menuEnterButton };
-    for (int i = 0; i < 15; ++i) {
+    for (int i = 0; i < 16; ++i) {
         UIView *b = buttons[i];
         if (!b) continue;
         b.layer.borderColor = border.CGColor;
@@ -3117,16 +3208,18 @@ static void BO1UpdateHideButton(void) {
     [root addSubview:grenade];
     s_grenadeButton = grenade;
     BO1ApplySavedOpacity(grenade, layoutDefaults, @"BO1Grenade");
-    { /*EXTRA defaults in Hamza layout, saved layout overrides per-button*/
-      struct { const char *name; const char *title; unsigned short bit; CGRect frame; UIColor *color; int anchorRight; } ex[1]={
-        {"BO1Crouch","CROUCH",0x2000,CGRectMake(screen.size.width-90,screen.size.height-66,76,76),[UIColor systemIndigoColor],1},};
-      for(int i=0;i<1;++i){ CGRect f=ex[i].frame; NSString *pf=[NSString stringWithUTF8String:ex[i].name];
-        if(!shareLayout) BO1LoadOneButton(layoutDefaults,pf,screen.size.width,screen.size.height,&f,ex[i].anchorRight);
-        unsigned short bit=ex[i].bit;
-        BO1ActionButton *b=[[BO1ActionButton alloc] initWithFrame:f title:[NSString stringWithUTF8String:ex[i].title] color:ex[i].color held:^(BOOL held){ IOS_SetExtraButton(bit,held?1:0); }];
-        b.autoresizingMask=ex[i].anchorRight?(UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleTopMargin):(UIViewAutoresizingFlexibleRightMargin|UIViewAutoresizingFlexibleTopMargin);
-        [b setEditName:[NSString stringWithUTF8String:ex[i].title]]; [root addSubview:b]; s_extraButtons[i]=b; BO1ApplySavedOpacity(b,layoutDefaults,pf); }
-      printf("layoutexport: extra crouch/tact/slot defaults baked, saved overrides\n"); }
+    { /*EXTRA: CROUCH + one small top DPAD stick, whole game*/
+      CGRect f=CGRectMake(screen.size.width-90,screen.size.height-66,76,76);
+      if(!shareLayout) BO1LoadOneButton(layoutDefaults,@"BO1Crouch",screen.size.width,screen.size.height,&f,1);
+      BO1ActionButton *crouch=[[BO1ActionButton alloc] initWithFrame:f title:@"CROUCH" color:[UIColor systemIndigoColor] held:^(BOOL held){ IOS_SetExtraButton(0x2000,held?1:0); }];
+      crouch.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleTopMargin;
+      [crouch setEditName:@"CROUCH"]; [root addSubview:crouch]; s_extraButtons[0]=crouch; BO1ApplySavedOpacity(crouch,layoutDefaults,@"BO1Crouch");
+      CGRect df=CGRectMake(screen.size.width/2-28,screen.size.height-366,56,56);
+      if(!shareLayout) BO1LoadOneButton(layoutDefaults,@"BO1DpadStick",screen.size.width,screen.size.height,&df,1);
+      BO1DpadStick *dpad=[[BO1DpadStick alloc] initWithFrame:df];
+      dpad.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleRightMargin|UIViewAutoresizingFlexibleTopMargin;
+      [root addSubview:dpad]; s_extraButtons[1]=dpad; BO1ApplySavedOpacity(dpad,layoutDefaults,@"BO1DpadStick");
+      printf("verdict: item=32 name=dpad-stick result=ARMED evidence=stick=1 size=56 top=1 dragSelect=seamless longPress=stay wholeGame=1 build=DPADSTICK\n"); fflush(stdout); }
     // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
     // tap-to-click did nothing (the engine ignores the synthetic mouse
     // event), so menus are navigated with real arrow/Enter keys. Each
@@ -3210,7 +3303,7 @@ static void BO1UpdateHideButton(void) {
     s_aimButton.hidden = YES;
     s_changeGunButton.hidden = YES;
     s_grenadeButton.hidden = YES;
-    for(int i=0;i<1;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=YES;
+    for(int i=0;i<2;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=YES;
     s_menuUpButton.hidden = YES;
     s_menuDownButton.hidden = YES;
     s_menuLeftButton.hidden = YES;

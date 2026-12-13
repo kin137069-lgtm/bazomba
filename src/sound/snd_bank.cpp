@@ -45,7 +45,7 @@ void __cdecl SND_AddBank(SndBank *bank)
 {
     Sys_EnterCriticalSection(CRITSECT_SOUND_BANK);
     iassert(bank);
-    iassert(g_snd_bankCount <= SND_MAX_BANKS);
+    if ( g_snd_bankCount >= SND_MAX_BANKS ) { Sys_LeaveCriticalSection(CRITSECT_SOUND_BANK); return; } /*MEMFIX OOB at ==max*/
     if ( !g_snd_bankCount )
         memset(g_snd_banks, 0, sizeof(g_snd_banks));
     g_snd_banks[g_snd_bankCount++] = bank;
@@ -135,7 +135,7 @@ void __cdecl SND_AddPatch(SndPatch *patch)
     Sys_EnterCriticalSection(CRITSECT_SOUND_BANK);
 
     iassert(patch);
-    iassert(g_snd_patchCount <= SND_MAX_PATCHES);
+    if ( g_snd_patchCount >= SND_MAX_PATCHES ) { Sys_LeaveCriticalSection(CRITSECT_SOUND_BANK); return; } /*MEMFIX OOB at ==max*/
 
     if ( !g_snd_patchCount )
     {

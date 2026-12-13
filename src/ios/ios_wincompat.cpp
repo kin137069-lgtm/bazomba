@@ -1000,9 +1000,19 @@ static std::map<void *, size_t> s_vmem; // base -> size
 
 LPVOID VirtualAlloc(LPVOID address, SIZE_T size, DWORD type, DWORD protect)
 {
-    // Committing inside a prior reservation: memory is already backed.
-    if (address && (type & MEM_COMMIT) && !(type & MEM_RESERVE))
+    // MEMFIX commit inside reservation: make pages accessible (reserve is PROT_NONE).
+    if (address && (type & MEM_COMMIT) && !(type & MEM_RESERVE)) {
+        int prot = PROT_READ | PROT_WRITE;
+        if (protect == PAGE_READONLY) prot = PROT_READ;
+        else if (protect == PAGE_EXECUTE_READ) prot = PROT_READ | PROT_EXEC;
+        else if (protect == PAGE_EXECUTE_READWRITE) prot = PROT_READ | PROT_WRITE | PROT_EXEC;
+        else if (protect == PAGE_NOACCESS) prot = PROT_NONE;
+        long ps = sysconf(_SC_PAGESIZE); if (ps <= 0) ps = 16384;
+        uintptr_t a = (uintptr_t)address & ~(uintptr_t)(ps - 1);
+        uintptr_t e = ((uintptr_t)address + size + ps - 1) & ~(uintptr_t)(ps - 1);
+        if (e > a && mprotect((void *)a, e - a, prot) != 0) return NULL;
         return address;
+    }
     if (!(type & (MEM_RESERVE | MEM_COMMIT))) return NULL;
     if (size == 0) size = 4096;
     size_t rounded = (size + 4095) & ~(size_t)4095;
@@ -1011,12 +1021,13 @@ LPVOID VirtualAlloc(LPVOID address, SIZE_T size, DWORD type, DWORD protect)
     else if (protect == PAGE_EXECUTE_READ) prot = PROT_READ | PROT_EXEC;
     else if (protect == PAGE_EXECUTE_READWRITE) prot = PROT_READ | PROT_WRITE | PROT_EXEC;
     else if (protect == PAGE_NOACCESS) prot = PROT_NONE;
+    if ((type & MEM_RESERVE) && !(type & MEM_COMMIT)) prot = PROT_NONE; /*MEMFIX clean reserve*/
     void *p = mmap(NULL, rounded, prot, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (p == MAP_FAILED) {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
     }
-    memset(p, 0, rounded);
+    /*MEMFIX: anon mmap is zero-fill on fault; memset dirtied whole arena (PMem 328MB+hunk) into compressed footprint.*/
     {
         std::lock_guard<std::mutex> lock(s_vmemMutex);
         s_vmem[p] = rounded;
@@ -1024,7 +1035,7 @@ LPVOID VirtualAlloc(LPVOID address, SIZE_T size, DWORD type, DWORD protect)
     return p;
 }
 
-BOOL VirtualFree(LPVOID address, SIZE_T, DWORD type)
+BOOL VirtualFree(LPVOID address, SIZE_T size, DWORD type)
 {
     if (type & MEM_RELEASE) {
         std::lock_guard<std::mutex> lock(s_vmemMutex);
@@ -1034,8 +1045,14 @@ BOOL VirtualFree(LPVOID address, SIZE_T, DWORD type)
         s_vmem.erase(it);
         return munmap(address, size) == 0;
     }
-    // MEM_DECOMMIT keeps the mapping (our reserve already committed real
-    // memory), so it is a no-op.
+    if (type & MEM_DECOMMIT) {
+        /*MEMFIX: return pages, keep mapping; refault reads zero (Windows decommit semantics).*/
+        long ps = sysconf(_SC_PAGESIZE); if (ps <= 0) ps = 16384;
+        uintptr_t a = ((uintptr_t)address + ps - 1) & ~(uintptr_t)(ps - 1);
+        uintptr_t e = (uintptr_t)address + size; e &= ~(uintptr_t)(ps - 1);
+        if (e > a) madvise((void *)a, e - a, MADV_DONTNEED);
+        return TRUE;
+    }
     return TRUE;
 }
 

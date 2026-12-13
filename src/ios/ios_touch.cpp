@@ -179,29 +179,25 @@ extern "C" int IOS_KnifeHeld(void) { return s_buttonKnifeHeld; }
 // threshold is a HOLD (use) and reports held while the finger stays
 // down. The engine's interact needs the button held to complete, so a
 // one-frame pulse only reloads.
-#define IOS_USE_HOLD_MS 300 // press longer than this is a hold (use)
-static unsigned int s_usePressStartMs = 0; // Sys_Milliseconds at press down
-static int s_useTapPulse = 0; // frames of reload pulse left after a tap
+/*USEFIX Moon mask: report X held immediately on press (old 300ms delay +
+  one-caller tap pulse could miss prompt/frame), keep minimum 150ms window
+  so press+release between frames still reaches engine. Non-consuming:
+  every XInput poll in window sees held. Reload AIM untoggle on press.*/
+#define IOS_USE_MIN_MS 150
+static unsigned int s_usePressStartMs = 0;
 extern "C" void IOS_SetButtonUse(int held) {
-    if (held && !s_buttonUseHeld) {
-        s_usePressStartMs = Sys_Milliseconds();
-    } else if (!held && s_buttonUseHeld) {
-        // Released: a short press is a tap (reload). Pulse one frame.
-        unsigned int heldMs = Sys_Milliseconds() - s_usePressStartMs;
-        if (heldMs < IOS_USE_HOLD_MS) {s_useTapPulse=1; IOS_AimUntoggle("reload");}
-    }
-    s_buttonUseHeld = held ? 1 : 0;
+    held = held ? 1 : 0;
+    if (held == s_buttonUseHeld) return;
+    s_buttonUseHeld = held;
+    unsigned now = Sys_Milliseconds();
+    if (held) { s_usePressStartMs = now; IOS_AimUntoggle("reload"); }
+    printf("verdict: item=31 name=use-interact result=ARMED evidence=event=%s heldMs=%u immediate=1 minMs=%d build=USEFIX\n",
+           held ? "press" : "release", held ? 0 : now - s_usePressStartMs, IOS_USE_MIN_MS);
+    fflush(stdout);
 }
 extern "C" int IOS_UseHeld(void) {
-    if (s_useTapPulse > 0) {
-        // Tap pulse: one frame of held, then clear (reload only).
-        s_useTapPulse = 0;
-        return 1;
-    }
-    if (!s_buttonUseHeld) return 0;
-    // Held: only report it once past the hold threshold (use).
-    unsigned int heldMs = Sys_Milliseconds() - s_usePressStartMs;
-    return (heldMs >= IOS_USE_HOLD_MS) ? 1 : 0;
+    if (s_buttonUseHeld) return 1;
+    return (s_usePressStartMs && Sys_Milliseconds() - s_usePressStartMs < IOS_USE_MIN_MS) ? 1 : 0;
 }
 // Run zone: the Run button's frame (set by ios_main.mm). While the move
 // finger is inside it, sprint is held. 1 = the move finger is in the zone.
@@ -250,7 +246,7 @@ extern "C" int IOS_TactHeld(void){ return (s_buttonChangeGunHeld&&Sys_Millisecon
 extern "C" void IOS_SetButtonGrenade(int held) { s_buttonGrenadeHeld = held ? 1 : 0; }
 extern "C" int IOS_GrenadeHeld(void) { return s_buttonGrenadeHeld; }
 static unsigned short s_extraButtons=0;
-extern "C" void IOS_SetExtraButton(unsigned short bit,int held){ if(held)s_extraButtons|=bit; else s_extraButtons&=~bit; printf("verdict: item=extra-buttons name=crouch-tact-slot result=ARMED evidence=bit=0x%04x held=%d mask=0x%04x\n",bit,held,s_extraButtons); fflush(stdout); }
+extern "C" void IOS_SetExtraButton(unsigned short bit,int held){ if(held)s_extraButtons|=bit; else s_extraButtons&=~bit; printf("verdict: item=32 name=dpad-top result=ARMED evidence=crouch-tact-slot result=ARMED evidence=bit=0x%04x held=%d mask=0x%04x\n",bit,held,s_extraButtons); fflush(stdout); }
 extern "C" unsigned short IOS_ExtraButtons(void){return s_extraButtons;}
 
 // Accumulated look deltas (pixels, sensitivity already applied).

@@ -672,13 +672,15 @@ void PrewarmUnloadSweepZone(const char *zoneName) {
     // dangling names; building zones/order/markers are unchanged.
     {
         const int before = Scr_GetStringUsage(SCRIPTINSTANCE_SERVER);
+        const int cBefore = Scr_GetStringUsage(SCRIPTINSTANCE_CLIENT);
         DB_FreeUnusedResources();
         const int after = Scr_GetStringUsage(SCRIPTINSTANCE_SERVER);
-        Metal_Log("blackfix2: mt-cleanup zone=%s stringUsageBefore=%d stringUsageAfter=%d build=BLACKFIX2",
-                  zoneName ? zoneName : "?", before, after);
-        IOS_Verdict(30, "mt-cleanup", after < 65535 ? "PASS" : "FAIL",
-                    "zone=%s before=%d after=%d build=BLACKFIX2",
-                    zoneName ? zoneName : "?", before, after);
+        const int cAfter = Scr_GetStringUsage(SCRIPTINSTANCE_CLIENT);
+        Metal_Log("memfix: mt-cleanup zone=%s serverBefore=%d serverAfter=%d clientBefore=%d clientAfter=%d build=MEMFIX",
+                  zoneName ? zoneName : "?", before, after, cBefore, cAfter);
+        IOS_Verdict(30, "mt-cleanup", (after < 65535 && cAfter < 65535) ? "PASS" : "FAIL",
+                    "zone=%s server=%d->%d client=%d->%d build=MEMFIX",
+                    zoneName ? zoneName : "?", before, after, cBefore, cAfter);
     }
 }
 

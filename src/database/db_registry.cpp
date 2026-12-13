@@ -49,6 +49,9 @@ extern bool g_minimumFastFileLoaded;                                        // d
 #include <client/cl_keys.h>
 #include <win32/win_input.h>
 #include <client_mp/cl_scrn_mp.h>
+#ifdef KISAK_IOS
+extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*MEMFIX*/
+#endif
 
 
 // FILLPOOL (2026-12-11): the archive fill loads+unloads 40 zones in ONE
@@ -4545,7 +4548,14 @@ void DB_TryLoadXFile()
         for ( j = 0; j < zoneInfoCount; ++j )
         {
             PROF_SCOPED_RUNTIME_NAME(g_zoneInfo[j].name);
-            if ( !DB_TryLoadXFileInternal(g_zoneInfo[j].name, g_zoneInfo[j].flags) )
+#ifdef KISAK_IOS
+            void *iosPool = IOS_PoolPush(); /*MEMFIX drain per zone load*/
+#endif
+            bool iosLoaded = DB_TryLoadXFileInternal(g_zoneInfo[j].name, g_zoneInfo[j].flags);
+#ifdef KISAK_IOS
+            IOS_PoolPop(iosPool);
+#endif
+            if ( !iosLoaded )
             {
                 v0 = strstr(g_zoneInfo[j].name, "_xpatch");
                 if ( v0 )

@@ -1437,7 +1437,9 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             // newBinaryArchiveWithDescriptor was invisible.
             Metal_Log("blackfix2: prior archive load start path=%s bytes=%lld footprintMB=%llu build=BLACKFIX2",
                       ents[i].path.c_str(), ents[i].bytes, fpBefore);
-            if (fpBefore >= 1400) {
+            /*MEMFIX projected gate: total priors <=256MB and fp+fileMB<1800; file stays on disk, building never skipped.*/
+            if (fpBefore >= 1400 || totalBytes + ents[i].bytes > (256ll<<20) ||
+                fpBefore + (unsigned long long)(ents[i].bytes>>20) >= 1800) {
                 Metal_Log("ramtricks3: prior archive load gated footprintMB=%llu loaded=%zu remaining=%zu build=RAMTRICKS3",
                           fpBefore, g_priorSessionArchives.size(), ents.size() - i);
                 break;
@@ -1877,7 +1879,22 @@ id<MTLBinaryArchive> Metal_GetShaderArchive(id<MTLDevice> device)
 // MTLPipelineOptionFailOnBinaryArchiveMiss,
 // -[MTLBinaryArchive addRenderPipelineFunctionsWithDescriptor:error:]
 // (all iOS 14+; deployment target is 17.0).
+static id<MTLRenderPipelineState> Metal_CreateRenderPipelineInner(id<MTLDevice> device,
+                                                      MTLRenderPipelineDescriptor *desc,
+                                                      NSError **outError);
 id<MTLRenderPipelineState> Metal_CreateRenderPipeline(id<MTLDevice> device,
+                                                      MTLRenderPipelineDescriptor *desc,
+                                                      NSError **outError)
+{
+    /*MEMFIX drain archive/descriptor temporaries per pipeline; retain results across drain.*/
+    @autoreleasepool {
+        NSError *err = nil;
+        id<MTLRenderPipelineState> p = Metal_CreateRenderPipelineInner(device, desc, &err);
+        if (outError) *outError = [err retain];
+        return p; /*new* = +1, survives drain*/
+    }
+}
+static id<MTLRenderPipelineState> Metal_CreateRenderPipelineInner(id<MTLDevice> device,
                                                       MTLRenderPipelineDescriptor *desc,
                                                       NSError **outError)
 {

@@ -65,6 +65,11 @@ void IOS_DiagRunButton(void *runButton, int runHiddenFlag);
 // state (AudioUnit up, frames played/submitted, ring used, starved).
 // Call every ~10 s from a timer. One concise line per sample.
 void IOS_DiagTick(void);
+// MEMFIX pool drain: engine/DB threads have no runloop pool; temporaries
+// accumulated until jetsam (logs1555 compressed GBs, draws=0). Push/pop
+// around bounded work units only. Pop returns drain count.
+void *IOS_PoolPush(void);
+unsigned IOS_PoolPop(void *pool);
 
 // Mark a clean foreground exit: called when the app backgrounds or is
 // about to terminate. If the next launch finds no clean marker, the
