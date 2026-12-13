@@ -9,6 +9,7 @@
 // moved it out of Library/Caches so iOS cannot purge it) — precache
 // OFF, on-demand pipelines only, live-pipeline cap 300.
 #import <UIKit/UIKit.h>
+#import <objc/objc.h> /*MEMFIX autoreleasePoolPush/Pop ARC*/
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <AVFoundation/AVFoundation.h> // build Q: AVAudioSessionInterruptionNotification
@@ -59,10 +60,10 @@ extern "C" void NX_DxvkConfigure(const char *executable);
 static char s_gameDir[1024];
 static char s_docsDir[1024];
 extern "C" const char *IOS_GetGameDir(void) { return s_gameDir; }
-extern "C" void *IOS_PoolPush(void) { return [[NSAutoreleasePool alloc] init]; }
+extern "C" void *IOS_PoolPush(void) { return objc_autoreleasePoolPush(); }
 extern "C" unsigned IOS_PoolPop(void *pool) {
     static std::atomic<unsigned> drains{0};
-    [(NSAutoreleasePool *)pool drain];
+    objc_autoreleasePoolPop(pool);
     unsigned n = drains.fetch_add(1) + 1;
     if (n == 1 || (n % 500) == 0)
         printf("verdict: item=33 name=memfix-pool result=ARMED evidence=drains=%u build=MEMFIX\n", n), fflush(stdout);
@@ -909,6 +910,7 @@ static UITouch *s_runFallbackTouch = nil;
 // it survives relaunch. The opacity slider (BO1EditUI) sets the whole
 // view's alpha.
 @interface BO1FireButton : UIView {
+    int _touchCount;
     CGPoint _dragOffset; // touch point minus button centre, for dragging
     CGPoint _aimLast;    // fix-16: last touch point for slide-to-aim
 }
@@ -1297,6 +1299,8 @@ static UITouch *s_runFallbackTouch = nil;
             fflush(stdout);
         }
     }
+    _touchCount += (int)[touches count];
+    if (_touchCount > (int)[touches count]) return;
     [self setHeld:YES];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1339,7 +1343,10 @@ static UITouch *s_runFallbackTouch = nil;
         BO1SaveButtonLayout();
         return;
     }
-    (void)touches; (void)event;
+    (void)event;
+    _touchCount -= (int)[touches count];
+    if (_touchCount > 0) return;
+    _touchCount = 0;
     [self setHeld:NO];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1347,7 +1354,10 @@ static UITouch *s_runFallbackTouch = nil;
         BO1SaveButtonLayout();
         return;
     }
-    (void)touches; (void)event;
+    (void)event;
+    _touchCount -= (int)[touches count];
+    if (_touchCount > 0) return;
+    _touchCount = 0;
     [self setHeld:NO];
 }
 @end
