@@ -4682,9 +4682,28 @@ int __cdecl DB_TryLoadXFileInternal(const char *zoneName, int zoneFlags)
         DB_BuildOSPath(zoneName, ".ff", 0x100u, filename);
     }
 #endif
+#ifdef KISAK_64BIT
+    // PATCHUI (2026-12-13): when the .kbz twin exists the .ff content is
+    // never read, so open the .kbz first. A missing zone/english/patch_ui.ff
+    // (nested LiveContainer installs) no longer logs a CreateFileA failure
+    // into crash-report.log before the fallback runs.
+    zoneFile = (void *)-1;
+    if ( DB_KbzExists(zoneName) )
+    {
+        char kbzPath[512];
+        Com_sprintf(kbzPath, sizeof(kbzPath), "%s/kbz/%s.kbz",
+                    Sys_KbzInstallDir(), zoneName);
+        zoneFile = CreateFileA(kbzPath, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
+        if ( zoneFile != (void *)-1 )
+            Com_Printf(16, "patchui: zone '%s' loading from .kbz (ff probe skipped)\n", zoneName);
+    }
+    if ( zoneFile == (void *)-1 )
+#endif
+    {
     zoneFile = CreateFileA(filename, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
     if ( zoneFile == (void *)-1 )
         DB_ModXFileHandle(zoneName, &zoneFile, &zoneDir);
+    }
 #ifdef KISAK_64BIT
     // KBZPROBE (2026-12-13): the .ff content is never read on 64-bit;
     // DB_TryLoadKbz loads kbz/<zone>.kbz. If the .ff was deleted as a

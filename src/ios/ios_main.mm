@@ -2929,7 +2929,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     (void)tableView;
     // Section 0 Controls: Edit Controls + Hide Touch Controls.
     // Section 1 Graphics: Resolution only (FPSFREE: Frame Rate row removed).
-    return 2; // Controls 2, Graphics: Resolution + FPS Counter
+    return section == 0 ? 2 : 3; // Controls 2, Graphics: Resolution + FPS Counter + FOV
 }
 // HIDECTL: flip the hide-all toggle, persist it, apply immediately.
 // The gear stays visible, so this screen is always reachable again.
@@ -2951,6 +2951,21 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     BO1UpdateFPSLabel();
     IOS_Verdict(37, "fps-counter", "ARMED",
         "show=%d source=presentedFrames persisted=1 build=FPSCOUNT", sw.on ? 1 : 0);
+}
+- (void)fovChanged:(UISlider *)sl {
+    // FOV (2026-12-13): real field-of-view. CG_UpdateFov copies
+    // cg_fov_default into cg_fov every frame, so set the default dvar
+    // through the engine command queue; persist for next launch.
+    float v = roundf(sl.value);
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setFloat:v forKey:@"BO1FOV"];
+    [d synchronize];
+    extern void Cbuf_AddText(int localClientNum, const char *text);
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "cg_fov_default %.0f\ncg_fov %.0f\n", v, v);
+    Cbuf_AddText(0, cmd);
+    IOS_Verdict(42, "fov", "ARMED",
+        "fov=%.0f dvar=cg_fov_default persisted=1 build=FOVSET", v);
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
@@ -2991,6 +3006,18 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         [sw addTarget:self action:@selector(fpsCounterChanged:)
      forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sw;
+    } else if (indexPath.row == 2) {
+        float cur = [[NSUserDefaults standardUserDefaults] floatForKey:@"BO1FOV"];
+        if (cur < 55.0f || cur > 120.0f) cur = 65.0f;
+        cell.textLabel.text = @"FOV";
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%.0f", cur];
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 150, 30)];
+        sl.minimumValue = 55.0f; sl.maximumValue = 120.0f; sl.value = cur;
+        [sl addTarget:self action:@selector(fovChanged:)
+     forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sl;
     } else {
         // Resolution: shows the current setting; tapping cycles it.
         // Applies on the next launch (r_mode is latched at launch).
@@ -3003,8 +3030,8 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.row == 1) {
-        // HIDECTL / FPS Counter rows: switch handles it.
+    if (indexPath.row == 1 || (indexPath.section == 1 && indexPath.row == 2)) {
+        // HIDECTL / FPS Counter / FOV rows: control handles it.
         return;
     }
     if (indexPath.section == 0) {
