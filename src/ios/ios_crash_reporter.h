@@ -27,7 +27,7 @@ extern "C" {
 // Install the reporter: open (or create) Documents/crash-report.log,
 // write a launch header, and install the signal + exception handlers.
 // Call once at startup, after the game dir is known.
-void IOS_InstallCrashReporter(const char *gameDir);
+void IOS_InstallCrashReporter(const char *docsDir, const char *gameDir); // BLACKFIX
 
 // Append one timestamped line to the persistent crash report (and to
 // stderr, so it also shows in kisakblack.log).

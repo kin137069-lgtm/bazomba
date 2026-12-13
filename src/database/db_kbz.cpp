@@ -37,6 +37,11 @@ extern volatile int g_totalSize;
 extern volatile unsigned int g_loadedSize;
 extern int g_trackLoadProgress;
 #include <clientscript/cscr_stringlist.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#include <unistd.h>
+extern "C" unsigned long long IOS_RamCapCleanNow(const char *phase);
+#endif
 
 
 static void kbzProgress(size_t completed, size_t total)
@@ -437,6 +442,19 @@ void DB_KbzAbortImageBatch()
 
 static void flushImages(KbzBuildCtx &ctx)
 {
+#if defined(__APPLE__)
+    // BLACKFIX (logs-1520): pace image batches only when footprint is
+    // already in the danger zone (>=2200 MB). Working phones below the
+    // gate are untouched; above it, return freed staging pages and give
+    // the compressor a bounded moment before the next batch. Bounded
+    // (max ~500 ms per batch) so loading/building can never get stuck.
+    if (!ctx.pendingFiles.empty() && IOS_RamCapCleanNow("blackfix-image") >= 2200) {
+        for (int i = 0; i < 10 && IOS_RamCapCleanNow("blackfix-image") >= 2200; ++i) {
+            malloc_zone_pressure_relief(nullptr, 64u << 20);
+            usleep(50 * 1000);
+        }
+    }
+#endif
     if (!ctx.pendingFiles.empty())
         imageReadPool().read(ctx.pendingFiles.data(), ctx.pendingFiles.size(),
                              loadingBehindMenu() ? kBackgroundReaderThreads : kReaderThreads);

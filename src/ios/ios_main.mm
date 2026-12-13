@@ -739,7 +739,7 @@ static void BO1SelectDataRoot(void) {
         snprintf(s_gameDir, sizeof(s_gameDir), "%s", candidates[best]);
     }
     IOS_Verdict(26, "data-root", bestScore >= 60 ? "PASS" : "ARMED",
-                "selected=%s score=%d docs=%s build=PEOPLEFIX", s_gameDir, bestScore, s_docsDir);
+                "selected=%s score=%d docs=%s build=BLACKFIX", s_gameDir, bestScore, s_docsDir);
 }
 extern "C" void IOS_DataInventoryGate(const char *gameDir) {
     int waitedSec = 0;
@@ -769,7 +769,7 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
                  "Waiting — this screen clears by itself when the files arrive.");
         IOS_ShaderProgress(text, -1.0f);
         IOS_DiagNote("errpop: waiting for missing data missing=%d waitedSec=%d", miss, waitedSec);
-        IOS_Verdict(15, "missing-popup", "ARMED", "waiting=1 missing=%d waitedSec=%d gameDir=%s path=ON-MY-IPHONE/BO1/BO1 build=POPUPPATH", miss, waitedSec, gameDir);
+        IOS_Verdict(15, "missing-popup", "ARMED", "waiting=1 missing=%d waitedSec=%d gameDir=%s path=SideStore:ON-MY-IPHONE/BO1/BO1+LiveContainer:BO1-Documents/BO1 build=BLACKFIX", miss, waitedSec, gameDir);
         sleep(2); waitedSec += 2;
     }
 }
@@ -2884,7 +2884,9 @@ static void BO1UpdateHideButton(void) {
     [[NSFileManager defaultManager] createDirectoryAtPath:gameDir withIntermediateDirectories:YES attributes:nil error:nil];
     strncpy(s_docsDir, [[docs firstObject] UTF8String], sizeof(s_docsDir) - 1);
     strncpy(s_gameDir, [gameDir UTF8String], sizeof(s_gameDir) - 1);
-    BO1SelectDataRoot();
+    // BLACKFIX: BO1SelectDataRoot runs after log/diag init below; its
+    // dataroot lines were previously written before ios-diag.log was
+    // open and silently lost.
     // FPSFREE: drop the removed cap's saved value so nothing reads it.
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"BO1FpsCap"];
 
@@ -2900,13 +2902,14 @@ static void BO1UpdateHideButton(void) {
 
     // Advanced error/crash reporter: persistent Documents/crash-report.log
     // plus fatal-signal and uncaught-exception handlers.
-    IOS_InstallCrashReporter(s_gameDir);
+    IOS_InstallCrashReporter(s_docsDir, s_gameDir); // BLACKFIX logs in Documents
 
     // In-app diagnostics tool (ios_diag): checks geometry, memory, sound
     // and silent deaths from inside the app and writes them to
     // Documents/ios-diag.log, so the player never has to check Analytics
     // or take screenshots for us.
-    IOS_DiagInit(s_gameDir);
+    IOS_DiagInit(s_docsDir, s_gameDir); // BLACKFIX logs in Documents
+    BO1SelectDataRoot();
 
     // Build Q (L4): resume audio when an AVAudioSession interruption ends
     // (phone call, Siri, etc.). The AudioUnit is never restarted otherwise,
@@ -3500,7 +3503,11 @@ static void BO1UpdateHideButton(void) {
     // it asks the system to rotate the interface to landscape.
     if (@available(iOS 16.0, *)) {
         UIWindowScene *scene = (UIWindowScene *)self.window.windowScene;
-        if (scene) {
+        // BLACKFIX (logs-1520): window already landscape 1194x834 on
+        // LiveContainer; requesting geometry anyway logged "windowing
+        // mode does not allow" every launch. Only request when portrait.
+        const CGRect wb = self.window.bounds;
+        if (scene && wb.size.height > wb.size.width) {
             UIWindowSceneGeometryPreferencesIOS *prefs =
                 [[UIWindowSceneGeometryPreferencesIOS alloc]
                     initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
@@ -3775,49 +3782,31 @@ static void BO1UpdateHideButton(void) {
     // even though the case-insensitive fix is in and the file exists on the
     // phone. Print exactly what the app sees so the next log settles it:
     // which folders/files exist, and what is actually inside zone/.
-    printf("bazomba diag: build casefix-diag-1\n");
     {
+        // BLACKFIX: one summary line instead of ~50 stat/opendir lines
+        // with full container paths every launch (logs-1520 spam). The
+        // missing-video fact is kept as a count; datainv lines above
+        // already name the real data root and file counts.
         struct stat st;
         const char *paths[] = {
-            "", "/zone", "/zone/English", "/zone/english",
-            "/zone/Common", "/zone/common",
-            "/zone/English/en_code_pre_gfx.ff",
-            "/zone/english/en_code_pre_gfx.ff",
-            "/main/fileSysCheck.cfg", "/kbz",
-            // DIAG (metal): treyarch.bik opens but int_screens/cuba_load
-            // do not (23:28 test) — same open path for all three, so print
-            // exactly which .bik files the running app can see.
-            "/main/video", "/main/video/treyarch.bik",
-            "/main/video/int_screens.bik", "/main/video/cuba_load.bik",
-            "/main/video/frontend.bik",
+            "/zone/English/en_code_pre_gfx.ff", "/main/fileSysCheck.cfg",
+            "/kbz", "/main/video/treyarch.bik",
+            "/main/video/int_screens.bik", "/main/video/frontend.bik",
         };
+        unsigned present = 0, videoPresent = 0;
         for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
             char buf[1200];
             snprintf(buf, sizeof(buf), "%s%s", s_gameDir, paths[i]);
-            if (stat(buf, &st) == 0)
-                printf("bazomba diag: stat %s -> exists (%lld bytes%s)\n",
-                       buf, (long long)st.st_size, S_ISDIR(st.st_mode) ? ", dir" : "");
-            else
-                printf("bazomba diag: stat %s -> MISSING (%s)\n", buf, strerror(errno));
-        }
-        const char *listDirs[] = { "/zone", "/zone/English", "/main/video" };
-        for (size_t which = 0; which < sizeof(listDirs) / sizeof(listDirs[0]); ++which) {
-            char dirbuf[1200];
-            snprintf(dirbuf, sizeof(dirbuf), "%s%s", s_gameDir, listDirs[which]);
-            DIR *d = opendir(dirbuf);
-            if (!d) {
-                printf("bazomba diag: opendir %s -> FAILED (%s)\n", dirbuf, strerror(errno));
-                continue;
+            if (stat(buf, &st) == 0) {
+                ++present;
+                if (i >= 3) ++videoPresent;
             }
-            printf("bazomba diag: entries in %s:\n", dirbuf);
-            struct dirent *ent;
-            int n = 0;
-            while ((ent = readdir(d)) != NULL && n < 12) {
-                printf("bazomba diag:   [%s]\n", ent->d_name);
-                ++n;
-            }
-            closedir(d);
         }
+        printf("bazomba diag: blackfix paths present=%u/6 videoPresent=%u/3 gameDir=%s build=BLACKFIX\n",
+               present, videoPresent, s_gameDir);
+        fflush(stdout);
+        IOS_DiagNote("blackfix: paths present=%u/6 videoPresent=%u/3 gameDir=%s build=BLACKFIX",
+                     present, videoPresent, s_gameDir);
     }
 
     // WinMain never returns (infinite Com_Frame loop), on a background

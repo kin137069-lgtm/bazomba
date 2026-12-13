@@ -1647,10 +1647,11 @@ bool Metal_MaybeSerializeArchive(bool force) {
                 std::chrono::steady_clock::now() - serializeStart).count();
             g_logSerializeUsTotal.fetch_add((uint64_t)(failMs * 1000.0),
                                             std::memory_order_relaxed); // LOGSYS
-            Metal_Log("shader cache: archive serialize failed (%s) — %u failures this session (%u consecutive primary, %u since last success) path=%s dirtyBefore=%u serializeMs=%.0f",
-                      err ? [[err localizedDescription] UTF8String] : "unknown error",
-                      s_serializeFailures, g_serializeConsecutiveFails,
-                      s_serializeFailsSinceSuccess, path, dirtyBefore, failMs);
+            if (s_serializeFailures == 1 || (s_serializeFailures % 20) == 0)
+                Metal_Log("shader cache: archive serialize failed (%s) — %u failures this session (%u consecutive primary, %u since last success) path=%s dirtyBefore=%u serializeMs=%.0f build=BLACKFIX",
+                          err ? [[err localizedDescription] UTF8String] : "unknown error",
+                          s_serializeFailures, g_serializeConsecutiveFails,
+                          s_serializeFailsSinceSuccess, path, dirtyBefore, failMs);
             return false;
         }
         dirty.fetch_sub(dirtyBefore, std::memory_order_acq_rel); // FIXALL item8: adds during serialize stay dirty
@@ -1799,7 +1800,14 @@ void Metal_FnCacheInsertLocked(uint64_t hash, uint64_t hash2,
                                unsigned tokenCount, id<MTLDevice> device,
                                id<MTLLibrary> library,
                                id<MTLFunction> function, const MslShaderInfo &info) {
-    if (!library || !function) return;
+    // BLACKFIX (logs-1520): never retain the MTLLibrary. The function is
+    // the only object any caller reads; retaining 813 per-shader libraries
+    // (holder + fn-cache) matched the multi-GB pre-first-frame footprint
+    // on LiveContainer/M1 while texmem/Metal stayed tiny. Releasing our
+    // library reference cannot change the function, entry name, reflection
+    // or pipeline descriptor, so working phones keep identical shaders.
+    (void)library;
+    if (!function) return;
     auto it = g_fnCache.find(hash);
     if (it != g_fnCache.end()) {
         // First writer wins; upgrade unverified fields when this writer
@@ -1814,7 +1822,7 @@ void Metal_FnCacheInsertLocked(uint64_t hash, uint64_t hash2,
     }
     g_fnCacheLru.push_front(hash);
     MetalFnCacheEntry entry;
-    entry.library = library;
+    entry.library = nil; // BLACKFIX: function only, library released
     entry.function = function;
     entry.info = info;
     entry.lruIt = g_fnCacheLru.begin();
@@ -1922,7 +1930,14 @@ id<MTLRenderPipelineState> Metal_CreateRenderPipeline(id<MTLDevice> device,
         // back decays its contents, measured 2026-12-11).
         id<MTLBinaryArchive> addTarget = Metal_GetSessionArchive(device);
         NSError *aerr = nil;
-        if (addTarget && [addTarget addRenderPipelineFunctionsWithDescriptor:desc error:&aerr]) {
+        // BLACKFIX: add a copy with binaryArchives cleared. The lookup
+        // descriptor references the session archive itself; handing that
+        // self-referencing descriptor to addRenderPipelineFunctions is
+        // the serialize-poisoning shape behind "expecting 'fragment'
+        // stage" failures. Pipeline creation above is unchanged.
+        MTLRenderPipelineDescriptor *addDesc = [desc copy];
+        addDesc.binaryArchives = nil;
+        if (addTarget && [addTarget addRenderPipelineFunctionsWithDescriptor:addDesc error:&aerr]) {
             const unsigned adds = g_pipelineArchiveAdds.fetch_add(1, std::memory_order_acq_rel) + 1;
             g_archiveDirtyAdds.fetch_add(1, std::memory_order_acq_rel);
             Metal_NoteArchiveAddMs(std::chrono::duration<double, std::milli>(
@@ -2022,9 +2037,9 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
             sh->bytecodeSize = 0;
             Metal_SyncShaderCpuCountLocked(sh); // P8: CPU copies released
             sh->contentHash = hash;
-            sh->library = cached.library;
+            sh->library = nil; // BLACKFIX: do not retain per-shader libraries
             sh->function = cached.function;
-            Metal_SetShaderLibKindLocked(sh, 1); // P8: library live (shared)
+            Metal_SetShaderLibKindLocked(sh, 0); // BLACKFIX: no library held
             Metal_FillReflection(sh, &cached.info);
             sh->compiled = true;
             sh->compileFailed = false;
@@ -2170,7 +2185,7 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
     auto compileEnd = std::chrono::steady_clock::now();
     double compileMs = std::chrono::duration<double, std::milli>(compileEnd - compileStart).count();
     static std::atomic<unsigned> s_compileLog{0};
-    if (compileMs > 5.0 || (s_compileLog.fetch_add(1, std::memory_order_relaxed) % 100) == 0)
+    if (compileMs > 50.0 || (s_compileLog.fetch_add(1, std::memory_order_relaxed) % 500) == 0) // BLACKFIX log spam
         Metal_Log("shadercompile: t=%.1f hash=%016llx stage=%s ms=%.1f srcCache=%s",
                   (double)Sys_Milliseconds() / 1000.0,
                   (unsigned long long)hash, sh->isPixel ? "ps" : "vs", compileMs,
@@ -2195,11 +2210,18 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
         ++g_shaderCompileFailed; // phase 3: pre-warm counter
         return false;
     }
-    sh->library = lib;
+    sh->library = nil; // BLACKFIX: release library, keep function only
     sh->function = fn;
     sh->compiled = true;
     sh->compileFailed = false;
-    Metal_SetShaderLibKindLocked(sh, 1); // P8: own library live
+    Metal_SetShaderLibKindLocked(sh, 0); // BLACKFIX: no library held
+    {
+        static std::atomic<unsigned> s_libReleased{0};
+        const unsigned released = s_libReleased.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (released == 1 || (released % 500) == 0)
+            Metal_Log("blackfix: librariesReleased=%u libHolders=0 fnCache=%zu footprintMB=%llu build=BLACKFIX",
+                      released, g_fnCache.size(), IOS_RamCapCleanNow("blackfix-lib"));
+    }
 
     // Phase 3 (pre-warm counters): one compile ran — split by
     // source-cache hit/miss and record the distinct hash. This is the

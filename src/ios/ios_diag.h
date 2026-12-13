@@ -38,7 +38,7 @@ extern "C" {
 // writes a session header, and reports whether the previous session ended
 // abnormally (killed in the foreground — the marker file was left behind).
 // Call once at startup, after the game dir is known.
-void IOS_DiagInit(const char *gameDir);
+void IOS_DiagInit(const char *docsDir, const char *gameDir); // BLACKFIX: logs always in Documents
 
 // Log the full display geometry: screen, window, root view, game view,
 // Metal layer bounds + drawableSize, interface orientation, key/visible,

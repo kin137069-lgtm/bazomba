@@ -168,15 +168,13 @@ static void crash_exception_handler(NSException *exception)
 // ---------------------------------------------------------------------------
 // Install.
 // ---------------------------------------------------------------------------
-void IOS_InstallCrashReporter(const char *gameDir)
+void IOS_InstallCrashReporter(const char *docsDir, const char *gameDir)
 {
-    // Report lives next to kisakblack.log: Documents/crash-report.log.
-    // gameDir is Documents/BO1 — strip the last component.
-    char docsDir[1100];
-    snprintf(docsDir, sizeof(docsDir), "%s", gameDir ? gameDir : "");
-    char *slash = strrchr(docsDir, '/');
-    if (slash)
-        *slash = 0;
+    // BLACKFIX (logs-1520): report lives next to kisakblack.log in the
+    // real Documents directory, passed explicitly. Deriving it by
+    // stripping one component from gameDir put it in Documents/BO1 when
+    // the selected root was Documents/BO1/BO1, splitting the log set.
+    if (!docsDir || !*docsDir) docsDir = gameDir ? gameDir : "";
 
     char path[1200];
     snprintf(path, sizeof(path), "%s/crash-report.log", docsDir);

@@ -244,7 +244,7 @@ extern "C" void IOS_RamCapStart(void) {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
     }).detach();
-    IOS_DiagNote("ramtricks: peak sampler started sampleMs=250 cleans=0 capMB=2500 build=RAMTRICKS5");
+    IOS_DiagNote("ramtricks: peak sampler started sampleMs=250 cleans=0 capMB=2500 build=BLACKFIX");
 }
 // FIXALL verdict hub + shared counters.
 static unsigned s_bgCounters[5] = {0,0,0,0,0};
@@ -264,7 +264,7 @@ void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
 // HITONLY: one shared build tag + session epoch on EVERY verdict
 // line. ios-diag.log is append-only across installs; untagged stale
 // FAILs from a previous build read as current (FINDINGS-0312 s1).
-static const char *kVerdictBuildTag = "RAMTRICKS5";
+static const char *kVerdictBuildTag = "BLACKFIX";
 static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
     char ev[768]; va_list ap; va_start(ap, evidenceFmt);
@@ -325,7 +325,8 @@ void IOS_DiagSummary(const char *category, const char *fmt, ...) {
     }
     if (!slot)
         return; // table full: drop (never happens with ~10 categories)
-    if (slot->lastEmit > 0 && now - slot->lastEmit < 1.0) {
+    const double interval = (strcmp(category, "black") == 0) ? 10.0 : 1.0; // BLACKFIX spam
+    if (slot->lastEmit > 0 && now - slot->lastEmit < interval) {
         ++slot->suppressed;
         return;
     }
@@ -477,11 +478,17 @@ static void IOS_DetectInstall(char *method, size_t methodLen,
     }
 }
 
-void IOS_DiagInit(const char *gameDir) {
+void IOS_DiagInit(const char *docsDir, const char *gameDir) {
     s_t0 = diagNow();
-    snprintf(s_diagLog, sizeof(s_diagLog), "%s/../ios-diag.log", gameDir);
-    snprintf(s_marker, sizeof(s_marker), "%s/../ios-diag-running", gameDir);
-    snprintf(s_diagOld, sizeof(s_diagOld), "%s/../ios-diag-old.log", gameDir);
+    // BLACKFIX (logs-1520): diag log always in real Documents, next to
+    // kisakblack.log. gameDir/../ split the set for nested roots
+    // (Documents/BO1/BO1 -> diag in Documents/BO1, kisak in Documents),
+    // which is why the sent ios-diag.log showed older missing=14
+    // sessions while kisakblack.log showed missing=0 black sessions.
+    const char *docs = (docsDir && *docsDir) ? docsDir : (gameDir ? gameDir : "");
+    snprintf(s_diagLog, sizeof(s_diagLog), "%s/ios-diag.log", docs);
+    snprintf(s_marker, sizeof(s_marker), "%s/ios-diag-running", docs);
+    snprintf(s_diagOld, sizeof(s_diagOld), "%s/ios-diag-old.log", docs);
     // sunfix (K): rotate ios-diag.log at a 2 MB cap. The log is
     // append-only and reached 8 MB, too big for Hamza to send through
     // the chat. Mirror the kisakblack rotation (ios_log.cpp
@@ -521,6 +528,9 @@ void IOS_DiagInit(const char *gameDir) {
         fclose(m);
     }
     diagWrite("diag tool started (ios-diag.log, append-only)");
+    IOS_Verdict(29, "blackfix-logs", "PASS",
+                "diag=%s docs=%s gameDir=%s logsTogether=Documents build=BLACKFIX",
+                s_diagLog, docs, gameDir ? gameDir : "?");
     IOS_RamCapStart(); // RAMCAP1MS: cap tool from first launch second
     s_verdictSessEpoch = (long long)time(NULL); // HITONLY session tag
     IOS_VerdictArmedAll();
@@ -856,15 +866,24 @@ void IOS_DiagTick(void) {
             { static CFAbsoluteTime s_lastRelief=0; // RAMTRICKS bounded relief 1/10s over 1800MB, not watchdog
               if (footprintMB>=1800 && nowT-s_lastRelief>=10.0){ s_lastRelief=nowT;
                 size_t ret=malloc_zone_pressure_relief(nullptr,(size_t)(footprintMB-1800)*1024*1024);
-                IOS_DiagNote("ramtricks: relief footprintMB=%llu returnedBytes=%zu build=RAMTRICKS5",(unsigned long long)footprintMB,ret); } }
+                IOS_DiagNote("ramtricks: relief footprintMB=%llu returnedBytes=%zu build=BLACKFIX",(unsigned long long)footprintMB,ret); } }
             unsigned lazyD=0,lazyU=0,lazyE=0; Metal_LazyShaderStats(&lazyD,&lazyU,&lazyE);
             unsigned drawsNow = Metal_GetLastFrameDraws();
             unsigned long long peakMB = s_ramCapPeakMB.load(std::memory_order_relaxed);
-            IOS_DiagNote("ramtricks: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 build=RAMTRICKS5",
+            IOS_DiagNote("ramtricks: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 build=BLACKFIX",
                          (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
-            IOS_Verdict(27, "ram-cap", peakMB >= 2500 ? "FAIL" : (drawsNow > 0 ? "PASS" : "ARMED"),
-                        "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=RAMTRICKS5",
-                        (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
+            {
+                const char *ramResult = peakMB >= 2500 ? "FAIL" : (drawsNow > 0 ? "PASS" : "ARMED");
+                static char s_lastRamResult[8] = "";
+                static CFAbsoluteTime s_lastRamVerdict = 0;
+                if (strcmp(s_lastRamResult, ramResult) != 0 || nowT - s_lastRamVerdict >= 30.0) {
+                    snprintf(s_lastRamResult, sizeof(s_lastRamResult), "%s", ramResult);
+                    s_lastRamVerdict = nowT;
+                    IOS_Verdict(27, "ram-cap", ramResult,
+                                "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=BLACKFIX",
+                                (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
+                }
+            }
             (void)afterMB; (void)s_lastRamFreeload; // RAMTRICKS2: no freeload loop before first frame
         }
     }
