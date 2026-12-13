@@ -1831,7 +1831,9 @@ void __cdecl Com_RunAutoExec(int localClientNum, int controllerIndex)
     if ( localClientNum >= 0 )
     {
         Dvar_SetInAutoExec(1);
+#ifndef KISAK_SP
         Cmd_ExecuteSingleCommand(localClientNum, controllerIndex, (char*)"exec autoexec_dev_mp.cfg");
+#endif // BLACKFIX2: MP/dev cfg absent in SP data, harmless noise
         Dvar_SetInAutoExec(0);
     }
 }
@@ -1848,7 +1850,9 @@ void __cdecl Com_ExecStartupConfigs(int localClientNum, const char *configFile)
     }
     else
     {
+#ifndef KISAK_SP
         Cbuf_AddText(localClientNum, "exec init_dvars_pc_mp.cfg\n");
+#endif // BLACKFIX2
     }
 #endif
 

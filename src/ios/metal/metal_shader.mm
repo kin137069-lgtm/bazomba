@@ -1335,7 +1335,7 @@ id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
             Metal_Log("shader cache: pipeline archive loaded from %s (%lld bytes) footprintMB=%llu build=RAMTRICKS3 — fail-on-miss counting on (shadersum archive=/miss=)",
                       path, bytes, IOS_RamCapCleanNow("archive-load"));
         else
-            Metal_Log("shader cache: no pipeline archive file at %s — starting empty in memory (first launch; pipelines built in play will populate it)",
+            Metal_Log("shader cache: primary pipeline archive absent at %s (expected under session archives; session files are lookup) — starting empty in memory build=BLACKFIX2",
                       path);
     }
     return g_archive;
@@ -1432,6 +1432,11 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             // (files stay on disk, source cache + journal cover the
             // residue, building markers untouched, never skipped).
             unsigned long long fpBefore = IOS_RamCapCleanNow("archive-load");
+            // BLACKFIX2: log BEFORE the load too — black launches never
+            // reached the after line, so a hang/jetsam inside
+            // newBinaryArchiveWithDescriptor was invisible.
+            Metal_Log("blackfix2: prior archive load start path=%s bytes=%lld footprintMB=%llu build=BLACKFIX2",
+                      ents[i].path.c_str(), ents[i].bytes, fpBefore);
             if (fpBefore >= 1400) {
                 Metal_Log("ramtricks3: prior archive load gated footprintMB=%llu loaded=%zu remaining=%zu build=RAMTRICKS3",
                           fpBefore, g_priorSessionArchives.size(), ents.size() - i);
@@ -1937,7 +1942,21 @@ id<MTLRenderPipelineState> Metal_CreateRenderPipeline(id<MTLDevice> device,
         // stage" failures. Pipeline creation above is unchanged.
         MTLRenderPipelineDescriptor *addDesc = [desc copy];
         addDesc.binaryArchives = nil;
-        if (addTarget && [addTarget addRenderPipelineFunctionsWithDescriptor:addDesc error:&aerr]) {
+        // BLACKFIX2 stage guard: prove vs/ps stages before archive add.
+        // Mismatch skips ONLY the archive add; pipeline already created.
+        const bool stageOk =
+            desc.vertexFunction.functionType == MTLFunctionTypeVertex &&
+            desc.fragmentFunction.functionType == MTLFunctionTypeFragment;
+        static std::atomic<unsigned> s_badStage{0};
+        if (!stageOk) {
+            const unsigned bad = s_badStage.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (bad == 1 || (bad % 100) == 0)
+                Metal_Log("blackfix2: archive add skipped badStage=%u vs=%s ps=%s build=BLACKFIX2",
+                          bad,
+                          desc.vertexFunction.name ? [desc.vertexFunction.name UTF8String] : "?",
+                          desc.fragmentFunction.name ? [desc.fragmentFunction.name UTF8String] : "?");
+        }
+        if (stageOk && addTarget && [addTarget addRenderPipelineFunctionsWithDescriptor:addDesc error:&aerr]) {
             const unsigned adds = g_pipelineArchiveAdds.fetch_add(1, std::memory_order_acq_rel) + 1;
             g_archiveDirtyAdds.fetch_add(1, std::memory_order_acq_rel);
             Metal_NoteArchiveAddMs(std::chrono::duration<double, std::milli>(
@@ -2320,6 +2339,13 @@ unsigned Metal_FnCacheVerifyFails(void)
 // serialize skews one sample at most.
 long long Metal_ShaderArchiveFileBytes(void)
 {
+    // BLACKFIX2: cache 30 s — metalsum tick must not readdir-scan the
+    // ~36k-entry metal dir every sample.
+    static long long s_cached = -2;
+    static std::chrono::steady_clock::time_point s_cachedAt{};
+    const auto nowCache = std::chrono::steady_clock::now();
+    if (s_cached != -2 && nowCache - s_cachedAt < std::chrono::seconds(30))
+        return s_cached;
     char path[1024];
     struct stat st;
     long long total = -1;
@@ -2353,6 +2379,8 @@ long long Metal_ShaderArchiveFileBytes(void)
             closedir(d);
         }
     }
+    s_cached = total;
+    s_cachedAt = nowCache;
     return total;
 }
 

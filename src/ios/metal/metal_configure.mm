@@ -83,17 +83,10 @@ extern "C" void NX_MetalConfigure(const char *executable)
 {
     (void)executable;
     Metal_EnsureCacheDir();
-    // fix-11 diag style (NX_DxvkConfigure): log the cache path and whether
-    // anything persisted there, so the next test can confirm the cache
-    // survives between sessions.
-    DIR *cd = opendir(s_cacheDir.c_str());
-    long entries = 0;
-    if (cd) {
-        while (readdir(cd))
-            ++entries;
-        closedir(cd);
-    }
-    Metal_Log("pipeline cache dir %s (entries=%ld)", s_cacheDir.c_str(), entries);
+    // BLACKFIX2: do not readdir-count ~36k cache entries just to log.
+    struct stat st;
+    Metal_Log("pipeline cache dir %s exists=%d build=BLACKFIX2",
+              s_cacheDir.c_str(), stat(s_cacheDir.c_str(), &st) == 0 ? 1 : 0);
 }
 
 const char *Metal_CacheDir(void)
@@ -131,4 +124,41 @@ extern "C" void NX_D3D_HoldDeviceLock(bool hold)
 bool NxProf_Enabled()
 {
     return false;
+}
+
+// BLACKFIX2: if the missing-data popup waited and files arrived in a
+// different candidate root, the cache dir latched at configure time can
+// point at the old (empty) root while game data is elsewhere. Rebind
+// after the inventory gate, before WinMain, only when the new root's
+// metal dir exists or the old one is effectively empty — never abandon
+// a populated cache.
+extern "C" void NX_MetalRebindCacheDir(void)
+{
+    const char *gameDir = IOS_GetGameDir();
+    if (!gameDir || !*gameDir) return;
+    std::string wanted = std::string(gameDir) + "/metal";
+    if (wanted == s_cacheDir) {
+        Metal_Log("blackfix2: metal cache root ok dir=%s build=BLACKFIX2", s_cacheDir.c_str());
+        return;
+    }
+    struct stat st;
+    const bool wantedExists = stat(wanted.c_str(), &st) == 0;
+    bool oldPopulated = false;
+    if (DIR *d = opendir(s_cacheDir.c_str())) {
+        while (dirent *e = readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            oldPopulated = true;
+            break;
+        }
+        closedir(d);
+    }
+    if (wantedExists || !oldPopulated) {
+        Metal_Log("blackfix2: metal cache rebind old=%s new=%s wantedExists=%d oldPopulated=%d build=BLACKFIX2",
+                  s_cacheDir.c_str(), wanted.c_str(), wantedExists ? 1 : 0, oldPopulated ? 1 : 0);
+        s_cacheDir = wanted;
+        mkdir(s_cacheDir.c_str(), 0777);
+    } else {
+        Metal_Log("blackfix2: metal cache keep populated old=%s wanted=%s build=BLACKFIX2",
+                  s_cacheDir.c_str(), wanted.c_str());
+    }
 }

@@ -62,7 +62,11 @@ void __cdecl MT_DumpTree(scriptInstance_t inst)
         if (type)
         {
             v1 = MT_NodeInfoString(inst, nodeNum);
-            Com_Printf(24, "%s\n", v1);
+#if !defined(KISAK_IOS)
+            Com_Printf(24, "%s\n", v1); // BLACKFIX2: iOS summary only, 32k name lines evicted evidence
+#else
+            (void)v1;
+#endif
             ++totalAlloc;
             totalAllocBuckets += 1 << byte_9D4A088[0x20000 * inst + nodeNum];
             mt_type_usage[type] += 1 << byte_9D4A088[0x20000 * inst + nodeNum];

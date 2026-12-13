@@ -357,7 +357,11 @@ void Sys_SpawnQuitProcess()
     }
 }
 
+#ifdef KISAK_IOS
+int enable_OutputDebugString = 0; // BLACKFIX2: Conbuf stdout is the single log writer; OutputDebugString duplicated every line
+#else
 int enable_OutputDebugString = 1;
+#endif
 
 void __cdecl Sys_Print(char *msg)
 {

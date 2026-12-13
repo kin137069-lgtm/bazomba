@@ -214,6 +214,13 @@ int DB_PrewarmUnloadZoneEntries(const char *name, int *entriesRemovedOut, int *s
 // across zones, which killed the fill at zombietron on fx — is proven
 // by the log, not guessed.
 void DB_CountAllPoolEntries(int *counts, int *poolSizes);
+// BLACKFIX2 (logs-1520 audit): script-string tree filled across fill
+// zones (totalAllocBuckets=65535, free=0) -> MT_AllocIndex 13 bytes ->
+// Error during initialization. Normal unload calls DB_FreeUnusedResources;
+// manual sweep unload bypassed it. Declared locally, plain C++ linkage.
+void DB_FreeUnusedResources();
+enum scriptInstance_t : int { SCRIPTINSTANCE_SERVER = 0, SCRIPTINSTANCE_CLIENT = 1 };
+int Scr_GetStringUsage(scriptInstance_t inst);
 
 // Phase 2 log hub (src/ios/ios_diag.h:85) and the UIKit progress overlay
 // (src/ios/ios_main.mm). Declared locally; both are extern "C".
@@ -659,6 +666,20 @@ void PrewarmUnloadSweepZone(const char *zoneName) {
     // unloaded, blocks still resident), so no restore is needed for them.
     DB_PrewarmRestoreWorld();
     Metal_Log("pathfix: world restored after unload zone=%s", zoneName ? zoneName : "?");
+    // BLACKFIX2: free external script strings accumulated by this zone,
+    // exactly as the normal DB_LoadXAssets unload path does. Resident
+    // asset names are re-added by DB_FreeUnusedResources itself, so no
+    // dangling names; building zones/order/markers are unchanged.
+    {
+        const int before = Scr_GetStringUsage(SCRIPTINSTANCE_SERVER);
+        DB_FreeUnusedResources();
+        const int after = Scr_GetStringUsage(SCRIPTINSTANCE_SERVER);
+        Metal_Log("blackfix2: mt-cleanup zone=%s stringUsageBefore=%d stringUsageAfter=%d build=BLACKFIX2",
+                  zoneName ? zoneName : "?", before, after);
+        IOS_Verdict(30, "mt-cleanup", after < 65535 ? "PASS" : "FAIL",
+                    "zone=%s before=%d after=%d build=BLACKFIX2",
+                    zoneName ? zoneName : "?", before, after);
+    }
 }
 
 extern std::atomic<unsigned> g_fillLivePipelines;
@@ -1767,7 +1788,25 @@ bool FillEnumerateZone(const char *zone, bool collectPrecompile) {
     FillShowProgress(zone);
     const unsigned enumerated = DB_EnumerateMaterialsForArchiveFill(
         &FillMaterialCallback, &ctx);
-    const bool flushed = Metal_FlushShaderCache(); // serialize flush per zone
+    bool flushed = Metal_FlushShaderCache(); // serialize flush per zone
+    if (!flushed) {
+        // BLACKFIX2: transient gpuarchiver pack failures succeed on the
+        // next flush ~10-20 s later (logs-1520); final-zone failure went
+        // INCOMPLETE/refill. One bounded retry after the 15 s backoff,
+        // progress overlay still up. Never a loop, building never skipped.
+        Metal_Log("blackfix2: serialize-retry zone=%s waiting=16s build=BLACKFIX2", zone);
+        FillShowProgress(zone);
+        for (int i = 0; i < 16; ++i) {
+            FillWaitWhileBackgrounded(zone);
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            FillShowProgress(zone);
+        }
+        flushed = Metal_FlushShaderCache();
+        Metal_Log("blackfix2: serialize-retry zone=%s result=%s build=BLACKFIX2",
+                  zone, flushed ? "PASS" : "FAIL");
+        IOS_DiagNote("blackfix2: serialize-retry zone=%s result=%s build=BLACKFIX2",
+                     zone, flushed ? "PASS" : "FAIL");
+    }
     Metal_GetShaderCompileStats(&after);
     const unsigned hit = after.archiveHits - before.archiveHits;
     // built counts every created pipeline; archive hits are the subset

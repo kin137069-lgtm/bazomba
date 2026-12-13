@@ -3814,6 +3814,9 @@ static void BO1UpdateHideButton(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         IOS_DataInventoryGate(s_gameDir);
         // PEOPLEFIX: root may have changed while popup waited.
+#ifdef IOS_METAL
+        { extern "C" void NX_MetalRebindCacheDir(void); NX_MetalRebindCacheDir(); } // BLACKFIX2
+#endif
         chdir(s_gameDir);
         Sys_SetInstallPath(s_gameDir);
         WinMain((HINSTANCE__ *)1, NULL, cmdline, 1);
