@@ -1362,11 +1362,14 @@ static UITouch *s_runFallbackTouch = nil;
 }
 @end
 
-/*DPADSTICK Hamza: ONE small top dpad stick. Drag selects direction
-  seamlessly (quadrant by angle, deadzone centre); staying in a direction
-  keeps that dpad bit held = long press. Release/centre clears. No camera
-  slide. Edit mode drags to move like other buttons.*/
-@interface BO1DpadStick : UIView { UILabel *_label; unsigned short _bit; CGPoint _dragOffset; }
+/*DPADLOGO Hamza: ONE small top dpad stick, same function as DPADSTICK.
+  Outside/logo only: four small arrows inside the one circle so it reads
+  as a d-pad at a glance. Drag selects direction seamlessly (quadrant by
+  angle, deadzone centre); staying in a direction keeps that dpad bit
+  held = long press. Release/centre clears. No camera slide. Edit mode
+  drags to move like other buttons. The in-game prompt is stock/original
+  again (its own arrow picture + text, no colour coupling from here).*/
+@interface BO1DpadStick : UIView { UILabel *_arrows[4]; unsigned short _bit; CGPoint _dragOffset; }
 @end
 @implementation BO1DpadStick
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1377,40 +1380,68 @@ static UITouch *s_runFallbackTouch = nil;
         self.layer.cornerRadius = frame.size.width / 2;
         self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.6].CGColor;
         self.layer.borderWidth = 2;
-        _label = [[UILabel alloc] initWithFrame:self.bounds];
-        _label.text = @"✚"; _label.textAlignment = NSTextAlignmentCenter;
-        _label.textColor = [UIColor whiteColor];
-        _label.font = [UIFont boldSystemFontOfSize:20];
-        _label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [self addSubview:_label];
+        /*DPADLOGO: up/down/left/right arrows, always all four visible.*/
+        NSString *glyphs[4] = { @"▲", @"▼", @"◀", @"▶" };
+        for (int i = 0; i < 4; i++) {
+            _arrows[i] = [[UILabel alloc] initWithFrame:CGRectZero];
+            _arrows[i].text = glyphs[i];
+            _arrows[i].textAlignment = NSTextAlignmentCenter;
+            _arrows[i].textColor = [UIColor whiteColor];
+            _arrows[i].userInteractionEnabled = NO;
+            [self addSubview:_arrows[i]];
+        }
+        [self setNeedsLayout];
     }
     return self;
 }
-- (void)setBit:(unsigned short)bit label:(NSString *)label {
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    self.layer.cornerRadius = MIN(w, h) / 2;
+    CGFloat r = MIN(w, h) * 0.30;
+    CGFloat box = MAX(14.0, MIN(w, h) * 0.34);
+    CGFloat font = MAX(9.0, MIN(w, h) * 0.22);
+    CGPoint c = CGPointMake(w / 2, h / 2);
+    CGPoint centres[4] = { CGPointMake(c.x, c.y - r), CGPointMake(c.x, c.y + r),
+                           CGPointMake(c.x - r, c.y), CGPointMake(c.x + r, c.y) };
+    for (int i = 0; i < 4; i++) {
+        _arrows[i].font = [UIFont boldSystemFontOfSize:font];
+        _arrows[i].frame = CGRectMake(centres[i].x - box / 2, centres[i].y - box / 2, box, box);
+    }
+}
+- (void)refreshArrows {
+    /*DPADLOGO: selected arrow lit in its direction colour, the other
+      three stay white/dim; idle = all four white. Prompt untouched.*/
+    UIColor *c = [UIColor systemTealColor];
+    int sel = -1;
+    if (_bit == 0x0001) { c = [UIColor systemOrangeColor]; sel = 0; }
+    else if (_bit == 0x0002) { c = [UIColor systemBlueColor]; sel = 1; }
+    else if (_bit == 0x0004) { c = [UIColor systemGreenColor]; sel = 2; }
+    else if (_bit == 0x0008) { c = [UIColor systemPurpleColor]; sel = 3; }
+    for (int i = 0; i < 4; i++) {
+        _arrows[i].textColor = (i == sel) ? c : [UIColor whiteColor];
+        _arrows[i].alpha = (sel < 0 || i == sel) ? 1.0 : 0.45;
+        _arrows[i].transform = (i == sel) ? CGAffineTransformMakeScale(1.35, 1.35) : CGAffineTransformIdentity;
+    }
+    self.layer.borderColor = [(_bit ? c : [UIColor whiteColor]) colorWithAlphaComponent:_bit ? 0.9 : 0.6].CGColor;
+    self.backgroundColor = [c colorWithAlphaComponent:_bit ? 0.45 : 0.35];
+}
+- (void)setBit:(unsigned short)bit {
     if (_bit == bit) return;
     if (_bit) IOS_SetExtraButton(_bit, 0);
     _bit = bit;
     if (_bit) IOS_SetExtraButton(_bit, 1);
-    _label.text = label;
-    /*DPADCOLOR: direction colour, prompt arrow same colour as direction.*/
-    UIColor *c = [UIColor systemTealColor];
-    if (_bit == 0x0001) c = [UIColor systemOrangeColor];
-    else if (_bit == 0x0002) c = [UIColor systemBlueColor];
-    else if (_bit == 0x0004) c = [UIColor systemGreenColor];
-    else if (_bit == 0x0008) c = [UIColor systemPurpleColor];
-    _label.textColor = c;
-    self.layer.borderColor = [c colorWithAlphaComponent:0.9].CGColor;
-    self.backgroundColor = [c colorWithAlphaComponent:_bit ? 0.45 : 0.35];
-    printf("verdict: item=32 name=dpad-stick result=ARMED evidence=bit=0x%04x held=%d seamless=1 longPress=stay colored=1 promptArrowSameColor=1 build=DPADSTICK\n", _bit, _bit ? 1 : 0);
+    [self refreshArrows];
+    printf("verdict: item=32 name=dpad-stick result=ARMED evidence=bit=0x%04x held=%d seamless=1 longPress=stay logo=four-arrows-circle promptArrowOriginal=1 build=DPADLOGO\n", _bit, _bit ? 1 : 0);
     fflush(stdout);
 }
 - (void)updateFromTouch:(UITouch *)touch {
     CGPoint p = [touch locationInView:self];
     CGFloat dx = p.x - self.bounds.size.width / 2;
     CGFloat dy = p.y - self.bounds.size.height / 2;
-    if (dx * dx + dy * dy < 64) { [self setBit:0 label:@"✚"]; return; }
-    if (fabs(dx) > fabs(dy)) [self setBit:(dx > 0 ? 0x0008 : 0x0004) label:(dx > 0 ? @"▶" : @"◀")];
-    else [self setBit:(dy > 0 ? 0x0002 : 0x0001) label:(dy > 0 ? @"▼" : @"▲")];
+    if (dx * dx + dy * dy < 64) { [self setBit:0]; return; }
+    if (fabs(dx) > fabs(dy)) [self setBit:(dx > 0 ? 0x0008 : 0x0004)];
+    else [self setBit:(dy > 0 ? 0x0002 : 0x0001)];
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (IOS_TouchEditMode()) {
@@ -1432,11 +1463,11 @@ static UITouch *s_runFallbackTouch = nil;
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (IOS_TouchEditMode()) { BO1SaveButtonLayout(); return; }
-    [self setBit:0 label:@"✚"];
+    [self setBit:0];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (IOS_TouchEditMode()) { BO1SaveButtonLayout(); return; }
-    [self setBit:0 label:@"✚"];
+    [self setBit:0];
 }
 @end
 
@@ -3237,7 +3268,7 @@ static void BO1UpdateHideButton(void) {
       BO1DpadStick *dpad=[[BO1DpadStick alloc] initWithFrame:df];
       dpad.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleRightMargin|UIViewAutoresizingFlexibleTopMargin;
       [root addSubview:dpad]; s_extraButtons[1]=dpad; BO1ApplySavedOpacity(dpad,layoutDefaults,@"BO1DpadStick");
-      printf("verdict: item=32 name=dpad-stick result=ARMED evidence=stick=1 size=56 top=1 dragSelect=seamless longPress=stay wholeGame=1 build=DPADSTICK\n"); fflush(stdout); }
+      printf("verdict: item=32 name=dpad-stick result=ARMED evidence=stick=1 size=56 top=1 dragSelect=seamless longPress=stay wholeGame=1 logo=four-arrows-circle promptArrowOriginal=1 build=DPADLOGO\n"); fflush(stdout); }
     // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
     // tap-to-click did nothing (the engine ignores the synthetic mouse
     // event), so menus are navigated with real arrow/Enter keys. Each
