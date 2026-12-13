@@ -220,6 +220,7 @@ void DB_CountAllPoolEntries(int *counts, int *poolSizes);
 extern "C" void IOS_DiagSummary(const char *category, const char *fmt, ...);
 extern "C" void IOS_DiagNote(const char *fmt, ...);
 extern "C" void IOS_PrewarmOverlay(const char *text);
+extern "C" unsigned long long IOS_RamCapCleanNow(const char *phase); // RAMTRICKS5 pacing gates
 // ARCHIVEFIX2: sweep progress with a 0..1 fraction for the progress
 // bar (fraction < 0 hides the bar). text == NULL hides. Sweep-owned:
 // the on-demand compile overlay can never override or hide it.
@@ -510,8 +511,18 @@ void PrewarmLoadSharedZones(PrewarmState &st)
     MetalShaderCompileStats before, after;
     Metal_GetShaderCompileStats(&before);
     Metal_Log("prewarm: shared zones — loading %u missing", loadCount);
-    DB_LoadXAssets(toLoad, loadCount, 1);
-    DB_SyncXAssets();
+    // RAMTRICKS5: pace shared zones one at a time with malloc relief
+    // between (no fnCache evict — that forces recompiles). Same zones,
+    // same order, building never skipped; footprint logged per zone.
+    for (unsigned k = 0; k < loadCount; ++k) {
+        Metal_Log("ramtricks5: shared zone=%s phase=before-load footprintMB=%llu build=RAMTRICKS5",
+                  toLoad[k].name, IOS_RamCapCleanNow("shared-before"));
+        DB_LoadXAssets(&toLoad[k], 1, 1);
+        DB_SyncXAssets();
+        size_t returned = malloc_zone_pressure_relief(NULL, 0);
+        Metal_Log("ramtricks5: shared zone=%s phase=after-load footprintMB=%llu returnedBytes=%zu build=RAMTRICKS5",
+                  toLoad[k].name, IOS_RamCapCleanNow("shared-after"), returned);
+    }
     Metal_GetShaderCompileStats(&after);
     Metal_Log("prewarm: shared zones — loaded (compiled=%u total)",
               after.compiled - before.compiled);
@@ -1959,8 +1970,22 @@ void StartBackgroundPrecompile() {
     std::thread([hashes, device]() {
         pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
         const unsigned t0 = Sys_Milliseconds();
-        unsigned done = 0, failed = 0;
+        unsigned done = 0, failed = 0, pauses = 0;
         for (const auto &entry : hashes) {
+            // RAMTRICKS5: pace background precompile by footprint; it
+            // races the frontend load on the skip path. Wait (max
+            // ~60 s per pause) instead of compiling into jetsam.
+            if (((done + failed) % 50) == 0 && (done + failed) > 0) {
+                int waited = 0;
+                while (IOS_RamCapCleanNow("precompile") >= 1400 && waited < 240) {
+                    if (waited == 0) ++pauses;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    ++waited;
+                }
+                if (waited)
+                    Metal_Log("ramtricks5: precompile paused footprintMB=%llu pauses=%u done=%u build=RAMTRICKS5",
+                              IOS_RamCapCleanNow("precompile"), pauses, done);
+            }
             @autoreleasepool {
                 if (Metal_PrecompileShaderHash(entry.first, entry.second, device))
                     ++done;
@@ -1993,6 +2018,13 @@ int Metal_ReplayJournalTuples(void) {
     id<MTLDevice> device = FillDevice();
     unsigned built = 0, skipped = 0, failed = 0;
     for (int i = 0; i < count; ++i) {
+        // RAMTRICKS5: journal replay is ungated compile churn; stop
+        // above 1700 MB, enumeration covers the residue this launch.
+        if (i > 0 && (i % 32) == 0 && IOS_RamCapCleanNow("journal") >= 1700) {
+            Metal_Log("ramtricks5: journal replay gated at tuple=%d/%d footprintMB=%llu built=%u build=RAMTRICKS5",
+                      i, count, IOS_RamCapCleanNow("journal"), built);
+            break;
+        }
         @autoreleasepool {
             const MetalJournalTuple &t = tuples[i];
             const uint64_t tuple = FillTupleHash(

@@ -299,8 +299,8 @@ unsigned DB_EnumerateMaterialsForArchiveFill(DB_ArchiveFillMaterialCallback call
     return c.visited;
 }
 
-static const size_t   kFileBatchBytes  = 32u << 20;
-static const unsigned kFileBatchImages = 32;
+static const size_t   kFileBatchBytes  = 16u << 20; // RAMTRICKS5 pace: 32->16 MB batches, same textures
+static const unsigned kFileBatchImages = 16; // RAMTRICKS5 pace: 32->16 images
 
 static const unsigned kReaderThreads = 2;
 
@@ -503,7 +503,10 @@ static bool queueFileImage(GfxImage *image, KbzBuildCtx &ctx)
     pending.externalDataSize = externalDataSize;
     ctx.pendingFiles.push_back(pending);
     ctx.pendingImages.push_back(image);
-    ctx.pendingFileBytes += externalDataSize > 0 ? size_t(externalDataSize) : 0;
+    // RAMTRICKS5: unknown accounted size (<=0) must flush now, not
+    // silently disengage the byte cap.
+    ctx.pendingFileBytes += externalDataSize > 0 ? size_t(externalDataSize)
+                                                 : (kFileBatchBytes + 1);
     const bool behindMenu = loadingBehindMenu();
     if (ctx.pendingFileBytes >= (behindMenu ? kBackgroundBatchBytes : kFileBatchBytes)
         || ctx.pendingFiles.size() >= (behindMenu ? kBackgroundBatchImages : kFileBatchImages))
