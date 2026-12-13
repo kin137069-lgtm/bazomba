@@ -278,7 +278,7 @@ void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
 // HITONLY: one shared build tag + session epoch on EVERY verdict
 // line. ios-diag.log is append-only across installs; untagged stale
 // FAILs from a previous build read as current (FINDINGS-0312 s1).
-static const char *kVerdictBuildTag = "FOV173";
+static const char *kVerdictBuildTag = "175";
 static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
     char ev[768]; va_list ap; va_start(ap, evidenceFmt);
@@ -759,6 +759,46 @@ void IOS_DiagRunButton(void *runButton, int runHiddenFlag) {
     diagWrite(buf);
 }
 
+// BUILD175: FPS every second + lag cause (Hamza order). Presented
+// frames are the honest count; cause names the suspect from the same
+// second's evidence (pipeline compiles, memory, low power, draws).
+extern "C" void IOS_FpsLogTick(void) {
+    static unsigned s_lastP = 0, s_lastF = 0, s_lastMiss = 0, s_lastEvict = 0;
+    static CFAbsoluteTime s_lastT = 0;
+    unsigned curP = Metal_GetPresentedFrameCount();
+    unsigned curF = Metal_GetFrameIndex();
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (s_lastT == 0) { s_lastP = curP; s_lastF = curF; s_lastT = now; return; }
+    double dt = now - s_lastT;
+    if (dt < 0.9) return;
+    double presentFps = (double)(curP - s_lastP) / dt;
+    double frameFps = (double)(curF - s_lastF) / dt;
+    double frameMs = frameFps > 0 ? 1000.0 / frameFps : 0.0;
+    unsigned hit=0,miss=0,evict=0,distinct=0,size=0,cap=0;
+    void Metal_GetPipelineCacheCounts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*);
+    Metal_GetPipelineCacheCounts(&hit,&miss,&evict,&distinct,&size,&cap);
+    unsigned dMiss = miss - s_lastMiss, dEvict = evict - s_lastEvict;
+    unsigned draws = Metal_GetLastFrameDraws();
+    int lowPower = [NSProcessInfo processInfo].lowPowerModeEnabled ? 1 : 0;
+    char mb[64]="?"; const char *cx="menu";
+    Metal_CurrentMapAndContext(mb, sizeof(mb), &cx);
+    const char *cause = "none";
+    if (presentFps > 0 && presentFps < 30.0) {
+        if (dMiss > 0 || dEvict > 0) cause = "shader-compile-cache-thrash";
+        else if (s_lastAvailMB > 0 && s_lastAvailMB < 300) cause = "memory-pressure";
+        else if (lowPower) cause = "low-power-mode";
+        else if (draws > 4000) cause = "gpu-draws";
+        else cause = "cpu-or-gpu-frame-cost";
+    } else if (lowPower && presentFps > 0 && presentFps < 45.0) cause = "low-power-mode";
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f draws=%u dMiss=%u dEvict=%u pipeSize=%u footprintMB=%llu availMB=%llu lowPower=%d map=%s context=%s lagCause=%s build=175",
+        presentFps, frameFps, frameMs, draws, dMiss, dEvict, size,
+        (unsigned long long)s_lastFootprintMB, (unsigned long long)s_lastAvailMB,
+        lowPower, mb, cx, cause);
+    static int s_armed = 0;
+    if (!s_armed) { s_armed = 1;
+        IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175"); }
+    s_lastP = curP; s_lastF = curF; s_lastMiss = miss; s_lastEvict = evict; s_lastT = now;
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -789,7 +829,9 @@ void IOS_DiagTick(void) {
             double music = Dvar_GetFloat("snd_menu_music");
             double master = Dvar_GetFloat("snd_menu_master");
             if (music <= 0.0) {
-                Dvar_SetFloatByName("snd_menu_music", 1.0f);
+                // BUILD175: main-thread dvar set = va() SIGSEGV class.
+                void Cbuf_AddText(int, const char *);
+                Cbuf_AddText(0, "snd_menu_music 1\n");
                 IOS_DiagNote("music: snd_menu_music was %g (profile muted) -> forced to 1.0, master=%g (perk jingles were silent)", music, master);
             } else {
                 IOS_DiagNote("music: snd_menu_music=%g master=%g (perk jingles should be audible)", music, master);

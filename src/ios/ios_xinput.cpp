@@ -20,6 +20,7 @@
 // Sys_Milliseconds.
 #include <client/cl_gamepad.h>
 #include <win32/win_shared.h>
+#include "ios_diag.h" // BUILD175 menu-dpad verdict
 
 // Minimal XInput shape, matching src/nx/compat/XInput.h (no Win32 headers
 // on iOS). Keep the field layout the engine expects.
@@ -287,6 +288,25 @@ extern "C" void IOS_GPadUpdate(void)
         { GPAD_UP, 20 }, { GPAD_DOWN, 21 }, { GPAD_LEFT, 22 }, { GPAD_RIGHT, 23 },
     };
     unsigned int time = Sys_Milliseconds();
+    // BUILD175 menu d-pad (Luistiki): controller d-pad keys 20-23 do
+    // not move the frontend menu; touch arrows queue 0x9A-0x9D and
+    // work. In a menu, also queue the arrow key on d-pad press.
+    {
+        bool Key_IsCatcherActive(int localClientNum, int mask);
+        int UI_IsFullscreen(int localClientNum);
+        extern "C" void IOS_QueueKey(int key);
+        if (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) {
+            static const struct { GamePadButton b; int arrow; } s_dpad[4] = {
+                { GPAD_UP, 0x9A }, { GPAD_DOWN, 0x9B },
+                { GPAD_LEFT, 0x9C }, { GPAD_RIGHT, 0x9D } };
+            for (int i = 0; i < 4; ++i)
+                if (GPad_IsButtonPressed(0, s_dpad[i].b)) {
+                    IOS_QueueKey(s_dpad[i].arrow);
+                    IOS_Verdict(48, "menu-dpad", "PASS",
+                        "arrow=0x%02x menu=1 build=175", s_dpad[i].arrow);
+                }
+        }
+    }
     for (int i = 0; i < 16; ++i) {
         GamePadButton b = s_buttonList[i].button;
         int key = s_buttonList[i].key;

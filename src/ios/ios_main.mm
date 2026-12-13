@@ -177,20 +177,37 @@ static float BO1SavedFOV(void) {
     float v = [[NSUserDefaults standardUserDefaults] floatForKey:@"BO1FOV"];
     return (v < 55.0f || v > 120.0f) ? 65.0f : v;
 }
-static void BO1ApplyFOV(float v, int setCurrent) {
-    const struct dvar_s *Dvar_FindVar(const char *name);
-    void Dvar_SetFloatByName(const char *name, float value);
+// BUILD175 startup SIGSEGV (logs-2017): BO1ApplyFOV ran on the main
+// thread 0.5s timer before engine init; Dvar_SetFloatByName ->
+// Dvar_ValueToString -> va() -> Sys_GetValue(1) is NULL on the main
+// thread (va_info is engine-thread local) -> fault 0x8. NEVER set a
+// dvar directly from UIKit/main. Queue cg_fov_default through the
+// engine command buffer (executed on the engine thread) and only
+// once com_fullyInitialized; CG_UpdateFov copies default->cg_fov
+// every frame, so the cheat-flagged cg_fov need not be set at all.
+// Returns 1 when queued/readback matches, 0 when deferred.
+static int BO1ApplyFOV(float v, int setCurrent) {
+    (void)setCurrent;
+    extern int com_fullyInitialized;
+    void Cbuf_AddText(int localClientNum, const char *text);
     double Dvar_GetFloat(const char *name);
-    if (!Dvar_FindVar("cg_fov_default") || !Dvar_FindVar("cg_fov")) return;
-    if (Dvar_GetFloat("cg_fov_default") != v) Dvar_SetFloatByName("cg_fov_default", v);
-    if (setCurrent && Dvar_GetFloat("cg_fov") != v) Dvar_SetFloatByName("cg_fov", v);
+    if (!com_fullyInitialized) return 0;
+    double cur = Dvar_GetFloat("cg_fov_default");
+    static float s_queuedFov = -1.0f;
+    if (cur != v && s_queuedFov != v) {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "cg_fov_default %.0f\n", v);
+        Cbuf_AddText(0, cmd);
+        s_queuedFov = v;
+    }
     static float s_lastVerdictFov = -1.0f;
-    if (v != s_lastVerdictFov) {
+    if (cur == v && v != s_lastVerdictFov) {
         s_lastVerdictFov = v;
         IOS_Verdict(42, "fov", "PASS",
-            "fov=%.0f readbackDefault=%.1f readbackCurrent=%.1f range=55-120 direct=1 persisted=1 build=FOV173",
-            v, Dvar_GetFloat("cg_fov_default"), Dvar_GetFloat("cg_fov"));
+            "fov=%.0f readbackDefault=%.1f readbackCurrent=%.1f range=55-120 queued=1 mainThreadDvarSet=0 persisted=1 build=175",
+            v, cur, Dvar_GetFloat("cg_fov"));
     }
+    return 1;
 }
 static UILabel *s_fpsLabel = nil;
 unsigned Metal_GetPresentedFrameCount(void);
@@ -198,14 +215,20 @@ static void BO1UpdateFPSLabel(void) {
     if (!s_fpsLabel) return;
     if (!BO1ShowFPSCounter()) { s_fpsLabel.hidden = YES; return; }
     s_fpsLabel.hidden = NO;
+    // BUILD175: 0.5s window read 62 FPS on a 60Hz panel (count
+    // fucked). Full 1s window, update only when it completes, and
+    // never display above the panel refresh rate.
     static unsigned s_lastPresented = 0;
     static double s_lastTime = 0;
     unsigned cur = Metal_GetPresentedFrameCount();
     double now = CFAbsoluteTimeGetCurrent();
-    if (s_lastTime > 0 && now > s_lastTime) {
-        double fps = (double)(cur - s_lastPresented) / (now - s_lastTime);
-        s_fpsLabel.text = [NSString stringWithFormat:@"%.0f FPS", fps];
-    }
+    if (s_lastTime == 0) { s_lastPresented = cur; s_lastTime = now; return; }
+    double dt = now - s_lastTime;
+    if (dt < 1.0) return;
+    double fps = (double)(cur - s_lastPresented) / dt;
+    double maxFps = (double)[UIScreen mainScreen].maximumFramesPerSecond;
+    if (maxFps > 0 && fps > maxFps) fps = maxFps;
+    s_fpsLabel.text = [NSString stringWithFormat:@"%.0f FPS", fps];
     s_lastPresented = cur; s_lastTime = now;
 }
 extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_gameView.layer : NULL; }
@@ -729,7 +752,13 @@ static void BO1ScanDir(BO1DataLog &L, const char *gameDir, const char *absDir,
                 // iterative-ish recursion via scan with depth guard:
                 // reuse BO1ScanDir would misclassify, so walk manually
                 // with a small explicit stack of dirs (bounded).
-                char stack[64][1400]; char rstack[64][900]; int sp=0;
+                // BUILD175 SIGBUS: this 147KB array lived in every
+                // BO1ScanDir frame; recursion x3 on the 512KB GCD
+                // worker stack overflowed (logs-2017). Heap it.
+                static thread_local char (*stack)[1400] = nullptr;
+                static thread_local char (*rstack)[900] = nullptr;
+                if (!stack) { stack = new char[64][1400]; rstack = new char[64][900]; }
+                int sp=0;
                 snprintf(stack[sp],1400,"%s",abs); snprintf(rstack[sp],900,"%s",rel); ++sp;
                 while (sp>0) {
                     --sp; char cur[1400], rcur[900];
@@ -982,14 +1011,17 @@ static bool BO1RepackIwd(const char *abs, const char *rel,
 static uint64_t BO1HashFile(const char *abs, long long bytes) {
     FILE *f=fopen(abs,"rb"); if(!f) return 0;
     uint64_t h=14695981039346656037ULL;
-    unsigned char buf[262144]; long long left=bytes;
+    // BUILD175: 256KB stack buffer on the GCD worker = SIGBUS class.
+    unsigned char *buf=(unsigned char*)malloc(262144);
+    if(!buf){fclose(f);return 0;}
+    long long left=bytes;
     while(left>0){
         size_t chunk=left>262144?262144:(size_t)left;
-        if(fread(buf,1,chunk,f)!=chunk){fclose(f);return 0;}
+        if(fread(buf,1,chunk,f)!=chunk){free(buf);fclose(f);return 0;}
         for(size_t i=0;i<chunk;i++){h^=buf[i];h*=1099511628211ULL;}
         left-=chunk;
     }
-    fclose(f); return h?h:1;
+    free(buf); fclose(f); return h?h:1;
 }
 
 static void BO1DataUnusedLog(const char *gameDir) {
@@ -3267,7 +3299,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     (void)tableView;
     // Section 0 Controls: Edit Controls + Hide Touch Controls.
     // Section 1 Graphics: Resolution only (FPSFREE: Frame Rate row removed).
-    return section == 0 ? 2 : 3; // Controls 2, Graphics: Resolution + FPS Counter + FOV
+    return 3; // Controls: Edit+Hide+Sensitivity, Graphics: Resolution+FPS+FOV
 }
 // HIDECTL: flip the hide-all toggle, persist it, apply immediately.
 // The gear stays visible, so this screen is always reachable again.
@@ -3289,6 +3321,18 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     BO1UpdateFPSLabel();
     IOS_Verdict(37, "fps-counter", "ARMED",
         "show=%d source=presentedFrames persisted=1 build=FPSCOUNT", sw.on ? 1 : 0);
+}
+- (void)sensitivitySettingChanged:(UISlider *)sl {
+    IOS_SetTouchSensitivity(sl.value);
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setFloat:IOS_TouchSensitivity() forKey:@"BO1LookSensitivity"];
+    [d synchronize];
+    for (UIView *u = sl.superview; u; u = u.superview)
+        if ([u isKindOfClass:[UITableViewCell class]]) {
+            ((UITableViewCell *)u).detailTextLabel.text =
+                [NSString stringWithFormat:@"%.2f", IOS_TouchSensitivity()];
+            break;
+        }
 }
 - (void)fovChanged:(UISlider *)sl {
     float v = roundf(sl.value);
@@ -3332,6 +3376,18 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         [sw addTarget:self action:@selector(hideTouchControlsChanged:)
      forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sw;
+    } else if (indexPath.section == 0 && indexPath.row == 2) {
+        // BUILD175: sensitivity Hamza can actually change, live.
+        float cur = IOS_TouchSensitivity();
+        cell.textLabel.text = @"Sensitivity";
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%.2f", cur];
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 150, 30)];
+        sl.minimumValue = 0.25f; sl.maximumValue = 3.0f; sl.value = cur;
+        [sl addTarget:self action:@selector(sensitivitySettingChanged:)
+     forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sl;
     } else if (indexPath.row == 1) {
         cell.textLabel.text = @"FPS Counter";
         cell.detailTextLabel.text = @"Presented frames";
@@ -3366,7 +3422,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.row == 1 || (indexPath.section == 1 && indexPath.row == 2)) {
+    if (indexPath.row == 1 || indexPath.row == 2) {
         // HIDECTL / FPS Counter / FOV rows: control handles it.
         return;
     }
@@ -3984,9 +4040,8 @@ static void BO1UpdateHideButton(void) {
         fps.hidden = !BO1ShowFPSCounter();
         [root addSubview:fps];
         s_fpsLabel = fps;
-        [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){ (void)t; BO1UpdateFPSLabel();
-            static int s_fovAppliedOnce = 0;
-            BO1ApplyFOV(BO1SavedFOV(), !s_fovAppliedOnce); s_fovAppliedOnce = 1; }];
+        [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t){ (void)t; BO1UpdateFPSLabel();
+            BO1ApplyFOV(BO1SavedFOV(), 1); }];
         IOS_Verdict(37, "fps-counter", "ARMED",
             "show=%d source=presentedFrames persisted=1 build=FPSCOUNT", BO1ShowFPSCounter());
     }
@@ -4239,6 +4294,13 @@ static void BO1UpdateHideButton(void) {
         // state during gameplay — log it every 2 s so the next test
         // proves whether RUN is hidden, dimmed or untouchable in play.
         IOS_DiagRunButton((__bridge void *)run, BO1ButtonHidden(@"BO1Run"));
+    }];
+    // BUILD175: FPS + lag cause every second (Hamza order).
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+        (void)t;
+        if (s_shaderProgressActive.load(std::memory_order_acquire)) return;
+        void IOS_FpsLogTick(void);
+        IOS_FpsLogTick();
     }];
     // fix-28: the 2 s timer is too slow for the controls — the switch
     // lagged the menu by up to 2 s. Check visibility every 0.1 s; the

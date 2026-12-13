@@ -2446,6 +2446,15 @@ bool __cdecl PM_SprintStartInterferingButtons(const playerState_s *ps, int forwa
         return 1;
     if ( (ps->pm_flags & 0x4000) != 0 && !ps->pm_time )
         return 0;
+    // BUILD175 (Hamza): hitting RUN while reloading must not cancel
+    // the reload. Sprint cannot start during reload states 8-11
+    // (right/left/reloading/interrupt); the held RUN latch starts
+    // sprint by itself the frame the reload completes. Walking
+    // continues meanwhile.
+    if ( ps->weaponstate >= 8 && ps->weaponstate <= 11 )
+        return 1;
+    if ( ps->weaponstateLeft >= 8 && ps->weaponstateLeft <= 11 )
+        return 1;
     if ( ps->weaponstate == 17
         || ps->weaponstate == 18
         || ps->weaponstate == 19
