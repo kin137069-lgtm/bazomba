@@ -534,6 +534,9 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
     IOS_DiagNote("datainv: missing=%d", missingCount);
     return missingCount;
 }
+// PEOPLE176: fixes only. The Hamza-only storage scan/report/delete/repack
+// test is compiled out of the people build; data-root + missing-data gate stay.
+#if 0
 // DATALOG (2026-12-13, Hamza): log unused files vs game files so the
 // data cut is proven from his own install before anything is deleted.
 // NOTHING is deleted here. Classes:
@@ -1190,6 +1193,8 @@ static void BO1DataUnusedLog(const char *gameDir) {
     delete Lp;
 }
 
+#endif // PEOPLE176 storage test compiled out
+
 // PEOPLEFIX (2026-12-13): people put data in every plausible place:
 // SideStore ON MY IPHONE/BO1/BO1 (= Documents/BO1), LiveContainer guest
 // Documents/BO1, contents directly in Documents, or BO1 nested inside
@@ -1266,7 +1271,8 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
             IOS_DiagNote("errpop: verdict=%s missing=0 waitedSec=%d", waitedSec?"PASS":"ARMED", waitedSec);
             IOS_Verdict(15, "missing-popup", waitedSec ? "PASS" : "ARMED",
                         "missing=0 waitedSec=%d popupFired=%d gameDir=%s", waitedSec, waitedSec?1:0, gameDir);
-            BO1DataUnusedLog(gameDir); // DATALOG: unused vs used, deletes nothing
+            IOS_Verdict(52, "people176", "PASS",
+                        "fixesOnly=1 storageTest=0 storageScan=0 storageReport=0 deletes=0 iwdRepack=0 build=176");
             return;
         }
         char text[1600];
