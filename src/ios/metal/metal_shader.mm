@@ -1096,7 +1096,7 @@ struct MetalFnCacheEntry {
     unsigned tokenCount = 0;
     id<MTLDevice> device = nil;
 };
-const size_t kFnCacheCap = 3072;
+const size_t kFnCacheCap = 3072; // RAMTRICKS: outside building cap 768 (below)
 std::unordered_map<uint64_t, MetalFnCacheEntry> g_fnCache;
 std::list<uint64_t> g_fnCacheLru; // front = most recently used
 unsigned g_fnCacheHits = 0;
@@ -1415,8 +1415,10 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
         std::sort(ents.begin(), ents.end(),
                   [](const Ent &a, const Ent &b) { return a.mtime > b.mtime; });
         const size_t kKeep = 16;
+        const size_t kLoad = 4; // RAMTRICKS: load newest 4 only; older stay on disk, journal+main archives cover residue
         long long totalBytes = 0;
         for (size_t i = 0; i < ents.size(); ++i) {
+            if (i >= kLoad && i < kKeep) continue; // RAMTRICKS: not loaded, not deleted
             if (i >= kKeep) {
                 remove(ents[i].path.c_str());
                 Metal_Log("shader cache: pruned old session archive %s (%lld bytes, keep newest %zu; journal covers residue)",
@@ -1809,7 +1811,7 @@ void Metal_FnCacheInsertLocked(uint64_t hash, uint64_t hash2,
     g_metalMemFnCacheCount.fetch_add(1, std::memory_order_relaxed); // P8
     if ((unsigned)g_fnCache.size() > g_fnCachePeak)
         g_fnCachePeak = (unsigned)g_fnCache.size(); // DEDUPHARDEN retention
-    while (g_fnCache.size() > kFnCacheCap) {
+    while (g_fnCache.size() > (Metal_ArchiveFillActive() ? kFnCacheCap : (size_t)768)) { // RAMTRICKS
         const uint64_t victim = g_fnCacheLru.back();
         g_fnCacheLru.pop_back();
         g_fnCache.erase(victim);

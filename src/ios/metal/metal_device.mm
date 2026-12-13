@@ -1147,7 +1147,7 @@ void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline
     entry.lruIt = s_pipelineLRU.begin();
     s_pipelineCache.emplace(key, entry);
     g_metalMemPipeCount.fetch_add(1, std::memory_order_relaxed); // P8
-    while (s_pipelineCache.size() > kPipelineCacheCap) {
+    while (s_pipelineCache.size() > (Metal_ArchiveFillActive() ? kPipelineCacheCap : 768u)) { // RAMTRICKS
         const uint64_t victim = s_pipelineLRU.back();
         s_pipelineLRU.pop_back();
         s_pipelineCache.erase(victim);

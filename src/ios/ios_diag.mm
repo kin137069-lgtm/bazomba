@@ -244,7 +244,7 @@ extern "C" void IOS_RamCapStart(void) {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
     }).detach();
-    IOS_DiagNote("allocfix: peak sampler started sampleMs=250 cleans=0 capMB=2500 build=ALLOCFIX");
+    IOS_DiagNote("ramtricks: peak sampler started sampleMs=250 cleans=0 capMB=2500 build=RAMTRICKS");
 }
 // FIXALL verdict hub + shared counters.
 static unsigned s_bgCounters[5] = {0,0,0,0,0};
@@ -264,7 +264,7 @@ void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
 // HITONLY: one shared build tag + session epoch on EVERY verdict
 // line. ios-diag.log is append-only across installs; untagged stale
 // FAILs from a previous build read as current (FINDINGS-0312 s1).
-static const char *kVerdictBuildTag = "ALLOCFIX";
+static const char *kVerdictBuildTag = "RAMTRICKS";
 static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
     char ev[768]; va_list ap; va_start(ap, evidenceFmt);
@@ -853,19 +853,23 @@ void IOS_DiagTick(void) {
             uint64_t afterMB = footprintMB;
             if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i2, &c2) == KERN_SUCCESS)
                 afterMB = i2.phys_footprint / (1024 * 1024);
+            { static CFAbsoluteTime s_lastRelief=0; // RAMTRICKS bounded relief 1/10s over 1800MB, not watchdog
+              if (footprintMB>=1800 && nowT-s_lastRelief>=10.0){ s_lastRelief=nowT;
+                size_t ret=malloc_zone_pressure_relief(nullptr,(size_t)(footprintMB-1800)*1024*1024);
+                IOS_DiagNote("ramtricks: relief footprintMB=%llu returnedBytes=%zu build=RAMTRICKS",(unsigned long long)footprintMB,ret); } }
             unsigned lazyD=0,lazyU=0,lazyE=0; Metal_LazyShaderStats(&lazyD,&lazyU,&lazyE);
             unsigned drawsNow = Metal_GetLastFrameDraws();
             unsigned long long peakMB = s_ramCapPeakMB.load(std::memory_order_relaxed);
-            IOS_DiagNote("allocfix: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 build=ALLOCFIX",
+            IOS_DiagNote("ramtricks: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 build=RAMTRICKS",
                          (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
             IOS_Verdict(27, "ram-cap", peakMB >= 2500 ? "FAIL" : (drawsNow > 0 ? "PASS" : "ARMED"),
-                        "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=ALLOCFIX",
+                        "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=RAMTRICKS",
                         (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
             if (afterMB >= 2500 && nowT - s_lastRamFreeload >= 5.0) {
                 s_lastRamFreeload = nowT;
                 extern void Cbuf_AddText(int localClientNum, const char *text);
                 Cbuf_AddText(0, "ios_freeload\n");
-                IOS_DiagNote("allocfix: at cap — enqueued ios_freeload build=ALLOCFIX");
+                IOS_DiagNote("ramtricks: at cap — enqueued ios_freeload build=RAMTRICKS");
             }
         }
     }
