@@ -2191,6 +2191,12 @@ extern "C" int IOS_RunProbeState(int localClientNum, float *speed,
                                  int *pmFlags, int *sprintBtnUpReq,
                                  int *lastSprintStart, int *lastSprintEnd,
                                  int *sprintDuration); // RUNPROBE
+extern "C" int IOS_RunProbeState179(int localClientNum, int *weaponState,
+                                    int *weaponTime, int *weaponDelay,
+                                    int *weaponStateLeft, int *weaponTimeLeft,
+                                    int *weaponDelayLeft, int *sprintDelay,
+                                    int *sprintCooldown, int *sprintMaxLength,
+                                    int *maxSprintTime, int *pmType);
 extern "C" void IOS_SetCarMode(int on);
 extern "C" int IOS_CarMode(void);
 // 6h round: sprint key state for the runbind verification log below.
@@ -2425,8 +2431,18 @@ static void IOS_UpdateButtonVisibility(int force) {
             int rpPmFlags = 0, rpBtnUp = -1, rpStart = -1, rpEnd = -1, rpDur = -1;
             int rpOk = IOS_RunProbeState(0, &rpSpeed, &rpPmFlags, &rpBtnUp,
                                          &rpStart, &rpEnd, &rpDur);
+            int rpWeaponState = -1, rpWeaponTime = -1, rpWeaponDelay = -1;
+            int rpWeaponStateLeft = -1, rpWeaponTimeLeft = -1, rpWeaponDelayLeft = -1;
+            int rpSprintDelay = -1, rpSprintCooldown = -1, rpSprintMaxLength = -1;
+            int rpMaxSprintTime = -1, rpPmType = -1;
+            int rp179Ok = IOS_RunProbeState179(
+                0, &rpWeaponState, &rpWeaponTime, &rpWeaponDelay,
+                &rpWeaponStateLeft, &rpWeaponTimeLeft, &rpWeaponDelayLeft,
+                &rpSprintDelay, &rpSprintCooldown, &rpSprintMaxLength,
+                &rpMaxSprintTime, &rpPmType);
+            int sprintBit = (rpPmFlags & 0x8000) ? 1 : 0;
             IOS_DiagSummary("runbind",
-                "bazomba runbind: map=%s touchHeld=%d binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d rightmove=%d speed=%.1f pmFlags=0x%x sprintBtnUpReq=%d lastSprintStart=%d lastSprintEnd=%d sprintDuration=%d%s%s",
+                "bazomba runbind: map=%s touchHeld=%d binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d rightmove=%d speed=%.1f pmFlags=0x%x sprintBtnUpReq=%d lastSprintStart=%d lastSprintEnd=%d sprintDuration=%d serverTime=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d sprintBit=%d build=179%s%s%s",
                    map, IOS_SprintHeld() ? 1 : 0,
                    runBind ? runBind : "(none)",
                    playersKb[0][KB_SPRINT].active ? 1 : 0,
@@ -2434,7 +2450,25 @@ static void IOS_UpdateButtonVisibility(int force) {
                    cmdOk ? (int)cmd.forwardmove : 0,
                    cmdOk ? (int)cmd.rightmove : 0,
                    rpSpeed, (unsigned)rpPmFlags, rpBtnUp, rpStart, rpEnd, rpDur,
-                   cmdOk ? "" : " (no cmd)", rpOk ? "" : " (no ps)");
+                   cmdOk ? cmd.serverTime : -1,
+                   rpWeaponState, rpWeaponTime, rpWeaponDelay,
+                   rpWeaponStateLeft, rpWeaponTimeLeft, rpWeaponDelayLeft,
+                   rpSprintDelay, rpSprintCooldown, rpSprintMaxLength,
+                   rpMaxSprintTime, rpPmType, sprintBit,
+                   cmdOk ? "" : " (no cmd)", rpOk ? "" : " (no ps)",
+                   rp179Ok ? "" : " (no ps179)");
+            IOS_Verdict(57, "run-campaign179", sprintBit ? "PASS" : "FAIL",
+                "map=%s touchHeld=%d kb30=%d cmdBit1=%d forwardmove=%d speed=%.1f pmFlags=0x%x sprintBit=%d serverTime=%d lastSprintStart=%d lastSprintEnd=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d build=179",
+                map, IOS_SprintHeld() ? 1 : 0,
+                playersKb[0][KB_SPRINT].active ? 1 : 0,
+                cmdOk ? (cmd.button_bits.testBit(1) ? 1 : 0) : -1,
+                cmdOk ? (int)cmd.forwardmove : 0, rpSpeed,
+                (unsigned)rpPmFlags, sprintBit,
+                cmdOk ? cmd.serverTime : -1, rpStart, rpEnd,
+                rpWeaponState, rpWeaponTime, rpWeaponDelay,
+                rpWeaponStateLeft, rpWeaponTimeLeft, rpWeaponDelayLeft,
+                rpSprintDelay, rpSprintCooldown, rpSprintMaxLength,
+                rpMaxSprintTime, rpPmType);
         }
     }
     // Build Q (car mode): driving = the local player is the DRIVER of a

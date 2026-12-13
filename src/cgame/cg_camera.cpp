@@ -580,6 +580,35 @@ extern "C" int IOS_RunProbeState(int localClientNum, float *speed,
     return 1;
 }
 
+// BUILD179: discriminating RUN state for Campaign. The old probe could
+// not tell a stale reload state, future checkpoint sprint timestamps,
+// script sprint/stand locks, or a zero sprint-duration weapon apart.
+extern "C" int IOS_RunProbeState179(int localClientNum, int *weaponState,
+                                    int *weaponTime, int *weaponDelay,
+                                    int *weaponStateLeft, int *weaponTimeLeft,
+                                    int *weaponDelayLeft, int *sprintDelay,
+                                    int *sprintCooldown, int *sprintMaxLength,
+                                    int *maxSprintTime, int *pmType)
+{
+    cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    if (!cgameGlob || !cgameGlob->snap)
+        return 0;
+    playerState_s *ps = &cgameGlob->predictedPlayerState;
+    int BG_GetMaxSprintTime(const playerState_s *ps);
+    *weaponState = (int)ps->weaponstate;
+    *weaponTime = ps->weaponTime;
+    *weaponDelay = ps->weaponDelay;
+    *weaponStateLeft = ps->weaponstateLeft;
+    *weaponTimeLeft = ps->weaponTimeLeft;
+    *weaponDelayLeft = ps->weaponDelayLeft;
+    *sprintDelay = ps->sprintState.sprintDelay;
+    *sprintCooldown = ps->sprintState.sprintCooldown;
+    *sprintMaxLength = ps->sprintState.sprintStartMaxLength;
+    *maxSprintTime = BG_GetMaxSprintTime(ps);
+    *pmType = ps->pm_type;
+    return 1;
+}
+
 int __cdecl CG_RemapVehicleButton(int localClientNum, int *twokeys, int button)
 {
     int bindCount; // [esp+0h] [ebp-4h]
