@@ -618,6 +618,9 @@ struct BO1DataLog {
     }
 };
 static void BO1LogUnused(const char *cls, const char *rel, long long bytes) {
+    // STORAGE181 public: unref-image/dup-copy/unknown stay in the
+    // report file only; diag keeps the duplicate-.ff proof lines.
+    if (strcmp(cls,"UNUSED-DUP-FF")) return;
     printf("[ios-diag] dataunused: class=%s file=%s bytes=%lld\n", cls, rel, bytes);
     fflush(stdout);
     IOS_DiagNote("dataunused: class=%s file=%s bytes=%lld", cls, rel, bytes);
@@ -637,8 +640,12 @@ static void BO1Decide(BO1DataLog &L, const char *decision, const char *reason,
     else if (!strcmp(decision,"REVIEW")) { ++L.reviewFiles; L.reviewBytes += bytes; }
     else { ++L.stayFiles; L.stayBytes += bytes; }
     BO1StorageLine(decision, reason, rel, bytes);
-    IOS_DiagNote("storage: decision=%s reason=%s bytes=%lld file=%s build=STORAGE",
-                 decision, reason, bytes, rel);
+    // STORAGE181 public: full list stays in storage-report.txt; the
+    // diag log only carries GO decisions (86k STAY lines made the
+    // first-launch check slow and the logs unreadable).
+    if (!strcmp(decision,"GO"))
+        IOS_DiagNote("storage: decision=%s reason=%s bytes=%lld file=%s build=181",
+                     decision, reason, bytes, rel);
     if (abs) {
         BO1DataLog::FileRec fr; memset(&fr,0,sizeof(fr));
         snprintf(fr.abs,sizeof(fr.abs),"%s",abs);
@@ -806,8 +813,9 @@ static void BO1ScanDir(BO1DataLog &L, const char *gameDir, const char *absDir,
                             snprintf(g.reason,sizeof(g.reason),"prior-archive-over-24mb-skipped-lookup-only");
                             g.bytes=b2; L.goList.push_back(g);
                         } else {
+                            // STORAGE181: cache/save files counted,
+                            // not listed one by one (35k report lines).
                             ++L.stayFiles;L.stayBytes+=b2;L.totalBytes+=b2;
-                            BO1StorageLine("STAY",isMetal?"shader-cache-rebuildable-keep":"save-keep",r2,b2);
                         }
                     }
                     closedir(dd);
@@ -1032,6 +1040,32 @@ static uint64_t BO1HashFile(const char *abs, long long bytes) {
     free(buf); fclose(f); return h?h:1;
 }
 
+// STORAGE181 (2026-12-13, Hamza): deletion goes public. It checks
+// ONLY on the first launch of this build (marker file in the data
+// folder), says so on screen while it is doing it, and when it is
+// done the screen says you need to restart. That launch does not
+// continue into the game; the next launch is normal and shader
+// building starts then if needed (never skipped). Multiplayer
+// files are never deleted. Marker is written only after the clean
+// finishes, so a kill/crash mid-clean simply rechecks next launch
+// (deletes are idempotent, .iwd repack is atomic).
+static unsigned s_storage181DeletedFiles=0, s_storage181DeleteFails=0;
+static unsigned s_storage181Repacked=0;
+static long long s_storage181DeletedBytes=0, s_storage181EntrySaved=0;
+static long long s_storage181TotalBefore=0, s_storage181TotalAfter=0;
+static void BO1Storage181Progress(const char *phase, float fraction) {
+    char text[640];
+    snprintf(text, sizeof(text),
+             "First launch check\n\n"
+             "%s\n\n"
+             "Cleaning duplicate game files only.\n"
+             "Multiplayer files are kept.\n"
+             "Do not close the game.\n"
+             "When this is done, you need to restart the game.",
+             phase);
+    IOS_ShaderProgress(text, fraction);
+    IOS_DiagNote("storage181: screen phase=%s fraction=%.2f build=181", phase, (double)fraction);
+}
 static void BO1DataUnusedLog(const char *gameDir) {
     static bool done = false;
     if (done) return;
@@ -1057,9 +1091,16 @@ static void BO1DataUnusedLog(const char *gameDir) {
     if (s_storageReport)
         fprintf(s_storageReport, "bazomba STORAGE report build=STORAGE gameDir=%s\n"
                 "GO=safe to delete (proven) REVIEW=candidate, do not delete yet STAY=needed\n", gameDir);
-    IOS_DiagNote("storage: begin build=STORAGE gameDir=%s report=%s", gameDir, reportPath);
+    IOS_DiagNote("storage: begin build=181 gameDir=%s report=%s", gameDir, reportPath);
+    BO1Storage181Progress("Checking your game files...", -1.0f);
     BO1ScanDir(L, gameDir, gameDir, "", 0);
+    { char phase[256];
+      snprintf(phase, sizeof(phase),
+               "Check done. Found %u duplicate files (%.2f GB) to clean.",
+               L.goFiles, (double)L.goBytes/1073741824.0);
+      BO1Storage181Progress(phase, 0.35f); }
     // STORAGE174 execution: more proven cuts, then delete GO only.
+    BO1Storage181Progress("Checking for identical duplicate files...", 0.45f);
     // (a) identical duplicate files outside canonical dirs whose
     //     full-content hash matches a canonical main/kbz/zone copy.
     {
@@ -1109,7 +1150,15 @@ static void BO1DataUnusedLog(const char *gameDir) {
     }
     // (c) delete proven GO files; dup-ff re-verified against kbz.
     unsigned deletedFiles=0, deleteFails=0; long long deletedBytes=0;
+    unsigned deleteIndex=0;
     for (auto &g : L.goList) {
+        if ((deleteIndex++ % 25) == 0) {
+            char phase[256];
+            snprintf(phase, sizeof(phase), "Cleaning duplicate files... %u of %u",
+                     deleteIndex, (unsigned)L.goList.size());
+            float fr = L.goList.size() ? 0.5f + 0.3f*(float)deleteIndex/(float)L.goList.size() : 0.8f;
+            BO1Storage181Progress(phase, fr);
+        }
         if (g.kbz[0]) {
             struct stat kst;
             if (stat(g.kbz,&kst)!=0||kst.st_size<=0) {
@@ -1127,21 +1176,31 @@ static void BO1DataUnusedLog(const char *gameDir) {
     }
     // (d) repack .iwd files dropping duplicate entries only.
     unsigned repacked=0; long long entrySaved=0;
+    unsigned repackIndex=0;
     for (auto &d : L.iwdDrops) {
+        { char phase[256];
+          snprintf(phase, sizeof(phase), "Cleaning duplicate entries inside game files... %u of %u",
+                   ++repackIndex, (unsigned)L.iwdDrops.size());
+          float fr = L.iwdDrops.size() ? 0.8f + 0.18f*(float)repackIndex/(float)L.iwdDrops.size() : 0.98f;
+          BO1Storage181Progress(phase, fr); }
         long long saved=0;
         if (BO1RepackIwd(d.abs,d.rel,d.names,saved)) { ++repacked; entrySaved+=saved; }
     }
     long long totalAfter = L.totalBytes - deletedBytes - entrySaved;
+    s_storage181DeletedFiles=deletedFiles; s_storage181DeleteFails=deleteFails;
+    s_storage181DeletedBytes=deletedBytes; s_storage181Repacked=repacked;
+    s_storage181EntrySaved=entrySaved; s_storage181TotalBefore=L.totalBytes;
+    s_storage181TotalAfter=totalAfter;
     IOS_Verdict(47, "storage-clean",
                 (deleteFails==0 && deletedFiles>0) ? "PASS" : "ARMED",
                 "deletedFiles=%u deletedBytes=%lld deleteFails=%u repackedIwd=%u "
                 "entrySavedBytes=%lld totalBefore=%lld totalAfter=%lld "
-                "mpKeptFiles=%u mpKeptBytes=%lld entryReviewBytes=%lld build=174",
+                "mpKeptFiles=%u mpKeptBytes=%lld entryReviewBytes=%lld build=181",
                 deletedFiles,deletedBytes,deleteFails,repacked,entrySaved,
                 L.totalBytes,totalAfter,L.mpKeptFiles,L.mpKeptBytes,
                 L.entryReviewBytes);
     IOS_DiagNote("storage174: summary deletedFiles=%u deletedBytes=%lld repackedIwd=%u "
-                 "entrySavedBytes=%lld totalBefore=%lld totalAfter=%lld mpKept=%u/%lld build=174",
+                 "entrySavedBytes=%lld totalBefore=%lld totalAfter=%lld mpKept=%u/%lld build=181",
                  deletedFiles,deletedBytes,repacked,entrySaved,L.totalBytes,
                  totalAfter,L.mpKeptFiles,L.mpKeptBytes);
     printf("[ios-diag] dataunused: summary usedFiles=%u usedBytes=%lld "
@@ -1176,14 +1235,15 @@ static void BO1DataUnusedLog(const char *gameDir) {
       snprintf(sumLine, sizeof(sumLine),
                "storage: summary totalBytes=%lld goBytes=%lld reviewBytes=%lld "
                "projectedAfterGoBytes=%lld metalBytes=%lld entryGoBytes=%lld "
-               "entryReviewBytes=%lld deletes=%u deletedBytes=%lld totalAfter=%lld build=174 build=LOGTAG",
+               "entryReviewBytes=%lld deletes=%u deletedBytes=%lld totalAfter=%lld build=181 build=LOGTAG",
                L.totalBytes, L.goBytes, L.reviewBytes, projected, L.metalBytes,
-               L.entryGoBytes, L.entryReviewBytes);
+               L.entryGoBytes, L.entryReviewBytes, deletedFiles, deletedBytes,
+               totalAfter);
       IOS_SetStorageSummary(sumLine); }
     IOS_Verdict(34, "storage", "PASS",
                 "totalBytes=%lld goBytes=%lld reviewBytes=%lld projectedAfterGoBytes=%lld "
                 "metalBytes=%lld entryGoBytes=%lld entryReviewBytes=%lld deletes=%u "
-                "deletedBytes=%lld totalAfter=%lld mpKept=%u build=174",
+                "deletedBytes=%lld totalAfter=%lld mpKept=%u build=181",
                 L.totalBytes, L.goBytes, L.reviewBytes, projected, L.metalBytes,
                 L.entryGoBytes, L.entryReviewBytes, deletedFiles, deletedBytes,
                 totalAfter, L.mpKeptFiles);
@@ -1195,6 +1255,61 @@ static void BO1DataUnusedLog(const char *gameDir) {
         fclose(s_storageReport); s_storageReport = nullptr;
     }
     delete Lp;
+}
+
+// STORAGE181 first-launch gate. Returns true only when the check
+// already ran on an earlier launch (normal launch continues).
+// First launch: screen + check/clean + restart screen, and this
+// launch never continues into the game.
+static bool BO1Storage181FirstLaunch(const char *gameDir) {
+    char marker[1400];
+    snprintf(marker, sizeof(marker), "%s/.bazomba-storage181-done", gameDir);
+    struct stat mst;
+    if (stat(marker, &mst) == 0) {
+        IOS_Verdict(60, "storage181-firstlaunch", "PASS",
+                    "alreadyDone=1 checkedThisLaunch=0 deletesThisLaunch=0 restartRequired=0 build=181");
+        IOS_DiagNote("storage181: already done marker=%s normal launch build=181", marker);
+        return true;
+    }
+    IOS_DiagNote("storage181: first launch check begin gameDir=%s build=181", gameDir);
+    BO1Storage181Progress("Checking your game files...", -1.0f);
+    // Give the main queue a moment to paint the screen before the
+    // heavy scan starts on this (engine/gate) thread.
+    usleep(400000);
+    BO1DataUnusedLog(gameDir);
+    FILE *mf = fopen(marker, "w");
+    int markerOk = 0;
+    if (mf) {
+        fprintf(mf, "bazomba storage181 done deletedFiles=%u deletedBytes=%lld "
+                "repackedIwd=%u entrySavedBytes=%lld totalBefore=%lld totalAfter=%lld\n",
+                s_storage181DeletedFiles, s_storage181DeletedBytes,
+                s_storage181Repacked, s_storage181EntrySaved,
+                s_storage181TotalBefore, s_storage181TotalAfter);
+        markerOk = (fclose(mf) == 0) ? 1 : 0;
+    }
+    IOS_Verdict(60, "storage181-firstlaunch",
+                markerOk ? "PASS" : "ARMED",
+                "alreadyDone=0 checkedThisLaunch=1 deletedFiles=%u deletedBytes=%lld "
+                "deleteFails=%u repackedIwd=%u entrySavedBytes=%lld totalBefore=%lld "
+                "totalAfter=%lld markerWritten=%d restartRequired=1 screenShown=1 build=181",
+                s_storage181DeletedFiles, s_storage181DeletedBytes,
+                s_storage181DeleteFails, s_storage181Repacked,
+                s_storage181EntrySaved, s_storage181TotalBefore,
+                s_storage181TotalAfter, markerOk);
+    char done[640];
+    snprintf(done, sizeof(done),
+             "Cleaning done.\n\n"
+             "Removed %u duplicate files (%.2f GB).\n"
+             "Multiplayer files were kept.\n\n"
+             "You need to restart the game now.\n"
+             "Close the game completely, then open it again.\n"
+             "Shader building will start after the restart if needed.",
+             s_storage181DeletedFiles,
+             (double)(s_storage181DeletedBytes + s_storage181EntrySaved)/1073741824.0);
+    IOS_ShaderProgress(done, 1.0f);
+    IOS_DiagNote("storage181: done restart screen shown markerOk=%d build=181", markerOk);
+    for (;;) sleep(3600); // restart required: this launch goes no further
+    return false;
 }
 
 // PEOPLEFIX (2026-12-13): people put data in every plausible place:
@@ -1269,11 +1384,14 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
         char missing[1024];
         int miss = BO1DataInventoryCheck(gameDir, missing, sizeof(missing));
         if (miss == 0) {
+            // STORAGE181: first launch checks/cleans on screen and
+            // requires a restart (never returns that launch); later
+            // launches pass straight through.
+            if (!BO1Storage181FirstLaunch(gameDir)) return;
             IOS_ShaderProgress(nullptr, -1.0f);
             IOS_DiagNote("errpop: verdict=%s missing=0 waitedSec=%d", waitedSec?"PASS":"ARMED", waitedSec);
             IOS_Verdict(15, "missing-popup", waitedSec ? "PASS" : "ARMED",
                         "missing=0 waitedSec=%d popupFired=%d gameDir=%s", waitedSec, waitedSec?1:0, gameDir);
-            BO1DataUnusedLog(gameDir); // DATALOG: unused vs used, deletes nothing
             return;
         }
         char text[1600];
