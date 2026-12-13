@@ -1376,7 +1376,7 @@ static UITouch *s_runFallbackTouch = nil;
     self = [super initWithFrame:frame];
     if (self) {
         self.multipleTouchEnabled = NO;
-        self.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:0.35];
+        self.backgroundColor = [[UIColor grayColor] colorWithAlphaComponent:0.35];
         self.layer.cornerRadius = frame.size.width / 2;
         self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.6].CGColor;
         self.layer.borderWidth = 2;
@@ -1410,21 +1410,21 @@ static UITouch *s_runFallbackTouch = nil;
     }
 }
 - (void)refreshArrows {
-    /*DPADLOGO: selected arrow lit in its direction colour, the other
-      three stay white/dim; idle = all four white. Prompt untouched.*/
-    UIColor *c = [UIColor systemTealColor];
+    /*DPADLOGO: normal white/gray only. Selected arrow bright white and
+      slightly bigger, the other three gray/dim; idle = all four white
+      on gray. Prompt untouched/stock.*/
     int sel = -1;
-    if (_bit == 0x0001) { c = [UIColor systemOrangeColor]; sel = 0; }
-    else if (_bit == 0x0002) { c = [UIColor systemBlueColor]; sel = 1; }
-    else if (_bit == 0x0004) { c = [UIColor systemGreenColor]; sel = 2; }
-    else if (_bit == 0x0008) { c = [UIColor systemPurpleColor]; sel = 3; }
+    if (_bit == 0x0001) sel = 0;
+    else if (_bit == 0x0002) sel = 1;
+    else if (_bit == 0x0004) sel = 2;
+    else if (_bit == 0x0008) sel = 3;
     for (int i = 0; i < 4; i++) {
-        _arrows[i].textColor = (i == sel) ? c : [UIColor whiteColor];
-        _arrows[i].alpha = (sel < 0 || i == sel) ? 1.0 : 0.45;
+        _arrows[i].textColor = (sel < 0 || i == sel) ? [UIColor whiteColor] : [UIColor lightGrayColor];
+        _arrows[i].alpha = (sel < 0 || i == sel) ? 1.0 : 0.55;
         _arrows[i].transform = (i == sel) ? CGAffineTransformMakeScale(1.35, 1.35) : CGAffineTransformIdentity;
     }
-    self.layer.borderColor = [(_bit ? c : [UIColor whiteColor]) colorWithAlphaComponent:_bit ? 0.9 : 0.6].CGColor;
-    self.backgroundColor = [c colorWithAlphaComponent:_bit ? 0.45 : 0.35];
+    self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:_bit ? 0.9 : 0.6].CGColor;
+    self.backgroundColor = [[UIColor grayColor] colorWithAlphaComponent:_bit ? 0.55 : 0.35];
 }
 - (void)setBit:(unsigned short)bit {
     if (_bit == bit) return;
@@ -1432,7 +1432,7 @@ static UITouch *s_runFallbackTouch = nil;
     _bit = bit;
     if (_bit) IOS_SetExtraButton(_bit, 1);
     [self refreshArrows];
-    printf("verdict: item=32 name=dpad-stick result=ARMED evidence=bit=0x%04x held=%d seamless=1 longPress=stay logo=four-arrows-circle promptArrowOriginal=1 build=DPADLOGO\n", _bit, _bit ? 1 : 0);
+    printf("verdict: item=32 name=dpad-stick result=ARMED evidence=bit=0x%04x held=%d seamless=1 longPress=stay logo=four-arrows-circle colors=white-gray promptArrowOriginal=1 build=DPADLOGO\n", _bit, _bit ? 1 : 0);
     fflush(stdout);
 }
 - (void)updateFromTouch:(UITouch *)touch {
@@ -3268,7 +3268,7 @@ static void BO1UpdateHideButton(void) {
       BO1DpadStick *dpad=[[BO1DpadStick alloc] initWithFrame:df];
       dpad.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleRightMargin|UIViewAutoresizingFlexibleTopMargin;
       [root addSubview:dpad]; s_extraButtons[1]=dpad; BO1ApplySavedOpacity(dpad,layoutDefaults,@"BO1DpadStick");
-      printf("verdict: item=32 name=dpad-stick result=ARMED evidence=stick=1 size=56 top=1 dragSelect=seamless longPress=stay wholeGame=1 logo=four-arrows-circle promptArrowOriginal=1 build=DPADLOGO\n"); fflush(stdout); }
+      printf("verdict: item=32 name=dpad-stick result=ARMED evidence=stick=1 size=56 top=1 dragSelect=seamless longPress=stay wholeGame=1 logo=four-arrows-circle colors=white-gray promptArrowOriginal=1 build=DPADLOGO\n"); fflush(stdout); }
     // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
     // tap-to-click did nothing (the engine ignores the synthetic mouse
     // event), so menus are navigated with real arrow/Enter keys. Each
