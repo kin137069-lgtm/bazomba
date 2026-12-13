@@ -104,6 +104,7 @@ int Win_InitLocalization()
 // is is used instead: English, then the language table's order. A language
 // counts as installed when its localized code_post_gfx zone is there.
 // loc_language is set to match (SEH_InitLanguage, Com_ApplyInstalledLanguage).
+const char *Sys_KbzInstallDir(); // KBZPROBE, db_kbz platform hook
 static bool Win_FileExists(const char *path)
 {
     FILE *f = fopen(path, "rb");
