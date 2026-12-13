@@ -441,6 +441,206 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
     IOS_DiagNote("datainv: missing=%d", missingCount);
     return missingCount;
 }
+// DATALOG (2026-12-13, Hamza): log unused files vs game files so the
+// data cut is proven from his own install before anything is deleted.
+// NOTHING is deleted here. Classes:
+//   UNUSED-DUP-FF  zone/*.ff whose kbz/<name>.kbz exists: on 64-bit the
+//                  .ff content is never read (DB_TryLoadKbz loads the
+//                  .kbz; the .ff is only existence-probed), so these
+//                  bytes are pure duplication once the probe is fixed.
+//   USED-NO-KBZ    zone/*.ff with no .kbz yet (MP zones): still needed.
+//   UNREF-IMAGE    images/*.iwi inside main/*.iwd that no .kbz GfxImage
+//                  asset references (candidate only: MP zones not yet
+//                  converted may reference some, so never auto-delete).
+//   DUP-COPY       same iwd entry name+CRC already seen in another .iwd.
+//   UNKNOWN        anything else (sounds are counted, not judged: sound
+//                  file paths live inside sound banks, not asset names).
+#include "ios_data_refs.h"
+static uint64_t BO1Fnv1a(const char *s, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= (uint64_t)(unsigned char)tolower((unsigned char)s[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+static bool BO1ImageReferenced(const char *name, size_t len) {
+    uint64_t h = BO1Fnv1a(name, len);
+    size_t lo = 0, hi = sizeof(kRefImageHashes) / sizeof(kRefImageHashes[0]);
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (kRefImageHashes[mid] < h) lo = mid + 1; else hi = mid;
+    }
+    return lo < sizeof(kRefImageHashes) / sizeof(kRefImageHashes[0])
+        && kRefImageHashes[lo] == h;
+}
+struct BO1DataLog {
+    long long usedBytes = 0, unusedBytes = 0, unknownBytes = 0;
+    unsigned usedFiles = 0, unusedFiles = 0, unknownFiles = 0;
+    unsigned dupFf = 0; long long dupFfBytes = 0;
+    unsigned noKbzFf = 0; long long noKbzFfBytes = 0;
+    unsigned unrefImg = 0; long long unrefImgBytes = 0;
+    unsigned dupCopy = 0; long long dupCopyBytes = 0;
+    unsigned refImg = 0; long long refImgBytes = 0;
+    unsigned sndFiles = 0; long long sndBytes = 0;
+    // seen iwd entry hashes (name+CRC) for DUP-COPY, fixed table
+    uint64_t seen[1 << 17];
+    BO1DataLog() { memset(seen, 0, sizeof(seen)); }
+    bool seenBefore(uint64_t h) {
+        if (!h) h = 1;
+        size_t mask = (1 << 17) - 1, i = (size_t)(h & mask);
+        while (seen[i]) { if (seen[i] == h) return true; i = (i + 1) & mask; }
+        seen[i] = h; return false;
+    }
+};
+static void BO1LogUnused(const char *cls, const char *rel, long long bytes) {
+    printf("[ios-diag] dataunused: class=%s file=%s bytes=%lld\n", cls, rel, bytes);
+    fflush(stdout);
+    IOS_DiagNote("dataunused: class=%s file=%s bytes=%lld", cls, rel, bytes);
+}
+// Parse one .iwd (zip) central directory; log unref images + dup copies.
+static void BO1ScanIwd(BO1DataLog &L, const char *path, const char *rel) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END); long size = ftell(f);
+    long tailLen = size < 65557 ? size : 65557;
+    unsigned char *tail = (unsigned char *)malloc(tailLen);
+    fseek(f, size - tailLen, SEEK_SET);
+    if (!tail || fread(tail, 1, tailLen, f) != (size_t)tailLen) { free(tail); fclose(f); return; }
+    long eocd = -1;
+    for (long i = tailLen - 22; i >= 0; --i)
+        if (tail[i] == 0x50 && tail[i+1] == 0x4b && tail[i+2] == 0x05 && tail[i+3] == 0x06) { eocd = i; break; }
+    if (eocd < 0) { free(tail); fclose(f); return; }
+    unsigned count = tail[eocd+10] | (tail[eocd+11] << 8);
+    unsigned cdSize = tail[eocd+12] | (tail[eocd+13] << 8) | (tail[eocd+14] << 16) | ((unsigned)tail[eocd+15] << 24);
+    unsigned cdOff = tail[eocd+16] | (tail[eocd+17] << 8) | (tail[eocd+18] << 16) | ((unsigned)tail[eocd+19] << 24);
+    free(tail);
+    unsigned char *cd = (unsigned char *)malloc(cdSize ? cdSize : 1);
+    fseek(f, cdOff, SEEK_SET);
+    if (!cd || fread(cd, 1, cdSize, f) != cdSize) { free(cd); fclose(f); return; }
+    fclose(f);
+    size_t p = 0;
+    for (unsigned n = 0; n < count && p + 46 <= cdSize; ++n) {
+        if (!(cd[p] == 0x50 && cd[p+1] == 0x4b && cd[p+2] == 0x01 && cd[p+3] == 0x02)) break;
+        unsigned crc = cd[p+16] | (cd[p+17] << 8) | (cd[p+18] << 16) | ((unsigned)cd[p+19] << 24);
+        unsigned comp = cd[p+20] | (cd[p+21] << 8) | (cd[p+22] << 16) | ((unsigned)cd[p+23] << 24);
+        unsigned nameLen = cd[p+28] | (cd[p+29] << 8);
+        unsigned extraLen = cd[p+30] | (cd[p+31] << 8);
+        unsigned commentLen = cd[p+32] | (cd[p+33] << 8);
+        if (p + 46 + nameLen > cdSize) break;
+        char name[512]; size_t nl = nameLen < sizeof(name) - 1 ? nameLen : sizeof(name) - 1;
+        memcpy(name, cd + p + 46, nl); name[nl] = 0;
+        p += 46 + nameLen + extraLen + commentLen;
+        uint64_t entryHash = BO1Fnv1a(name, nl) ^ ((uint64_t)crc << 1);
+        bool dup = L.seenBefore(entryHash);
+        char relEntry[900]; snprintf(relEntry, sizeof(relEntry), "%s!%s", rel, name);
+        if (dup) {
+            ++L.dupCopy; L.dupCopyBytes += comp;
+            BO1LogUnused("DUP-COPY", relEntry, comp);
+            continue;
+        }
+        size_t len = strlen(name);
+        if (len > 11 && strncasecmp(name, "images/", 7) == 0
+            && strcasecmp(name + len - 4, ".iwi") == 0) {
+            if (BO1ImageReferenced(name + 7, len - 11)) {
+                ++L.refImg; L.refImgBytes += comp;
+            } else {
+                ++L.unrefImg; L.unrefImgBytes += comp;
+                BO1LogUnused("UNREF-IMAGE", relEntry, comp);
+            }
+        } else if (len > 4 && strcasecmp(name + len - 4, ".wav") == 0) {
+            ++L.sndFiles; L.sndBytes += comp; // counted, never judged unused
+        }
+    }
+    free(cd);
+}
+static void BO1ScanDir(BO1DataLog &L, const char *gameDir, const char *absDir,
+                       const char *relDir, int depth) {
+    DIR *d = opendir(absDir);
+    if (!d || depth > 4) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char abs[1400], rel[900];
+        snprintf(abs, sizeof(abs), "%s/%s", absDir, ent->d_name);
+        snprintf(rel, sizeof(rel), "%s%s%s", relDir, relDir[0] ? "/" : "", ent->d_name);
+        struct stat st;
+        if (stat(abs, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            // metal/ = shader cache, players/ = saves: counted as used,
+            // never listed, never candidates for deletion.
+            if (!strcasecmp(ent->d_name, "metal") || !strcasecmp(ent->d_name, "players")) {
+                printf("[ios-diag] dataused: dir=%s kept=1 reason=%s\n", rel,
+                       !strcasecmp(ent->d_name, "metal") ? "shader-cache" : "saves");
+                fflush(stdout);
+                IOS_DiagNote("dataused: dir=%s kept=1", rel);
+                continue;
+            }
+            BO1ScanDir(L, gameDir, abs, rel, depth + 1);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode)) continue;
+        long long bytes = (long long)st.st_size;
+        const char *leaf = ent->d_name;
+        size_t ll = strlen(leaf);
+        bool isFf = ll > 3 && strcasecmp(leaf + ll - 3, ".ff") == 0;
+        bool isKbz = ll > 4 && strcasecmp(leaf + ll - 4, ".kbz") == 0;
+        bool isIwd = ll > 4 && strcasecmp(leaf + ll - 4, ".iwd") == 0;
+        if (isFf) {
+            char kbzPath[1400], stem[256];
+            snprintf(stem, sizeof(stem), "%.*s", (int)(ll - 3), leaf);
+            snprintf(kbzPath, sizeof(kbzPath), "%s/kbz/%s.kbz", gameDir, stem);
+            struct stat kst;
+            if (stat(kbzPath, &kst) == 0) {
+                ++L.dupFf; L.dupFfBytes += bytes;
+                ++L.unusedFiles; L.unusedBytes += bytes;
+                BO1LogUnused("UNUSED-DUP-FF", rel, bytes);
+            } else {
+                ++L.noKbzFf; L.noKbzFfBytes += bytes;
+                ++L.usedFiles; L.usedBytes += bytes;
+                printf("[ios-diag] dataused: class=USED-NO-KBZ file=%s bytes=%lld\n", rel, bytes);
+                fflush(stdout);
+                IOS_DiagNote("dataused: class=USED-NO-KBZ file=%s bytes=%lld", rel, bytes);
+            }
+        } else if (isKbz || isIwd
+                   || !strcasecmp(leaf, "localization.txt")
+                   || !strcasecmp(leaf, "fileSysCheck.cfg")
+                   || (ll > 4 && strcasecmp(leaf + ll - 4, ".bik") == 0)) {
+            ++L.usedFiles; L.usedBytes += bytes;
+            if (isIwd) BO1ScanIwd(L, abs, rel);
+        } else {
+            ++L.unknownFiles; L.unknownBytes += bytes;
+            BO1LogUnused("UNKNOWN", rel, bytes);
+        }
+    }
+    closedir(d);
+}
+static void BO1DataUnusedLog(const char *gameDir) {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    BO1DataLog L;
+    IOS_DiagNote("dataunused: begin build=DATALOG gameDir=%s", gameDir);
+    BO1ScanDir(L, gameDir, gameDir, "", 0);
+    printf("[ios-diag] dataunused: summary usedFiles=%u usedBytes=%lld "
+           "unusedFiles=%u unusedBytes=%lld unknownFiles=%u unknownBytes=%lld "
+           "dupFf=%u dupFfBytes=%lld noKbzFf=%u noKbzFfBytes=%lld "
+           "unrefImg=%u unrefImgBytes=%lld dupCopy=%u dupCopyBytes=%lld "
+           "refImg=%u refImgBytes=%lld sndFiles=%u sndBytes=%lld\n",
+           L.usedFiles, L.usedBytes, L.unusedFiles, L.unusedBytes,
+           L.unknownFiles, L.unknownBytes, L.dupFf, L.dupFfBytes,
+           L.noKbzFf, L.noKbzFfBytes, L.unrefImg, L.unrefImgBytes,
+           L.dupCopy, L.dupCopyBytes, L.refImg, L.refImgBytes,
+           L.sndFiles, L.sndBytes);
+    fflush(stdout);
+    IOS_Verdict(24, "data-unused", "PASS",
+                "usedBytes=%lld unusedDupFfBytes=%lld dupFf=%u noKbzFf=%u "
+                "unrefImg=%u unrefImgBytes=%lld dupCopy=%u dupCopyBytes=%lld "
+                "unknownFiles=%u build=DATALOG",
+                L.usedBytes, L.dupFfBytes, L.dupFf, L.noKbzFf,
+                L.unrefImg, L.unrefImgBytes, L.dupCopy, L.dupCopyBytes,
+                L.unknownFiles);
+}
 extern "C" void IOS_DataInventoryGate(const char *gameDir) {
     int waitedSec = 0;
     for (;;) {
@@ -451,6 +651,7 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
             IOS_DiagNote("errpop: verdict=%s missing=0 waitedSec=%d", waitedSec?"PASS":"ARMED", waitedSec);
             IOS_Verdict(15, "missing-popup", waitedSec ? "PASS" : "ARMED",
                         "missing=0 waitedSec=%d popupFired=%d gameDir=%s", waitedSec, waitedSec?1:0, gameDir);
+            BO1DataUnusedLog(gameDir); // DATALOG: unused vs used, deletes nothing
             return;
         }
         char text[1600];
