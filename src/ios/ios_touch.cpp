@@ -169,8 +169,21 @@ extern "C" void IOS_SetAimButtonHeld(int held){
  }
  s_aimLastClickMs=now;s_aimPendingClickMs=now;IOS_AimLog("click-pending");
 }
+static int IOS_RunActiveRaw(void); /*RUN184 fwd, defined with latch state below*/
 extern "C" int IOS_AimHeld(void){
  if(s_carMode)return s_aimButtonHeld;
+ /*RUN184 (Hamza logs 23:36 build183: RUN held+forward126+kb30+cmdBit1,
+   sprintBit=0 x28, state reset 0/0/0; every logged gate passes, so an
+   unlogged interfering bit blocks PM_SprintStart). Red AIM re-aims on
+   FIRE and s_aimActive then stays latched; RUN only untoggled on a NEW
+   latch edge, so ADS bit10 could stay held and block sprint forever
+   after firing. Spec: RUN untoggles AIM. Enforce it continuously while
+   RUN is active and FIRE/AIM button are not held: active clears, red
+   mode persists (button stays red, next FIRE re-aims), toggle mode
+   untoggles. Guarded AIM-red behaviour unchanged otherwise.*/
+ if(IOS_RunActiveRaw()&&!s_fireHeld&&!s_aimButtonHeld&&(s_aimActive||s_aimMode==1)){
+   if(s_aimMode==1)s_aimMode=0; s_aimActive=0; IOS_AimLog("run184-untoggle");
+ }
  if(s_aimPendingClickMs&&!s_aimButtonHeld&&Sys_Milliseconds()-s_aimPendingClickMs>220){s_aimPendingClickMs=0;s_aimLastClickMs=0;IOS_AimApplySingleClick();}
  return (s_aimActive||s_aimButtonHeld)?1:0;
 }
@@ -245,6 +258,7 @@ static unsigned s_sprintLatchMs = 0;
 static const char *s_sprintLatchSource = "none";
 static float s_latchEnterMoveY = 0, s_latchRadius = 0, s_latchCenterX = 0, s_latchCenterY = 0;
 static float s_rawMoveY = 0; // pre-floor deflection, for clear logic
+static int IOS_RunActiveRaw(void){ return (s_sprintLatched||s_buttonRunHeld||s_runZoneActive)?1:0; } /*RUN184*/
 static void IOS_LatchSprint(const char *source);
 static void IOS_ClearSprintLatch(const char *reason);
 extern "C" void IOS_SetButtonRun(int held) {

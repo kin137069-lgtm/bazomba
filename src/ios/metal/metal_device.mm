@@ -1866,24 +1866,6 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
         ++s_pipeNilHits;
         return false;
     }
-    // LAG183: Cuba logs 2026-12-13 showed bursts of 16-43 new
-    // pipelines in one second (distinct 1631->1708) compiled
-    // synchronously on the render thread, FPS 36->4.9. Budget new
-    // pipeline builds to 3 per presented frame during play: extra
-    // draws defer one frame (not cached as nil) and build next
-    // frames, spreading the compile burst instead of one stall.
-    // Archive fill/building is exempt (never skipped, full speed).
-    static unsigned s_lag183Frame = 0, s_lag183Builds = 0, s_lag183Deferred = 0;
-    if (!Metal_ArchiveFillActive()) {
-        if (s_lag183Frame != s_frameIndex) { s_lag183Frame = s_frameIndex; s_lag183Builds = 0; }
-        if (s_lag183Builds >= 3) {
-            if ((++s_lag183Deferred % 500) == 1)
-                Metal_Log("lag183: pipeline build deferred deferred=%u frame=%u build=183", s_lag183Deferred, s_frameIndex);
-            state->pipeline = nil; state->pipelineKey = 0;
-            return false;
-        }
-        ++s_lag183Builds;
-    }
     ++s_pipeMisses;
     // LOGSYS: why did fill/archive miss this — first time this exact
     // descriptor was ever requested this session, or a repeat after
