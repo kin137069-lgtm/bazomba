@@ -23,6 +23,10 @@ extern "C" void *objc_autoreleasePoolPush(void); extern "C" void objc_autoreleas
 #include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <vector>
+#include <string>
+#include <algorithm>
 #include <malloc/malloc.h>
 #include <win32/win_common.h>
 #include "ios_touch.h"
@@ -554,6 +558,19 @@ struct BO1DataLog {
     unsigned metalFiles=0; long long metalBytes=0;
     unsigned entryStay=0, entryGo=0, entryReview=0;
     long long entryStayBytes=0, entryGoBytes=0, entryReviewBytes=0;
+    // STORAGE174 (2026-12-13, Hamza): implement the cleanup. Delete
+    // ONLY proven-GO files; multiplayer files NEVER deleted, even
+    // when a .kbz twin exists (ui_mp/patch_mp/mp_* all stay).
+    unsigned mpKeptFiles=0; long long mpKeptBytes=0;
+    struct GoFile { char abs[1400]; char rel[900]; char reason[72];
+                    char kbz[1400]; long long bytes; };
+    std::vector<GoFile> goList;
+    struct IwdDrop { char abs[1400]; char rel[900];
+                     std::vector<std::string> names; long long bytes=0; };
+    std::vector<IwdDrop> iwdDrops;
+    struct FileRec { char abs[1400]; char rel[900]; long long bytes;
+                     char decision[8]; };
+    std::vector<FileRec> files;
     // seen iwd entry hashes (name+CRC) for DUP-COPY, fixed table
     uint64_t seen[1 << 17];
     BO1DataLog() { memset(seen, 0, sizeof(seen)); }
@@ -582,7 +599,8 @@ static void BO1StorageLine(const char *decision, const char *reason,
                 decision, reason, bytes, rel);
 }
 static void BO1Decide(BO1DataLog &L, const char *decision, const char *reason,
-                      const char *rel, long long bytes) {
+                      const char *rel, long long bytes,
+                      const char *abs=nullptr, const char *kbz=nullptr) {
     L.totalBytes += bytes;
     if (!strcmp(decision,"GO")) { ++L.goFiles; L.goBytes += bytes; }
     else if (!strcmp(decision,"REVIEW")) { ++L.reviewFiles; L.reviewBytes += bytes; }
@@ -590,6 +608,28 @@ static void BO1Decide(BO1DataLog &L, const char *decision, const char *reason,
     BO1StorageLine(decision, reason, rel, bytes);
     IOS_DiagNote("storage: decision=%s reason=%s bytes=%lld file=%s build=STORAGE",
                  decision, reason, bytes, rel);
+    if (abs) {
+        BO1DataLog::FileRec fr; memset(&fr,0,sizeof(fr));
+        snprintf(fr.abs,sizeof(fr.abs),"%s",abs);
+        snprintf(fr.rel,sizeof(fr.rel),"%s",rel);
+        snprintf(fr.decision,sizeof(fr.decision),"%s",decision);
+        fr.bytes=bytes; L.files.push_back(fr);
+        if (!strcmp(decision,"GO")) {
+            BO1DataLog::GoFile g; memset(&g,0,sizeof(g));
+            snprintf(g.abs,sizeof(g.abs),"%s",abs);
+            snprintf(g.rel,sizeof(g.rel),"%s",rel);
+            snprintf(g.reason,sizeof(g.reason),"%s",reason);
+            if (kbz) snprintf(g.kbz,sizeof(g.kbz),"%s",kbz);
+            g.bytes=bytes; L.goList.push_back(g);
+        }
+    }
+}
+static bool BO1IsMultiplayerStem(const char *stem) {
+    size_t n=strlen(stem);
+    if (!strncasecmp(stem,"mp_",3)) return true;
+    if (n>3 && !strcasecmp(stem+n-3,"_mp")) return true;
+    if (strcasestr(stem,"_mp_")) return true;
+    return false;
 }
 // Parse one .iwd (zip) central directory; log unref images + dup copies.
 static void BO1ScanIwd(BO1DataLog &L, const char *path, const char *rel) {
@@ -632,6 +672,15 @@ static void BO1ScanIwd(BO1DataLog &L, const char *path, const char *rel) {
             ++L.entryGo; L.entryGoBytes += comp;
             BO1StorageLine("GO","iwd-duplicate-copy-same-name-crc",relEntry,comp);
             BO1LogUnused("DUP-COPY", relEntry, comp);
+            // STORAGE174: identical name+CRC copy stays in another
+            // .iwd, so this copy is proven removable by repack.
+            BO1DataLog::IwdDrop *dr=nullptr;
+            for (auto &d : L.iwdDrops) if (!strcmp(d.abs,path)) { dr=&d; break; }
+            if (!dr) { L.iwdDrops.push_back(BO1DataLog::IwdDrop());
+                       dr=&L.iwdDrops.back();
+                       snprintf(dr->abs,sizeof(dr->abs),"%s",path);
+                       snprintf(dr->rel,sizeof(dr->rel),"%s",rel); }
+            dr->names.push_back(std::string(name)); dr->bytes += comp;
             continue;
         }
         size_t len = strlen(name);
@@ -705,10 +754,20 @@ static void BO1ScanDir(BO1DataLog &L, const char *gameDir, const char *absDir,
                         if(l2>4 && !strcasecmp(e2->d_name+l2-4,".tmp")){
                             ++L.goFiles;L.goBytes+=b2;L.totalBytes+=b2;
                             BO1StorageLine("GO","stale-tmp-partial-write",r2,b2);
+                            BO1DataLog::GoFile g; memset(&g,0,sizeof(g));
+                            snprintf(g.abs,sizeof(g.abs),"%s",a2);
+                            snprintf(g.rel,sizeof(g.rel),"%s",r2);
+                            snprintf(g.reason,sizeof(g.reason),"stale-tmp-partial-write");
+                            g.bytes=b2; L.goList.push_back(g);
                         } else if(isMetal && b2>24LL*1024*1024 &&
                                   strstr(e2->d_name,"archive")){
                             ++L.goFiles;L.goBytes+=b2;L.totalBytes+=b2;
                             BO1StorageLine("GO","prior-archive-over-24mb-skipped-lookup-only",r2,b2);
+                            BO1DataLog::GoFile g; memset(&g,0,sizeof(g));
+                            snprintf(g.abs,sizeof(g.abs),"%s",a2);
+                            snprintf(g.rel,sizeof(g.rel),"%s",r2);
+                            snprintf(g.reason,sizeof(g.reason),"prior-archive-over-24mb-skipped-lookup-only");
+                            g.bytes=b2; L.goList.push_back(g);
                         } else {
                             ++L.stayFiles;L.stayBytes+=b2;L.totalBytes+=b2;
                             BO1StorageLine("STAY",isMetal?"shader-cache-rebuildable-keep":"save-keep",r2,b2);
@@ -735,10 +794,16 @@ static void BO1ScanDir(BO1DataLog &L, const char *gameDir, const char *absDir,
             snprintf(stem, sizeof(stem), "%.*s", (int)(ll - 3), leaf);
             snprintf(kbzPath, sizeof(kbzPath), "%s/kbz/%s.kbz", gameDir, stem);
             struct stat kst;
-            if (stat(kbzPath, &kst) == 0) {
+            if (BO1IsMultiplayerStem(stem)) {
+                // Hamza 2026-12-13: never delete multiplayer, even
+                // unused now and even with a .kbz twin.
+                ++L.mpKeptFiles; L.mpKeptBytes += bytes;
+                ++L.usedFiles; L.usedBytes += bytes;
+                BO1Decide(L,"STAY","multiplayer-keep-hamza",rel,bytes,abs);
+            } else if (stat(kbzPath, &kst) == 0 && kst.st_size > 0) {
                 ++L.dupFf; L.dupFfBytes += bytes;
                 ++L.unusedFiles; L.unusedBytes += bytes;
-                BO1Decide(L,"GO","ff-duplicate-kbz-loads-instead",rel,bytes);
+                BO1Decide(L,"GO","ff-duplicate-kbz-loads-instead",rel,bytes,abs,kbzPath);
                 BO1LogUnused("UNUSED-DUP-FF", rel, bytes);
             } else {
                 ++L.noKbzFf; L.noKbzFfBytes += bytes;
@@ -746,25 +811,187 @@ static void BO1ScanDir(BO1DataLog &L, const char *gameDir, const char *absDir,
                 printf("[ios-diag] dataused: class=USED-NO-KBZ file=%s bytes=%lld\n", rel, bytes);
                 fflush(stdout);
                 IOS_DiagNote("dataused: class=USED-NO-KBZ file=%s bytes=%lld", rel, bytes);
-                BO1Decide(L,"STAY","ff-no-kbz-yet-mp-needed",rel,bytes);
+                BO1Decide(L,"STAY","ff-no-kbz-yet-mp-needed",rel,bytes,abs);
             }
         } else if (isKbz || isIwd
                    || !strcasecmp(leaf, "localization.txt")
                    || !strcasecmp(leaf, "fileSysCheck.cfg")
                    || (ll > 4 && strcasecmp(leaf + ll - 4, ".bik") == 0)) {
             ++L.usedFiles; L.usedBytes += bytes;
-            BO1Decide(L,"STAY",isKbz?"kbz-zone-loaded":isIwd?"iwd-container-entries-below":"game-required",rel,bytes);
+            BO1Decide(L,"STAY",isKbz?"kbz-zone-loaded":isIwd?"iwd-container-entries-below":"game-required",rel,bytes,abs);
             if (isIwd) BO1ScanIwd(L, abs, rel);
         } else {
             ++L.unknownFiles; L.unknownBytes += bytes;
-            bool junk = (ll>4 && (!strcasecmp(leaf+ll-4,".tmp")||!strcasecmp(leaf+ll-4,".log")||!strcasecmp(leaf+ll-4,".old")||!strcasecmp(leaf+ll-4,".bak")))
-                        || !strcasecmp(leaf,"storage-report.txt");
-            BO1Decide(L,junk?"GO":"REVIEW",junk?"junk-temp-log-backup":"unknown-not-referenced-by-known-loaders",rel,bytes);
+            bool junk = (ll>4 && (!strcasecmp(leaf+ll-4,".tmp")||!strcasecmp(leaf+ll-4,".log")||!strcasecmp(leaf+ll-4,".old")||!strcasecmp(leaf+ll-4,".bak")));
+            if (!strcasecmp(leaf,"storage-report.txt"))
+                BO1Decide(L,"STAY","storage-report",rel,bytes,abs);
+            else
+                BO1Decide(L,junk?"GO":"REVIEW",junk?"junk-temp-log-backup":"unknown-not-referenced-by-known-loaders",rel,bytes,abs);
             BO1LogUnused("UNKNOWN", rel, bytes);
         }
     }
     closedir(d);
 }
+
+// STORAGE174: repack one .iwd dropping proven duplicate entries
+// (same name+CRC kept in another .iwd). Raw-copies kept local
+// records verbatim, rebuilds the central directory, verifies the
+// tmp archive (count + name/CRC manifest) and only then renames
+// over the original. Any failure keeps the original untouched.
+static unsigned BO1Rd32(const unsigned char *p){return p[0]|(p[1]<<8)|(p[2]<<16)|((unsigned)p[3]<<24);}
+static unsigned BO1Rd16(const unsigned char *p){return p[0]|(p[1]<<8);}
+static void BO1Wr32(unsigned char *p,unsigned v){p[0]=v;p[1]=v>>8;p[2]=v>>16;p[3]=v>>24;}
+static void BO1Wr16(unsigned char *p,unsigned v){p[0]=v;p[1]=v>>8;}
+static bool BO1RepackIwd(const char *abs, const char *rel,
+                         const std::vector<std::string> &dropNames,
+                         long long &savedBytes) {
+    savedBytes = 0;
+    struct stat ost; if (stat(abs,&ost)!=0) return false;
+    struct statvfs vfs;
+    if (statvfs(abs,&vfs)==0) {
+        long long freeB=(long long)vfs.f_bavail*(long long)vfs.f_frsize;
+        if (freeB < (long long)ost.st_size + 256LL*1024*1024) {
+            IOS_DiagNote("storage174: repack-skip file=%s reason=low-free-space free=%lld build=174",rel,freeB);
+            return false;
+        }
+    }
+    FILE *in=fopen(abs,"rb"); if(!in) return false;
+    fseek(in,0,SEEK_END); long size=ftell(in);
+    long tailLen=size<65557?size:65557;
+    unsigned char *tail=(unsigned char*)malloc(tailLen);
+    fseek(in,size-tailLen,SEEK_SET);
+    if(!tail||fread(tail,1,tailLen,in)!=(size_t)tailLen){free(tail);fclose(in);return false;}
+    long eocd=-1;
+    for(long i=tailLen-22;i>=0;--i)
+        if(tail[i]==0x50&&tail[i+1]==0x4b&&tail[i+2]==0x05&&tail[i+3]==0x06){eocd=i;break;}
+    if(eocd<0){free(tail);fclose(in);return false;}
+    unsigned count=BO1Rd16(tail+eocd+10);
+    unsigned cdSize=BO1Rd32(tail+eocd+12), cdOff=BO1Rd32(tail+eocd+16);
+    unsigned commentLen=BO1Rd16(tail+eocd+20);
+    unsigned char *eocdRec=(unsigned char*)malloc(22+commentLen);
+    memcpy(eocdRec,tail+eocd,22+commentLen); free(tail);
+    unsigned char *cd=(unsigned char*)malloc(cdSize?cdSize:1);
+    fseek(in,cdOff,SEEK_SET);
+    if(!cd||fread(cd,1,cdSize,in)!=cdSize){free(cd);free(eocdRec);fclose(in);return false;}
+    struct Ent{size_t cdPos; unsigned cdLen; unsigned localOff; unsigned comp;
+               unsigned crc; std::string name; bool drop;};
+    std::vector<Ent> ents; size_t pos=0; bool ok=true;
+    for(unsigned n=0;n<count;n++){
+        if(pos+46>cdSize||BO1Rd32(cd+pos)!=0x02014b50){ok=false;break;}
+        Ent e; e.cdPos=pos;
+        unsigned nl=BO1Rd16(cd+pos+28), el=BO1Rd16(cd+pos+30), cl=BO1Rd16(cd+pos+32);
+        e.cdLen=46+nl+el+cl;
+        if(pos+e.cdLen>cdSize){ok=false;break;}
+        e.crc=BO1Rd32(cd+pos+16); e.comp=BO1Rd32(cd+pos+20);
+        e.localOff=BO1Rd32(cd+pos+42);
+        e.name.assign((const char*)cd+pos+46,nl);
+        unsigned flags=BO1Rd16(cd+pos+8);
+        if(flags&0x08) ok=false; // data descriptor: refuse, keep original
+        e.drop=false;
+        for(auto &d:dropNames) if(!strcasecmp(d.c_str(),e.name.c_str())){e.drop=true;break;}
+        ents.push_back(e); pos+=e.cdLen;
+    }
+    unsigned kept=0; for(auto &e:ents) if(!e.drop) ++kept;
+    if(!ok||kept==0||kept==count){free(cd);free(eocdRec);fclose(in);return false;}
+    char tmp[1500]; snprintf(tmp,sizeof(tmp),"%s.repack-tmp",abs);
+    FILE *out=fopen(tmp,"wb");
+    if(!out){free(cd);free(eocdRec);fclose(in);return false;}
+    std::vector<unsigned> newOff(ents.size(),0);
+    unsigned char *buf=(unsigned char*)malloc(262144);
+    long long written=0;
+    for(size_t i=0;i<ents.size()&&ok;i++){
+        if(ents[i].drop) continue;
+        unsigned char lh[30];
+        fseek(in,ents[i].localOff,SEEK_SET);
+        if(fread(lh,1,30,in)!=30||BO1Rd32(lh)!=0x04034b50){ok=false;break;}
+        unsigned nl=BO1Rd16(lh+26), el=BO1Rd16(lh+28);
+        long long recLen=30LL+nl+el+ents[i].comp;
+        newOff[i]=(unsigned)written;
+        fseek(in,ents[i].localOff,SEEK_SET);
+        long long left=recLen;
+        while(left>0){
+            size_t chunk=left>262144?262144:(size_t)left;
+            if(fread(buf,1,chunk,in)!=chunk||fwrite(buf,1,chunk,out)!=chunk){ok=false;break;}
+            left-=chunk; written+=chunk;
+        }
+    }
+    unsigned newCdOff=(unsigned)written; unsigned newCdSize=0;
+    for(size_t i=0;i<ents.size()&&ok;i++){
+        if(ents[i].drop) continue;
+        unsigned char *rec=(unsigned char*)malloc(ents[i].cdLen);
+        memcpy(rec,cd+ents[i].cdPos,ents[i].cdLen);
+        BO1Wr32(rec+42,newOff[i]);
+        if(fwrite(rec,1,ents[i].cdLen,out)!=ents[i].cdLen) ok=false;
+        free(rec); written+=ents[i].cdLen; newCdSize+=ents[i].cdLen;
+    }
+    if(ok){
+        BO1Wr16(eocdRec+8,kept); BO1Wr16(eocdRec+10,kept);
+        BO1Wr32(eocdRec+12,newCdSize); BO1Wr32(eocdRec+16,newCdOff);
+        if(fwrite(eocdRec,1,22+commentLen,out)!=(size_t)(22+commentLen)) ok=false;
+        written+=22+commentLen;
+    }
+    free(buf); free(cd); free(eocdRec);
+    if(fclose(out)!=0) ok=false;
+    fclose(in);
+    // Verify tmp before replacing: count + name/CRC manifest match.
+    if(ok){
+        FILE *v=fopen(tmp,"rb"); ok=false;
+        if(v){
+            fseek(v,0,SEEK_END); long vs=ftell(v);
+            if(vs==written){
+                unsigned char *vt=(unsigned char*)malloc(65557<vs?65557:vs);
+                long vl=65557<vs?65557:vs;
+                fseek(v,vs-vl,SEEK_SET);
+                if(fread(vt,1,vl,v)==(size_t)vl){
+                    long ve=-1;
+                    for(long i=vl-22;i>=0;--i)
+                        if(vt[i]==0x50&&vt[i+1]==0x4b&&vt[i+2]==0x05&&vt[i+3]==0x06){ve=i;break;}
+                    if(ve>=0&&BO1Rd16(vt+ve+10)==kept){
+                        unsigned vcdSize=BO1Rd32(vt+ve+12),vcdOff=BO1Rd32(vt+ve+16);
+                        unsigned char *vcd=(unsigned char*)malloc(vcdSize?vcdSize:1);
+                        fseek(v,vcdOff,SEEK_SET);
+                        if(fread(vcd,1,vcdSize,v)==vcdSize){
+                            ok=true; size_t vp=0; unsigned vi=0;
+                            for(size_t i=0;i<ents.size()&&ok;i++){
+                                if(ents[i].drop) continue;
+                                if(vp+46>vcdSize||BO1Rd32(vcd+vp)!=0x02014b50){ok=false;break;}
+                                unsigned nl=BO1Rd16(vcd+vp+28),el=BO1Rd16(vcd+vp+30),cl=BO1Rd16(vcd+vp+32);
+                                std::string nm((const char*)vcd+vp+46,nl);
+                                if(nm!=ents[i].name||BO1Rd32(vcd+vp+16)!=ents[i].crc) ok=false;
+                                vp+=46+nl+el+cl; ++vi;
+                            }
+                            if(vi!=kept) ok=false;
+                        }
+                        free(vcd);
+                    }
+                }
+                free(vt);
+            }
+            fclose(v);
+        }
+    }
+    if(!ok){ unlink(tmp);
+        IOS_DiagNote("storage174: repack-FAIL file=%s original-kept=1 build=174",rel);
+        return false; }
+    if(rename(tmp,abs)!=0){ unlink(tmp); return false; }
+    savedBytes=(long long)ost.st_size-written;
+    IOS_DiagNote("storage174: repack-ok file=%s dropped=%u kept=%u savedBytes=%lld build=174",
+                 rel,count-kept,kept,savedBytes);
+    return true;
+}
+static uint64_t BO1HashFile(const char *abs, long long bytes) {
+    FILE *f=fopen(abs,"rb"); if(!f) return 0;
+    uint64_t h=14695981039346656037ULL;
+    unsigned char buf[262144]; long long left=bytes;
+    while(left>0){
+        size_t chunk=left>262144?262144:(size_t)left;
+        if(fread(buf,1,chunk,f)!=chunk){fclose(f);return 0;}
+        for(size_t i=0;i<chunk;i++){h^=buf[i];h*=1099511628211ULL;}
+        left-=chunk;
+    }
+    fclose(f); return h?h:1;
+}
+
 static void BO1DataUnusedLog(const char *gameDir) {
     static bool done = false;
     if (done) return;
@@ -792,6 +1019,91 @@ static void BO1DataUnusedLog(const char *gameDir) {
                 "GO=safe to delete (proven) REVIEW=candidate, do not delete yet STAY=needed\n", gameDir);
     IOS_DiagNote("storage: begin build=STORAGE gameDir=%s report=%s", gameDir, reportPath);
     BO1ScanDir(L, gameDir, gameDir, "", 0);
+    // STORAGE174 execution: more proven cuts, then delete GO only.
+    // (a) identical duplicate files outside canonical dirs whose
+    //     full-content hash matches a canonical main/kbz/zone copy.
+    {
+        std::vector<BO1DataLog::FileRec*> canon, review;
+        for (auto &fr : L.files) {
+            bool can = !strncasecmp(fr.rel,"main/",5)||!strncasecmp(fr.rel,"kbz/",4)
+                       ||!strncasecmp(fr.rel,"zone/",5);
+            if (can && fr.bytes>1024*1024) canon.push_back(&fr);
+            else if (!can && !strcmp(fr.decision,"REVIEW") && fr.bytes>1024*1024)
+                review.push_back(&fr);
+        }
+        for (auto *r : review) {
+            bool sameSize=false;
+            for (auto *c : canon) if (c->bytes==r->bytes) { sameSize=true; break; }
+            if (!sameSize) continue;
+            uint64_t rh=BO1HashFile(r->abs,r->bytes); if(!rh) continue;
+            for (auto *c : canon) {
+                if (c->bytes!=r->bytes) continue;
+                if (BO1HashFile(c->abs,c->bytes)==rh) {
+                    BO1DataLog::GoFile g; memset(&g,0,sizeof(g));
+                    snprintf(g.abs,sizeof(g.abs),"%s",r->abs);
+                    snprintf(g.rel,sizeof(g.rel),"%s",r->rel);
+                    snprintf(g.reason,sizeof(g.reason),"duplicate-identical-canonical-copy-kept");
+                    g.bytes=r->bytes; L.goList.push_back(g);
+                    ++L.goFiles; L.goBytes+=r->bytes;
+                    --L.reviewFiles; L.reviewBytes-=r->bytes;
+                    snprintf(r->decision,sizeof(r->decision),"GO");
+                    BO1StorageLine("GO","duplicate-identical-canonical-copy-kept",r->rel,r->bytes);
+                    IOS_DiagNote("storage174: dup-identical file=%s canonical=%s bytes=%lld build=174",
+                                 r->rel,c->rel,r->bytes);
+                    break;
+                }
+            }
+        }
+    }
+    // (b) top STAY files, so the next log shows where the rest is.
+    {
+        std::vector<BO1DataLog::FileRec> stay;
+        for (auto &fr : L.files) if (!strcmp(fr.decision,"STAY")) stay.push_back(fr);
+        std::sort(stay.begin(),stay.end(),
+                  [](const BO1DataLog::FileRec&a,const BO1DataLog::FileRec&b){return a.bytes>b.bytes;});
+        for (size_t i=0;i<stay.size()&&i<20;i++) {
+            BO1StorageLine("TOP-STAY","largest-kept",stay[i].rel,stay[i].bytes);
+            IOS_DiagNote("storage174: top-stay rank=%u bytes=%lld file=%s build=174",
+                         (unsigned)i+1,stay[i].bytes,stay[i].rel);
+        }
+    }
+    // (c) delete proven GO files; dup-ff re-verified against kbz.
+    unsigned deletedFiles=0, deleteFails=0; long long deletedBytes=0;
+    for (auto &g : L.goList) {
+        if (g.kbz[0]) {
+            struct stat kst;
+            if (stat(g.kbz,&kst)!=0||kst.st_size<=0) {
+                ++deleteFails;
+                IOS_DiagNote("storage174: delete-skip file=%s reason=kbz-missing build=174",g.rel);
+                continue;
+            }
+        }
+        if (unlink(g.abs)==0) { ++deletedFiles; deletedBytes+=g.bytes;
+            IOS_DiagNote("storage174: deleted file=%s reason=%s bytes=%lld build=174",
+                         g.rel,g.reason,g.bytes);
+            BO1StorageLine("DELETED",g.reason,g.rel,g.bytes);
+        } else { ++deleteFails;
+            IOS_DiagNote("storage174: delete-FAIL file=%s errno=%d build=174",g.rel,errno); }
+    }
+    // (d) repack .iwd files dropping duplicate entries only.
+    unsigned repacked=0; long long entrySaved=0;
+    for (auto &d : L.iwdDrops) {
+        long long saved=0;
+        if (BO1RepackIwd(d.abs,d.rel,d.names,saved)) { ++repacked; entrySaved+=saved; }
+    }
+    long long totalAfter = L.totalBytes - deletedBytes - entrySaved;
+    IOS_Verdict(47, "storage-clean",
+                (deleteFails==0 && deletedFiles>0) ? "PASS" : "ARMED",
+                "deletedFiles=%u deletedBytes=%lld deleteFails=%u repackedIwd=%u "
+                "entrySavedBytes=%lld totalBefore=%lld totalAfter=%lld "
+                "mpKeptFiles=%u mpKeptBytes=%lld entryReviewBytes=%lld build=174",
+                deletedFiles,deletedBytes,deleteFails,repacked,entrySaved,
+                L.totalBytes,totalAfter,L.mpKeptFiles,L.mpKeptBytes,
+                L.entryReviewBytes);
+    IOS_DiagNote("storage174: summary deletedFiles=%u deletedBytes=%lld repackedIwd=%u "
+                 "entrySavedBytes=%lld totalBefore=%lld totalAfter=%lld mpKept=%u/%lld build=174",
+                 deletedFiles,deletedBytes,repacked,entrySaved,L.totalBytes,
+                 totalAfter,L.mpKeptFiles,L.mpKeptBytes);
     printf("[ios-diag] dataunused: summary usedFiles=%u usedBytes=%lld "
            "unusedFiles=%u unusedBytes=%lld unknownFiles=%u unknownBytes=%lld "
            "dupFf=%u dupFfBytes=%lld noKbzFf=%u noKbzFfBytes=%lld "
@@ -824,19 +1136,22 @@ static void BO1DataUnusedLog(const char *gameDir) {
       snprintf(sumLine, sizeof(sumLine),
                "storage: summary totalBytes=%lld goBytes=%lld reviewBytes=%lld "
                "projectedAfterGoBytes=%lld metalBytes=%lld entryGoBytes=%lld "
-               "entryReviewBytes=%lld deletes=0 build=STORAGE build=LOGTAG",
+               "entryReviewBytes=%lld deletes=%u deletedBytes=%lld totalAfter=%lld build=174 build=LOGTAG",
                L.totalBytes, L.goBytes, L.reviewBytes, projected, L.metalBytes,
                L.entryGoBytes, L.entryReviewBytes);
       IOS_SetStorageSummary(sumLine); }
     IOS_Verdict(34, "storage", "PASS",
                 "totalBytes=%lld goBytes=%lld reviewBytes=%lld projectedAfterGoBytes=%lld "
-                "metalBytes=%lld entryGoBytes=%lld entryReviewBytes=%lld deletes=0 build=STORAGE",
+                "metalBytes=%lld entryGoBytes=%lld entryReviewBytes=%lld deletes=%u "
+                "deletedBytes=%lld totalAfter=%lld mpKept=%u build=174",
                 L.totalBytes, L.goBytes, L.reviewBytes, projected, L.metalBytes,
-                L.entryGoBytes, L.entryReviewBytes);
+                L.entryGoBytes, L.entryReviewBytes, deletedFiles, deletedBytes,
+                totalAfter, L.mpKeptFiles);
     if (s_storageReport) {
-        fprintf(s_storageReport, "SUMMARY total=%lld stay=%lld go=%lld review=%lld projectedAfterGo=%lld metal=%lld entryGo=%lld entryReview=%lld deletes=0\n",
+        fprintf(s_storageReport, "SUMMARY total=%lld stay=%lld go=%lld review=%lld projectedAfterGo=%lld metal=%lld entryGo=%lld entryReview=%lld deletes=%u deletedBytes=%lld totalAfter=%lld mpKeptFiles=%u mpKeptBytes=%lld build=174\n",
                 L.totalBytes, L.stayBytes, L.goBytes, L.reviewBytes, projected,
-                L.metalBytes, L.entryGoBytes, L.entryReviewBytes);
+                L.metalBytes, L.entryGoBytes, L.entryReviewBytes, deletedFiles,
+                deletedBytes, totalAfter, L.mpKeptFiles, L.mpKeptBytes);
         fclose(s_storageReport); s_storageReport = nullptr;
     }
     delete Lp;
