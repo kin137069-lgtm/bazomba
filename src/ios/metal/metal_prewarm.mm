@@ -2186,6 +2186,55 @@ static void BuildResumeFinishSameLaunch(const char *phase) {
         "phase=%s continueSameLaunch=1 deleteMetal=0 neverSkip=1 build=BUILDRESUME", phase);
 }
 
+// FIRSTHEAL (2026-12-13, Hamza: other guy deleted files + rebuilt from
+// beginning and it worked — first launch must do that itself). A cache
+// left by older builds can be poisoned-incomplete: manifests claim zones
+// done, archive bytes look "adequate" by size alone, yet loading stops
+// black before first frame. Manual cure was delete BO1/metal + rebuild.
+// Automatic equivalent, ONCE (stamp file): if this build has never
+// healed AND the cache is not proven complete (both markers + terminal
+// manifests + adequate assets), reset done-claims, remove markers and
+// huge (>24 MB, proven load-explosion) session archives, keep source
+// cache, and let the normal decision rebuild in THIS launch. Proven-
+// complete installs (Hamza) are untouched and never rebuild. After the
+// stamp, interrupted building resumes normally (BUILDRESUME), never
+// resets again. Building is never skipped by this heal.
+static unsigned FirstHealRemoveHugeSessionArchives(const char *dir, long long *bytesOut) {
+    unsigned removed = 0; *bytesOut = 0;
+    char prefix[128]; snprintf(prefix, sizeof(prefix), "pipelines-%s-s", kPrewarmTag);
+    const size_t plen = strlen(prefix);
+    const char *suffix = ".metallibarchive"; const size_t slen = strlen(suffix);
+    if (DIR *d = opendir(dir)) {
+        while (dirent *e = readdir(d)) {
+            const char *name = e->d_name; const size_t len = strlen(name);
+            if (len <= plen + slen || strncmp(name, prefix, plen) != 0 ||
+                strcmp(name + len - slen, suffix) != 0) continue;
+            char full[1200]; snprintf(full, sizeof(full), "%s/%s", dir, name);
+            struct stat fst;
+            if (stat(full, &fst) == 0 && (long long)fst.st_size > (24ll << 20) &&
+                remove(full) == 0) { ++removed; *bytesOut += (long long)fst.st_size; }
+        }
+        closedir(d);
+    }
+    return removed;
+}
+static unsigned FirstHealRemoveZeroByte(const char *dir) {
+    unsigned removed = 0;
+    if (DIR *d = opendir(dir)) {
+        while (dirent *e = readdir(d)) {
+            const char *name = e->d_name;
+            if (strncmp(name, kPrewarmTag, strlen(kPrewarmTag)) != 0 &&
+                strncmp(name, "pipelines-", 10) != 0) continue;
+            char full[1200]; snprintf(full, sizeof(full), "%s/%s", dir, name);
+            struct stat fst;
+            if (stat(full, &fst) == 0 && S_ISREG(fst.st_mode) && fst.st_size == 0 &&
+                remove(full) == 0) ++removed;
+        }
+        closedir(d);
+    }
+    return removed;
+}
+
 extern "C" void Metal_PrewarmAllZones(void) {
     const char *dir = Metal_CacheDir();
     if (!dir || !*dir) {
@@ -2205,10 +2254,10 @@ extern "C" void Metal_PrewarmAllZones(void) {
 
     PrewarmState st = PrewarmReadManifest();
     FillState fillSt = FillReadManifest();
-    const bool sweepMarker = PrewarmFileExists(markerPath);
-    const bool fillMarker = PrewarmFileExists(fillMarkerPath);
-    const bool sweepClaim = st.headerValid && sweepMarker;
-    const bool fillClaim = fillSt.headerValid && fillMarker;
+    bool sweepMarker = PrewarmFileExists(markerPath);
+    bool fillMarker = PrewarmFileExists(fillMarkerPath);
+    bool sweepClaim = st.headerValid && sweepMarker;
+    bool fillClaim = fillSt.headerValid && fillMarker;
     // Validate archive loadability whenever a marker could make us skip
     // or the bytes alone look adequate: a corrupt archive must build,
     // not masquerade as done (same class as missing/empty).
@@ -2235,8 +2284,59 @@ extern "C" void Metal_PrewarmAllZones(void) {
         else if (status == 4) ++fillFailed;
         else ++fillPending;
     }
-    const bool sweepTerminal = sweepPending == 0;
-    const bool fillTerminal = fillPending == 0;
+    bool sweepTerminal = sweepPending == 0;
+    bool fillTerminal = fillPending == 0;
+
+    { // FIRSTHEAL: see helper comment. Runs before any archive load.
+        char stamp[1200];
+        snprintf(stamp, sizeof(stamp), "%s/firstheal-v1.done", dir);
+        const bool provenComplete = sweepClaim && fillClaim && assetsAdequate &&
+                                    sweepTerminal && fillTerminal;
+        const bool cacheExists = inv.archiveFiles > 0 || inv.sourceFiles > 0 ||
+                                 sweepMarker || fillMarker;
+        if (!PrewarmFileExists(stamp)) {
+            unsigned zeroRemoved = FirstHealRemoveZeroByte(dir);
+            unsigned hugeRemoved = 0; long long hugeBytes = 0;
+            bool resetClaims = false;
+            if (cacheExists && !provenComplete) {
+                hugeRemoved = FirstHealRemoveHugeSessionArchives(dir, &hugeBytes);
+                for (int &s : st.status) if (s == 1) { s = 0; resetClaims = true; }
+                for (int &s : fillSt.status) if (s == 1) { s = 0; resetClaims = true; }
+                if (sweepMarker) remove(markerPath);
+                if (fillMarker) remove(fillMarkerPath);
+                if (resetClaims) { PrewarmWriteManifest(st); FillWriteManifest(fillSt); }
+                // Recompute terminal/pending after reset for decision below.
+                sweepDone = sweepFailed = 0; sweepPending = 0;
+                for (int s : st.status) {
+                    if (s == 1) ++sweepDone;
+                    else if (s == 2 || s == 4) ++sweepFailed;
+                    else ++sweepPending;
+                }
+                fillDone = fillFailed = 0; fillPending = 0;
+                for (int s : fillSt.status) {
+                    if (s == 1) ++fillDone;
+                    else if (s == 4) ++fillFailed;
+                    else ++fillPending;
+                }
+            }
+            if (FILE *sf = fopen(stamp, "wb")) { fputs("firstheal-v1\n", sf); fclose(sf); }
+            Metal_Log("firstheal: provenComplete=%d cacheExists=%d resetClaims=%d hugeArchivesRemoved=%u hugeBytes=%lld zeroByteRemoved=%u manualDelete=0 rebuildSameLaunch=%d build=FIRSTHEAL",
+                      provenComplete ? 1 : 0, cacheExists ? 1 : 0,
+                      resetClaims ? 1 : 0, hugeRemoved, hugeBytes, zeroRemoved,
+                      (cacheExists && !provenComplete) ? 1 : 0);
+            IOS_DiagNote("firstheal: provenComplete=%d resetClaims=%d hugeRemoved=%u manualDelete=0 build=FIRSTHEAL",
+                         provenComplete ? 1 : 0, resetClaims ? 1 : 0, hugeRemoved);
+            IOS_Verdict(35, "first-launch-heal", "PASS",
+                "provenComplete=%d resetClaims=%d hugeRemoved=%u zeroRemoved=%u manualDelete=0 neverSkip=1 build=FIRSTHEAL",
+                provenComplete ? 1 : 0, resetClaims ? 1 : 0, hugeRemoved, zeroRemoved);
+            if (cacheExists && !provenComplete) {
+                sweepMarker = fillMarker = false;
+                sweepClaim = fillClaim = false;
+                sweepTerminal = sweepPending == 0;
+                fillTerminal = fillPending == 0;
+            }
+        }
+    }
 
     // Reset only the claims the on-disk assets contradict. A partial
     // resume with adequate assets is untouched; Hamza's built archive +
