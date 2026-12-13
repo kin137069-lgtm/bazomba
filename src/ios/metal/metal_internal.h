@@ -816,6 +816,8 @@ int Metal_LoadDescriptorJournal(MetalJournalTuple **out);
 // sweep/fill with Metal_SetArchiveFillActive(true/false). Default false.
 void Metal_SetArchiveFillActive(bool active);
 bool Metal_ArchiveFillActive(void);
+// ALLOCFIX: lazy shader compile counters (metal_device.mm).
+void Metal_LazyShaderStats(unsigned *deferred, unsigned *onUse, unsigned *eager);
 
 // Cumulative midgamebuild pipeline lines emitted this session (§9 n=).
 unsigned Metal_MidgameBuildCount(void);

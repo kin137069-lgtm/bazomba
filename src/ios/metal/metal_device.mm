@@ -1200,6 +1200,12 @@ namespace {
 const char *kMetalJournalTag = "msl5";
 
 std::atomic<bool> s_archiveFillActive{false};
+// ALLOCFIX (2026-12-13): eager compile of every code-zone shader
+// (813 objects / 486 libraries) during menu load is the allocation
+// churn that jetsams iPhone 16 (5517 MB, draws=0, tex 33, metal 85);
+// fnCache eviction then recompiles them. Outside building, defer
+// compile to first pipeline use; building/fill stays eager.
+std::atomic<unsigned> s_lazyDeferred{0}, s_compiledOnUse{0}, s_eagerCompiled{0};
 std::atomic<unsigned> s_midgameBuilds{0};
 
 // Effective layout strides for a descriptor: live stride wins when both
@@ -1461,6 +1467,7 @@ bool Metal_JournalAppend(const MetalJournalTuple &t)
 
 } // namespace
 
+void Metal_LazyShaderStats(unsigned *d, unsigned *u, unsigned *e){ if(d)*d=s_lazyDeferred.load(std::memory_order_relaxed); if(u)*u=s_compiledOnUse.load(std::memory_order_relaxed); if(e)*e=s_eagerCompiled.load(std::memory_order_relaxed); }
 void Metal_SetArchiveFillActive(bool active)
 {
     s_archiveFillActive.store(active, std::memory_order_release);
@@ -1805,6 +1812,18 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
 
 bool Metal_EnsurePipeline(MetalDeviceState *state)
 {
+    // ALLOCFIX: compile deferred shaders on first use, before the
+    // pipeline key (contentHash identity) is computed.
+    if (state && state->device) {
+        MetalShader *lvs = state->vertexShader ? Metal_Unwrap<MetalShader>(state->vertexShader) : nullptr;
+        MetalShader *lps = state->pixelShader ? Metal_Unwrap<MetalShader>(state->pixelShader) : nullptr;
+        if (lvs && !lvs->compiled && !lvs->compileFailed && lvs->bytecode) {
+            if (Metal_CompileShader(lvs, state->device)) ++s_compiledOnUse;
+        }
+        if (lps && !lps->compiled && !lps->compileFailed && lps->bytecode) {
+            if (Metal_CompileShader(lps, state->device)) ++s_compiledOnUse;
+        }
+    }
     // PIPECACHE: memory-warning trim, performed here on the render
     // thread (the cache's owner) down to the old 300 cap.
     if (s_pipeTrimPending.exchange(false, std::memory_order_acq_rel)) {
@@ -5425,6 +5444,9 @@ HRESULT IDirect3DDevice9::CreateVertexShader(const DWORD *function, IDirect3DVer
     native->bytecodeSize = 0;    // unknown here — the shader agent walks
                                  // the token stream to END to size it.
     MetalDeviceState *state = Metal_DeviceState(this);
+    // ALLOCFIX: outside building/fill, do not compile at load time.
+    if (!Metal_ArchiveFillActive()) { ++s_lazyDeferred; return Metal_Wrap(native, shader); }
+    ++s_eagerCompiled;
     // Phase 2 (shadersum): time the compile at the call site — the
     // per-compile shadercompile: line lives in metal_shader.mm
     // (outside the phase-2 file set), so the totals are counted here.
@@ -5456,6 +5478,9 @@ HRESULT IDirect3DDevice9::CreatePixelShader(const DWORD *function, IDirect3DPixe
     native->bytecode = function; // borrowed from loadDef (not owned)
     native->bytecodeSize = 0;    // unknown here — see CreateVertexShader.
     MetalDeviceState *state = Metal_DeviceState(this);
+    // ALLOCFIX: outside building/fill, do not compile at load time.
+    if (!Metal_ArchiveFillActive()) { ++s_lazyDeferred; return Metal_Wrap(native, shader); }
+    ++s_eagerCompiled;
     // Phase 2 (shadersum): time the compile at the call site (see
     // CreateVertexShader above for why the totals live here).
     double psT0 = CFAbsoluteTimeGetCurrent();

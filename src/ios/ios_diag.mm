@@ -227,97 +227,24 @@ static unsigned long long RamCapFootprintMB(void) {
     return mb;
 }
 extern "C" unsigned long long IOS_RamCapCleanNow(const char *phase) {
-    unsigned long long beforeMB = RamCapFootprintMB();
-    if (beforeMB < 1800) return beforeMB;
-    // Evict/trim at most every 250 ms: Metal_EvictFunctionCache logs
-    // a deferred line when a compile holds the mutex, so calling it
-    // every millisecond would become its own log/alloc churn.
-    static std::atomic<long long> s_lastEvictMs{0};
-    long long nowMs = (long long)(diagNow() * 1000.0);
-    long long last = s_lastEvictMs.load(std::memory_order_relaxed);
-    if (nowMs - last >= 250 &&
-        s_lastEvictMs.compare_exchange_strong(last, nowMs, std::memory_order_relaxed)) {
-        Metal_EvictFunctionCache();
-        Metal_TrimPipelineCache();
-    }
-    // Clean every malloc zone, goal = excess over 1800 MB. The old
-    // malloc_zone_pressure_relief(NULL,0) returned 0 in logs-0239.
-    size_t goal = beforeMB > 1800 ? (size_t)(beforeMB - 1800) * 1024 * 1024 : 0;
-    size_t returned = 0;
-    // Cache the zone list (refresh 4x/s with the evict throttle):
-    // malloc_get_all_zones every millisecond would churn itself.
-    static vm_address_t *s_zones = nullptr;
-    static unsigned s_zoneCount = 0;
-    static std::mutex s_zonesMutex;
-    {
-        std::lock_guard<std::mutex> zonesLock(s_zonesMutex);
-        static long long s_zonesAtMs = 0;
-        if (!s_zones || nowMs - s_zonesAtMs >= 250) {
-            vm_address_t *zones = nullptr; unsigned zoneCount = 0;
-            if (malloc_get_all_zones(mach_task_self(), nullptr, &zones, &zoneCount) == KERN_SUCCESS && zones) {
-                s_zones = zones; s_zoneCount = zoneCount; s_zonesAtMs = nowMs;
-            }
-        }
-        if (s_zones) {
-            for (unsigned i = 0; i < s_zoneCount; ++i)
-                returned += malloc_zone_pressure_relief((malloc_zone_t *)s_zones[i], goal);
-        } else {
-            returned = malloc_zone_pressure_relief(nullptr, goal);
-        }
-    }
-    s_ramCapCleans.fetch_add(1, std::memory_order_relaxed);
-    s_ramCapReturned.fetch_add(returned, std::memory_order_relaxed);
-    unsigned long long afterMB = RamCapFootprintMB();
-    static std::atomic<long long> s_lastLogMs{0};
-    long long lastLog = s_lastLogMs.load(std::memory_order_relaxed);
-    if (nowMs - lastLog >= 1000 &&
-        s_lastLogMs.compare_exchange_strong(lastLog, nowMs, std::memory_order_relaxed)) {
-        IOS_DiagNote("ramcap1ms: phase=%s beforeMB=%llu afterMB=%llu returnedBytes=%zu cleans=%llu gateWaits=%u gateTimeouts=%u peakMB=%llu capMB=2500 build=RAMCAP1MS",
-                     phase ? phase : "watchdog", beforeMB, afterMB, returned,
-                     s_ramCapCleans.load(std::memory_order_relaxed),
-                     s_ramCapGateWaits.load(std::memory_order_relaxed),
-                     s_ramCapGateTimeouts.load(std::memory_order_relaxed),
-                     s_ramCapPeakMB.load(std::memory_order_relaxed));
-        IOS_Verdict(27, "ram-cap", afterMB < 2500 ? "PASS" : "FAIL",
-                    "beforeMB=%llu afterMB=%llu peakMB=%llu cleans=%llu gateWaits=%u gateTimeouts=%u capMB=2500 phase=%s build=RAMCAP1MS",
-                    beforeMB, afterMB, s_ramCapPeakMB.load(std::memory_order_relaxed),
-                    s_ramCapCleans.load(std::memory_order_relaxed),
-                    s_ramCapGateWaits.load(std::memory_order_relaxed),
-                    s_ramCapGateTimeouts.load(std::memory_order_relaxed),
-                    phase ? phase : "watchdog");
-    }
-    return afterMB;
+    // ALLOCFIX: no watchdog cleans. RAMCAP1MS cleans=7791 did not cap
+    // (peak 5517 MB) and fnCache eviction forced recompiles. The fix
+    // is lazy shader compile; this only samples peak for the verdict.
+    (void)phase;
+    return RamCapFootprintMB();
 }
-extern "C" void IOS_RamCapGateCompile(const char *phase) {
-    unsigned long long mb = RamCapFootprintMB();
-    if (mb < 2100) return;
-    s_ramCapGateWaits.fetch_add(1, std::memory_order_relaxed);
-    // Pace the churn allocator: clean every 1 ms until under the
-    // gate. Bounded (100 ms per compile) so building never stalls
-    // forever and is never skipped; on timeout one compile proceeds
-    // and the next compile gates again — 498 eager compiles are
-    // paced over ~50 s instead of racing to 5.9 GB in 15 s.
-    for (int i = 0; i < 100; ++i) {
-        mb = IOS_RamCapCleanNow(phase ? phase : "compile-gate");
-        if (mb < 2100) return;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    s_ramCapGateTimeouts.fetch_add(1, std::memory_order_relaxed);
-    IOS_DiagNote("ramcap1ms: compile-gate timeout phase=%s footprintMB=%llu capMB=2500 (compiling anyway, building never skipped) build=RAMCAP1MS",
-                 phase ? phase : "compile-gate", mb);
-}
+extern "C" void IOS_RamCapGateCompile(const char *phase) { (void)phase; }
 extern "C" void IOS_RamCapStart(void) {
     static std::atomic<bool> started{false};
     bool expected = false;
     if (!started.compare_exchange_strong(expected, true, std::memory_order_relaxed)) return;
     std::thread([] {
         for (;;) {
-            if (RamCapFootprintMB() >= 1800)
-                IOS_RamCapCleanNow("watchdog-1ms");
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            RamCapFootprintMB(); // peak sampler only, no cleans
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
     }).detach();
-    IOS_DiagNote("ramcap1ms: watchdog started sampleMs=1 cleanAboveMB=1800 gateMB=2100 capMB=2500 build=RAMCAP1MS");
+    IOS_DiagNote("allocfix: peak sampler started sampleMs=250 cleans=0 capMB=2500 build=ALLOCFIX");
 }
 // FIXALL verdict hub + shared counters.
 static unsigned s_bgCounters[5] = {0,0,0,0,0};
@@ -337,7 +264,7 @@ void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
 // HITONLY: one shared build tag + session epoch on EVERY verdict
 // line. ios-diag.log is append-only across installs; untagged stale
 // FAILs from a previous build read as current (FINDINGS-0312 s1).
-static const char *kVerdictBuildTag = "RAMCAP1MS";
+static const char *kVerdictBuildTag = "ALLOCFIX";
 static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
     char ev[768]; va_list ap; va_start(ap, evidenceFmt);
@@ -917,7 +844,7 @@ void IOS_DiagTick(void) {
     {
         static CFAbsoluteTime s_lastRamRelief = 0, s_lastRamFreeload = 0;
         CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
-        if (footprintMB >= 1800 && nowT - s_lastRamRelief >= 2.0) {
+        if (nowT - s_lastRamRelief >= 2.0) { // ALLOCFIX verdict every tick
             s_lastRamRelief = nowT;
             unsigned long long cleanedMB = IOS_RamCapCleanNow("tick");
             size_t returned = 0;
@@ -926,16 +853,19 @@ void IOS_DiagTick(void) {
             uint64_t afterMB = footprintMB;
             if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i2, &c2) == KERN_SUCCESS)
                 afterMB = i2.phys_footprint / (1024 * 1024);
-            IOS_DiagNote("ramcap: phase=tick beforeMB=%llu afterMB=%llu returnedBytes=%zu capMB=2500 build=RAMCAP1MS",
-                         (unsigned long long)footprintMB, (unsigned long long)afterMB, returned);
-            IOS_Verdict(27, "ram-cap", afterMB < 2500 ? "PASS" : "FAIL",
-                        "beforeMB=%llu afterMB=%llu capMB=2500 phase=tick build=RAMCAP1MS",
-                        (unsigned long long)footprintMB, (unsigned long long)afterMB);
+            unsigned lazyD=0,lazyU=0,lazyE=0; Metal_LazyShaderStats(&lazyD,&lazyU,&lazyE);
+            unsigned drawsNow = Metal_GetLastFrameDraws();
+            unsigned long long peakMB = s_ramCapPeakMB.load(std::memory_order_relaxed);
+            IOS_DiagNote("allocfix: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 build=ALLOCFIX",
+                         (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
+            IOS_Verdict(27, "ram-cap", peakMB >= 2500 ? "FAIL" : (drawsNow > 0 ? "PASS" : "ARMED"),
+                        "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=ALLOCFIX",
+                        (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
             if (afterMB >= 2500 && nowT - s_lastRamFreeload >= 5.0) {
                 s_lastRamFreeload = nowT;
                 extern void Cbuf_AddText(int localClientNum, const char *text);
                 Cbuf_AddText(0, "ios_freeload\n");
-                IOS_DiagNote("ramcap: at cap after relief — enqueued ios_freeload build=RAMCAP1MS");
+                IOS_DiagNote("allocfix: at cap — enqueued ios_freeload build=ALLOCFIX");
             }
         }
     }

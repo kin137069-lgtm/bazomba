@@ -2150,9 +2150,7 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
     // per compile (rare after warm-up; the LRU cap-300 evictions are the
     // recurrence source).
     auto compileStart = std::chrono::steady_clock::now();
-    IOS_RamCapGateCompile("shader-compile"); // RAMCAP1MS pace churn
     id<MTLLibrary> lib = [device newLibraryWithSource:src options:opts error:&err];
-    IOS_RamCapCleanNow("shader-compile-after");
     auto compileEnd = std::chrono::steady_clock::now();
     double compileMs = std::chrono::duration<double, std::milli>(compileEnd - compileStart).count();
     static std::atomic<unsigned> s_compileLog{0};
@@ -2414,9 +2412,7 @@ bool Metal_PrecompileShaderHash(uint64_t hash, bool isPixel, id<MTLDevice> devic
         NSError *err = nil;
         NSString *src = [NSString stringWithUTF8String:msl];
         const auto compileStart = std::chrono::steady_clock::now();
-        IOS_RamCapGateCompile("precompile");
         id<MTLLibrary> lib = [device newLibraryWithSource:src options:opts error:&err];
-        IOS_RamCapCleanNow("precompile-after");
         const double compileMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - compileStart).count();
         Metal_ScanColorPlumbing(msl, isPixel, &info); // HITVEIL5

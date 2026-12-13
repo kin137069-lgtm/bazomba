@@ -166,6 +166,7 @@ void DB_SetPrewarmSweepActive(bool active);
 // (DB_PrewarmSaveWorld, DB_SetPrewarmSweepActive, ...) is plain C++ and
 // links fine, so this one is too.
 unsigned DB_BuildLoadedTechniqueSets(void);
+bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device); // ALLOCFIX
 // LOADFIX: count the technique sets currently registered in the DB
 // hash (db_kbz.cpp). The deferred warm-up uses it to tell "the
 // frontend is not loaded yet" (0) from "the frontend is loaded" (>0).
@@ -1550,6 +1551,16 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                 }
                 MetalShader *vs = Metal_Unwrap<MetalShader>(pass->vertexShader->prog.vs);
                 MetalShader *ps = Metal_Unwrap<MetalShader>(pass->pixelShader->prog.ps);
+                // ALLOCFIX: shaders loaded before building are lazy;
+                // building must still compile/build every pipeline.
+                if (vs && !vs->compiled && !vs->compileFailed && vs->bytecode) {
+                    MetalDeviceState *dst = Metal_GetCurrentDeviceState();
+                    if (dst && dst->device) Metal_CompileShader(vs, dst->device);
+                }
+                if (ps && !ps->compiled && !ps->compileFailed && ps->bytecode) {
+                    MetalDeviceState *dst = Metal_GetCurrentDeviceState();
+                    if (dst && dst->device) Metal_CompileShader(ps, dst->device);
+                }
                 if (!vs || !ps || !vs->compiled || !vs->function ||
                     !ps->compiled || !ps->function ||
                     !vs->contentHash || !ps->contentHash) {
