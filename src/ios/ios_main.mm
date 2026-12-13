@@ -211,6 +211,7 @@ static int BO1ApplyFOV(float v, int setCurrent) {
 }
 static UILabel *s_fpsLabel = nil;
 unsigned Metal_GetPresentedFrameCount(void);
+extern "C" void IOS_FpsLogTick(void);
 static void BO1UpdateFPSLabel(void) {
     if (!s_fpsLabel) return;
     if (!BO1ShowFPSCounter()) { s_fpsLabel.hidden = YES; return; }
@@ -4299,7 +4300,6 @@ static void BO1UpdateHideButton(void) {
     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
         (void)t;
         if (s_shaderProgressActive.load(std::memory_order_acquire)) return;
-        void IOS_FpsLogTick(void);
         IOS_FpsLogTick();
     }];
     // fix-28: the 2 s timer is too slow for the controls — the switch
