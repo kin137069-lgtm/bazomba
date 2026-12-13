@@ -1278,8 +1278,8 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
             IOS_DiagNote("errpop: verdict=%s missing=0 waitedSec=%d", waitedSec?"PASS":"ARMED", waitedSec);
             IOS_Verdict(15, "missing-popup", waitedSec ? "PASS" : "ARMED",
                         "missing=0 waitedSec=%d popupFired=%d gameDir=%s", waitedSec, waitedSec?1:0, gameDir);
-            IOS_Verdict(52, "people176", "PASS",
-                        "fixesOnly=1 storageTest=0 storageScan=0 storageReport=0 deletes=0 iwdRepack=0 build=176");
+            IOS_Verdict(52, "people177", "PASS",
+                        "fixesOnly=1 storageTest=0 storageScan=0 storageReport=0 deletes=0 iwdRepack=0 build=177");
             return;
         }
         char text[1600];
