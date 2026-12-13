@@ -705,6 +705,7 @@ void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
     snprintf(text, sizeof(text),
              "It may look stuck but it is not\n"
              "Building all shaders — first launch only, may take several minutes\n"
+             "By Hamza_focuses — updates on GitHub: github.com/kin137069-lgtm/bazomba-ios\n"
              "Zone %u/%u: %s — %u shaders, %u pipelines built so far\n"
              "%u seconds elapsed — keep the app open",
              done + 1, total, zone, shadersBuilt,
@@ -1057,6 +1058,7 @@ void FillShowProgress(const char *zone) {
     snprintf(text, sizeof(text),
              "It may look stuck but it is not\n"
              "Building all shaders — first launch only, may take several minutes\n"
+             "By Hamza_focuses — updates on GitHub: github.com/kin137069-lgtm/bazomba-ios\n"
              "Zone %u/%u: %s — %u pipelines built so far\n"
              "%u seconds elapsed — keep the app open",
              done + 1 <= total ? done + 1 : total, total, zone,

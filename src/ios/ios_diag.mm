@@ -279,7 +279,7 @@ void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
 // HITONLY: one shared build tag + session epoch on EVERY verdict
 // line. ios-diag.log is append-only across installs; untagged stale
 // FAILs from a previous build read as current (FINDINGS-0312 s1).
-static const char *kVerdictBuildTag = "177";
+static const char *kVerdictBuildTag = "178";
 static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
     char ev[768]; va_list ap; va_start(ap, evidenceFmt);
@@ -790,7 +790,7 @@ extern "C" void IOS_FpsLogTick(void) {
         else if (draws > 4000) cause = "gpu-draws";
         else cause = "cpu-or-gpu-frame-cost";
     } else if (lowPower && presentFps > 0 && presentFps < 45.0) cause = "low-power-mode";
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f draws=%u dMiss=%u dEvict=%u pipeSize=%u footprintMB=%llu availMB=%llu lowPower=%d map=%s context=%s lagCause=%s build=175",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f draws=%u dMiss=%u dEvict=%u pipeSize=%u footprintMB=%llu availMB=%llu lowPower=%d map=%s context=%s lagCause=%s build=178",
         presentFps, frameFps, frameMs, draws, dMiss, dEvict, size,
         (unsigned long long)s_lastFootprintMB, (unsigned long long)s_lastAvailMB,
         lowPower, mb, cx, cause);

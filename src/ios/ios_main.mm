@@ -3307,12 +3307,13 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     (void)tableView;
-    return 2; // 0 Controls, 1 Graphics
+    return 3; // 0 Controls, 1 Graphics, 2 About (Hamza_focuses GitHub)
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
     // Section 0 Controls: Edit Controls + Hide Touch Controls.
     // Section 1 Graphics: Resolution only (FPSFREE: Frame Rate row removed).
+    if (section == 2) return 1; // Hamza_focuses GitHub link at the bottom
     return 3; // Controls: Edit+Hide+Sensitivity, Graphics: Resolution+FPS+FOV
 }
 // HIDECTL: flip the hide-all toggle, persist it, apply immediately.
@@ -3363,7 +3364,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    return (section == 0) ? @"Controls" : @"Graphics";
+    return (section == 0) ? @"Controls" : (section == 1) ? @"Graphics" : @"About";
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     static NSString *kID = @"BO1SettingsCell";
@@ -3371,6 +3372,14 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     if (!cell)
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:kID];
     cell.accessoryView = nil; // reused cells: switch only on its row
+    if (indexPath.section == 2) {
+        // Hamza_focuses + GitHub project link, bottom of settings.
+        cell.textLabel.text = @"Hamza_focuses";
+        cell.detailTextLabel.text = @"github.com/kin137069-lgtm/bazomba-ios";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return cell;
+    }
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     if (indexPath.section == 0 && indexPath.row == 0) {
         // Edit Controls: a normal settings row with a chevron. Tapping
@@ -3378,7 +3387,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         cell.textLabel.text = @"Edit Controls";
         cell.detailTextLabel.text = @"Move, resize, hide buttons";
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (indexPath.section == 0) {
+    } else if (indexPath.section == 0 && indexPath.row == 1) {
         // HIDECTL: hide every touch control (physical controller).
         // Just a toggle; the gear stays on screen to turn it back.
         cell.textLabel.text = @"Hide Touch Controls";
@@ -3436,6 +3445,12 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 2) {
+        [[UIApplication sharedApplication]
+            openURL:[NSURL URLWithString:@"https://github.com/kin137069-lgtm/bazomba-ios"]
+            options:@{} completionHandler:nil];
+        return;
+    }
     if (indexPath.row == 1 || indexPath.row == 2) {
         // HIDECTL / FPS Counter / FOV rows: control handles it.
         return;
