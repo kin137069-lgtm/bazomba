@@ -158,6 +158,29 @@ static void BO1UpdateHideButton(void);
 static int BO1HideTouchControls(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1HideTouchControls"] ? 1 : 0;
 }
+// FPSCOUNT: honest FPS counter = PRESENTED frames per second
+// (Metal_GetPresentedFrameCount delta), not render attempts, so a
+// dropped/unpresented frame never inflates the number. Settings >
+// Graphics toggle, persisted, default OFF, applies immediately.
+static int BO1ShowFPSCounter(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1ShowFPSCounter"] ? 1 : 0;
+}
+static UILabel *s_fpsLabel = nil;
+extern "C" unsigned Metal_GetPresentedFrameCount(void);
+static void BO1UpdateFPSLabel(void) {
+    if (!s_fpsLabel) return;
+    if (!BO1ShowFPSCounter()) { s_fpsLabel.hidden = YES; return; }
+    s_fpsLabel.hidden = NO;
+    static unsigned s_lastPresented = 0;
+    static double s_lastTime = 0;
+    unsigned cur = Metal_GetPresentedFrameCount();
+    double now = CFAbsoluteTimeGetCurrent();
+    if (s_lastTime > 0 && now > s_lastTime) {
+        double fps = (double)(cur - s_lastPresented) / (now - s_lastTime);
+        s_fpsLabel.text = [NSString stringWithFormat:@"%.0f FPS", fps];
+    }
+    s_lastPresented = cur; s_lastTime = now;
+}
 extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_gameView.layer : NULL; }
 
 // fix-17 (adaptive screen): the REAL screen size in landscape points.
@@ -2898,7 +2921,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     (void)tableView;
     // Section 0 Controls: Edit Controls + Hide Touch Controls.
     // Section 1 Graphics: Resolution only (FPSFREE: Frame Rate row removed).
-    return (section == 0) ? 2 : 1;
+    return 2; // Controls 2, Graphics: Resolution + FPS Counter
 }
 // HIDECTL: flip the hide-all toggle, persist it, apply immediately.
 // The gear stays visible, so this screen is always reachable again.
@@ -2912,6 +2935,14 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     IOS_Verdict(29, "hide-controls", "ARMED",
         "hide=%d persisted=1 gearVisible=1 editModeShows=1 build=HIDECTL",
         sw.on ? 1 : 0);
+}
+- (void)fpsCounterChanged:(UISwitch *)sw {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setBool:sw.on forKey:@"BO1ShowFPSCounter"];
+    [d synchronize];
+    BO1UpdateFPSLabel();
+    IOS_Verdict(37, "fps-counter", "ARMED",
+        "show=%d source=presentedFrames persisted=1 build=FPSCOUNT", sw.on ? 1 : 0);
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
@@ -2942,6 +2973,16 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         [sw addTarget:self action:@selector(hideTouchControlsChanged:)
      forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sw;
+    } else if (indexPath.row == 1) {
+        cell.textLabel.text = @"FPS Counter";
+        cell.detailTextLabel.text = @"Presented frames";
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *sw = [[UISwitch alloc] init];
+        sw.on = BO1ShowFPSCounter() ? YES : NO;
+        [sw addTarget:self action:@selector(fpsCounterChanged:)
+     forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sw;
     } else {
         // Resolution: shows the current setting; tapping cycles it.
         // Applies on the next launch (r_mode is latched at launch).
@@ -2954,8 +2995,8 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 0 && indexPath.row == 1) {
-        // HIDECTL row: the switch handles it; row tap does nothing.
+    if (indexPath.row == 1) {
+        // HIDECTL / FPS Counter rows: switch handles it.
         return;
     }
     if (indexPath.section == 0) {
@@ -3552,6 +3593,25 @@ static void BO1UpdateHideButton(void) {
     [gearBtn addTarget:self action:@selector(settingsTapped) forControlEvents:UIControlEventTouchUpInside];
     [root addSubview:gearBtn];
     s_settingsButton = gearBtn;
+    // FPSCOUNT label: small, top-centre, see-through, never eats touches.
+    {
+        UILabel *fps = [[UILabel alloc] initWithFrame:CGRectMake(0, 8, 90, 22)];
+        fps.center = CGPointMake(root.bounds.size.width / 2.0, 19);
+        fps.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+        fps.textAlignment = NSTextAlignmentCenter;
+        fps.font = [UIFont boldSystemFontOfSize:13];
+        fps.textColor = [UIColor whiteColor];
+        fps.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.35];
+        fps.layer.cornerRadius = 6; fps.layer.masksToBounds = YES;
+        fps.userInteractionEnabled = NO;
+        fps.text = @"-- FPS";
+        fps.hidden = !BO1ShowFPSCounter();
+        [root addSubview:fps];
+        s_fpsLabel = fps;
+        [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){ (void)t; BO1UpdateFPSLabel(); }];
+        IOS_Verdict(37, "fps-counter", "ARMED",
+            "show=%d source=presentedFrames persisted=1 build=FPSCOUNT", BO1ShowFPSCounter());
+    }
     UIButton *editBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     editBtn.frame = CGRectMake(12, 12, 64, 36);
     [editBtn setTitle:@"EDIT" forState:UIControlStateNormal];

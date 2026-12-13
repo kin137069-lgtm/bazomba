@@ -13,6 +13,8 @@
 #import <GameController/GameController.h>
 #import <Foundation/Foundation.h>
 #include "ios_gamecontroller.h"
+#include "ios_diag.h"
+#include <string.h>
 
 #define XINPUT_GAMEPAD_DPAD_UP    0x0001
 #define XINPUT_GAMEPAD_DPAD_DOWN  0x0002
@@ -40,10 +42,37 @@ extern "C" int IOS_GameControllerState(unsigned short *buttons, float *lx, float
     *buttons = 0; *lx = 0; *ly = 0; *rx = 0; *ry = 0; *lt = 0; *rt = 0;
     NSArray<GCController *> *controllers = [GCController controllers];
     GCExtendedGamepad *pad = nil;
+    GCController *found = nil;
     for (GCController *c in controllers) {
-        if (c.extendedGamepad) { pad = c.extendedGamepad; break; }
+        if (c.extendedGamepad) { pad = c.extendedGamepad; found = c; break; }
+    }
+    // GAMESIR: log every controller iOS sees (vendor/category/profile)
+    // once per change, so a pad that iOS sees without extendedGamepad
+    // (e.g. GameSir X5 Lite in the wrong mode) is visible in logs
+    // instead of silently doing nothing. X5 Lite on iPhone needs
+    // Switch mode: hold View+Menu 2s, iOS 18+.
+    {
+        static char s_lastSig[256] = "";
+        char sig[256] = "";
+        for (GCController *c in controllers) {
+            char one[128];
+            snprintf(one, sizeof(one), "%s|%s|ext=%d|micro=%d;",
+                c.vendorName ? [c.vendorName UTF8String] : "?",
+                c.productCategory ? [c.productCategory UTF8String] : "?",
+                c.extendedGamepad ? 1 : 0, c.microGamepad ? 1 : 0);
+            strncat(sig, one, sizeof(sig) - strlen(sig) - 1);
+        }
+        if (strcmp(sig, s_lastSig) != 0) {
+            strncpy(s_lastSig, sig, sizeof(s_lastSig) - 1);
+            IOS_DiagNote("gamepad: controllers=%lu list=%s build=GAMESIR",
+                (unsigned long)controllers.count, sig[0] ? sig : "none");
+            IOS_Verdict(38, "gamepad-connect", pad ? "PASS" : "FAIL",
+                "controllers=%lu extended=%d list=%s build=GAMESIR",
+                (unsigned long)controllers.count, pad ? 1 : 0, sig[0] ? sig : "none");
+        }
     }
     if (!pad) return 0;
+    (void)found;
     unsigned short b = 0;
     if (pad.buttonA.isPressed) b |= XINPUT_GAMEPAD_A;
     if (pad.buttonB.isPressed) b |= XINPUT_GAMEPAD_B;
@@ -66,5 +95,19 @@ extern "C" int IOS_GameControllerState(unsigned short *buttons, float *lx, float
     *ry = GCDeadZone(pad.rightThumbstick.yAxis.value);
     *lt = (unsigned char)(pad.leftTrigger.value * 255.0f);
     *rt = (unsigned char)(pad.rightTrigger.value * 255.0f);
+    // GAMESIR verdict: prove sticks/buttons/dpad reach the engine.
+    {
+        static unsigned s_lastButtons = 0; static int s_axisLogged = 0;
+        if (b != s_lastButtons && b != 0) {
+            s_lastButtons = b;
+            IOS_DiagNote("gamepad: buttons=0x%04x lx=%.2f ly=%.2f rx=%.2f ry=%.2f lt=%u rt=%u build=GAMESIR",
+                b, *lx, *ly, *rx, *ry, *lt, *rt);
+        }
+        if (!s_axisLogged && (*lx || *ly || *rx || *ry)) {
+            s_axisLogged = 1;
+            IOS_Verdict(39, "gamepad-axes-live", "PASS",
+                "lx=%.2f ly=%.2f rx=%.2f ry=%.2f build=GAMESIR", *lx, *ly, *rx, *ry);
+        }
+    }
     return 1;
 }
