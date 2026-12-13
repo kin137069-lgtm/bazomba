@@ -125,6 +125,7 @@ extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
 
 #include <windows.h>
 #include <win32/win_shared.h> // build Q: Sys_Milliseconds (shadercompile t=)
+#include "../ios_diag.h" // RAMCAP1MS compile gate
 
 #include "metal_internal.h"
 
@@ -2072,8 +2073,12 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
         if (Metal_ReadInfoFile(infoPath, &info)) {
             // Cached reflection valid — translation skipped. The cached
             // source is authoritative for the compile, as before.
-            Metal_Log("shader %016llx: srcCache hit, reflection cached — translation skipped",
-                      (unsigned long long)hash);
+            // RAMCAP1MS: per-shader log lines are churn during zone
+            // load (498 compiles in logs-0239); log 1 in 100.
+            static std::atomic<unsigned> s_srcHitLog{0};
+            if ((s_srcHitLog.fetch_add(1, std::memory_order_relaxed) % 100) == 0)
+                Metal_Log("shader %016llx: srcCache hit, reflection cached — translation skipped",
+                          (unsigned long long)hash);
         } else {
             // No (or corrupt) .info file: translate once for the
             // reflection, as before, and write the .info file so the
@@ -2145,13 +2150,17 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
     // per compile (rare after warm-up; the LRU cap-300 evictions are the
     // recurrence source).
     auto compileStart = std::chrono::steady_clock::now();
+    IOS_RamCapGateCompile("shader-compile"); // RAMCAP1MS pace churn
     id<MTLLibrary> lib = [device newLibraryWithSource:src options:opts error:&err];
+    IOS_RamCapCleanNow("shader-compile-after");
     auto compileEnd = std::chrono::steady_clock::now();
     double compileMs = std::chrono::duration<double, std::milli>(compileEnd - compileStart).count();
-    Metal_Log("shadercompile: t=%.1f hash=%016llx stage=%s ms=%.1f srcCache=%s",
-              (double)Sys_Milliseconds() / 1000.0,
-              (unsigned long long)hash, sh->isPixel ? "ps" : "vs", compileMs,
-              srcCacheHit ? "hit" : "miss");
+    static std::atomic<unsigned> s_compileLog{0};
+    if (compileMs > 5.0 || (s_compileLog.fetch_add(1, std::memory_order_relaxed) % 100) == 0)
+        Metal_Log("shadercompile: t=%.1f hash=%016llx stage=%s ms=%.1f srcCache=%s",
+                  (double)Sys_Milliseconds() / 1000.0,
+                  (unsigned long long)hash, sh->isPixel ? "ps" : "vs", compileMs,
+                  srcCacheHit ? "hit" : "miss");
     if (!lib) {
         Metal_Log("shader %016llx: Metal compile failed: %s\n  msl[0:200]: %.200s",
                   (unsigned long long)hash,
@@ -2405,7 +2414,9 @@ bool Metal_PrecompileShaderHash(uint64_t hash, bool isPixel, id<MTLDevice> devic
         NSError *err = nil;
         NSString *src = [NSString stringWithUTF8String:msl];
         const auto compileStart = std::chrono::steady_clock::now();
+        IOS_RamCapGateCompile("precompile");
         id<MTLLibrary> lib = [device newLibraryWithSource:src options:opts error:&err];
+        IOS_RamCapCleanNow("precompile-after");
         const double compileMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - compileStart).count();
         Metal_ScanColorPlumbing(msl, isPixel, &info); // HITVEIL5

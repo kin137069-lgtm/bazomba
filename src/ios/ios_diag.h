@@ -154,6 +154,13 @@ void IOS_DiagMetalSum(const char *category);
 // fix-26: log a one-line memory snapshot (footprint + available) with
 // a tag, e.g. at edit-mode open. Main thread only, like IOS_DiagTick.
 void IOS_DiagMemoryNote(const char *tag);
+// RAMCAP1MS: real 2500 MB cap tool. Watchdog samples footprint and
+// cleans malloc zones every 1 ms above 1800 MB on every iPhone 11+;
+// compile gate paces the shader-library churn allocator above
+// 2100 MB (waits/cleans, never skips building).
+void IOS_RamCapStart(void);
+unsigned long long IOS_RamCapCleanNow(const char *phase);
+void IOS_RamCapGateCompile(const char *phase);
 
 // fix-10 (better log): format the last-known memory snapshot + settings
 // into buf (one line), for the crash report. Signal-safe: reads only
