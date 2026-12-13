@@ -6051,6 +6051,26 @@ int __cdecl DB_FileSize(const char *zoneName, FF_DIR source)
     int size; // [esp+108h] [ebp-8h]
     void *zoneFile; // [esp+10Ch] [ebp-4h]
 
+#ifdef KISAK_64BIT
+    // BUILD177 launch fix: storage cleanup deleted duplicate .ff files
+    // whose .kbz twin loads instead, but DB_FileExists/DB_FileSize only
+    // probed .ff, so SV_Map rejected "frontend" ("Can't find map") and
+    // the game never launched (draws=0, logs-20261213-2106). A .kbz
+    // twin is the zone on 64-bit; count it.
+    if ( source == FFD_DEFAULT && DB_KbzExists(zoneName) )
+    {
+        char kbzPath[512];
+        Com_sprintf(kbzPath, sizeof(kbzPath), "%s/kbz/%s.kbz",
+                    Sys_KbzInstallDir(), zoneName);
+        zoneFile = CreateFileA(kbzPath, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
+        if ( zoneFile != (void *)-1 )
+        {
+            size = GetFileSize(zoneFile, 0);
+            CloseHandle(zoneFile);
+            return size;
+        }
+    }
+#endif
     if ( source == FFD_USER_MAP )
         DB_BuildOSPath_ForUsermap(zoneName, 0x100u, filename);
     else
@@ -6068,6 +6088,13 @@ char __cdecl DB_FileExists(const char *zoneName, FF_DIR source)
     char filename[256]; // [esp+0h] [ebp-108h] BYREF
     void *zoneFile; // [esp+104h] [ebp-4h]
 
+#ifdef KISAK_64BIT
+    if ( source == FFD_DEFAULT && DB_KbzExists(zoneName) )
+    {
+        Com_Printf(16, "launch177: zone '%s' exists via .kbz (ff may be deleted)\n", zoneName);
+        return 1;
+    }
+#endif
     DB_BuildOSPath_FromSource(zoneName, source, 0x100u, filename);
     zoneFile = CreateFileA(filename, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
     if ( zoneFile == (void *)-1 )

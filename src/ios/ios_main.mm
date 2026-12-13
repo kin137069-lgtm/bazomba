@@ -183,8 +183,8 @@ static float BO1SavedFOV(void) {
 // thread (va_info is engine-thread local) -> fault 0x8. NEVER set a
 // dvar directly from UIKit/main. Queue cg_fov_default through the
 // engine command buffer (executed on the engine thread) and only
-// once com_fullyInitialized; CG_UpdateFov copies default->cg_fov
-// every frame, so the cheat-flagged cg_fov need not be set at all.
+// once com_fullyInitialized. BUILD177: CG_UpdateFov is NOT per-frame
+// (respawn only), so cg_fov stayed 65; queue both, cg_fov un-cheated.
 // Returns 1 when queued/readback matches, 0 when deferred.
 static int BO1ApplyFOV(float v, int setCurrent) {
     (void)setCurrent;
@@ -192,20 +192,27 @@ static int BO1ApplyFOV(float v, int setCurrent) {
     void Cbuf_AddText(int localClientNum, const char *text);
     double Dvar_GetFloat(const char *name);
     if (!com_fullyInitialized) return 0;
-    double cur = Dvar_GetFloat("cg_fov_default");
-    static float s_queuedFov = -1.0f;
-    if (cur != v && s_queuedFov != v) {
-        char cmd[64];
-        snprintf(cmd, sizeof(cmd), "cg_fov_default %.0f\n", v);
+    double def = Dvar_GetFloat("cg_fov_default");
+    double cur = Dvar_GetFloat("cg_fov");
+    // BUILD177: queue BOTH dvars once per distinct slider value.
+    // cg_fov is no longer cheat-flagged, so this sticks immediately
+    // instead of waiting for a respawn to copy default->current.
+    // Once readbackCurrent matches, never force it again for this
+    // value, so script zoom scenes (cg_fov 45 etc.) are not fought.
+    static float s_appliedFov = -1.0f;
+    static double s_lastQueueAt = 0;
+    double now = CFAbsoluteTimeGetCurrent();
+    if (s_appliedFov != v && (def != v || cur != v) && now - s_lastQueueAt > 2.0) {
+        char cmd[96];
+        snprintf(cmd, sizeof(cmd), "cg_fov_default %.0f\ncg_fov %.0f\n", v, v);
         Cbuf_AddText(0, cmd);
-        s_queuedFov = v;
+        s_lastQueueAt = now;
     }
-    static float s_lastVerdictFov = -1.0f;
-    if (cur == v && v != s_lastVerdictFov) {
-        s_lastVerdictFov = v;
+    if (def == v && cur == v && s_appliedFov != v) {
+        s_appliedFov = v;
         IOS_Verdict(42, "fov", "PASS",
-            "fov=%.0f readbackDefault=%.1f readbackCurrent=%.1f range=55-120 queued=1 mainThreadDvarSet=0 persisted=1 build=175",
-            v, cur, Dvar_GetFloat("cg_fov"));
+            "fov=%.0f readbackDefault=%.1f readbackCurrent=%.1f range=55-120 queued=both mainThreadDvarSet=0 persisted=1 build=177",
+            v, def, cur);
     }
     return 1;
 }
