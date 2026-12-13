@@ -31,6 +31,7 @@
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
+void Metal_GetPipelineCacheCounts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*);
 
 // fix-12 (perk songs): the music dvars. Jingles are SND_CATEGORY_MUSIC,
 // so their volume is (snd_menu_music)^2 * (snd_menu_master)^2. Both
@@ -775,7 +776,6 @@ extern "C" void IOS_FpsLogTick(void) {
     double frameFps = (double)(curF - s_lastF) / dt;
     double frameMs = frameFps > 0 ? 1000.0 / frameFps : 0.0;
     unsigned hit=0,miss=0,evict=0,distinct=0,size=0,cap=0;
-    void Metal_GetPipelineCacheCounts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*);
     Metal_GetPipelineCacheCounts(&hit,&miss,&evict,&distinct,&size,&cap);
     unsigned dMiss = miss - s_lastMiss, dEvict = evict - s_lastEvict;
     unsigned draws = Metal_GetLastFrameDraws();
