@@ -19,6 +19,7 @@
 #include <time.h>
 #include <math.h>
 #include <mach/mach.h>
+#include <malloc/malloc.h> // ALLPHONES ramcap relief
 #include <os/proc.h>
 #include "ios_diag.h"
 #include "ios_texmem.h"
@@ -208,7 +209,7 @@ void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
 // HITONLY: one shared build tag + session epoch on EVERY verdict
 // line. ios-diag.log is append-only across installs; untagged stale
 // FAILs from a previous build read as current (FINDINGS-0312 s1).
-static const char *kVerdictBuildTag = "KBZPROBE";
+static const char *kVerdictBuildTag = "ALLPHONES";
 static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
     char ev[768]; va_list ap; va_start(ap, evidenceFmt);
@@ -774,6 +775,39 @@ void IOS_DiagTick(void) {
         if (fps > 0) {
             g_diagLastFps = fps;
             g_diagLastFrameMs = frameMs;
+        }
+    }
+    // ALLPHONES (2026-12-13): RAM cap 2500 MB on EVERY iPhone 11+,
+    // every phase — not only building (PEOPLEFIX) or after an iOS
+    // memory warning. Friend 16 Pro Max logs-0227: missing=0, menu
+    // black draws=0, footprint 490->2932->5852 MB in 14 s (compressed
+    // 5113 MB, texmem 33, metal 85) before any building decision, so
+    // building-only relief never fired. Proactive relief at >=1800 MB
+    // returns freed heap pages before jetsam; >=2500 also enqueues
+    // ios_freeload (throttled 5 s). Building is never skipped.
+    {
+        static CFAbsoluteTime s_lastRamRelief = 0, s_lastRamFreeload = 0;
+        CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
+        if (footprintMB >= 1800 && nowT - s_lastRamRelief >= 2.0) {
+            s_lastRamRelief = nowT;
+            Metal_EvictFunctionCache();
+            Metal_TrimPipelineCache();
+            size_t returned = malloc_zone_pressure_relief(NULL, 0);
+            task_vm_info_data_t i2; mach_msg_type_number_t c2 = TASK_VM_INFO_COUNT;
+            uint64_t afterMB = footprintMB;
+            if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i2, &c2) == KERN_SUCCESS)
+                afterMB = i2.phys_footprint / (1024 * 1024);
+            IOS_DiagNote("ramcap: phase=tick beforeMB=%llu afterMB=%llu returnedBytes=%zu capMB=2500 build=ALLPHONES",
+                         (unsigned long long)footprintMB, (unsigned long long)afterMB, returned);
+            IOS_Verdict(27, "ram-cap", afterMB < 2500 ? "PASS" : "FAIL",
+                        "beforeMB=%llu afterMB=%llu capMB=2500 phase=tick build=ALLPHONES",
+                        (unsigned long long)footprintMB, (unsigned long long)afterMB);
+            if (afterMB >= 2500 && nowT - s_lastRamFreeload >= 5.0) {
+                s_lastRamFreeload = nowT;
+                extern void Cbuf_AddText(int localClientNum, const char *text);
+                Cbuf_AddText(0, "ios_freeload\n");
+                IOS_DiagNote("ramcap: at cap after relief — enqueued ios_freeload build=ALLPHONES");
+            }
         }
     }
     IOS_DiagNote("tick: mem footprint=%llu MB (internal=%llu external=%llu) avail=%llu MB | fps=%.1f presentFps=%.1f frameMs=%.1f | snd unit=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",

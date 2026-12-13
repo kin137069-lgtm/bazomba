@@ -639,7 +639,19 @@ static void BO1DataUnusedLog(const char *gameDir) {
     BO1DataLog *Lp = new (std::nothrow) BO1DataLog();
     if (!Lp) { IOS_DiagNote("dataunused: alloc-failed build=KBZPROBE"); return; }
     BO1DataLog &L = *Lp;
-    IOS_DiagNote("dataunused: begin build=KBZPROBE gameDir=%s", gameDir);
+    // ALLPHONES: DATALOG scan (7k log lines + iwd central dirs) ran
+    // EVERY launch in the menu-load window (logs-0227 footprint
+    // explosion). Run once per install; marker in metal/ cache dir.
+    // Deletes nothing; first launch still logs unused vs used.
+    char marker[1400];
+    snprintf(marker, sizeof(marker), "%s/metal/datalog-done.marker", gameDir);
+    struct stat mst;
+    if (stat(marker, &mst) == 0) {
+        IOS_DiagNote("dataunused: skipped once-per-install marker=1 build=ALLPHONES");
+        delete Lp;
+        return;
+    }
+    IOS_DiagNote("dataunused: begin build=ALLPHONES gameDir=%s", gameDir);
     BO1ScanDir(L, gameDir, gameDir, "", 0);
     printf("[ios-diag] dataunused: summary usedFiles=%u usedBytes=%lld "
            "unusedFiles=%u unusedBytes=%lld unknownFiles=%u unknownBytes=%lld "
@@ -659,6 +671,9 @@ static void BO1DataUnusedLog(const char *gameDir) {
                 L.usedBytes, L.dupFfBytes, L.dupFf, L.noKbzFf,
                 L.unrefImg, L.unrefImgBytes, L.dupCopy, L.dupCopyBytes,
                 L.unknownFiles);
+    { char md[1400]; snprintf(md, sizeof(md), "%s/metal", gameDir);
+      mkdir(md, 0755);
+      FILE *mf = fopen(marker, "w"); if (mf) { fputs("done\n", mf); fclose(mf); } }
     delete Lp;
 }
 
