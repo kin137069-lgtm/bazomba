@@ -9,6 +9,11 @@ struct XZone;
 struct Material;
 
 int DB_TryLoadKbz(const char *zoneName, const char *ffFilename, XZone *zone);
+// KBZPROBE (2026-12-13): true when kbz/<zoneName>.kbz exists and is
+// non-empty. On 64-bit the .ff content is never read, so this probe
+// replaces the .ff existence probe: the 94 dup .ff files (2.34 GB,
+// DATALOG log) can be deleted and zones still load from .kbz.
+bool DB_KbzExists(const char *zoneName);
 void DB_FreeKbz(XZone *zone);
 void DB_KbzStopReaders();
 void DB_KbzAbortImageBatch();

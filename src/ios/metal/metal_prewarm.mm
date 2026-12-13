@@ -1,5 +1,6 @@
 extern "C" void Metal_FillVerdictStats(unsigned*,unsigned*,unsigned*,long long*,long long*,unsigned*,double*);
 extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+bool DB_KbzExists(const char *zoneName); // KBZPROBE, db_kbz.cpp
 // metal_prewarm.mm — Phase 3: whole-game shader pre-warm.
 //
 // The user's order (2026-12-09): "the whole bo1 game shaders built in day
@@ -426,6 +427,9 @@ PrewarmState PrewarmReadManifest() {
 // unlocalized (zone/Common/<zone>.ff) first, localized
 // (zone/<lang>/<zone>.ff) second — db_registry.cpp:4139-4141.
 bool PrewarmZoneFileExists(const char *zone) {
+    // KBZPROBE: dup .ff deleted, .kbz is the real file; building must
+    // still start for the zone (never skip).
+    if (DB_KbzExists(zone)) return true;
     char path[1024];
     DB_BuildOSPath_Unlocalized(zone, ".ff", sizeof(path), path);
     if (GetFileAttributesA(path) != (DWORD)-1) return true;

@@ -4675,6 +4675,23 @@ int __cdecl DB_TryLoadXFileInternal(const char *zoneName, int zoneFlags)
     zoneFile = CreateFileA(filename, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
     if ( zoneFile == (void *)-1 )
         DB_ModXFileHandle(zoneName, &zoneFile, &zoneDir);
+#ifdef KISAK_64BIT
+    // KBZPROBE (2026-12-13): the .ff content is never read on 64-bit;
+    // DB_TryLoadKbz loads kbz/<zone>.kbz. If the .ff was deleted as a
+    // proven duplicate (DATALOG UNUSED-DUP-FF) but the .kbz exists,
+    // open the .kbz as the probe handle so fileSize/CloseHandle below
+    // behave exactly as before. Zones with neither file keep the
+    // stock missing-zone warning/error below.
+    if ( zoneFile == (void *)-1 && DB_KbzExists(zoneName) )
+    {
+        char kbzPath[512];
+        Com_sprintf(kbzPath, sizeof(kbzPath), "%s/kbz/%s.kbz",
+                    Sys_KbzInstallDir(), zoneName);
+        zoneFile = CreateFileA(kbzPath, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
+        if ( zoneFile != (void *)-1 )
+            Com_Printf(16, "kbzprobe: zone '%s' .ff absent, loading from .kbz\n", zoneName);
+    }
+#endif
     if ( zoneFile == (void *)-1 )
     {
         v2 = strstr(filename, "_load");

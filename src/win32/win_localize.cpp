@@ -124,7 +124,7 @@ static bool Win_LanguageInstalled(unsigned int language)
     const char *zone = "code_post_gfx_mp";
 #endif
     char path[512];
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(__APPLE__)
     const char *dir = Sys_KbzInstallDir();
     snprintf(path, sizeof(path), "%s/kbz/%s%s.kbz", dir, abbr, zone);
     if (Win_FileExists(path))

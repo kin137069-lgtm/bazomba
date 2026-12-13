@@ -858,6 +858,17 @@ static int loadKbzImage(const char *path, const char *zoneName, KbzStorage &stor
                path, assetCount, relocCount);
     return 1;
 }
+bool DB_KbzExists(const char *zoneName)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/kbz/%s.kbz", Sys_KbzInstallDir(), zoneName);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fclose(f);
+    return size > 0;
+}
 int DB_TryLoadKbz(const char *zoneName, const char *ffFilename, XZone *zone)
 {
     char cand[2][512];

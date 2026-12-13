@@ -397,21 +397,25 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
     if (f < 150) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"main/ (only %u files, expected ~319 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
     BO1InventoryDir(gameDir, "kbz", &f, &b);
     if (f < 45) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"kbz/ (only %u files, expected ~95 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
+    // KBZPROBE (2026-12-13): inventory is kbz-based. The 94 dup .ff
+    // (2.34 GB) may be deleted; zone/ floors only apply to the MP
+    // .ff that have no .kbz yet, so they are informational now and
+    // never block startup when the kbz set is complete. The kbz/
+    // floor above + kbz keyFiles below are the real gate.
     BO1InventoryDir(gameDir, "zone/Common", &f, &b);
-    if (f < 40) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"zone/Common/ (only %u files, expected ~86 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
     BO1InventoryDir(gameDir, "zone/English", &f, &b);
-    if (f < 35) { ++missingCount; char tmp[128]; snprintf(tmp,sizeof(tmp),"zone/English/ (only %u files, expected ~72 - incomplete copy?)\n",f); strncat(missing, tmp, missingSize - strlen(missing) - 1); }
     BO1InventoryDir(gameDir, "metal", &f, &b); // informational: shader cache state
     static const char *keyFiles[] = {
         "localization.txt", "main/fileSysCheck.cfg",
-        "zone/Common/code_pre_gfx.ff", "zone/Common/code_post_gfx.ff",
-        "zone/Common/common.ff", "zone/Common/patch.ff", "zone/Common/frontend.ff",
-        "zone/English/en_code_pre_gfx.ff", "zone/English/en_code_post_gfx.ff",
-        "zone/English/en_common.ff", "zone/English/en_patch.ff",
-        "zone/English/en_frontend.ff",
+        "kbz/code_pre_gfx.kbz", "kbz/code_post_gfx.kbz",
+        "kbz/common.kbz", "kbz/patch.kbz", "kbz/frontend.kbz",
+        "kbz/en_code_pre_gfx.kbz", "kbz/en_code_post_gfx.kbz",
+        "kbz/en_common.kbz", "kbz/en_patch.kbz",
+        "kbz/en_frontend.kbz",
     };
-    // FIXALL floors ~50% measured healthy sizes (half-copy catcher)
-    static const long long keyMinBytes[] = {1,1,6144,1048576,10485760,768000,20971520,1,65536,1,4096,204800};
+    // KBZPROBE floors: kbz files are far smaller than .ff; existence +
+    // non-trivial size only (half-copy catcher, sizes from kbz set).
+    static const long long keyMinBytes[] = {1,1,1024,65536,1048576,65536,1048576,512,16384,64,4096,16384}; // measured kbz: en_code_pre 1964, en_common 135, en_patch 35850
     for (size_t i = 0; i < sizeof(keyFiles) / sizeof(keyFiles[0]); ++i) {
         char dir[1200], found[1200];
         snprintf(dir, sizeof(dir), "%s", gameDir);
@@ -630,9 +634,9 @@ static void BO1DataUnusedLog(const char *gameDir) {
     // SIGBUS stack overflow at launch (logs-0106, IOS_DataInventoryGate).
     // Heap-allocate it; never put this struct on any thread stack.
     BO1DataLog *Lp = new (std::nothrow) BO1DataLog();
-    if (!Lp) { IOS_DiagNote("dataunused: alloc-failed build=DATALOGFIX"); return; }
+    if (!Lp) { IOS_DiagNote("dataunused: alloc-failed build=KBZPROBE"); return; }
     BO1DataLog &L = *Lp;
-    IOS_DiagNote("dataunused: begin build=DATALOGFIX gameDir=%s", gameDir);
+    IOS_DiagNote("dataunused: begin build=KBZPROBE gameDir=%s", gameDir);
     BO1ScanDir(L, gameDir, gameDir, "", 0);
     printf("[ios-diag] dataunused: summary usedFiles=%u usedBytes=%lld "
            "unusedFiles=%u unusedBytes=%lld unknownFiles=%u unknownBytes=%lld "
@@ -648,7 +652,7 @@ static void BO1DataUnusedLog(const char *gameDir) {
     IOS_Verdict(24, "data-unused", "PASS",
                 "usedBytes=%lld unusedDupFfBytes=%lld dupFf=%u noKbzFf=%u "
                 "unrefImg=%u unrefImgBytes=%lld dupCopy=%u dupCopyBytes=%lld "
-                "unknownFiles=%u build=DATALOGFIX",
+                "unknownFiles=%u build=KBZPROBE",
                 L.usedBytes, L.dupFfBytes, L.dupFf, L.noKbzFf,
                 L.unrefImg, L.unrefImgBytes, L.dupCopy, L.dupCopyBytes,
                 L.unknownFiles);
