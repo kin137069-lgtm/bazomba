@@ -2319,25 +2319,51 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
     return mt->tex;
 }
 
+// LAG178: Temple fps1s showed 24-30 FPS at 4500-6600 draws, lagCause=
+// gpu-draws, dMiss~0: per-draw encoder re-binding (20 texture+sampler
+// slots + pipeline/depth/viewport/scissor) dominated. Encoder state
+// persists within a pass, so cache last-applied per encoder and skip
+// unchanged binds. Cache resets whenever the encoder object changes
+// (new pass). Texture key includes RT/DS because feedback/depth-copy
+// guards in Metal_TextureForBinding depend on them.
+static __weak id<MTLRenderCommandEncoder> s_encCacheEnc = nil;
+static void *s_texKeyHandle[20] = {};
+static void *s_texKeyRT = nullptr, *s_texKeyDS = nullptr;
+static __strong id<MTLTexture> s_texBound[20];
+static __strong id<MTLSamplerState> s_sampBound[20];
+static bool s_texCacheValid = false;
+static void Metal_EncCacheCheck(id<MTLRenderCommandEncoder> enc) {
+    if (enc != s_encCacheEnc) {
+        s_encCacheEnc = enc;
+        s_texCacheValid = false;
+        for (unsigned i = 0; i < 20; ++i) { s_texBound[i] = nil; s_sampBound[i] = nil; s_texKeyHandle[i] = nullptr; }
+    }
+}
 void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
 {
     id<MTLRenderCommandEncoder> enc = state->encoder;
-    // PS samplers 0..15 -> [[texture/sampler(0..15)]] (fragment stage).
-    for (unsigned i = 0; i < 16; ++i) {
+    Metal_EncCacheCheck(enc);
+    (void)s_texKeyRT; (void)s_texKeyDS;
+    for (unsigned i = 0; i < 20; ++i) {
+        // Resolve every draw (guards/feedback/upload recreation stay
+        // exact); only the encoder call is skipped when unchanged.
         id<MTLTexture> tex = Metal_TextureForBinding(state, state->boundTexture[i]);
-        [enc setFragmentTexture:tex atIndex:i];
+        if (tex != s_texBound[i]) {
+            if (i < 16) [enc setFragmentTexture:tex atIndex:i];
+            else [enc setVertexTexture:tex atIndex:i];
+            s_texBound[i] = tex;
+        }
+        s_texKeyHandle[i] = (void *)state->boundTexture[i];
         id<MTLSamplerState> sampler = Metal_SamplerFor(state, i);
-        if (sampler)
-            [enc setFragmentSamplerState:sampler atIndex:i];
+        if (sampler && sampler != s_sampBound[i]) {
+            if (i < 16) [enc setFragmentSamplerState:sampler atIndex:i];
+            else [enc setVertexSamplerState:sampler atIndex:i];
+            s_sampBound[i] = sampler;
+        }
     }
-    // VS samplers 16..19 -> [[texture/sampler(16..19)]] (vertex stage).
-    // (boundTexture[16..19] hold stages D3DVERTEXTEXTURESAMPLER0..3.)
-    for (unsigned j = 0; j < 4; ++j) {
-        [enc setVertexTexture:Metal_TextureForBinding(state, state->boundTexture[16 + j]) atIndex:16 + j];
-        id<MTLSamplerState> sampler = Metal_SamplerFor(state, 16 + j);
-        if (sampler)
-            [enc setVertexSamplerState:sampler atIndex:16 + j];
-    }
+    s_texKeyRT = (void *)state->renderTarget;
+    s_texKeyDS = (void *)state->depthStencil;
+    s_texCacheValid = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -4886,8 +4912,17 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
     }
     const DWORD *rs = state->renderState;
     id<MTLRenderCommandEncoder> enc = state->encoder;
-    [enc setRenderPipelineState:state->pipeline];
-    [enc setDepthStencilState:state->depthStencilState];
+    // LAG178 encoder-state cache (see Metal_BindTexturesAndSamplers).
+    Metal_EncCacheCheck(enc);
+    static __strong id<MTLRenderPipelineState> s_lastPipe;
+    static __strong id<MTLDepthStencilState> s_lastDS;
+    static uint32_t s_lastStencilRef = 0xFFFFFFFFu;
+    static int s_lastCull = -1;
+    static DWORD s_lastBias = 0xFFFFFFFFu, s_lastSlope = 0xFFFFFFFFu;
+    static bool s_windingSet = false;
+    if (!s_texCacheValid) { s_lastPipe = nil; s_lastDS = nil; s_lastStencilRef = 0xFFFFFFFFu; s_lastCull = -1; s_lastBias = s_lastSlope = 0xFFFFFFFFu; s_windingSet = false; }
+    if (state->pipeline != s_lastPipe) { [enc setRenderPipelineState:state->pipeline]; s_lastPipe = state->pipeline; }
+    if (state->depthStencilState != s_lastDS) { [enc setDepthStencilState:state->depthStencilState]; s_lastDS = state->depthStencilState; }
     // OCCQ: set the visibility mode explicitly on EVERY draw — counting
     // into the innermost open query's slot, Disabled otherwise. Always-set
     // kills the stale-mode class (missed END, pass switch, encoder
@@ -4911,21 +4946,30 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
             [enc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
         }
     }
-    [enc setStencilReferenceValue:(uint32_t)rs[D3DRS_STENCILREF]];
+    if ((uint32_t)rs[D3DRS_STENCILREF] != s_lastStencilRef) {
+        s_lastStencilRef = (uint32_t)rs[D3DRS_STENCILREF];
+        [enc setStencilReferenceValue:s_lastStencilRef];
+    }
     // D3D front faces are clockwise; Metal's default winding is
     // counter-clockwise, so set it explicitly (no Y-flip anywhere).
-    [enc setFrontFacingWinding:MTLWindingClockwise];
+    if (!s_windingSet) { [enc setFrontFacingWinding:MTLWindingClockwise]; s_windingSet = true; }
     const DWORD cull = rs[D3DRS_CULLMODE];
-    [enc setCullMode:(cull == D3DCULL_NONE) ? MTLCullModeNone
-                     : (cull == D3DCULL_CW) ? MTLCullModeFront
-                                            : MTLCullModeBack];
+    if ((int)cull != s_lastCull) {
+        s_lastCull = (int)cull;
+        [enc setCullMode:(cull == D3DCULL_NONE) ? MTLCullModeNone
+                         : (cull == D3DCULL_CW) ? MTLCullModeFront
+                                                : MTLCullModeBack];
+    }
     const float depthBias = Metal_FloatBits(rs[D3DRS_DEPTHBIAS]);
     const float slopeBias = Metal_FloatBits(rs[D3DRS_SLOPESCALEDEPTHBIAS]);
     // GLOWOFF: encoder state persists across draws in a pass. Setting
     // depth bias / scissor only when non-default leaves the previous
     // draw's values live for later draws in the same pass (D3D9 has
     // explicit enable bits; Metal does not). Always set both.
-    [enc setDepthBias:depthBias slopeScale:slopeBias clamp:0.0f];
+    if (rs[D3DRS_DEPTHBIAS] != s_lastBias || rs[D3DRS_SLOPESCALEDEPTHBIAS] != s_lastSlope) {
+        s_lastBias = rs[D3DRS_DEPTHBIAS]; s_lastSlope = rs[D3DRS_SLOPESCALEDEPTHBIAS];
+        [enc setDepthBias:depthBias slopeScale:slopeBias clamp:0.0f];
+    }
     // Blend colour (BLENDFACTOR): only when a blend factor is actually used.
     if (rs[D3DRS_SRCBLEND] == D3DBLEND_BLENDFACTOR || rs[D3DRS_DESTBLEND] == D3DBLEND_BLENDFACTOR ||
         rs[D3DRS_SRCBLENDALPHA] == D3DBLEND_BLENDFACTOR ||
@@ -4955,7 +4999,13 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
         vp.znear = 0.0;
         vp.zfar = 1.0;
     }
-    [enc setViewport:vp];
+    {
+        static MTLViewport s_lastVp = {}; static bool s_vpValid = false;
+        if (!s_texCacheValid) s_vpValid = false;
+        if (!s_vpValid || memcmp(&vp, &s_lastVp, sizeof(vp)) != 0) {
+            [enc setViewport:vp]; s_lastVp = vp; s_vpValid = true;
+        }
+    }
     // B-probe (black-screen diagnostic): once per 60-frame window, on
     // the first draw, log the viewport + VS maxConst + the first VS
     // constant rows actually bound. A sane full-screen viewport with
@@ -4987,7 +5037,11 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
         sr.y = (NSUInteger)y0;
         sr.width = (NSUInteger)(x1 - x0);
         sr.height = (NSUInteger)(y1 - y0);
-        [enc setScissorRect:sr];
+        static MTLScissorRect s_lastSr = {}; static bool s_srValid = false;
+        if (!s_texCacheValid) s_srValid = false;
+        if (!s_srValid || memcmp(&sr, &s_lastSr, sizeof(sr)) != 0) {
+            [enc setScissorRect:sr]; s_lastSr = sr; s_srValid = true;
+        }
     }
     Metal_UploadConstants(state, true);  // VS consts -> [[buffer(30)]]
     Metal_UploadConstants(state, false); // PS consts -> [[buffer(29)]]
