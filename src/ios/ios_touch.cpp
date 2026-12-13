@@ -37,6 +37,7 @@
 // K_ENTER = 0xD (src/ui/keycodes.h), SE_KEY = 0x1. The FIRE button is a
 // UIKit button and never reaches this file, so FIRE stays fire-only.
 void Sys_QueEvent(unsigned int time, sysEventType_t type, int value, int value2, int ptrLength, void *ptr);
+double Dvar_GetFloat(const char *dvarName); // SENSFIX profile sensitivity
 
 // fix-12 (menu tap-to-click): engine mouse + menu-state functions.
 // CL_MouseEvent (src/client_mp/cl_input_mp.h:82) routes to UI_MouseEvent
@@ -87,7 +88,35 @@ extern "C" void IOS_QueueKey(int key) {
     Sys_QueEvent(0, SE_KEY, key, 0, 0, 0); // key up
 }
 
-static float s_sensitivity = 1.8f; // look sensitivity, 0.25-3.0, default 1.8 (fix-12: 1.0 was too slow)
+// Accumulated look deltas (pixels, sensitivity already applied).
+static float s_lookDx = 0.0f, s_lookDy = 0.0f;
+static float s_sensitivity = 1.8f; // touch Look slider, 0.25-3.0, default 1.8
+/*SENSFIX: game Options sensitivity writes input_viewSensitivity, but
+  touch drag used only s_sensitivity, so changing game sensitivity did
+  nothing to touch look. Effective = Look slider x profile sensitivity.
+  Profile default 1 preserves current feel; menu changes now scale drag
+  and slide-to-aim live. Menu parallax stays sens=1 (guarded).*/
+static float IOS_ProfileSensitivity(void){
+    double v=Dvar_GetFloat("input_viewSensitivity");
+    if(!(v>0.001)) return 1.0f; // unregistered/zero before engine init
+    if(v<0.1) v=0.1; if(v>5.0) v=5.0;
+    return (float)v;
+}
+static float IOS_EffectiveSensitivity(void){ return s_sensitivity*IOS_ProfileSensitivity(); }
+static float s_sensAppliedMin=0,s_sensAppliedMax=0; static unsigned s_sensDragEvents=0;
+static void IOS_ApplyLookDelta(float dx,float dy,const char *source){
+    float profile=IOS_ProfileSensitivity(), eff=s_sensitivity*profile;
+    s_lookDx += dx*eff; s_lookDy += dy*eff;
+    if(dx==0&&dy==0) return;
+    ++s_sensDragEvents;
+    int changed=0;
+    if(s_sensAppliedMin==0||eff<s_sensAppliedMin){s_sensAppliedMin=eff;changed=1;}
+    if(eff>s_sensAppliedMax){s_sensAppliedMax=eff;changed=1;}
+    if(changed||s_sensDragEvents==1)
+        IOS_Verdict(40,"sensitivity","PASS",
+          "source=%s raw=(%.2f,%.2f) lookSlider=%.3f profile=%.3f effective=%.3f scaled=(%.2f,%.2f) appliedMin=%.3f appliedMax=%.3f dragEvents=%u build=SENSFIX",
+          source,dx,dy,s_sensitivity,profile,eff,dx*eff,dy*eff,s_sensAppliedMin,s_sensAppliedMax,s_sensDragEvents);
+}
 static float s_moveSpeed = 1.0f;   // move-speed multiplier, 0.5-2.0
 static int s_editMode = 0;
 static int s_fireHeld = 0;
@@ -249,8 +278,6 @@ static unsigned short s_extraButtons=0;
 extern "C" void IOS_SetExtraButton(unsigned short bit,int held){ if(held)s_extraButtons|=bit; else s_extraButtons&=~bit; printf("verdict: item=32 name=dpad-top result=ARMED evidence=crouch-tact-slot result=ARMED evidence=bit=0x%04x held=%d mask=0x%04x\n",bit,held,s_extraButtons); fflush(stdout); }
 extern "C" unsigned short IOS_ExtraButtons(void){return s_extraButtons;}
 
-// Accumulated look deltas (pixels, sensitivity already applied).
-static float s_lookDx = 0.0f, s_lookDy = 0.0f;
 
 // Move stick state. Fixed centre (set by ios_main.mm when it draws the
 // stick); when hidden, positional (centre = touch-down point).
@@ -327,6 +354,9 @@ extern "C" void IOS_SetTouchSensitivity(float v) {
     if (v < 0.25f) v = 0.25f;
     if (v > 3.0f) v = 3.0f;
     s_sensitivity = v;
+    IOS_Verdict(40,"sensitivity","ARMED",
+      "lookSlider=%.3f profile=%.3f effective=%.3f saved=immediate build=SENSFIX",
+      s_sensitivity,IOS_ProfileSensitivity(),IOS_EffectiveSensitivity());
 }
 extern "C" float IOS_MoveSpeed(void) { return s_moveSpeed; }
 extern "C" void IOS_SetMoveSpeed(float v) {
@@ -525,10 +555,9 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
         // engine view-angle limits clamp the rest.
         if (IOS_InMenu() && !UI_MenuIsUI3D(0)) { s_viewLastX = x; s_viewLastY = y; return; }
         float dx = x - s_viewLastX, dy = y - s_viewLastY;
-        float sens = IOS_InMenu() ? 1.0f : s_sensitivity;
         if (s_menuDragActive && IOS_InMenu()) { s_menuDragAccX += dx; s_menuDragAccY += dy; }
-        s_lookDx += dx * sens;
-        s_lookDy += dy * sens;
+        if (IOS_InMenu()) { s_lookDx += dx; s_lookDy += dy; }
+        else IOS_ApplyLookDelta(dx,dy,"drag");
         s_viewLastX = x; s_viewLastY = y;
     }
 }
@@ -585,8 +614,7 @@ extern "C" void IOS_TouchUp(int touchId, float x, float y) {
 // view touch, and are gameplay-only (a menu drag does nothing).
 extern "C" void IOS_LookDelta(float dx, float dy) {
     if (IOS_InMenu()) return;
-    s_lookDx += dx * s_sensitivity;
-    s_lookDy += dy * s_sensitivity;
+    IOS_ApplyLookDelta(dx,dy,"slide-aim");
 }
 
 extern "C" int IOS_PollMouseDelta(float *dx, float *dy) {

@@ -3071,6 +3071,11 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 // flips the visible move stick (and the touch layer's grab behaviour).
 - (void)sensitivityChanged:(UISlider *)slider {
     IOS_SetTouchSensitivity(slider.value);
+    // SENSFIX: save immediately; before, value only persisted if another
+    // layout action happened to call BO1SaveButtonLayout afterwards.
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setFloat:IOS_TouchSensitivity() forKey:@"BO1LookSensitivity"];
+    [d synchronize];
 }
 - (void)moveSpeedChanged:(UISlider *)slider {
     IOS_SetMoveSpeed(slider.value);
