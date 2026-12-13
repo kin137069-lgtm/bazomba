@@ -1910,6 +1910,7 @@ unsigned int __cdecl Com_CalculateStreamBuffer()
 // src/ios/metal/metal_prewarm.mm. Declared here (not via metal_internal.h,
 // which is .mm-only) so this .cpp file can call it.
 extern "C" void Metal_PrewarmAllZones(void);
+extern "C" unsigned long long IOS_RamCapCleanNow(const char *phase); // RAMTRICKS4 phase footprint
 #endif
 
 void __cdecl Com_Init(char *commandLine)
@@ -2025,12 +2026,16 @@ void __cdecl Com_Init(char *commandLine)
             fflush(stdout);
         }
         const bool call = !dedicated && renderer && fastFile && !error;
-        printf("[ios-diag] autobuild gate: dedicated=%d renderer=%d useFastFile=%d error=%d decision=%s\n",
+        printf("[ios-diag] autobuild gate: dedicated=%d renderer=%d useFastFile=%d error=%d decision=%s footprintMB=%llu build=RAMTRICKS4\n",
                dedicated ? 1 : 0, renderer ? 1 : 0, fastFile ? 1 : 0,
-               error ? 1 : 0, call ? "call" : "skip");
+               error ? 1 : 0, call ? "call" : "skip",
+               IOS_RamCapCleanNow("autobuild-gate"));
         fflush(stdout);
         if (call)
             Metal_PrewarmAllZones();
+        printf("[ios-diag] ramtricks4: phase=after-autobuild footprintMB=%llu build=RAMTRICKS4\n",
+               IOS_RamCapCleanNow("after-autobuild"));
+        fflush(stdout);
     }
 #endif
 
@@ -2534,7 +2539,15 @@ void __cdecl Com_Init_Try_Block_Function(char *commandLine)
         //KISAK_NULLSUB();
         iassert(!cls.soundStarted);
         cls.soundStarted = 1;
+#if defined(KISAK_IOS) && defined(IOS_METAL)
+        printf("[ios-diag] ramtricks4: phase=before-snd-init footprintMB=%llu build=RAMTRICKS4\n", IOS_RamCapCleanNow("before-snd"));
+        fflush(stdout);
+#endif
         SND_Init();
+#if defined(KISAK_IOS) && defined(IOS_METAL)
+        printf("[ios-diag] ramtricks4: phase=after-snd-init footprintMB=%llu build=RAMTRICKS4\n", IOS_RamCapCleanNow("after-snd"));
+        fflush(stdout);
+#endif
 #ifdef KISAK_IOS
         // DIAG: sound done — SND_Init on iOS runs on WinMain's background
         // thread; audio-session setup is a classic hang there.

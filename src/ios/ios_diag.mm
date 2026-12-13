@@ -244,7 +244,7 @@ extern "C" void IOS_RamCapStart(void) {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
     }).detach();
-    IOS_DiagNote("ramtricks: peak sampler started sampleMs=250 cleans=0 capMB=2500 build=RAMTRICKS3");
+    IOS_DiagNote("ramtricks: peak sampler started sampleMs=250 cleans=0 capMB=2500 build=RAMTRICKS4");
 }
 // FIXALL verdict hub + shared counters.
 static unsigned s_bgCounters[5] = {0,0,0,0,0};
@@ -264,7 +264,7 @@ void IOS_ResetNextDrawableSlow(void){ s_ndSlow=0; }
 // HITONLY: one shared build tag + session epoch on EVERY verdict
 // line. ios-diag.log is append-only across installs; untagged stale
 // FAILs from a previous build read as current (FINDINGS-0312 s1).
-static const char *kVerdictBuildTag = "RAMTRICKS3";
+static const char *kVerdictBuildTag = "RAMTRICKS4";
 static long long s_verdictSessEpoch = 0; // set in IOS_DiagInit
 void IOS_Verdict(int item, const char *name, const char *result, const char *evidenceFmt, ...) {
     char ev[768]; va_list ap; va_start(ap, evidenceFmt);
@@ -856,14 +856,14 @@ void IOS_DiagTick(void) {
             { static CFAbsoluteTime s_lastRelief=0; // RAMTRICKS bounded relief 1/10s over 1800MB, not watchdog
               if (footprintMB>=1800 && nowT-s_lastRelief>=10.0){ s_lastRelief=nowT;
                 size_t ret=malloc_zone_pressure_relief(nullptr,(size_t)(footprintMB-1800)*1024*1024);
-                IOS_DiagNote("ramtricks: relief footprintMB=%llu returnedBytes=%zu build=RAMTRICKS3",(unsigned long long)footprintMB,ret); } }
+                IOS_DiagNote("ramtricks: relief footprintMB=%llu returnedBytes=%zu build=RAMTRICKS4",(unsigned long long)footprintMB,ret); } }
             unsigned lazyD=0,lazyU=0,lazyE=0; Metal_LazyShaderStats(&lazyD,&lazyU,&lazyE);
             unsigned drawsNow = Metal_GetLastFrameDraws();
             unsigned long long peakMB = s_ramCapPeakMB.load(std::memory_order_relaxed);
-            IOS_DiagNote("ramtricks: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 build=RAMTRICKS3",
+            IOS_DiagNote("ramtricks: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 build=RAMTRICKS4",
                          (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
             IOS_Verdict(27, "ram-cap", peakMB >= 2500 ? "FAIL" : (drawsNow > 0 ? "PASS" : "ARMED"),
-                        "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=RAMTRICKS3",
+                        "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=RAMTRICKS4",
                         (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
             (void)afterMB; (void)s_lastRamFreeload; // RAMTRICKS2: no freeload loop before first frame
         }
