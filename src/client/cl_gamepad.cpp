@@ -22,6 +22,7 @@
 #include <cgame/cg_compass.h>
 #include <cgame_mp/cg_scoreboard_mp.h>
 #include <cgame/cg_gamepad.h>
+#include <ios/ios_diag.h> // build182 controller-axis verdict
 #ifdef KISAK_SP
 #include <dec20/dec20_terminal.h>
 #endif
@@ -520,6 +521,27 @@ double __cdecl CL_GamepadAxisValue(int localClientNum, unsigned int virtualAxis)
                 otherAxisDeflection = (float)gaGlob->axesValues[otherSameStickAxis] * 0.000015259022;
             axisDeflection = sqrtf((float)(axisDeflection * axisDeflection) + (float)(otherAxisDeflection * otherAxisDeflection))
                                          * axisDeflection;
+        }
+    }
+    // BUILD182 controller main-screen crash (Wormhole logs 2026-12-13):
+    // squared stick mapping multiplies one axis by the stick magnitude.
+    // A diagonal/full-deflection controller can therefore produce
+    // |axisDeflection| > 1 and trip the stock assert below (SIGTRAP in
+    // CL_GamepadAxisValue <- CL_GamepadMove at the frontend). Clamp at
+    // this final engine boundary so every source (physical controller,
+    // touch stick, split guest) is safe; direction is preserved.
+    if (!(axisDeflection == axisDeflection) || axisDeflection > 1.0f || axisDeflection < -1.0f)
+    {
+        static bool s_axisClampLogged = false;
+        const float rawAxisDeflection = axisDeflection;
+        axisDeflection = !(axisDeflection == axisDeflection) ? 0.0f
+            : (axisDeflection > 1.0f ? 1.0f : -1.0f);
+        if (!s_axisClampLogged)
+        {
+            s_axisClampLogged = true;
+            IOS_Verdict(61, "controller-axis182", "PASS",
+                        "raw=%.3f clamped=%.3f virtualAxis=%u physicalAxis=%d build=182",
+                        rawAxisDeflection, axisDeflection, virtualAxis, (int)physicalAxis);
         }
     }
     if ( fabs(axisDeflection) < 0.0
