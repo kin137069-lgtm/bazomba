@@ -1277,8 +1277,8 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
             IOS_DiagNote("errpop: verdict=%s missing=0 waitedSec=%d", waitedSec?"PASS":"ARMED", waitedSec);
             IOS_Verdict(15, "missing-popup", waitedSec ? "PASS" : "ARMED",
                         "missing=0 waitedSec=%d popupFired=%d gameDir=%s", waitedSec, waitedSec?1:0, gameDir);
-            IOS_Verdict(52, "people182", "PASS",
-                        "fixesOnly=1 storageTest=0 storageScan=0 storageReport=0 deletes=0 iwdRepack=0 build=182");
+            IOS_Verdict(52, "people184", "PASS",
+                        "fixesOnly=1 storageTest=0 storageScan=0 storageReport=0 deletes=0 iwdRepack=0 build=184");
             return;
         }
         char text[1600];
@@ -2441,7 +2441,7 @@ static void IOS_UpdateButtonVisibility(int force) {
                 &rpMaxSprintTime, &rpPmType);
             int sprintBit = (rpPmFlags & 0x8000) ? 1 : 0;
             IOS_DiagSummary("runbind",
-                "bazomba runbind: map=%s touchHeld=%d binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d rightmove=%d speed=%.1f pmFlags=0x%x sprintBtnUpReq=%d lastSprintStart=%d lastSprintEnd=%d sprintDuration=%d serverTime=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d sprintBit=%d build=182%s%s%s",
+                "bazomba runbind: map=%s touchHeld=%d binding=\"%s\" kb30=%d cmdBit1=%d forwardmove=%d rightmove=%d speed=%.1f pmFlags=0x%x sprintBtnUpReq=%d lastSprintStart=%d lastSprintEnd=%d sprintDuration=%d serverTime=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d sprintBit=%d build=184%s%s%s",
                    map, IOS_SprintHeld() ? 1 : 0,
                    runBind ? runBind : "(none)",
                    playersKb[0][KB_SPRINT].active ? 1 : 0,
@@ -2456,11 +2456,19 @@ static void IOS_UpdateButtonVisibility(int force) {
                    rpMaxSprintTime, rpPmType, sprintBit,
                    cmdOk ? "" : " (no cmd)", rpOk ? "" : " (no ps)",
                    rp179Ok ? "" : " (no ps179)");
+            unsigned cmdBits184 = 0;
+            if (cmdOk) for (int b = 0; b < 31; ++b)
+                if (cmd.button_bits.testBit((unsigned)b)) cmdBits184 |= (1u << b);
+            IOS_Verdict(63, "run184-aimblock", sprintBit ? "PASS" : "FAIL",
+                "map=%s cmdBits=0x%x adsBit10=%d fireBit0=%d aimHeld=%d fireHeld=%d sprintBit=%d forwardmove=%d build=184",
+                map, cmdBits184, (cmdBits184 & (1u<<10)) ? 1 : 0,
+                (cmdBits184 & 1u) ? 1 : 0, IOS_AimHeld(), IOS_FireHeld(),
+                sprintBit, cmdOk ? (int)cmd.forwardmove : 0);
             IOS_Verdict(58, "run-campaign180", sprintBit ? "PASS" : "FAIL",
-                "map=%s touchHeld=%d kb30=%d cmdBit1=%d forwardmove=%d speed=%.1f pmFlags=0x%x sprintBit=%d serverTime=%d lastSprintStart=%d lastSprintEnd=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d build=182",
+                "map=%s touchHeld=%d kb30=%d cmdBit1=%d cmdBits=0x%x forwardmove=%d speed=%.1f pmFlags=0x%x sprintBit=%d serverTime=%d lastSprintStart=%d lastSprintEnd=%d weaponstate=%d weaponTime=%d weaponDelay=%d weaponstateLeft=%d weaponTimeLeft=%d weaponDelayLeft=%d sprintDelay=%d sprintCooldown=%d sprintMaxLength=%d maxSprintTime=%d pmType=%d build=184",
                 map, IOS_SprintHeld() ? 1 : 0,
                 playersKb[0][KB_SPRINT].active ? 1 : 0,
-                cmdOk ? (cmd.button_bits.testBit(1) ? 1 : 0) : -1,
+                cmdOk ? (cmd.button_bits.testBit(1) ? 1 : 0) : -1, cmdBits184,
                 cmdOk ? (int)cmd.forwardmove : 0, rpSpeed,
                 (unsigned)rpPmFlags, sprintBit,
                 cmdOk ? cmd.serverTime : -1, rpStart, rpEnd,
