@@ -1880,9 +1880,24 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
     // the fix. The soft bloom glow comes from the blur (PING/PONG),
     // not the streak, so skipping it removes the lines without
     // removing the glow.
-    bool streakSkipped = false; /*STREAK4 failed strings still, Hamza undo skip restore stock*/
-    RB_BloomStreak(viewInfo, &srcRt, &dstRt);
-    // (RB_BloomStreak not called — the streak is off everywhere.)
+    // BUILD181 red-strings (Hamza menu photo 2026-12-13 23:00 UTC):
+    // red horizontal strings across the frontend menu, log proved
+    // streakskip skipped=0 map=frontend bp=1.0 — the streak ran in
+    // the menu and smeared the red interrogation light sideways
+    // (streakoff T comment above; earlier A/B: streak off = no red
+    // strings, stock on = red strings returned). STREAK4 restored
+    // stock because WHITE gameplay strings remained — that verdict
+    // stands for gameplay, so gameplay streak stays stock and only
+    // the frontend/menu streak is skipped. Soft glow comes from
+    // the blur, not the streak; glow shift/alignment untouched.
+    // Photo decides; if red strings remain, restore stock call.
+#ifdef KISAK_IOS
+    bool streakSkipped = IOS_IsFrontendMap() != 0;
+#else
+    bool streakSkipped = false;
+#endif
+    if ( !streakSkipped )
+        RB_BloomStreak(viewInfo, &srcRt, &dstRt);
     // Phase 2: streakskip retired from 1/s to once-per-session —
     // skipped=1 always since build T, so the per-second line proved
     // nothing new (133-144 lines/session). The session header
@@ -1894,13 +1909,25 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
         if ( !s_streakskipLogged )
         {
             s_streakskipLogged = true;
-            Com_Printf(14, "streakskip: skipped=%d bp=(%.3f,%.3f,%.3f,%.3f) (streak OFF always; see diagsummary session header)\n",
+            Com_Printf(14, "streakskip: skipped=%d bp=(%.3f,%.3f,%.3f,%.3f) build=181 (frontend streak OFF, gameplay stock)\n",
                        streakSkipped ? 1 : 0,
                        viewInfo->bloom.bloomCurveBreakpoint[0],
                        viewInfo->bloom.bloomCurveBreakpoint[1],
                        viewInfo->bloom.bloomCurveBreakpoint[2],
                        viewInfo->bloom.bloomCurveBreakpoint[3]);
         }
+#ifdef KISAK_IOS
+        static bool s_redStringsVerdictLogged = false;
+        if ( streakSkipped && !s_redStringsVerdictLogged )
+        {
+            s_redStringsVerdictLogged = true;
+            IOS_Verdict(59, "red-strings181", "ARMED",
+                "frontendStreakSkipped=1 gameplayStreak=stock bp=(%.3f,%.3f,%.3f) photoDecides=1 build=181",
+                viewInfo->bloom.bloomCurveBreakpoint[0],
+                viewInfo->bloom.bloomCurveBreakpoint[1],
+                viewInfo->bloom.bloomCurveBreakpoint[2]);
+        }
+#endif
     }
     v4 = 0.5 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].height;
     v5 = 0.5 / (float)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].width;
