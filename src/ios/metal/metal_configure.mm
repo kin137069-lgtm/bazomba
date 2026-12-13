@@ -34,6 +34,7 @@
 // the shared-contract header change to the coordinator-authorized items only.
 std::unordered_set<const void *> &Metal_TextureSet();
 
+extern "C" const char *IOS_GetGameDir(void);
 namespace {
 
 // The pipeline-cache directory: Documents/BO1/metal, next to the game
@@ -52,7 +53,6 @@ void Metal_EnsureCacheDir()
 {
     if (!s_cacheDir.empty())
         return;
-    extern "C" const char *IOS_GetGameDir(void);
     const char *gameDir = IOS_GetGameDir();
     const char *home = getenv("HOME");
     // ARCHIVEFIX: Documents/BO1/metal (persistent — survives app
