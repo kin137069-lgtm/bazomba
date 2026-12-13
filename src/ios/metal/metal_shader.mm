@@ -1303,6 +1303,18 @@ id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
     // NOT a create path (see the contract above) — leave desc.url nil
     // and Metal creates a new, empty archive in memory.
     bool fileExists = [[NSFileManager defaultManager] fileExistsAtPath:pathStr];
+    // BLACKARCHIVE build 171: same decimal cap as prior archives;
+    // a >24,000,000-byte archive load exploded to 6577MB draws=0
+    // (logs-1815). Lookup-only: start empty, file kept, building
+    // markers/source cache untouched, building never skipped.
+    if (fileExists) {
+        struct stat cst;
+        if (stat(path, &cst) == 0 && (long long)cst.st_size > 24000000ll) {
+            Metal_Log("blackarchive: primary archive skipped bytes=%lld capBytes=24000000 build=171",
+                      (long long)cst.st_size);
+            fileExists = false;
+        }
+    }
     if (fileExists) desc.url = url;
     NSError *err = nil;
     id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
@@ -1354,6 +1366,14 @@ id<MTLBinaryArchive> Metal_GetArchiveB(id<MTLDevice> device) {
     NSString *pathStr = [NSString stringWithUTF8String:path];
     bool fileExists = [[NSFileManager defaultManager] fileExistsAtPath:pathStr];
     if (!fileExists) return nil; // SESSIONARCHIVE: lookup-only
+    { // BLACKARCHIVE build 171: decimal cap, see Metal_GetArchive.
+        struct stat cst;
+        if (stat(path, &cst) == 0 && (long long)cst.st_size > 24000000ll) {
+            Metal_Log("blackarchive: split archive skipped bytes=%lld capBytes=24000000 build=171",
+                      (long long)cst.st_size);
+            return nil;
+        }
+    }
     NSURL *url = [NSURL fileURLWithPath:pathStr];
     MTLBinaryArchiveDescriptor *desc = [[MTLBinaryArchiveDescriptor alloc] init];
     if (fileExists) desc.url = url;
@@ -1417,6 +1437,37 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
         const size_t kKeep = 16;
         const size_t kLoad = 4; // RAMTRICKS: load newest 4 only; older stay on disk, journal+main archives cover residue
         long long totalBytes = 0;
+        long long skippedBytes = 0;
+        unsigned skippedPriors = 0;
+        // BLACKARCHIVE (build 171, logs-1815): iPhone 16 Pro Max,
+        // storage+device lines present (new build, not old), then
+        // prior archive load start bytes=25057072 footprintMB=143,
+        // NO load-done line, loading stops after patch, draws=0,
+        // peakMB=6577, texmem=33, metal=85. The allocation is inside
+        // Metal's newBinaryArchiveWithDescriptor for that one
+        // 17,094-add archive. It slipped the old cap because
+        // 25,057,072 < 24 MiB (25,165,824). Hamza's healthy archive
+        // is 22,062,848 bytes and loads 140->141 MB, and the working
+        // tester skipped a 90,795,120-byte archive and then ran
+        // 686 MB menu / 118 FPS: prior archives are lookup-only,
+        // skipping one cannot black-screen, loading a poisoned one
+        // can. Cap is decimal 24,000,000/file, 32,000,000 total.
+        // Plus a quarantine marker: written before each load,
+        // removed when the load returns. If a launch dies/hangs
+        // inside a load, the marker names that exact archive and
+        // every later launch skips it instead of exploding again.
+        // Building markers/source cache untouched: building still
+        // starts, resumes, and is never skipped; skipped lookup
+        // misses compile on use from the source cache.
+        char quarantinePath[1200];
+        snprintf(quarantinePath, sizeof(quarantinePath),
+                 "%s/prior-archive-loading.txt", dir);
+        char quarantinedName[256] = {0};
+        if (FILE *qf = fopen(quarantinePath, "rb")) {
+            if (fscanf(qf, "%255s", quarantinedName) != 1)
+                quarantinedName[0] = 0;
+            fclose(qf);
+        }
         for (size_t i = 0; i < ents.size(); ++i) {
             if (i >= kLoad && i < kKeep) continue; // RAMTRICKS: not loaded, not deleted
             if (i >= kKeep) {
@@ -1438,10 +1489,21 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             Metal_Log("blackfix2: prior archive load start path=%s bytes=%lld footprintMB=%llu build=BLACKFIX2",
                       ents[i].path.c_str(), ents[i].bytes, fpBefore);
             /*MEMFIX2 logs1555: 81MB prior archive load never returned (562MB->6639MB draws0).
-              Skip priors >24MB/file or >32MB total; file stays on disk, source/journal cover
-              misses, building never skipped. This is a lookup cache, not building.*/
-            if (ents[i].bytes > (24ll<<20) || totalBytes + ents[i].bytes > (32ll<<20)) {
-                Metal_Log("memfix2: prior archive skipped bytes=%lld capMB=24 totalBytes=%lld footprintMB=%llu build=MEMFIX2",
+              BLACKARCHIVE logs1815: 25,057,072-byte archive did the same
+              (143MB->6577MB draws0) under the old 24MiB cap. Decimal cap
+              below; file stays on disk, source/journal cover misses,
+              building never skipped. This is a lookup cache, not building.*/
+            const char *baseName = strrchr(ents[i].path.c_str(), '/');
+            baseName = baseName ? baseName + 1 : ents[i].path.c_str();
+            if (quarantinedName[0] && !strcmp(baseName, quarantinedName)) {
+                ++skippedPriors; skippedBytes += ents[i].bytes;
+                Metal_Log("blackarchive: prior archive quarantined name=%s bytes=%lld footprintMB=%llu build=171",
+                          baseName, ents[i].bytes, fpBefore);
+                continue;
+            }
+            if (ents[i].bytes > 24000000ll || totalBytes + ents[i].bytes > 32000000ll) {
+                ++skippedPriors; skippedBytes += ents[i].bytes;
+                Metal_Log("blackarchive: prior archive skipped bytes=%lld capBytes=24000000 totalBytes=%lld footprintMB=%llu build=171",
                           ents[i].bytes, totalBytes, fpBefore);
                 continue;
             }
@@ -1450,6 +1512,14 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
                           fpBefore, g_priorSessionArchives.size(), ents.size() - i);
                 break;
             }
+            // BLACKARCHIVE quarantine marker (see above): if this
+            // load never returns, the next launch skips this file.
+            if (FILE *qf = fopen(quarantinePath, "wb")) {
+                fprintf(qf, "%s %lld\n", baseName, ents[i].bytes);
+                fflush(qf);
+                fsync(fileno(qf));
+                fclose(qf);
+            }
             MTLBinaryArchiveDescriptor *desc =
                 [[MTLBinaryArchiveDescriptor alloc] init];
             desc.url = [NSURL fileURLWithPath:
@@ -1457,6 +1527,7 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             NSError *err = nil;
             id<MTLBinaryArchive> a =
                 [device newBinaryArchiveWithDescriptor:desc error:&err];
+            remove(quarantinePath); // load returned: not poisoned
             Metal_Log("ramtricks3: prior archive load bytes=%lld footprintBeforeMB=%llu footprintAfterMB=%llu ok=%d build=RAMTRICKS3",
                       ents[i].bytes, fpBefore, IOS_RamCapCleanNow("archive-load"), a ? 1 : 0);
             if (a) {
@@ -1471,6 +1542,12 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
         if (!ents.empty())
             Metal_Log("shader cache: %zu prior session archive(s) loaded read-only (%lld bytes total)",
                       g_priorSessionArchives.size(), totalBytes);
+        IOS_Verdict(44, "black-archive", "PASS",
+                    "loadedPriors=%zu,loadedBytes=%lld,skippedPriors=%u,skippedBytes=%lld,capBytes=24000000,quarantine=%s,footprintMB=%llu,buildingNeverSkip=1,build=171",
+                    g_priorSessionArchives.size(), totalBytes,
+                    skippedPriors, skippedBytes,
+                    quarantinedName[0] ? quarantinedName : "none",
+                    IOS_RamCapCleanNow("archive-load"));
         { // FIXALL item8 prev-launch identity verdict
             char mp[1200]; snprintf(mp,sizeof(mp),"%s/session-archive-marker.txt",dir);
             FILE *mf=fopen(mp,"rb"); char prevName[256]={0}; long long prevBytes=0; unsigned prevAdds=0;
