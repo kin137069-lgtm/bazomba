@@ -391,7 +391,13 @@ void RB_Resource_Update_Internal()
                 iassert(indexBytes <= MATERIAL_MAX_INDEX_BUFFER_SIZE);
                 indexBuffer = (unsigned __int8 *)R_AllocStaticIndexBuffer(ib, indexBytes);
                 if (!indexBuffer)
+                {
+                    // PHASE190: never return holding RB_Resource_Lock.
+                    // Keep this and later actions queued for a retry;
+                    // the old return deadlocked the next Flush forever.
+                    RB_Resource_Unlock();
                     return;
+                }
                 Com_Memcpy(indexBuffer, src, rawIndexBytes);
                 memset(&indexBuffer[rawIndexBytes], 0, indexBytes - rawIndexBytes);
                 R_FinishStaticIndexBuffer(*ib);

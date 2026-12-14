@@ -866,6 +866,10 @@ static bool Metal_FillDrawSnapshot(IOSMetalDrawSnapshot *out)
 }
 bool s_frameHadPass = false;
 bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
+// PHASE190 freeze accounting (item76): every wait must be matched by
+// exactly one signal, on Present, Reset, query-flush and readback paths.
+unsigned s_phase190Waits = 0, s_phase190Signals = 0;
+unsigned s_phase190Recoveries = 0, s_phase190Consumed = 0;
 // scopelog (M): last halfPixel uniform written by
 // Metal_BindShaderUniforms (expect 0,0 after the half-pixel fix).
 // Read by the Metal scopelog line in Metal_EndFrameBookkeeping.
@@ -2353,6 +2357,9 @@ static __strong id<MTLBuffer> s_bufBound[34];
 static NSUInteger s_bufOffBound[34] = {};
 static bool s_bufValid[34] = {};
 static int s_visModeBound = -1; static NSUInteger s_visOffBound = 0;
+// PHASE190: query END sets Disabled directly; invalidate the cache so
+// the next counting draw re-issues its mode instead of trusting stale.
+void Metal_InvalidateVisibilityCache(void) { s_visModeBound = -1; }
 static void Metal_BindBufferCached(id<MTLRenderCommandEncoder> enc, bool vertex, id<MTLBuffer> buf, NSUInteger off, NSUInteger idx) {
     unsigned slot = (vertex ? 0 : 17) + (unsigned)idx; // VS 0..16, FS 17..33 (idx<=16 used: 0,1,2,3,29,30 -> FS29/30 exceed; handled below)
     if (idx > 16) slot = vertex ? 16 : 33; // const buffers: one slot per stage (only idx 30 VS / 29 FS)
@@ -2879,7 +2886,22 @@ void Metal_WaitForFrameSlot(MetalDeviceState *state)
     // ~1000 ms — if the wait is the 1 s, this line proves it; if the wait
     // is instant, the 1 s lives elsewhere (present/draw/game logic).
     double t0 = CFAbsoluteTimeGetCurrent();
-    dispatch_semaphore_wait(state->frameSemaphore, DISPATCH_TIME_FOREVER);
+    // PHASE190: bounded wait with logged recovery. Logs froze at
+    // Vorkuta frame 1063 (40 FPS -> 0, sound/diag alive, present
+    // stopped): a lost completion signal must never wait forever.
+    // A 5 s timeout is far beyond the worst measured frame (1981 ms);
+    // replenish the lost slot once per timeout and wait again.
+    while (dispatch_semaphore_wait(state->frameSemaphore,
+               dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC)) != 0) {
+        ++s_phase190Recoveries;
+        Metal_Log("phase190: frame slot wait timeout frame=%u recoveries=%u waits=%u signals=%u — replenishing lost slot",
+                  s_frameIndex, s_phase190Recoveries, s_phase190Waits, s_phase190Signals);
+        IOS_Verdict(76, "phase190", "FAIL",
+            "frameSlotTimeout=1 frame=%u recoveries=%u waits=%u signals=%u build=190",
+            s_frameIndex, s_phase190Recoveries, s_phase190Waits, s_phase190Signals);
+        dispatch_semaphore_signal(state->frameSemaphore);
+    }
+    ++s_phase190Waits;
     double waitMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
     g_logPresentWaitUs.fetch_add((uint64_t)(waitMs * 1000.0),
                                  std::memory_order_relaxed); // LOGSYS
@@ -2896,7 +2918,31 @@ void Metal_SignalFrameSlot(MetalDeviceState *state)
 {
     if (!state || !state->frameSemaphore)
         return;
+    ++s_phase190Signals;
     dispatch_semaphore_signal(state->frameSemaphore);
+}
+
+// PHASE190: a non-Present path (occlusion flush, readback, Reset) that
+// commits the waited frame's command buffer takes ownership of its
+// signal and clears the wait flag, so Present cannot signal it twice
+// and a later draw waits for a fresh slot instead of leaking this one.
+void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffer> cb)
+{
+    if (!state || !cb || !s_frameWaitDone)
+        return;
+    ++s_phase190Consumed;
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        (void)done;
+        Metal_SignalFrameSlot(state);
+    }];
+    s_frameWaitDone = false;
+}
+
+extern "C" void Metal_Phase190Counts(unsigned *waits, unsigned *signals,
+                                     unsigned *recoveries, unsigned *consumed)
+{
+    *waits = s_phase190Waits; *signals = s_phase190Signals;
+    *recoveries = s_phase190Recoveries; *consumed = s_phase190Consumed;
 }
 
 bool Metal_FrameSlotWaited()
@@ -5228,14 +5274,13 @@ HRESULT IDirect3DDevice9::Reset(D3DPRESENT_PARAMETERS *pp)
     // completion handler. (Reset runs between frames, so this is normally
     // a no-op — cmdBuf is nil after Present.)
     if (state->cmdBuf) {
-        if (Metal_FrameSlotWaited()) {
-            [state->cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-                (void)cb;
-                Metal_SignalFrameSlot(state);
-            }];
-        }
+        Metal_ConsumeFrameSlotForCommit(state, state->cmdBuf); // PHASE190
         [state->cmdBuf commit];
         state->cmdBuf = nil;
+    } else if (Metal_FrameSlotWaited()) {
+        // PHASE190: waited slot with no command buffer was cleared
+        // without a signal — three such leaks froze the last frame.
+        Metal_SignalFrameSlot(state);
     }
     state->drawable = nil;
     state->backBufferWidth = pp->BackBufferWidth ? pp->BackBufferWidth : state->backBufferWidth;
@@ -6268,7 +6313,7 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
             memcpy(dst + dstOff + colOff, &c, 4);
         }
     }
-    [state->encoder setVertexBuffer:s_scratch[slot] offset:0 atIndex:0];
+    Metal_EncCacheCheck(state->encoder); Metal_BindBufferCached(state->encoder, true, s_scratch[slot], 0, 0); // PHASE190
 }
 
 // HITADD (logs-0421 presented frame): stock veil alpha 0.702,
@@ -6797,7 +6842,7 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveC
     // descriptor strides come from the declaration — the UP stride
     // parameter must match the decl stride (Bink's decl does).
     id<MTLRenderCommandEncoder> enc = state->encoder;
-    [enc setVertexBuffer:s_upScratchBuf offset:0 atIndex:0];
+    Metal_EncCacheCheck(enc); Metal_BindBufferCached(enc, true, s_upScratchBuf, 0, 0); // PHASE190
     MetalVertexDecl *decl = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
     const unsigned usedMask = Metal_DeclStreamMask(decl);
     for (unsigned s = 1; s < 3; ++s) {
@@ -6808,7 +6853,7 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveC
             ++s_frameSkipped;
             return D3D_OK;
         }
-        [enc setVertexBuffer:mb->buf offset:(NSUInteger)state->streamOffset[s] atIndex:s];
+        Metal_BindBufferCached(enc, true, mb->buf, (NSUInteger)state->streamOffset[s], s); // PHASE190
     }
     if (type == D3DPT_TRIANGLESTRIP) {
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip

@@ -33,6 +33,7 @@
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
 void Metal_GetPipelineCacheCounts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Fps189Counts(unsigned*,unsigned*,unsigned*);
+extern "C" void Metal_Phase190Counts(unsigned*,unsigned*,unsigned*,unsigned*);
 
 // fix-12 (perk songs): the music dvars. Jingles are SND_CATEGORY_MUSIC,
 // so their volume is (snd_menu_music)^2 * (snd_menu_master)^2. Both
@@ -841,7 +842,7 @@ extern "C" void IOS_FpsLogTick(void) {
     static unsigned s_last189Tex=0,s_last189Samp=0,s_last189Decl=0;
     unsigned d189Tex=fps189Tex-s_last189Tex, d189Samp=fps189Samp-s_last189Samp, d189Decl=fps189Decl-s_last189Decl;
     s_last189Tex=fps189Tex; s_last189Samp=fps189Samp; s_last189Decl=fps189Decl;
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u build=189",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u build=190",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
@@ -857,14 +858,16 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(71, "fpsdetail187", "ARMED", "presentedVsRendered=1 dropped=1 pipeBuildMs=1 serializeMs=1 presentWaitMs=1 cacheHitMissEvict=1 memorySplit=1 thermal=1 res=1 maxFps=1 graphicalFix=0 build=187");
         IOS_Verdict(73, "whitestrings187", "ARMED", "spriteAspect=1 coronaDetail=1 streakState=1 rendererFix=0 photoDecides=1 build=187");
         IOS_Verdict(74, "fps188", "ARMED", "samplerMaskSkip=1 bufferBindCache=1 visibilityCache=1 qualityCut=0 fpsCap=0 build=188");
-        IOS_Verdict(75, "fps189", "ARMED", "declCache=1 texResolveCache=1 samplerWordCache=1 fastStateKeys=1 guardsExact=1 qualityCut=0 fpsCap=0 build=189"); }
+        IOS_Verdict(75, "fps189", "ARMED", "declCache=1 texResolveCache=1 samplerWordCache=1 fastStateKeys=1 guardsExact=1 qualityCut=0 fpsCap=0 build=190");
+        unsigned p190w=0,p190s=0,p190r=0,p190c=0; Metal_Phase190Counts(&p190w,&p190s,&p190r,&p190c);
+        IOS_Verdict(76, "phase190", "ARMED", "remoteNestingBalance=1 frameSlotBoundedWait=1 slotConsumePaths=1 resourceLockLeak=1 bindCacheBypass=1 waits=%u signals=%u recoveries=%u consumed=%u build=190", p190w,p190s,p190r,p190c); }
     /*GLITCH186: pipeline spikes in gameplay, at most every 30s.
       No renderer change guessed; graphical fix is for another time.*/
     if (cx && cx[0] == 'g' && (dMiss > 0 || dEvict > 0)) {
         static CFAbsoluteTime s_lastGlitchLog = 0;
         if (now - s_lastGlitchLog >= 30.0) { s_lastGlitchLog = now;
             IOS_Verdict(69, "glitch186", "ARMED",
-                "map=%s fps=%.1f draws=%u dMiss=%u dEvict=%u pipeSize=%u thermal=%d build=189",
+                "map=%s fps=%.1f draws=%u dMiss=%u dEvict=%u pipeSize=%u thermal=%d build=190",
                 mb, presentFps, draws, dMiss, dEvict, size, thermal);
         }
     }
@@ -875,7 +878,7 @@ extern "C" void IOS_FpsLogTick(void) {
         static CFAbsoluteTime s_lastDropLog = 0;
         if (now - s_lastDropLog >= 5.0) { s_lastDropLog = now;
             IOS_Verdict(72, "framedrop187", "FAIL",
-                "map=%s presentFps=%.1f frameMs=%.1f dropped=%u draws=%u dMiss=%u dEvict=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu thermal=%d lowPower=%d res=%d maxFps=%d lagCause=%s build=189",
+                "map=%s presentFps=%.1f frameMs=%.1f dropped=%u draws=%u dMiss=%u dEvict=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu thermal=%d lowPower=%d res=%d maxFps=%d lagCause=%s build=190",
                 mb, presentFps, frameMs, droppedDelta, draws, dMiss, dEvict,
                 pipeBuildMs, serializeMs, presentWaitMs,
                 (unsigned long long)s_lastFootprintMB,

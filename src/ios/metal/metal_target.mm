@@ -81,6 +81,7 @@ extern "C" void IOS_BgCounterInc(int);
 MetalSurface *Metal_BackbufferSurface(MetalDeviceState *state);
 extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
+void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffer> cb); // PHASE190
 bool Metal_TextureEnsureGPU(MetalTexture *tex);
 // Defined below in this file (forward-declared for the resolver helper).
 void Metal_InitSurfaceTexture(MetalSurface *surf, id<MTLDevice> device);
@@ -686,6 +687,8 @@ HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3D
          destinationLevel:0
         destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blit endEncoding];
+    if (!own)
+        Metal_ConsumeFrameSlotForCommit(state, cmdBuf); // PHASE190
     [cmdBuf commit];
     if (!own)
         state->cmdBuf = nil;

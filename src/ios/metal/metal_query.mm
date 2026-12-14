@@ -23,6 +23,8 @@
 #include <cstdint>
 
 #include "metal_internal.h"
+void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffer> cb); // PHASE190
+void Metal_InvalidateVisibilityCache(void); // PHASE190
 
 // OCCQ kill switch, ready-aware (global scope, before the namespace):
 // 1 only when compiled in AND the visibility buffer exists, so buffer
@@ -150,8 +152,10 @@ HRESULT IDirect3DQuery9::Issue(DWORD issueFlags)
         return D3D_OK;
     }
     if (Metal_RemoveOpenQuery(state, q)) {
-        if (state->encoder && state->visBufferInPass)
+        if (state->encoder && state->visBufferInPass) {
             [state->encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+            Metal_InvalidateVisibilityCache(); // PHASE190
+        }
         q->queryCmdBuf = state->cmdBuf;
         if (!q->queryCmdBuf) {
             // No pass/draw happened: occluded-safe.
@@ -231,8 +235,10 @@ HRESULT IDirect3DQuery9::GetData(void *data, DWORD size, DWORD getDataFlags)
         // Calibration / pixel-cost: this buffer is never otherwise
         // committed. Every cmdBuf=nil site is commit-preceded, so a
         // recorded queryCmdBuf is current-or-committed — no orphan.
-        // Present stays sole owner of the frame semaphore signal.
+        // PHASE190: this commit takes ownership of the waited slot's
+        // signal; Present must not signal the same wait a second time.
         Metal_EndRenderPass(state);
+        Metal_ConsumeFrameSlotForCommit(state, cb);
         [cb commit];
         state->cmdBuf = nil;
     }

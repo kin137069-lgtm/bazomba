@@ -2483,7 +2483,12 @@ void __cdecl R_EndRemoteScreenUpdate(void (__cdecl *pumpfunc)())
         }
         if ( r_glob.startedRenderThread )
         {
-            if ( !CL_IsLocalClientInGame(0) || r_glob.remoteScreenUpdateInGame )
+            // PHASE190: balance by nesting, not current in-game state.
+            // Begin only increments when it armed the renderer; a phase
+            // change can flip in-game before End, and the old re-check
+            // left nesting >0 forever (renderer trapped in remote loop,
+            // last frame frozen while sound/diag stayed alive).
+            if ( r_glob.remoteScreenUpdateNesting > 0 )
             {
                 if ( r_glob.remoteScreenUpdateNesting <= 0
                     && !Assert_MyHandler(
@@ -2532,26 +2537,13 @@ void __cdecl R_EndRemoteScreenUpdate(void (__cdecl *pumpfunc)())
                     --r_glob.remoteScreenUpdateNesting;
                 }
             }
-            else if ( r_glob.remoteScreenUpdateNesting
-                         && !Assert_MyHandler(
-                                     "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_rendercmds.cpp",
-                                     3383,
-                                     0,
-                                     "%s",
-                                     "r_glob.remoteScreenUpdateNesting == 0") )
-            {
-                __debugbreak();
-            }
         }
-        else if ( r_glob.remoteScreenUpdateNesting )
+        else if ( r_glob.remoteScreenUpdateNesting > 0 )
         {
-            if ( !Assert_MyHandler(
-                            "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_rendercmds.cpp",
-                            3377,
-                            0,
-                            "%s",
-                            "r_glob.remoteScreenUpdateNesting == 0") )
-                __debugbreak();
+            // No renderer loop exists to handshake with; do not leave a
+            // stale nesting count for a later start to trap on.
+            r_glob.remoteScreenUpdateNesting = 0;
+            r_glob.screenUpdateNotify = 0;
         }
     }
 }

@@ -35,6 +35,7 @@ extern "C" void IOS_BgCounterInc(int);
 // Draws agent (defined in metal_device.mm).
 void Metal_WaitForFrameSlot(MetalDeviceState *state);
 void Metal_SignalFrameSlot(MetalDeviceState *state);
+void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffer> cb);
 bool Metal_FrameSlotWaited();
 void Metal_PresentPassSetup(MetalDeviceState *state);
 void Metal_EndFrameBookkeeping(MetalDeviceState *state);
@@ -146,8 +147,13 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
     // Pending Clear() with no following draw, or a frame with no pass
     // at all (black frame so the app does not stall).
     Metal_PresentPassSetup(state);
-    if (!state->queue)
+    if (!state->queue) {
+        // PHASE190: never abandon a waited frame slot.
+        if (Metal_FrameSlotWaited())
+            Metal_SignalFrameSlot(state);
+        Metal_EndFrameBookkeeping(state);
         return D3D_OK;
+    }
     // Acquire the drawable (waits for the frame slot first, if the
     // frame has not waited yet).
     const auto ensureStart = std::chrono::steady_clock::now();
