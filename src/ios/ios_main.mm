@@ -3710,7 +3710,7 @@ static int BO1MpMapCount(void) {
     int maps = BO1MpMapCount();
     com_spModeRequested = 0; // switch request recorded; effective stays SP (guard)
     IOS_Verdict(99, "mpphasea-page", "PASS",
-        "requested=MP effective=%s guard=clamped-sp uiMpKbz=%d patchUiMpKbz=%d enUiMpKbz=%d mpMapsOnDisk=%d botsCode=sv_bot_mp combatTraining=phaseA2 online=later spUntouched=1 build=MP-PHASEA",
+        "requested=MP effective=%s guard=clamped-sp uiMpKbz=%d patchUiMpKbz=%d enUiMpKbz=%d mpMapsOnDisk=%d botsCode=sv_bot_mp combatTraining=phaseA2 online=later spUntouched=1 build=204",
         com_spMode ? "SP" : "MP", uiMp, patchUiMp, enUiMp, maps);
     UILabel *body = [[UILabel alloc] initWithFrame:CGRectInset(self.view.bounds, 24, 70)];
     body.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -3738,7 +3738,7 @@ static int BO1MpMapCount(void) {
 - (void)backTapped {
     com_spModeRequested = 1; // return to SP, exactly as before the page
     IOS_Verdict(99, "mpphasea-return", "PASS",
-        "requested=SP effective=%s spUntouched=1 build=MP-PHASEA",
+        "requested=SP effective=%s spUntouched=1 build=204",
         com_spMode ? "SP" : "MP");
     [self.navigationController dismissViewControllerAnimated:YES completion:nil];
 }
@@ -4367,7 +4367,7 @@ static void BO1UpdateHideButton(void) {
     [root addSubview:mpBtn];
     s_mpButton = mpBtn;
     IOS_Verdict(99, "mpphasea-button", "ARMED",
-        "entry=main-menu-next-to-gear menuOnly=1 gameplayHidden=1 effective=%s build=MP-PHASEA",
+        "entry=main-menu-next-to-gear menuOnly=1 gameplayHidden=1 effective=%s build=204",
         com_spMode ? "SP" : "MP");
     // FPSCOUNT label: small, top-centre, see-through, never eats touches.
     {

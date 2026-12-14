@@ -5265,7 +5265,7 @@ void Metal_NoteFramePresented(void)
             IOS_DiagNote("dropframe203: n=%u intervalMs=%.1f missedVsync=%d "
                 "cause=%s map=%s context=%s draws=%u asyncQDelta=%u asyncPend=%u "
                 "shaderCompileDelta=%u shaderMs=%.1f pipeBuildMs=%.1f "
-                "presentWaitMs=%.1f thermal=%d lowPower=%d coalesced=%u build=203",
+                "presentWaitMs=%.1f thermal=%d lowPower=%d coalesced=%u build=204",
                 total203, intervalMs, (int)(intervalMs / 16.7) - 1, cause203,
                 map203, ctx203, s_lastFrameDraws, dQ,
                 s_pipeAsyncPending202.load(std::memory_order_relaxed),
