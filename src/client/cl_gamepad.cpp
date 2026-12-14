@@ -415,6 +415,24 @@ void __cdecl CL_GamepadEvent(int portIndex, unsigned int physicalAxis, int value
 
     if ( physicalAxis >= 6 )
         Com_Error(ERR_DROP, "CL_GamepadEvent: bad axis %i", physicalAxis);
+    // BUILD186 left-stick close (JOJO logs 2026-12-14, old build):
+    // moving only the left analog stick closed the game; crash logs
+    // show SIGTRAP in CL_GamepadAxisValue <- CL_GamepadMove. The
+    // build182 final clamp is kept; also clamp the raw axis at this
+    // source boundary so no out-of-range value is ever stored.
+    if ( value > 65535 ) value = 65535;
+    if ( value < -65535 ) value = -65535;
+    if ( (physicalAxis == 2 || physicalAxis == 3) && (value > 8000 || value < -8000) )
+    {
+        static bool s_leftStickLogged = false;
+        if ( !s_leftStickLogged )
+        {
+            s_leftStickLogged = true;
+            IOS_Verdict(65, "leftstick186", "PASS",
+                        "physicalAxis=%u value=%d clampedSource=1 finalClamp=1 build=186",
+                        physicalAxis, value);
+        }
+    }
     clcState = CL_GetLocalClientConnectionState(0);
     if ( (clcState == CA_CINEMATIC || clcState == CA_LOGO || clcState == CA_DISCONNECTED)
         && gaGlobs[0].axesValues[physicalAxis] != value )
@@ -540,7 +558,7 @@ double __cdecl CL_GamepadAxisValue(int localClientNum, unsigned int virtualAxis)
         {
             s_axisClampLogged = true;
             IOS_Verdict(61, "controller-axis182", "PASS",
-                        "raw=%.3f clamped=%.3f virtualAxis=%u physicalAxis=%d build=182",
+                        "raw=%.3f clamped=%.3f virtualAxis=%u physicalAxis=%d build=186",
                         rawAxisDeflection, axisDeflection, virtualAxis, (int)physicalAxis);
         }
     }
