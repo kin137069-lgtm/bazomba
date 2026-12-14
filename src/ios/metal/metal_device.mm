@@ -1933,7 +1933,9 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
     s_currentBuildReason =
         s_seenPipeKeys.count(key) ? "evicted-repeat" : "new-key";
     const double buildT0 = CFAbsoluteTimeGetCurrent();
+    IOS_Crumb200(7, (int)(key & 0xffff));
     id<MTLRenderPipelineState> pipeline = Metal_BuildPipeline(state, key);
+    IOS_Crumb200(8, (int)((CFAbsoluteTimeGetCurrent() - buildT0) * 1000.0));
     g_logPipeBuildUs.fetch_add(
         (uint64_t)((CFAbsoluteTimeGetCurrent() - buildT0) * 1000000.0),
         std::memory_order_relaxed);

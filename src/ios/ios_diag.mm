@@ -974,7 +974,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(87, "jump199", "ARMED", "adsBit11ClearedOnRun=1 jumpBit10Untouched=1 run185ValuesKept=1 build=199");
         IOS_Verdict(88, "freeze200", "ARMED", "glassBudget20000=1 pulseEventFixed=1 serializeBg=1 guards=%u splits=%u shatters=%u budgetHits=%u build=200", fg, fs, fsh, g200budget);
         IOS_Verdict(89, "freezelog200", "ARMED", "crumbRing128=1 watchdog1s=1 presentedStallStacks=1 flushOnDump=1 build=200");
-        IOS_Verdict(90, "launchlog200", "ARMED", "launchTimeline15s=1 firstPresent=1 firstPresented=1 gapLog100ms=1 build=200"); }
+        IOS_Verdict(90, "launchlog200", "ARMED", "launchTimeline15s=1 firstPresent=1 firstPresented=1 gapLog100ms=1 build=200");
+        IOS_Verdict(91, "serialize200", "ARMED", "bgWorker=1 rotateSegment=1 frameThreadSerializeMs=0 serQ=%u build=200", serQ); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
       where, then unstick slots/drawable. Throttled to once per 10s.*/
