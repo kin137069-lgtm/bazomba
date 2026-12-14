@@ -2563,6 +2563,17 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
 // that upload (counted in the frame summary) instead of corrupting
 // in-flight draws.
 // ---------------------------------------------------------------------------
+// CONST195 counters (fps1s): set/same writes, uploads, KB, reuses.
+static std::atomic<unsigned> s_constSet195{0}, s_constSame195{0};
+static std::atomic<unsigned> s_constUp195{0}, s_constReuse195{0};
+static std::atomic<unsigned long long> s_constBytes195{0};
+extern "C" void Metal_Const195Counts(unsigned *set,unsigned *same,unsigned *up,unsigned *kb,unsigned *reuse){
+    *set=s_constSet195.load(std::memory_order_relaxed);
+    *same=s_constSame195.load(std::memory_order_relaxed);
+    *up=s_constUp195.load(std::memory_order_relaxed);
+    *kb=(unsigned)(s_constBytes195.load(std::memory_order_relaxed)/1024);
+    *reuse=s_constReuse195.load(std::memory_order_relaxed);
+}
 void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
 {
     id<MTLRenderCommandEncoder> enc = state->encoder;
@@ -2599,11 +2610,14 @@ void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
     // then landed above curMax).
     if (offsetValid && offsetEpoch == s_constEpoch && curMax <= lastMaxConst &&
         (version == uploadedVersion || dirtyMin > curMax)) {
+        s_constReuse195.fetch_add(1,std::memory_order_relaxed);
         bind(lastBuf, lastOffset);
         return;
     }
     // Upload [0, curMax] from the persistent register file.
     const size_t bytes = (size_t)(curMax + 1) * 16;
+    s_constUp195.fetch_add(1,std::memory_order_relaxed);
+    s_constBytes195.fetch_add(bytes,std::memory_order_relaxed);
     size_t cursor = (s_constRingCursor[s_constRingSlot] + 15) & ~(size_t)15;
     if (cursor + bytes > kConstRingSize) {
         // Overflow: transient shared buffer for this upload only.
@@ -3018,6 +3032,14 @@ void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffe
     s_frameWaitDone = false;
 }
 
+// FREEZE195: presentLag baseline is 3-7 even at healthy 60 FPS
+// (build193 logs), so lag alone must never trigger a skip/wait.
+// Staleness is time since the last presented handler fired.
+static std::atomic<double> s_lastPresented195{0};
+extern "C" double Metal_PresentStale195(void){
+    double t=s_lastPresented195.load(std::memory_order_acquire);
+    return t>0 ? CFAbsoluteTimeGetCurrent()-t : 0;
+}
 extern "C" unsigned Metal_PresentLag191(void)
 {
     unsigned c = s_presentCommits191.load(std::memory_order_acquire);
@@ -3103,29 +3125,48 @@ extern "C" void Metal_NotePresentSkip194(void){ s_presentSkip194.fetch_add(1,std
 extern "C" unsigned Metal_PresentSkip194(void){ return s_presentSkip194.load(std::memory_order_acquire); }
 extern "C" void Metal_Freeze194Stacks(void){
 #if defined(__arm64__)
+    // FREEZE195 safe capture: collect pc/lr ONLY while suspended (no
+    // dladdr/snprintf/log/malloc under suspension — a suspended thread
+    // may hold those locks), validate the fp chain, resume, then
+    // symbolicate. Check suspend return; never resume unsuspended.
+    struct Cap195 { unsigned idx; uintptr_t pc; uintptr_t lr[8]; int n; };
+    Cap195 caps[64]; int ncap=0;
     thread_act_array_t threads=nullptr; mach_msg_type_number_t count=0;
     if(task_threads(mach_task_self(),&threads,&count)!=KERN_SUCCESS) return;
-    for(mach_msg_type_number_t i=0;i<count;i++){
-        if(threads[i]==mach_thread_self()) continue;
-        thread_suspend(threads[i]);
+    mach_port_t self=mach_thread_self();
+    for(mach_msg_type_number_t i=0;i<count && ncap<64;i++){
+        if(threads[i]==self) continue;
+        if(thread_suspend(threads[i])!=KERN_SUCCESS) continue;
         arm_thread_state64_t st; mach_msg_type_number_t sc=ARM_THREAD_STATE64_COUNT;
-        char buf[1024]; int off=snprintf(buf,sizeof(buf),"freeze194: thread %u pc=0x%llx",(unsigned)i,(unsigned long long)0);
         if(thread_get_state(threads[i],ARM_THREAD_STATE64,(thread_state_t)&st,&sc)==KERN_SUCCESS){
-            off=snprintf(buf,sizeof(buf),"freeze194: thread %u pc=0x%llx",(unsigned)i,(unsigned long long)st.__pc);
-            Dl_info di; if(dladdr((void*)st.__pc,&di)&&di.dli_sname) off+=snprintf(buf+off,sizeof(buf)-off," %s",di.dli_sname);
+            Cap195 &c=caps[ncap]; c.idx=(unsigned)i; c.pc=(uintptr_t)st.__pc; c.n=0;
             uintptr_t fp=(uintptr_t)st.__fp;
-            for(int f=0;f<10&&fp&&off<(int)sizeof(buf)-80;f++){
-                uintptr_t *fr=(uintptr_t*)fp; uintptr_t lr=fr[1]; fp=fr[0];
+            for(int fr=0;fr<8;fr++){
+                if(!fp || (fp&15) || fp<0x100000000ULL || fp>0x800000000000ULL) break;
+                uintptr_t *frame=(uintptr_t*)fp;
+                uintptr_t next=frame[0]; uintptr_t lr=frame[1];
                 if(!lr) break;
-                off+=snprintf(buf+off,sizeof(buf)-off," <-0x%lx",(unsigned long)lr);
-                if(dladdr((void*)lr,&di)&&di.dli_sname) off+=snprintf(buf+off,sizeof(buf)-off," %s",di.dli_sname);
+                c.lr[c.n++]=lr;
+                if(next<=fp) break;
+                fp=next;
             }
+            ncap++;
         }
         thread_resume(threads[i]);
-        Metal_Log("%s",buf);
     }
+    mach_port_deallocate(mach_task_self(),self);
     for(mach_msg_type_number_t i=0;i<count;i++) mach_port_deallocate(mach_task_self(),threads[i]);
     vm_deallocate(mach_task_self(),(vm_address_t)threads,count*sizeof(thread_act_t));
+    for(int i=0;i<ncap;i++){
+        char buf[1024];
+        int off=snprintf(buf,sizeof(buf),"freeze195: thread %u pc=0x%lx",caps[i].idx,(unsigned long)caps[i].pc);
+        Dl_info di; if(dladdr((void*)caps[i].pc,&di)&&di.dli_sname) off+=snprintf(buf+off,sizeof(buf)-off," %s",di.dli_sname);
+        for(int fr=0;fr<caps[i].n && off<(int)sizeof(buf)-80;fr++){
+            off+=snprintf(buf+off,sizeof(buf)-off," <-0x%lx",(unsigned long)caps[i].lr[fr]);
+            if(dladdr((void*)caps[i].lr[fr],&di)&&di.dli_sname) off+=snprintf(buf+off,sizeof(buf)-off," %s",di.dli_sname);
+        }
+        Metal_Log("%s",buf);
+    }
 #endif
 }
 extern "C" void Metal_Phase190Counts(unsigned *waits, unsigned *signals,
@@ -4966,6 +5007,7 @@ unsigned Metal_GetPresentedFrameCount(void)
 void Metal_NoteFramePresented(void)
 {
     s_presentedFrames.fetch_add(1, std::memory_order_acq_rel);
+    s_lastPresented195.store(CFAbsoluteTimeGetCurrent(), std::memory_order_release);
 }
 
 unsigned Metal_GetFrameIndex(void)
@@ -7193,6 +7235,14 @@ HRESULT IDirect3DDevice9::SetVertexShaderConstantF(UINT startRegister, const flo
     if (startRegister >= 256)
         return D3D_OK; // Nothing in range.
     const UINT count = std::min(vector4fCount, 256u - startRegister);
+    if (count == 0) return D3D_OK;
+    s_constSet195.fetch_add(1,std::memory_order_relaxed);
+    // CONST195: identical rewrite must not move the version or dirty
+    // the range — it forced a full [0,curMax] re-upload per draw.
+    if (std::memcmp(&s->vsConst[startRegister][0], data, count * 4 * sizeof(float)) == 0) {
+        s_constSame195.fetch_add(1,std::memory_order_relaxed);
+        return D3D_OK;
+    }
     std::memcpy(&s->vsConst[startRegister][0], data, count * 4 * sizeof(float));
     // Dirty range for the next upload (reset on upload).
     if (startRegister < s_vsDirtyMin)
@@ -7240,6 +7290,14 @@ HRESULT IDirect3DDevice9::SetPixelShaderConstantF(UINT startRegister, const floa
     if (startRegister >= 256)
         return D3D_OK; // Nothing in range.
     const UINT count = std::min(vector4fCount, 256u - startRegister);
+    if (count == 0) return D3D_OK;
+    s_constSet195.fetch_add(1,std::memory_order_relaxed);
+    // CONST195: identical rewrite must not move the version or dirty
+    // the range — it forced a full [0,curMax] re-upload per draw.
+    if (std::memcmp(&s->psConst[startRegister][0], data, count * 4 * sizeof(float)) == 0) {
+        s_constSame195.fetch_add(1,std::memory_order_relaxed);
+        return D3D_OK;
+    }
     std::memcpy(&s->psConst[startRegister][0], data, count * 4 * sizeof(float));
     if (startRegister < s_psDirtyMin)
         s_psDirtyMin = startRegister;
