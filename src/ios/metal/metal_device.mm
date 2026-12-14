@@ -2332,11 +2332,29 @@ static void *s_texKeyRT = nullptr, *s_texKeyDS = nullptr;
 static __strong id<MTLTexture> s_texBound[20];
 static __strong id<MTLSamplerState> s_sampBound[20];
 static bool s_texCacheValid = false;
+// FPS188: log-proven CPU submission cost (Cuba 6600 draws/frame,
+// only ~175k tris, 30 FPS; high-end theater median 30 at 1421 draws).
+// Cache every unchanged encoder bind and skip shader-unused slots.
+static unsigned s_fps188SlotsSkipped = 0, s_fps188BindsSkipped = 0;
+static __strong id<MTLBuffer> s_bufBound[34];
+static NSUInteger s_bufOffBound[34] = {};
+static bool s_bufValid[34] = {};
+static int s_visModeBound = -1; static NSUInteger s_visOffBound = 0;
+static void Metal_BindBufferCached(id<MTLRenderCommandEncoder> enc, bool vertex, id<MTLBuffer> buf, NSUInteger off, NSUInteger idx) {
+    unsigned slot = (vertex ? 0 : 17) + (unsigned)idx; // VS 0..16, FS 17..33 (idx<=16 used: 0,1,2,3,29,30 -> FS29/30 exceed; handled below)
+    if (idx > 16) slot = vertex ? 16 : 33; // const buffers: one slot per stage (only idx 30 VS / 29 FS)
+    if (s_bufValid[slot] && s_bufBound[slot] == buf && s_bufOffBound[slot] == off) { ++s_fps188BindsSkipped; return; }
+    if (vertex) [enc setVertexBuffer:buf offset:off atIndex:idx];
+    else [enc setFragmentBuffer:buf offset:off atIndex:idx];
+    s_bufBound[slot] = buf; s_bufOffBound[slot] = off; s_bufValid[slot] = true;
+}
 static void Metal_EncCacheCheck(id<MTLRenderCommandEncoder> enc) {
     if (enc != s_encCacheEnc) {
         s_encCacheEnc = enc;
         s_texCacheValid = false;
         for (unsigned i = 0; i < 20; ++i) { s_texBound[i] = nil; s_sampBound[i] = nil; s_texKeyHandle[i] = nullptr; }
+        for (unsigned i = 0; i < 34; ++i) { s_bufBound[i] = nil; s_bufValid[i] = false; }
+        s_visModeBound = -1;
     }
 }
 void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
@@ -2344,8 +2362,13 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
     id<MTLRenderCommandEncoder> enc = state->encoder;
     Metal_EncCacheCheck(enc);
     (void)s_texKeyRT; (void)s_texKeyDS;
+    MetalShader *fpsPs = state->pixelShader ? Metal_Unwrap<MetalShader>(state->pixelShader) : nullptr;
+    MetalShader *fpsVs = state->vertexShader ? Metal_Unwrap<MetalShader>(state->vertexShader) : nullptr;
+    const uint32_t fpsMask = (fpsPs ? (fpsPs->samplerMask & 0xFFFFu) : 0xFFFFu) |
+                             (fpsVs ? ((fpsVs->samplerMask & 0xFu) << 16) : 0xF0000u);
     for (unsigned i = 0; i < 20; ++i) {
-        // Resolve every draw (guards/feedback/upload recreation stay
+        if (!(fpsMask & (1u << i))) { ++s_fps188SlotsSkipped; continue; }
+        // Resolve every used slot (guards/feedback/upload recreation stay
         // exact); only the encoder call is skipped when unchanged.
         id<MTLTexture> tex = Metal_TextureForBinding(state, state->boundTexture[i]);
         if (tex != s_texBound[i]) {
@@ -2417,10 +2440,7 @@ void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
     const unsigned curMax = sh ? sh->maxConst : 255;
 
     auto bind = [&](id<MTLBuffer> buf, NSUInteger offset) {
-        if (isVS)
-            [enc setVertexBuffer:buf offset:offset atIndex:bufferIndex];
-        else
-            [enc setFragmentBuffer:buf offset:offset atIndex:bufferIndex];
+        Metal_BindBufferCached(enc, isVS, buf, offset, bufferIndex);
     };
 
     // Re-bind the previous offset when it already holds the current
@@ -2537,8 +2557,8 @@ void Metal_BindShaderUniforms(MetalDeviceState *state)
     // Unchanged since the last draw: re-bind, no copy.
     if (s_uniformsOffsetValid && s_uniformsOffsetEpoch == s_constEpoch &&
         std::memcmp(s_uniformsBytes, &u, sizeof(u)) == 0) {
-        [enc setVertexBuffer:s_constRing[s_constRingSlot] offset:s_uniformsLastOffset atIndex:3];
-        [enc setFragmentBuffer:s_constRing[s_constRingSlot] offset:s_uniformsLastOffset atIndex:3];
+        Metal_BindBufferCached(enc, true, s_constRing[s_constRingSlot], s_uniformsLastOffset, 3);
+        Metal_BindBufferCached(enc, false, s_constRing[s_constRingSlot], s_uniformsLastOffset, 3);
         return;
     }
     size_t cursor = (s_constRingCursor[s_constRingSlot] + 15) & ~(size_t)15;
@@ -2578,8 +2598,8 @@ void Metal_BindShaderUniforms(MetalDeviceState *state)
         s_uniformsOffsetValid = false;
     }
     std::memcpy(s_uniformsBytes, &u, sizeof(u));
-    [enc setVertexBuffer:buf offset:offset atIndex:3];
-    [enc setFragmentBuffer:buf offset:offset atIndex:3];
+    Metal_BindBufferCached(enc, true, buf, offset, 3);
+    Metal_BindBufferCached(enc, false, buf, offset, 3);
 }
 
 // ---------------------------------------------------------------------------
@@ -2634,7 +2654,7 @@ bool Metal_BindVertexBuffers(MetalDeviceState *state, UINT startVertex)
         // engine never called SetStreamSource for this stream.
         const unsigned stride = state->streamStride[s] ? state->streamStride[s] : declStride[s];
         const NSUInteger offset = (NSUInteger)state->streamOffset[s] + (NSUInteger)startVertex * stride;
-        [enc setVertexBuffer:mb->buf offset:offset atIndex:s];
+        Metal_BindBufferCached(enc, true, mb->buf, offset, s);
 
         // uvdiag: log the world-vertex TEXCOORD0 range once (stride 44 =
         // GfxWorldVertex). TEXCOORD0 is a float4 at offset 20: .xy =
@@ -2694,6 +2714,7 @@ bool Metal_BindVertexBuffers(MetalDeviceState *state, UINT startVertex)
 // (ios_diag.mm). The implementation above lives in the unnamed
 // namespace (internal linkage); this wrapper is the externally
 // visible symbol. Named *Impl above so the two do not collide.
+extern "C" void Metal_Fps188Counts(unsigned *slots, unsigned *binds) { *slots = s_fps188SlotsSkipped; *binds = s_fps188BindsSkipped; }
 void Metal_DiagSessionTotals(void)
 {
     Metal_DiagSessionTotalsImpl();
@@ -4930,8 +4951,11 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
     // encodes nothing, so its count stays 0 (occluded-safe).
     if (state->visBuffer && state->visBufferInPass) {
         if (state->openQueryDepth > 0) {
-            [enc setVisibilityResultMode:MTLVisibilityResultModeCounting
-                                  offset:(NSUInteger)state->openQuerySlot[state->openQueryDepth - 1] * 8];
+            NSUInteger visOff = (NSUInteger)state->openQuerySlot[state->openQueryDepth - 1] * 8;
+            if (s_visModeBound != 1 || s_visOffBound != visOff) {
+                [enc setVisibilityResultMode:MTLVisibilityResultModeCounting offset:visOff];
+                s_visModeBound = 1; s_visOffBound = visOff;
+            } else ++s_fps188BindsSkipped;
             // OCCQ proof: first 8 counting draws name the depth state the
             // query materials actually run with (zEnable=0 would mean the
             // $additive technique lacks DEPTHTEST_DISABLE in game data).
@@ -4942,9 +4966,10 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
                           s_occqDrawLogs, (unsigned)rs[D3DRS_ZENABLE],
                           (unsigned)rs[D3DRS_ZFUNC], (unsigned)rs[D3DRS_STENCILENABLE]);
             }
-        } else {
+        } else if (s_visModeBound != 0) {
             [enc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
-        }
+            s_visModeBound = 0; s_visOffBound = 0;
+        } else ++s_fps188BindsSkipped;
     }
     if ((uint32_t)rs[D3DRS_STENCILREF] != s_lastStencilRef) {
         s_lastStencilRef = (uint32_t)rs[D3DRS_STENCILREF];

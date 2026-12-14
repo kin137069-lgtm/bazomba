@@ -835,7 +835,7 @@ extern "C" void IOS_FpsLogTick(void) {
         else cause = "cpu-or-gpu-frame-cost";
     } else if (lowPower && presentFps > 0 && presentFps < 45.0) cause = "low-power-mode";
     else if (thermal >= 2 && presentFps > 0 && presentFps < 45.0) cause = "thermal-throttle";
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s build=187",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s build=188",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
@@ -849,7 +849,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(66, "heat186", "ARMED", "thermalInFps1s=1 fpsCap=0 qualityCut=0 build=186");
         IOS_Verdict(69, "glitch186", "ARMED", "firefightPipelineSpikeLog=1 rendererGuess=0 photoDecides=1 build=186");
         IOS_Verdict(71, "fpsdetail187", "ARMED", "presentedVsRendered=1 dropped=1 pipeBuildMs=1 serializeMs=1 presentWaitMs=1 cacheHitMissEvict=1 memorySplit=1 thermal=1 res=1 maxFps=1 graphicalFix=0 build=187");
-        IOS_Verdict(73, "whitestrings187", "ARMED", "spriteAspect=1 coronaDetail=1 streakState=1 rendererFix=0 photoDecides=1 build=187"); }
+        IOS_Verdict(73, "whitestrings187", "ARMED", "spriteAspect=1 coronaDetail=1 streakState=1 rendererFix=0 photoDecides=1 build=187");
+        IOS_Verdict(74, "fps188", "ARMED", "samplerMaskSkip=1 bufferBindCache=1 visibilityCache=1 qualityCut=0 fpsCap=0 build=188"); }
     /*GLITCH186: pipeline spikes in gameplay, at most every 30s.
       No renderer change guessed; graphical fix is for another time.*/
     if (cx && cx[0] == 'g' && (dMiss > 0 || dEvict > 0)) {
@@ -867,7 +868,7 @@ extern "C" void IOS_FpsLogTick(void) {
         static CFAbsoluteTime s_lastDropLog = 0;
         if (now - s_lastDropLog >= 5.0) { s_lastDropLog = now;
             IOS_Verdict(72, "framedrop187", "FAIL",
-                "map=%s presentFps=%.1f frameMs=%.1f dropped=%u draws=%u dMiss=%u dEvict=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu thermal=%d lowPower=%d res=%d maxFps=%d lagCause=%s build=187",
+                "map=%s presentFps=%.1f frameMs=%.1f dropped=%u draws=%u dMiss=%u dEvict=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu thermal=%d lowPower=%d res=%d maxFps=%d lagCause=%s build=188",
                 mb, presentFps, frameMs, droppedDelta, draws, dMiss, dEvict,
                 pipeBuildMs, serializeMs, presentWaitMs,
                 (unsigned long long)s_lastFootprintMB,
