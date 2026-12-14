@@ -872,7 +872,7 @@ extern "C" void IOS_FpsLogTick(void) {
     unsigned dCSet=cSet-s_cSet,dCSame=cSame-s_cSame,dCUp=cUp-s_cUp,dCKB=cKB-s_cKB,dCReuse=cReuse-s_cReuse;
     s_cSet=cSet; s_cSame=cSame; s_cUp=cUp; s_cKB=cKB; s_cReuse=cReuse;
     unsigned g197=0,g197s=0,g197sh=0; Glass_Freeze197Counts(&g197,&g197s,&g197sh);
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u build=198",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u build=199",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
@@ -901,7 +901,9 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(82, "const195", "ARMED", "identicalConstSkip=1 constCounters=1 build=198");
         unsigned fg=0,fs=0,fsh=0; Glass_Freeze197Counts(&fg,&fs,&fsh);
         IOS_Verdict(84, "freeze197", "ARMED", "glassSplitBounded=1 segmentWalkCap64=1 edgeWalkCap=1 chipCap=1 shatterOuterCap=1 finiteIndexGuards=1 guards=%u splits=%u shatters=%u build=198", fg,fs,fsh);
-        IOS_Verdict(85, "crash198", "ARMED", "shatterWholeShardContract=1 renderMeshEnsure=1 vertexListBound22=1 meshInitGuard=1 orphanCleanup=1 guards=%u build=198", fg); }
+        IOS_Verdict(85, "crash198", "ARMED", "shatterWholeShardContract=1 renderMeshEnsure=1 vertexListBound22=1 meshInitGuard=1 orphanCleanup=1 guards=%u build=199", fg);
+        IOS_Verdict(86, "fps120", "ARMED", "promotionUnlockPlist=1 comMaxfps0=1 maxFps=%d build=199", maxFps);
+        IOS_Verdict(87, "jump199", "ARMED", "adsBit11ClearedOnRun=1 jumpBit10Untouched=1 run185ValuesKept=1 build=199"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
       where, then unstick slots/drawable. Throttled to once per 10s.*/
@@ -914,11 +916,11 @@ extern "C" void IOS_FpsLogTick(void) {
                 unsigned w=0,s=0,r=0,c=0; Metal_Phase190Counts(&w,&s,&r,&c);
                 int st194=0; double age194=0; unsigned sk194=0; Metal_Freeze194Info(&st194,&age194,&sk194);
                 IOS_Verdict(81, "freeze195", "FAIL",
-                    "watchdog=1 map=%s zeroRenderedSecs=%d presentLag=%u waits=%u signals=%u recoveries=%u consumed=%u draws=%u stage194=%d stageAgeSec=%.1f skip194=%u stale195=%.1f build=198",
+                    "watchdog=1 map=%s zeroRenderedSecs=%d presentLag=%u waits=%u signals=%u recoveries=%u consumed=%u draws=%u stage194=%d stageAgeSec=%.1f skip194=%u stale195=%.1f build=199",
                     mb, s_zeroRenderedSecs, Metal_PresentLag191(), w, s, r, c, draws, st194, age194, sk194, Metal_PresentStale195());
                 { unsigned fg=0,fs=0,fsh=0; Glass_Freeze197Counts(&fg,&fs,&fsh);
-                  IOS_Verdict(84, "freeze197", "FAIL", "watchdog=1 map=%s glassGuards=%u splits=%u shatters=%u build=198", mb, fg, fs, fsh);
-                  IOS_Verdict(85, "crash198", "FAIL", "watchdog=1 map=%s glassGuards=%u build=198", mb, fg); }
+                  IOS_Verdict(84, "freeze197", "FAIL", "watchdog=1 map=%s glassGuards=%u splits=%u shatters=%u build=199", mb, fg, fs, fsh);
+                  IOS_Verdict(85, "crash198", "FAIL", "watchdog=1 map=%s glassGuards=%u build=199", mb, fg); }
                 Metal_Freeze194Stacks();
                 Metal_Freeze191Unstick();
             }

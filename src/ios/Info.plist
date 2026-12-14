@@ -80,6 +80,13 @@
 	     removes the warning. -->
 	<key>LSSupportsGameMode</key>
 	<true/>
+	<!-- FPS120 (build 199, Sura: "Why you removed 120 fps"): without
+	     this key iOS caps the app at 60 Hz on ProMotion phones even
+	     though com_maxfps 0 and presentation is panel-bound. Tester
+	     logs proved 118 FPS when the host plist carried the key;
+	     direct sideloads sat at 58-60. Restore 120. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UISupportedInterfaceOrientations~ipad</key>

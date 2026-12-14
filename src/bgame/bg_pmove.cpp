@@ -2382,15 +2382,21 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
     // after auto-fire, sprintStartMaxLength=0, start/end=0/0,
     // sprintBit=0 with RUN+forward126 held. Restore exactly those
     // two values at the engine boundary when RUN is held moving
-    // forward: ADS bit10 cleared (RUN untoggles AIM; red mode itself
+    // forward: ADS cleared (RUN untoggles AIM; red mode itself
     // persists in the touch layer and next FIRE re-aims), and a zero
     // sprintStartMaxLength restored to BG_GetMaxSprintTime (4000).
     // Reload/use/fire bits are untouched, so RUN during reload still
     // walks until the reload completes, then runs.
+    // JUMP199 (Sura: "After run you can't jump"): build185 cleared
+    // bit10 believing it was ADS, but bit10 is jump/stand
+    // (Jump_Check bg_jump.cpp, A: stand/jump) — clearing it every
+    // sprint pmove made jump impossible while RUN was latched.
+    // ADS is bit11 (cl_input_mp kb[9] -> setBit(0xB), LT aim).
+    // Clear bit11 only; jump bit10 untouched, sprint values kept.
     if ( pm->cmd.button_bits.testBit(1u)
         && pm->cmd.forwardmove > player_sprintForwardMinimum->current.integer )
     {
-        pm->cmd.button_bits.resetBit(0xAu);
+        pm->cmd.button_bits.resetBit(0xBu);
         if ( !ps->sprintState.sprintStartMaxLength )
             ps->sprintState.sprintStartMaxLength = BG_GetMaxSprintTime(ps);
     }
