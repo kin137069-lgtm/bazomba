@@ -1729,6 +1729,8 @@ struct MetalPipeJob202 {
     char reason[24] = "new-key";
     char context[16] = "game";
 };
+std::atomic<uint64_t> g_shaderOnUseUs203{0};
+static std::atomic<unsigned> s_pipeConc203{0}, s_pipeMaxConc203{0}, s_pipeMaxPend203{0};
 static std::atomic<unsigned> s_pipeAsyncQ202{0}, s_pipeAsyncReady202{0},
     s_pipeAsyncSkip202{0}, s_pipeAsyncPending202{0};
 extern "C" void Metal_Dips202Counts(unsigned *q, unsigned *ready,
@@ -1737,6 +1739,10 @@ extern "C" void Metal_Dips202Counts(unsigned *q, unsigned *ready,
     if (ready) *ready = s_pipeAsyncReady202.load(std::memory_order_relaxed);
     if (skip) *skip = s_pipeAsyncSkip202.load(std::memory_order_relaxed);
     if (pending) *pending = s_pipeAsyncPending202.load(std::memory_order_relaxed);
+}
+extern "C" void Metal_Dips203Counts(unsigned *maxConc, unsigned *maxPend) {
+    if (maxConc) *maxConc = s_pipeMaxConc203.load(std::memory_order_relaxed);
+    if (maxPend) *maxPend = s_pipeMaxPend203.load(std::memory_order_relaxed);
 }
 static std::mutex s_pipeAsyncMutex202;
 static std::unordered_set<uint64_t> s_pipePending202;
@@ -1843,10 +1849,13 @@ static void Metal_FinishPipeJob202(const MetalPipeJob202 &job,
                   error ? [[error localizedDescription] UTF8String] : "unknown error");
         return;
     }
+    const MetalJournalTuple &tuple = job.tuple;
+    // DIPS203: journal every tuple (dedup inside), archive hits too,
+    // so replay prewarms new-area pipelines next launch instead of
+    // rediscovering them mid-fight.
+    Metal_JournalAppend(tuple);
     if (statsAfter.archiveMisses <= statsBefore.archiveMisses)
         return;
-    const MetalJournalTuple &tuple = job.tuple;
-    Metal_JournalAppend(tuple);
     if (!Metal_ArchiveFillActive()) {
         IOS_LogsysCount(3);
         if (!strcmp(job.reason,"evicted-repeat")) s_midEvicted.fetch_add(1, std::memory_order_relaxed);
@@ -1928,10 +1937,22 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
         s_pipePending202.insert(key);
     }
     s_pipeAsyncQ202.fetch_add(1, std::memory_order_relaxed);
-    s_pipeAsyncPending202.fetch_add(1, std::memory_order_relaxed);
+    unsigned pend203 = s_pipeAsyncPending202.fetch_add(1, std::memory_order_relaxed) + 1;
+    unsigned prevPend203 = s_pipeMaxPend203.load(std::memory_order_relaxed);
+    while (pend203 > prevPend203 &&
+           !s_pipeMaxPend203.compare_exchange_weak(prevPend203, pend203)) {}
     s_pipeAsyncSkip202.fetch_add(1, std::memory_order_relaxed);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
+            // DIPS203: at most 2 concurrent compiles at utility QoS
+            // so a new-area burst cannot steal frame CPU (FPS252).
+            static dispatch_semaphore_t s_pipeSem203 =
+                dispatch_semaphore_create(2);
+            dispatch_semaphore_wait(s_pipeSem203, DISPATCH_TIME_FOREVER);
+            unsigned conc203 = s_pipeConc203.fetch_add(1, std::memory_order_relaxed) + 1;
+            unsigned prevMax203 = s_pipeMaxConc203.load(std::memory_order_relaxed);
+            while (conc203 > prevMax203 &&
+                   !s_pipeMaxConc203.compare_exchange_weak(prevMax203, conc203)) {}
             MetalShaderCompileStats statsBefore, statsAfter;
             Metal_GetShaderCompileStats(&statsBefore);
             const double buildT0 = CFAbsoluteTimeGetCurrent();
@@ -1949,6 +1970,8 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
             }
             s_pipeAsyncPending202.fetch_sub(1, std::memory_order_relaxed);
             s_pipeAsyncReady202.fetch_add(1, std::memory_order_relaxed);
+            s_pipeConc203.fetch_sub(1, std::memory_order_relaxed);
+            dispatch_semaphore_signal(s_pipeSem203);
         }
     });
     return 0;
@@ -1956,16 +1979,39 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
 
 bool Metal_EnsurePipeline(MetalDeviceState *state)
 {
+    // DIPS203: drain finished async pipelines into the bounded LRU
+    // on the render thread instead of retaining them unbounded in
+    // the done map until redrawn (FPS252).
+    {
+        std::lock_guard<std::mutex> lock(s_pipeAsyncMutex202);
+        int drained203 = 0;
+        for (auto it = s_pipeDone202.begin();
+             it != s_pipeDone202.end() && drained203 < 16;) {
+            Metal_PipelineCacheInsert(it->first, it->second);
+            it = s_pipeDone202.erase(it);
+            ++drained203;
+        }
+    }
     // ALLOCFIX: compile deferred shaders on first use, before the
     // pipeline key (contentHash identity) is computed.
     if (state && state->device) {
         MetalShader *lvs = state->vertexShader ? Metal_Unwrap<MetalShader>(state->vertexShader) : nullptr;
         MetalShader *lps = state->pixelShader ? Metal_Unwrap<MetalShader>(state->pixelShader) : nullptr;
+        // DIPS203/DROPLOG203: time synchronous shader compile-on-use
+        // (new-area first use) so drop lines can name it as cause.
         if (lvs && !lvs->compiled && !lvs->compileFailed && lvs->bytecode) {
+            double t203 = CFAbsoluteTimeGetCurrent();
             if (Metal_CompileShader(lvs, state->device)) ++s_compiledOnUse;
+            g_shaderOnUseUs203.fetch_add(
+                (uint64_t)((CFAbsoluteTimeGetCurrent() - t203) * 1e6),
+                std::memory_order_relaxed);
         }
         if (lps && !lps->compiled && !lps->compileFailed && lps->bytecode) {
+            double t203 = CFAbsoluteTimeGetCurrent();
             if (Metal_CompileShader(lps, state->device)) ++s_compiledOnUse;
+            g_shaderOnUseUs203.fetch_add(
+                (uint64_t)((CFAbsoluteTimeGetCurrent() - t203) * 1e6),
+                std::memory_order_relaxed);
         }
     }
     // PIPECACHE: memory-warning trim, performed here on the render
@@ -5170,10 +5216,66 @@ unsigned Metal_GetPresentedFrameCount(void)
 
 // BGRETURN: called from the drawable's presented handler
 // (metal_present.mm) — counts frames the compositor actually took.
+static std::atomic<unsigned> s_dropTotal203{0}, s_dropCoalesced203{0};
+extern "C" void Metal_Drop203Counts(unsigned *total, unsigned *coalesced) {
+    if (total) *total = s_dropTotal203.load(std::memory_order_relaxed);
+    if (coalesced) *coalesced = s_dropCoalesced203.load(std::memory_order_relaxed);
+}
 void Metal_NoteFramePresented(void)
 {
     s_presentedFrames.fetch_add(1, std::memory_order_acq_rel);
-    s_lastPresented195.store(CFAbsoluteTimeGetCurrent(), std::memory_order_release);
+    double now203 = CFAbsoluteTimeGetCurrent();
+    s_lastPresented195.store(now203, std::memory_order_release);
+    // DROPLOG203 (Hamza: log every drop frame and why): presented
+    // interval over 25ms is a dropped frame at 60Hz. Classify from
+    // counter deltas since the previous presented frame. At most
+    // 10 lines/sec; extra drops coalesce into the next line count.
+    static double s_lastPres203 = 0, s_lastLog203 = 0;
+    static unsigned s_lastQ203 = 0, s_lastComp203 = 0;
+    static uint64_t s_lastBuildUs203 = 0, s_lastWaitUs203 = 0,
+                    s_lastShaderUs203 = 0;
+    double intervalMs = s_lastPres203 ? (now203 - s_lastPres203) * 1000.0 : 0;
+    unsigned q203 = s_pipeAsyncQ202.load(std::memory_order_relaxed);
+    unsigned comp203 = s_compiledOnUse.load(std::memory_order_relaxed);
+    uint64_t buildUs203 = g_logPipeBuildUs.load(std::memory_order_relaxed);
+    uint64_t waitUs203 = g_logPresentWaitUs.load(std::memory_order_relaxed);
+    uint64_t shaderUs203 = g_shaderOnUseUs203.load(std::memory_order_relaxed);
+    if (intervalMs > 25.0 && s_lastPres203) {
+        unsigned total203 = s_dropTotal203.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (now203 - s_lastLog203 < 0.1) {
+            s_dropCoalesced203.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            s_lastLog203 = now203;
+            double shaderMs = (shaderUs203 - s_lastShaderUs203) / 1000.0;
+            double pipeMs = (buildUs203 - s_lastBuildUs203) / 1000.0;
+            double waitMs = (waitUs203 - s_lastWaitUs203) / 1000.0;
+            unsigned dQ = q203 - s_lastQ203, dComp = comp203 - s_lastComp203;
+            int thermal203 = (int)[NSProcessInfo processInfo].thermalState;
+            int low203 = [NSProcessInfo processInfo].lowPowerModeEnabled ? 1 : 0;
+            char map203[64] = "?"; const char *ctx203 = "menu";
+            Metal_CurrentMapAndContext(map203, sizeof(map203), &ctx203);
+            const char *cause203 = "cpu-or-gpu-frame-cost";
+            if (shaderMs > 4.0) cause203 = "shader-compile-on-use";
+            else if (pipeMs > 4.0) cause203 = "pipeline-build-sync";
+            else if (dQ > 0) cause203 = "new-area-pipeline-async";
+            else if (waitMs > intervalMs * 0.5) cause203 = "present-wait";
+            else if (thermal203 >= 2) cause203 = "thermal-throttle";
+            else if (low203) cause203 = "low-power-mode";
+            else if (s_lastFrameDraws > 4000) cause203 = "gpu-draws-new-area";
+            IOS_DiagNote("dropframe203: n=%u intervalMs=%.1f missedVsync=%d "
+                "cause=%s map=%s context=%s draws=%u asyncQDelta=%u asyncPend=%u "
+                "shaderCompileDelta=%u shaderMs=%.1f pipeBuildMs=%.1f "
+                "presentWaitMs=%.1f thermal=%d lowPower=%d coalesced=%u build=203",
+                total203, intervalMs, (int)(intervalMs / 16.7) - 1, cause203,
+                map203, ctx203, s_lastFrameDraws, dQ,
+                s_pipeAsyncPending202.load(std::memory_order_relaxed),
+                dComp, shaderMs, pipeMs, waitMs, thermal203, low203,
+                s_dropCoalesced203.load(std::memory_order_relaxed));
+        }
+    }
+    s_lastPres203 = now203; s_lastQ203 = q203; s_lastComp203 = comp203;
+    s_lastBuildUs203 = buildUs203; s_lastWaitUs203 = waitUs203;
+    s_lastShaderUs203 = shaderUs203;
 }
 
 unsigned Metal_GetFrameIndex(void)
