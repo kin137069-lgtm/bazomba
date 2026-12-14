@@ -1957,13 +1957,38 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
 // invisible in play even if archive persistence fails again.
 // Distinct residue measured 412-708 tuples at 0.74-1.04 ms mean
 // build ~= 0.3-0.7 s during loading, less on archive hits.
+// ZOMBIE201 (build 201, item 92): journal replay time-sliced.
+// Build 200 temple log proved the freeze: replay ran the whole tuple
+// loop synchronously on the engine thread after Com_Frame at pregame
+// (rendered=0, pipeSize 598->819, dDistinct climbing, pipeBuildMs=0,
+// no journalreplay completion line). Archive-miss tuples cost ~100ms
+// each, so ~479 builds froze the comic >12s. Now: 8ms budget per
+// call, resume next frame; every tuple still builds, nothing skipped,
+// pregame keeps presenting. Start/progress logs + counters exposed.
+static std::atomic<unsigned> s_replay201Active{0};
+static std::atomic<unsigned> s_replay201Idx{0};
+static std::atomic<unsigned> s_replay201Total{0};
+static std::atomic<unsigned> s_replay201Slices{0};
+extern "C" void Metal_Replay201Counts(unsigned *active, unsigned *idx,
+                                      unsigned *total, unsigned *slices) {
+    if (active) *active = s_replay201Active.load(std::memory_order_relaxed);
+    if (idx) *idx = s_replay201Idx.load(std::memory_order_relaxed);
+    if (total) *total = s_replay201Total.load(std::memory_order_relaxed);
+    if (slices) *slices = s_replay201Slices.load(std::memory_order_relaxed);
+}
 void Metal_MaybeJournalReplayImpl(void)
 {
     static char s_lastMap[64] = {0};
     static double s_replayVerdictAt = 0; static unsigned s_replayBuiltCached = 0;
     static unsigned s_midNewAtReplay = 0, s_midEvictAtReplay = 0, s_replayFailed = 0;
     static char s_replayMap[64] = "?";
-    // FIXALL item9: 60s post-replay verdict
+    // Resume state (engine thread only).
+    static MetalJournalTuple *s_tuples = nullptr;
+    static int s_count = 0, s_idx = 0;
+    static unsigned s_built = 0, s_cached = 0, s_failed = 0, s_skipped = 0;
+    static double s_replayMsAccum = 0;
+    static unsigned s_midBefore = 0;
+    static char s_activeMap[64] = {0};
     if (s_replayVerdictAt > 0 && CFAbsoluteTimeGetCurrent() >= s_replayVerdictAt) {
         s_replayVerdictAt = 0;
         unsigned dNew = s_midNewKey - s_midNewAtReplay;
@@ -1977,85 +2002,122 @@ void Metal_MaybeJournalReplayImpl(void)
     char map[64];
     const char *context = "menu";
     Metal_CurrentMapAndContext(map, sizeof(map), &context);
-    if (std::strcmp(map, s_lastMap) == 0)
+    if (!s_tuples) {
+        if (std::strcmp(map, s_lastMap) == 0)
+            return;
+        MetalDeviceState *state0 = Metal_GetCurrentDeviceState();
+        if (!state0 || !state0->device)
+            return;
+        if (Metal_ArchiveFillActive())
+            return;
+        MetalJournalTuple *tuples = nullptr;
+        const int count = Metal_LoadDescriptorJournal(&tuples);
+        if (count <= 0 || !tuples) {
+            std::snprintf(s_lastMap, sizeof(s_lastMap), "%s", map);
+            IOS_Verdict(9, "journal-replay", "ARMED", "map=%s tuples=0 context=%s", map, context);
+            return;
+        }
+        std::snprintf(s_lastMap, sizeof(s_lastMap), "%s", map);
+        std::snprintf(s_activeMap, sizeof(s_activeMap), "%s", map);
+        s_tuples = tuples; s_count = count; s_idx = 0;
+        s_built = s_cached = s_failed = s_skipped = 0;
+        s_replayMsAccum = 0;
+        s_midBefore = s_midgameBuilds.load(std::memory_order_relaxed);
+        s_replay201Active.store(1, std::memory_order_relaxed);
+        s_replay201Idx.store(0, std::memory_order_relaxed);
+        s_replay201Total.store((unsigned)count, std::memory_order_relaxed);
+        IOS_DiagNote("zombie201: replay start map=%s tuples=%d context=%s budgetMs=8 build=201",
+                     map, count, context);
+    }
+    // Map changed mid-replay: abandon stale tuples, re-arm for new map.
+    if (std::strcmp(map, s_activeMap) != 0) {
+        free(s_tuples); s_tuples = nullptr; s_count = s_idx = 0;
+        s_replay201Active.store(0, std::memory_order_relaxed);
+        s_lastMap[0] = 0;
+        IOS_DiagNote("zombie201: replay abandoned map=%s now=%s idx=%u build=201",
+                     s_activeMap, map, s_replay201Idx.load(std::memory_order_relaxed));
         return;
+    }
     MetalDeviceState *state = Metal_GetCurrentDeviceState();
     if (!state || !state->device)
         return;
-    if (Metal_ArchiveFillActive())
-        return; // FIXALL: do NOT record map; retry after fill
-    MetalJournalTuple *tuples = nullptr;
-    const int count = Metal_LoadDescriptorJournal(&tuples);
-    if (count <= 0 || !tuples) {
-        // proven-empty only after fill inactive: record to avoid reload loop,
-        // but journal may gain tuples later this session -> recheck on map change only
-        std::snprintf(s_lastMap, sizeof(s_lastMap), "%s", map);
-        IOS_Verdict(9, "journal-replay", "ARMED", "map=%s tuples=0 context=%s", map, context);
-        return;
-    }
-    std::snprintf(s_lastMap, sizeof(s_lastMap), "%s", map);
-    const unsigned midBefore = s_midgameBuilds.load(std::memory_order_relaxed);
-    const double t0 = CFAbsoluteTimeGetCurrent();
-    unsigned built = 0, cached = 0, failed = 0, skipped = 0;
-    for (int i = 0; i < count; ++i) {
+    const double sliceT0 = CFAbsoluteTimeGetCurrent();
+    const double budgetSec = 0.008;
+    s_replay201Slices.fetch_add(1, std::memory_order_relaxed);
+    while (s_idx < s_count) {
+        const int i = s_idx++;
         @autoreleasepool {
-            const MetalJournalTuple &t = tuples[i];
-            if (std::strcmp(t.map, map) != 0 &&
+            const MetalJournalTuple &t = s_tuples[i];
+            if (std::strcmp(t.map, s_activeMap) != 0 &&
                 std::strcmp(t.map, "frontend") != 0 &&
-                std::strcmp(t.map, "?") != 0) { // FIXALL include ? tuples
-                ++skipped;
-                continue;
-            }
-            const uint64_t key = Metal_PipelineKeyFromFields(
-                t.vsHash, t.psHash, t.declHash, t.strides,
-                t.colorFmt, t.depthFmt, t.blendEnable,
-                t.srcRGB, t.dstRGB, t.opRGB, t.srcA, t.dstA, t.opA,
-                t.writeMask);
-            if (s_pipelineCache.find(key) != s_pipelineCache.end()) {
-                ++cached;
-                continue;
-            }
-            id<MTLFunction> vsFn = nil, psFn = nil;
-            if (!Metal_FunctionForHash(t.vsHash, false, state->device, &vsFn) ||
-                !Metal_FunctionForHash(t.psHash, true, state->device, &psFn)) {
-                ++failed;
-                continue;
-            }
-            MetalVertexDecl decl;
-            Metal_BuildVertexDeclFromElements(&decl, t.declElements, t.declCount);
-            MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
-                vsFn, psFn, &decl, t.strides,
-                (MTLPixelFormat)t.colorFmt, (MTLPixelFormat)t.depthFmt,
-                t.blendEnable, t.srcRGB, t.dstRGB, t.opRGB,
-                t.srcA, t.dstA, t.opA, t.writeMask);
-            if (!desc) { ++failed; continue; }
-            NSError *err = nil;
-            id<MTLRenderPipelineState> pipe =
-                Metal_CreateRenderPipeline(state->device, desc, &err);
-            if (pipe) {
-                Metal_PipelineCacheInsert(key, pipe);
-                ++built;
+                std::strcmp(t.map, "?") != 0) {
+                ++s_skipped;
             } else {
-                ++failed;
+                const uint64_t key = Metal_PipelineKeyFromFields(
+                    t.vsHash, t.psHash, t.declHash, t.strides,
+                    t.colorFmt, t.depthFmt, t.blendEnable,
+                    t.srcRGB, t.dstRGB, t.opRGB, t.srcA, t.dstA, t.opA,
+                    t.writeMask);
+                if (s_pipelineCache.find(key) != s_pipelineCache.end()) {
+                    ++s_cached;
+                } else {
+                    id<MTLFunction> vsFn = nil, psFn = nil;
+                    if (!Metal_FunctionForHash(t.vsHash, false, state->device, &vsFn) ||
+                        !Metal_FunctionForHash(t.psHash, true, state->device, &psFn)) {
+                        ++s_failed;
+                    } else {
+                        MetalVertexDecl decl;
+                        Metal_BuildVertexDeclFromElements(&decl, t.declElements, t.declCount);
+                        MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
+                            vsFn, psFn, &decl, t.strides,
+                            (MTLPixelFormat)t.colorFmt, (MTLPixelFormat)t.depthFmt,
+                            t.blendEnable, t.srcRGB, t.dstRGB, t.opRGB,
+                            t.srcA, t.dstA, t.opA, t.writeMask);
+                        if (!desc) { ++s_failed; }
+                        else {
+                            NSError *err = nil;
+                            id<MTLRenderPipelineState> pipe =
+                                Metal_CreateRenderPipeline(state->device, desc, &err);
+                            if (pipe) {
+                                Metal_PipelineCacheInsert(key, pipe);
+                                ++s_built;
+                            } else {
+                                ++s_failed;
+                            }
+                        }
+                    }
+                }
             }
         }
+        if (CFAbsoluteTimeGetCurrent() - sliceT0 >= budgetSec)
+            break;
     }
-    free(tuples);
-    double replayMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
-    s_replayBuildsTotal += built; s_replayMsTotal += replayMs;
+    s_replayMsAccum += (CFAbsoluteTimeGetCurrent() - sliceT0) * 1000.0;
+    s_replay201Idx.store((unsigned)s_idx, std::memory_order_relaxed);
+    if (s_idx < s_count) {
+        if ((s_idx % 200) < 20)
+            IOS_DiagNote("zombie201: replay progress map=%s idx=%d/%d built=%u cached=%u failed=%u build=201",
+                         s_activeMap, s_idx, s_count, s_built, s_cached, s_failed);
+        return;
+    }
+    free(s_tuples); s_tuples = nullptr;
+    const int count = s_count; s_count = s_idx = 0;
+    s_replay201Active.store(0, std::memory_order_relaxed);
+    double replayMs = s_replayMsAccum;
+    s_replayBuildsTotal += s_built; s_replayMsTotal += replayMs;
     Metal_Log("journalreplay: map=%s tuples=%d built=%u cached=%u failed=%u skippedOtherMap=%u ms=%.0f context=%s replayBuilds=%u midgameBefore=%u midgameAfter=%u",
-              map, count, built, cached, failed, skipped, replayMs, context,
-              s_replayBuildsTotal, midBefore,
+              s_activeMap, count, s_built, s_cached, s_failed, s_skipped, replayMs, context,
+              s_replayBuildsTotal, s_midBefore,
               s_midgameBuilds.load(std::memory_order_relaxed));
     IOS_DiagNote("journalreplay: map=%s built=%u cached=%u failed=%u ms=%.0f context=%s",
-                 map, built, cached, failed, replayMs, context);
-    snprintf(s_replayMap, sizeof(s_replayMap), "%s", map);
-    s_replayBuiltCached = built + cached; s_replayFailed = failed;
+                 s_activeMap, s_built, s_cached, s_failed, replayMs, context);
+    snprintf(s_replayMap, sizeof(s_replayMap), "%s", s_activeMap);
+    s_replayBuiltCached = s_built + s_cached; s_replayFailed = s_failed;
     s_midNewAtReplay = s_midNewKey; s_midEvictAtReplay = s_midEvicted;
     s_replayVerdictAt = CFAbsoluteTimeGetCurrent() + 60.0;
-    IOS_Verdict(9, "journal-replay", failed ? "FAIL" : "ARMED",
+    IOS_Verdict(9, "journal-replay", s_failed ? "FAIL" : "ARMED",
         "map=%s,tuples=%d,built=%u,cached=%u,failed=%u,skippedOtherMap=%u,replayMs=%.0f,contextAtReplay=%s,verdict60s=pending",
-        map, count, built, cached, failed, skipped, replayMs, context);
+        s_activeMap, count, s_built, s_cached, s_failed, s_skipped, replayMs, context);
 }
 
 id<MTLDepthStencilState> Metal_BuildDepthStencilState(MetalDeviceState *state)
@@ -4675,7 +4737,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         // episode (up to 2/frame with fallback). Sample first +
         // every 4th frame; verdict windows are >=0.5s.
         bool sampleDue = (!s_flash.cine || CFAbsoluteTimeGetCurrent() - s_flash.start <= 2.0)
-            && (s_flash.presSamples == 0 || (s_frameIndex % 4) == 0);
+            && (s_flash.presSamples == 0 || (s_frameIndex % 16) == 0);
         bool fok = sampleDue && Metal_BloomDiagReadRT(state, R_RENDERTARGET_FRAME_BUFFER, fr,fg,fb,fmax,fw,fh,&fwhy,
                                          nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,false,&fwhite);
         const char *rtUsed = "FRAME_BUFFER";
@@ -4715,7 +4777,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     // Metal_BloomDiagReadRT). Dark frame = presented mean < 0.05.
     // ENCODE192: was a GPU-sync readback EVERY frame while hit
     // flash active — exactly during firefights. First + every 4th.
-    if (s_hitActive && (s_hitPresSamples == 0 || (s_frameIndex % 4) == 0)) {
+    if (s_hitActive && (s_hitPresSamples == 0 || (s_frameIndex % 16) == 0)) {
         float hr=0,hg=0,hb=0,hmax=0; unsigned hw=0,hh=0;
         const char *hwhy = "none";
         if (Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, hr,hg,hb,hmax,hw,hh,&hwhy,

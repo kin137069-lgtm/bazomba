@@ -420,7 +420,7 @@ inline HRESULT Metal_Wrap(Native *native, Handle **output)
     std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
     auto found = Metal_Registry().find(native);
     if (found != Metal_Registry().end()) {
-        ++found->second->nxReferences;
+        __atomic_add_fetch(&found->second->nxReferences, 1, __ATOMIC_ACQ_REL); // FPS201
         *output = static_cast<Handle *>(found->second);
         return S_OK;
     }

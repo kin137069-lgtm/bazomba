@@ -46,6 +46,10 @@ extern "C" void Metal_Const195Counts(unsigned*,unsigned*,unsigned*,unsigned*,uns
 extern "C" void Glass_Freeze197Counts(unsigned*,unsigned*,unsigned*);
 extern "C" void Glass_Freeze200Counts(unsigned*);
 extern "C" void Metal_Serialize200Counts(uint64_t*,unsigned*,unsigned*);
+extern "C" void Metal_Replay201Counts(unsigned*,unsigned*,unsigned*,unsigned*);
+extern "C" int IOS_GetLocalClientConnectionState(int);
+extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
+extern "C" void IOS_Server201Stats(unsigned*,int*);
 /*FREEZE200/LAUNCH200 (Hamza 2026-12-14 12:10-12:13 UTC: "make logs
   tell you more about freezing" + 3s black screen at launch): cheap
   breadcrumb ring (in-memory only, dump on stall), watchdog heartbeat
@@ -72,7 +76,7 @@ extern "C" void IOS_Crumb200(int code, int arg) {
     if (code == 2 && s_firstPresented200.load(std::memory_order_relaxed) == 0)
         s_firstPresented200.store(c.t, std::memory_order_relaxed);
     if (code == 30 && !s_launchDone200.load(std::memory_order_relaxed))
-        IOS_DiagNote("launchlog200: t=%.0fms step=%d build=200",
+        IOS_DiagNote("launchlog200: t=%.0fms step=%d build=201",
                      c.t * 1000.0, arg);
 }
 static const char *CrumbName200(int code) {
@@ -94,7 +98,7 @@ static void DiagFlush200(void);
 static void DumpCrumbs200(const char *why) {
     unsigned head = s_crumbHead200.load(std::memory_order_relaxed);
     unsigned n = head < 128 ? head : 128;
-    IOS_DiagNote("freezelog200: crumbs why=%s count=%u build=200", why, n);
+    IOS_DiagNote("freezelog200: crumbs why=%s count=%u build=201", why, n);
     for (unsigned k = 0; k < n; ++k) {
         const Crumb200 &c = s_crumbs200[(head - n + k) % 128];
         IOS_DiagNote("freezelog200: crumb t=%.3fs %s arg=%d tid=%u",
@@ -940,7 +944,18 @@ extern "C" void IOS_FpsLogTick(void) {
     Metal_Serialize200Counts(&serBgUs,&serQ,&serActive);
     static uint64_t s_lastSerBgUs=0;
     double serBgMs=(serBgUs-s_lastSerBgUs)/1000.0; s_lastSerBgUs=serBgUs;
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u glass200=%u serBgMs=%.1f serQ=%u build=200",
+    int conn201 = IOS_GetLocalClientConnectionState(0);
+    unsigned int snapSeq201 = 0, snapAge201 = 0;
+    { char sb[8]; int a=0,b=0,c=0,d=0,e=0,f=0;
+      IOS_BlackTransMenuSnapshot(sb,(int)sizeof(sb),&a,&b,&c,&d,&e,&f,&snapSeq201,&snapAge201); }
+    unsigned srvStarted201 = 0; int srvSignaled201 = 0;
+    IOS_Server201Stats(&srvStarted201, &srvSignaled201);
+    unsigned rpActive201=0,rpIdx201=0,rpTotal201=0,rpSlices201=0;
+    Metal_Replay201Counts(&rpActive201,&rpIdx201,&rpTotal201,&rpSlices201);
+    /* FPS201 worst frame: pipeBuildMs is the measured single-second
+       compile burst; worstFrameMs lower-bounds the worst frame. */
+    double worstFrameMs201 = pipeBuildMs > frameMs ? pipeBuildMs : frameMs;
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u glass200=%u serBgMs=%.1f serQ=%u connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u replayIdx=%u/%u replaySlices=%u worstFrameMs=%.1f build=201",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
@@ -948,7 +963,7 @@ extern "C" void IOS_FpsLogTick(void) {
         (unsigned long long)s_lastInternalMB, (unsigned long long)s_lastCompressedMB,
         (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
         lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191(),
-        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ);
+        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201);
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
@@ -972,10 +987,12 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(85, "crash198", "ARMED", "shatterWholeShardContract=1 renderMeshEnsure=1 vertexListBound22=1 meshInitGuard=1 orphanCleanup=1 guards=%u build=199", fg);
         IOS_Verdict(86, "fps120", "ARMED", "promotionUnlockPlist=1 comMaxfps0=1 maxFps=%d build=199", maxFps);
         IOS_Verdict(87, "jump199", "ARMED", "adsBit11ClearedOnRun=1 jumpBit10Untouched=1 run185ValuesKept=1 build=199");
-        IOS_Verdict(88, "freeze200", "ARMED", "glassBudget20000=1 pulseEventFixed=1 serializeBg=1 guards=%u splits=%u shatters=%u budgetHits=%u build=200", fg, fs, fsh, g200budget);
-        IOS_Verdict(89, "freezelog200", "ARMED", "crumbRing128=1 watchdog1s=1 presentedStallStacks=1 flushOnDump=1 build=200");
-        IOS_Verdict(90, "launchlog200", "ARMED", "launchTimeline15s=1 firstPresent=1 firstPresented=1 gapLog100ms=1 build=200");
-        IOS_Verdict(91, "serialize200", "ARMED", "bgWorker=1 rotateSegment=1 frameThreadSerializeMs=0 serQ=%u build=200", serQ); }
+        IOS_Verdict(88, "freeze200", "ARMED", "glassBudget20000=1 pulseEventFixed=1 serializeBg=1 guards=%u splits=%u shatters=%u budgetHits=%u build=201", fg, fs, fsh, g200budget);
+        IOS_Verdict(89, "freezelog200", "ARMED", "crumbRing128=1 watchdog1s=1 presentedStallStacks=1 flushOnDump=1 build=201");
+        IOS_Verdict(90, "launchlog200", "ARMED", "launchTimeline15s=1 firstPresent=1 firstPresented=1 gapLog100ms=1 build=201");
+        IOS_Verdict(91, "serialize200", "ARMED", "bgWorker=1 rotateSegment=1 frameThreadSerializeMs=0 serQ=%u build=201", serQ);
+        IOS_Verdict(92, "zombie201", "ARMED", "replayTimeSlice8ms=1 replayResume=1 pulseGen=1 flushWaitBound250ms=1 connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u build=201", conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201);
+        IOS_Verdict(93, "fps201", "ARMED", "atomicRefcount=1 diagReadback16th=1 replayPrebuildSliced=1 qualityCut=0 fpsCap=0 presentSkip=0 lag183=0 build=201"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
       where, then unstick slots/drawable. Throttled to once per 10s.*/
@@ -994,7 +1011,7 @@ extern "C" void IOS_FpsLogTick(void) {
             Metal_Freeze194Info(&st194,&age194,&sk194);
             unsigned fg=0,fs=0,fsh=0; Glass_Freeze197Counts(&fg,&fs,&fsh);
             unsigned bh=0; Glass_Freeze200Counts(&bh);
-            IOS_DiagNote("freezelog200: heartbeat map=%s context=%s rendered=%u presented=%u dropped=%u presentLag=%u stale195=%.1f draws=%u stage194=%d stageAge=%.1f waits=%u signals=%u recoveries=%u footprintMB=%llu availMB=%llu compressedMB=%llu internalMB=%llu thermal=%d lowPower=%d glassGuards=%u splits=%u shatters=%u budgetHits=%u pipeSize=%u serQ=%u serActive=%u build=200",
+            IOS_DiagNote("freezelog200: heartbeat map=%s context=%s rendered=%u presented=%u dropped=%u presentLag=%u stale195=%.1f draws=%u stage194=%d stageAge=%.1f waits=%u signals=%u recoveries=%u footprintMB=%llu availMB=%llu compressedMB=%llu internalMB=%llu thermal=%d lowPower=%d glassGuards=%u splits=%u shatters=%u budgetHits=%u pipeSize=%u serQ=%u serActive=%u connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u replayIdx=%u/%u build=201",
                 mb, cx, frameDelta, presentedDelta, droppedDelta,
                 Metal_PresentLag191(), Metal_PresentStale195(), draws,
                 st194, age194, w, sg, r,
@@ -1002,7 +1019,7 @@ extern "C" void IOS_FpsLogTick(void) {
                 (unsigned long long)s_lastAvailMB,
                 (unsigned long long)s_lastCompressedMB,
                 (unsigned long long)s_lastInternalMB,
-                thermal, lowPower, fg, fs, fsh, bh, size, serQ, serActive);
+                thermal, lowPower, fg, fs, fsh, bh, size, serQ, serActive, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201);
             if ((s_zeroRenderedSecs == 1 || s_zeroPresentedSecs == 1) &&
                 now - s_lastUnstick >= 10.0) {
                 DumpCrumbs200(s_zeroRenderedSecs >= 1
@@ -1019,8 +1036,8 @@ extern "C" void IOS_FpsLogTick(void) {
                     "watchdog=1 map=%s zeroRenderedSecs=%d presentLag=%u waits=%u signals=%u recoveries=%u consumed=%u draws=%u stage194=%d stageAgeSec=%.1f skip194=%u stale195=%.1f build=199",
                     mb, s_zeroRenderedSecs, Metal_PresentLag191(), w, s, r, c, draws, st194, age194, sk194, Metal_PresentStale195());
                 { unsigned bh=0; Glass_Freeze200Counts(&bh);
-                  IOS_Verdict(88, "freeze200", "FAIL", "watchdog=1 map=%s budgetHits=%u build=200", mb, bh);
-                  IOS_Verdict(89, "freezelog200", "FAIL", "watchdog=1 map=%s crumbsDumped=1 stacks=1 build=200", mb); }
+                  IOS_Verdict(88, "freeze200", "FAIL", "watchdog=1 map=%s budgetHits=%u build=201", mb, bh);
+                  IOS_Verdict(89, "freezelog200", "FAIL", "watchdog=1 map=%s crumbsDumped=1 stacks=1 build=201", mb); }
                 { unsigned fg=0,fs=0,fsh=0; Glass_Freeze197Counts(&fg,&fs,&fsh);
                   IOS_Verdict(84, "freeze197", "FAIL", "watchdog=1 map=%s glassGuards=%u splits=%u shatters=%u build=199", mb, fg, fs, fsh);
                   IOS_Verdict(85, "crash198", "FAIL", "watchdog=1 map=%s glassGuards=%u build=199", mb, fg); }
@@ -1038,10 +1055,10 @@ extern "C" void IOS_FpsLogTick(void) {
         double fh = s_firstPresented200.load(std::memory_order_relaxed);
         const char *cause = (fh - fp > 1.0) ? "nothing-presented"
             : (fh > 3.0 ? "black-frames-or-overlay-late" : "unknown");
-        IOS_DiagNote("launchlog200: summary blackMs=%.0f firstPresentMs=%.0f firstPresentedHandlerMs=%.0f cause=%s map=%s build=200",
+        IOS_DiagNote("launchlog200: summary blackMs=%.0f firstPresentMs=%.0f firstPresentedHandlerMs=%.0f cause=%s map=%s build=201",
                      fh * 1000.0, fp * 1000.0, fh * 1000.0, cause, mb);
         IOS_Verdict(90, "launchlog200", fh > 3.0 ? "FAIL" : "PASS",
-                    "blackMs=%.0f firstPresentMs=%.0f cause=%s build=200",
+                    "blackMs=%.0f firstPresentMs=%.0f cause=%s build=201",
                     fh * 1000.0, fp * 1000.0, cause);
         DumpCrumbs200("launch-summary");
     }

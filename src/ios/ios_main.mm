@@ -9,6 +9,7 @@
 // moved it out of Library/Caches so iOS cannot purge it) — precache
 // OFF, on-demand pipelines only, live-pipeline cap 300.
 #import <UIKit/UIKit.h>
+#include <pthread.h>
 extern "C" void *objc_autoreleasePoolPush(void); extern "C" void objc_autoreleasePoolPop(void *); /*MEMFIX ARC pool*/
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -4800,6 +4801,7 @@ static void BO1UpdateHideButton(void) {
 #endif
         chdir(s_gameDir);
         Sys_SetInstallPath(s_gameDir);
+        pthread_setname_np("bazomba-engine"); /* ZOMBIE201: name engine thread for stack dumps */
         IOS_Crumb200(30, 5); /*launchlog200 engineThreadStart*/
         WinMain((HINSTANCE__ *)1, NULL, cmdline, 1);
     });

@@ -276,17 +276,18 @@ void Metal_FillDeviceCaps(UINT adapter, D3DCAPS9 *caps)
 // IUnknown9Like — registry pattern (bridge). No native AddRef/Release:
 // the Metal structs have no refcount; only nxReferences moves.
 // ---------------------------------------------------------------------------
+// FPS201 (FPS229): atomic refcount; registry mutex only on zero
+// transition. Changed binds paid 2 mutex pairs per draw before.
 ULONG IUnknown9Like::AddRef()
 {
-    std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
-    return ++nxReferences;
+    return __atomic_add_fetch(&nxReferences, 1, __ATOMIC_ACQ_REL);
 }
 
 ULONG IUnknown9Like::Release()
 {
-    std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
-    const unsigned refs = --nxReferences;
+    const unsigned refs = __atomic_sub_fetch(&nxReferences, 1, __ATOMIC_ACQ_REL);
     if (!refs) {
+        std::lock_guard<std::mutex> lock(Metal_RegistryMutex());
         Metal_Registry().erase(nxNative);
         Metal_TextureSet().erase(this);
         nxDestroy(this);

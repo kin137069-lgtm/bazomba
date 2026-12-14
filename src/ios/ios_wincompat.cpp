@@ -196,6 +196,8 @@ struct IosEvent {
     pthread_cond_t c;
     BOOL manual;
     BOOL signaled;
+    unsigned pulseGen;      // ZOMBIE201: PulseEvent generation
+    unsigned pulseReleased; // auto-reset: one waiter per pulse
 };
 
 struct IosThread {
@@ -282,6 +284,11 @@ BOOL PulseEvent(HANDLE handle)
       not the event was signaled, then resets it. The old shim only
       broadcast when already signaled, so a pulse on an unsignaled
       event was a lost wakeup for any INFINITE waiter (mjpeg).*/
+    /*ZOMBIE201: generation counter so pulsed waiters actually return
+      (build200 broadcast+reset left while(!signaled) waiters asleep).
+      Manual: all current waiters released. Auto: one per pulse.*/
+    ++h->u.ev.pulseGen;
+    h->u.ev.pulseReleased = h->u.ev.manual ? 0xFFFFFFFFu : 1;
     pthread_cond_broadcast(&h->u.ev.c);
     h->u.ev.signaled = FALSE;
     pthread_mutex_unlock(&h->u.ev.m);
@@ -551,21 +558,29 @@ DWORD WaitForSingleObject(HANDLE handle, DWORD ms)
     if (h->kind == IOS_H_EVENT) {
         pthread_mutex_lock(&h->u.ev.m);
         DWORD rc = WAIT_OBJECT_0;
+        const unsigned gen0 = h->u.ev.pulseGen;
         if (ms == INFINITE) {
-            while (!h->u.ev.signaled)
+            while (!h->u.ev.signaled &&
+                   !(h->u.ev.pulseGen != gen0 && h->u.ev.pulseReleased > 0))
                 pthread_cond_wait(&h->u.ev.c, &h->u.ev.m);
+            if (!h->u.ev.signaled && h->u.ev.pulseReleased != 0xFFFFFFFFu)
+                --h->u.ev.pulseReleased;
         } else {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_sec += ms / 1000;
             ts.tv_nsec += (ms % 1000) * 1000000L;
             if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
-            while (!h->u.ev.signaled) {
+            while (!h->u.ev.signaled &&
+                   !(h->u.ev.pulseGen != gen0 && h->u.ev.pulseReleased > 0)) {
                 if (pthread_cond_timedwait(&h->u.ev.c, &h->u.ev.m, &ts) == ETIMEDOUT) {
                     rc = WAIT_TIMEOUT;
                     break;
                 }
             }
+            if (rc == WAIT_OBJECT_0 && !h->u.ev.signaled &&
+                h->u.ev.pulseReleased != 0xFFFFFFFFu && h->u.ev.pulseReleased > 0)
+                --h->u.ev.pulseReleased;
         }
         if (rc == WAIT_OBJECT_0 && !h->u.ev.manual) h->u.ev.signaled = FALSE;
         pthread_mutex_unlock(&h->u.ev.m);

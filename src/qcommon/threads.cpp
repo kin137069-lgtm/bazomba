@@ -575,13 +575,25 @@ void __cdecl Sys_ServerCompleted()
     Sys_SetEvent(&serverCompletedEvent);
 }
 
+// ZOMBIE201 counters: serverStarted = waits that returned start,
+// startServerSignaled = wakeServerEvent currently signaled (0ms poll,
+// manual-reset so poll does not consume).
+static unsigned s_serverStarted201 = 0;
+extern "C" void IOS_Server201Stats(unsigned *started, int *signaled)
+{
+    if (started) *started = s_serverStarted201;
+    if (signaled) *signaled = wakeServerEvent &&
+        Sys_WaitForSingleObjectTimeout(&wakeServerEvent, 0) ? 1 : 0;
+}
 bool __cdecl Sys_WaitStartServer(unsigned int timeout)
 {
     bool start; // [esp+0h] [ebp-4h]
 
     start = Sys_WaitForSingleObjectTimeout(&wakeServerEvent, timeout);
-    if ( start )
+    if ( start ) {
         Sys_ResetEvent(&serverCompletedEvent);
+        ++s_serverStarted201;
+    }
     if ( g_databaseStopServer )
         return 0;
     return start;

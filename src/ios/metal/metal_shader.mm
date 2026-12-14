@@ -1810,8 +1810,15 @@ static bool Metal_WaitSerialize200(unsigned jobId)
 {
     if (!jobId) return false;
     std::unique_lock<std::mutex> lock(g_serQueueMutex);
-    g_serQueueCv.wait(lock,
+    /* ZOMBIE201: bound caller wait to 250ms. Build200 temple log:
+       backgrounding caller blocked 3263.8ms waiting the bg job.
+       Job keeps running on the worker; segment still written. */
+    bool done = g_serQueueCv.wait_for(lock, std::chrono::milliseconds(250),
                       [&] { return g_serDoneId >= jobId; });
+    if (!done) {
+        Metal_Log("zombie201: flush wait bounded 250ms job=%u still running bg build=201", jobId);
+        return false;
+    }
     return g_serLastOk;
 }
 // Serialize the session archive to disk (background). Caller holds
