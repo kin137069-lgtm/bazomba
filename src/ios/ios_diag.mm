@@ -893,8 +893,9 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(77, "freeze191", "ARMED", "presentBacklogCap=1 boundedGpuWait=1 drawableTimeout=1 watchdogUnstick=1 presentLag=%u build=191", Metal_PresentLag191());
         IOS_Verdict(78, "encode192", "ARMED", "blitBatch=1 passReuseEndScene=1 splitInvalidate=1 dsCache=1 readbackThrottle=1 diagKeepOpen=1 qualityCut=0 fpsCap=0 build=193");
         IOS_Verdict(79, "crash193", "ARMED", "noHandlerAfterCommit=1 boundedWaitPoll=1 consumeGuard=1 presentGuard=1 build=193");
-        IOS_Verdict(80, "freeze194", "ARMED", "presentSkipLag3=1 probe60=1 stageHeartbeat=1 stackCapture=1 build=194");
-        IOS_Verdict(81, "freeze195", "ARMED", "skipOnlyStale500ms=1 noHealthyWait=1 safeStacks=1 stageAge=1 build=196");
+        IOS_Verdict(80, "freeze194", "ARMED", "presentSkipReverted196=1 stageHeartbeat=1 stackCapture=1 build=196");
+        IOS_Verdict(81, "freeze195", "ARMED", "presentSkipReverted196=1 safeStacks=1 stageAge=1 build=196");
+        IOS_Verdict(83, "revert196", "ARMED", "presentSkipRemoved=1 alwaysPresent193=1 noPresentWait=1 build=196");
         IOS_Verdict(82, "const195", "ARMED", "identicalConstSkip=1 constCounters=1 build=196"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
