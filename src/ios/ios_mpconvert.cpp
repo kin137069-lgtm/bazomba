@@ -1,4 +1,4 @@
-// ios_mpconvert.cpp -- build 206 item101 mpconvert206.
+// ios_mpconvert.cpp -- build 207 item101 mpconvert207.
 // Hamza: "cant you make the ipa convert them to kbz from the phione".
 // Yes: tools/ffconv/convert.cpp is compiled into the app (FFCONV_INAPP)
 // and run here on first MULTIPLAYER open over the MP .ff zones in
@@ -6,7 +6,7 @@
 // Rules: one zone at a time (largest MP zone common_mp.ff is ~57 MB,
 // ~119 MB .kbz out; converter peak is a few hundred MB transient, freed
 // between zones), skip already-converted non-empty .kbz, write to a
-// .tmp206 file + validate KBZ1 magic + atomic rename so an interrupted
+// .tmp207 file + validate KBZ1 magic + atomic rename so an interrupted
 // conversion never leaves a corrupt .kbz and simply resumes next open,
 // progress overlay like shader building (same phrase, never skipped),
 // SP zones/data never touched. BC textures stay BC (no astcenc in-app,
@@ -88,11 +88,20 @@ std::string FindChild(const std::string &dir, const char *name) {
     return found;
 }
 
-void ScanDir(const std::string &dir, std::vector<ZoneJob> &jobs) {
+void ScanDir(const std::string &dir, std::vector<ZoneJob> &jobs, int depth = 0) {
     DIR *d = opendir(dir.c_str());
     if (!d) return;
     while (dirent *e = readdir(d)) {
         std::string name = e->d_name;
+        if (name == "." || name == "..") continue;
+        if (depth < 3) {
+            struct stat st;
+            std::string child = dir + "/" + name;
+            if (stat(child.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+                ScanDir(child, jobs, depth + 1);
+                continue;
+            }
+        }
         if (name.size() <= 3) continue;
         std::string low = Lower(name);
         if (low.compare(low.size() - 3, 3, ".ff") != 0) continue;
@@ -185,8 +194,8 @@ extern "C" int IOS_MpConvertIfNeeded(void) {
     const char *gameDirC = IOS_GetGameDir();
     std::string gameDir = gameDirC ? gameDirC : "";
     if (gameDir.empty()) {
-        IOS_Verdict(101, "mpconvert206", "FAIL",
-                    "gameDir=empty build=206");
+        IOS_Verdict(101, "mpconvert207", "FAIL",
+                    "gameDir=empty build=207");
         return 0;
     }
     std::string kbzDir = gameDir + "/kbz";
@@ -223,13 +232,17 @@ extern "C" int IOS_MpConvertIfNeeded(void) {
             missingRequired += req;
         }
     }
-    IOS_DiagNote("mpconvert206: scan ffFound=%u alreadyKbz=%u todo=%u "
-                 "missingRequired=%s zoneDir=%s build=206",
+    IOS_DiagNote("mpconvert207: scan ffFound=%u alreadyKbz=%u todo=%u "
+                 "missingRequired=%s zoneDir=%s build=207",
                  (unsigned)jobs.size(), already, (unsigned)todo.size(),
                  missingRequired.empty() ? "none" : missingRequired.c_str(),
                  zoneDir.empty() ? "(none)" : zoneDir.c_str());
 
-    // Delete candidates (prepare/log ONLY, build 206 deletes nothing):
+    for (const ZoneJob &j : jobs)
+        IOS_DiagNote("mpconvert207: found stem=%s path=%s ffMB=%lld build=207",
+                     j.stem.c_str(), j.ffPath.c_str(),
+                     j.ffBytes / (1024 * 1024));
+    // Delete candidates (prepare/log ONLY, build 207 deletes nothing):
     // .ff files whose verified .kbz twin exists are proven duplicates.
     // Deletion happens in a later build only after conversion is
     // verified AND Hamza confirms MP works.
@@ -240,8 +253,8 @@ extern "C" int IOS_MpConvertIfNeeded(void) {
             ++cand; candMB += j.ffBytes / (1024 * 1024);
             if (names.size() < 400) { if (!names.empty()) names += ","; names += j.stem; }
         }
-        IOS_DiagNote("deleteCandidates206: count=%u totalMB=%lld names=%s "
-                     "deleteNow=0 awaitingHamzaConfirmMpWorks=1 build=206",
+        IOS_DiagNote("deleteCandidates207: count=%u totalMB=%lld names=%s "
+                     "deleteNow=0 awaitingHamzaConfirmMpWorks=1 build=207",
                      cand, candMB, names.empty() ? "none" : names.c_str());
     }
 
@@ -257,13 +270,13 @@ extern "C" int IOS_MpConvertIfNeeded(void) {
             IOS_ShaderProgress(text, -1.0f);
             std::this_thread::sleep_for(std::chrono::seconds(6));
             IOS_ShaderProgress(nullptr, -1.0f);
-            IOS_Verdict(101, "mpconvert206", "FAIL",
-                        "ffMissing=1 missing=%s stayInSP=1 build=206",
+            IOS_Verdict(101, "mpconvert207", "FAIL",
+                        "ffMissing=1 missing=%s stayInSP=1 build=207",
                         missingRequired.c_str());
             return 0;
         }
-        IOS_Verdict(101, "mpconvert206", "PASS",
-                    "alreadyConverted=%u todo=0 missing=none build=206",
+        IOS_Verdict(101, "mpconvert207", "PASS",
+                    "alreadyConverted=%u todo=0 missing=none build=207",
                     already);
         return 1;
     }
@@ -283,7 +296,7 @@ extern "C" int IOS_MpConvertIfNeeded(void) {
         g_tickDone.store((unsigned)i);
         g_tickZone.store(j.stem.c_str());
         ShowProgress((unsigned)i, (unsigned)todo.size(), j.stem.c_str());
-        std::string tmpPath = kbzDir + "/" + j.stem + ".kbz.tmp206";
+        std::string tmpPath = kbzDir + "/" + j.stem + ".kbz.tmp207";
         std::string outPath = kbzDir + "/" + j.stem + ".kbz";
         unlink(tmpPath.c_str());
         long long t0 = NowMs();
@@ -299,8 +312,8 @@ extern "C" int IOS_MpConvertIfNeeded(void) {
         } else {
             ++converted;
         }
-        IOS_DiagNote("mpconvert206: zone=%s ffMB=%lld kbzMB=%lld rc=%d "
-                     "ok=%d sec=%lld %u/%u build=206",
+        IOS_DiagNote("mpconvert207: zone=%s ffMB=%lld kbzMB=%lld rc=%d "
+                     "ok=%d sec=%lld %u/%u build=207",
                      j.stem.c_str(), j.ffBytes / (1024 * 1024),
                      kbzBytes / (1024 * 1024), rc, ok ? 1 : 0,
                      (NowMs() - t0) / 1000, (unsigned)i + 1,
@@ -336,17 +349,17 @@ extern "C" int IOS_MpConvertIfNeeded(void) {
         IOS_ShaderProgress(text, -1.0f);
         std::this_thread::sleep_for(std::chrono::seconds(6));
         IOS_ShaderProgress(nullptr, -1.0f);
-        IOS_Verdict(101, "mpconvert206", "FAIL",
+        IOS_Verdict(101, "mpconvert207", "FAIL",
                     "converted=%u failed=%u failedNames=%s stillMissing=%s "
-                    "alreadyKbz=%u elapsedSec=%u stayInSP=1 build=206",
+                    "alreadyKbz=%u elapsedSec=%u stayInSP=1 build=207",
                     converted, failed,
                     failedNames.empty() ? "none" : failedNames.c_str(),
                     stillMissing.c_str(), already, elapsedSec);
         return 0;
     }
-    IOS_Verdict(101, "mpconvert206", failed ? "ARMED" : "PASS",
+    IOS_Verdict(101, "mpconvert207", failed ? "ARMED" : "PASS",
                 "converted=%u failed=%u failedNames=%s alreadyKbz=%u "
-                "elapsedSec=%u bcKept=1 atomicTmpRename=1 build=206",
+                "elapsedSec=%u bcKept=1 atomicTmpRename=1 build=207",
                 converted, failed,
                 failedNames.empty() ? "none" : failedNames.c_str(),
                 already, elapsedSec);

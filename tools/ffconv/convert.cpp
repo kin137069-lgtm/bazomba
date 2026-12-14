@@ -45,7 +45,19 @@ static std::vector<uint8_t> readFile(const char *path) {
 static std::vector<uint8_t> inflateAll(const uint8_t *src, size_t srcLen) {
     std::vector<uint8_t> out(1 << 20);
     z_stream zs; memset(&zs, 0, sizeof(zs));
+#ifdef FFCONV_INAPP
+    // Build 207: the engine's bundled zlib (src/zlib) removed the
+    // reserved field from z_stream, so system-header sizeof(z_stream)
+    // fails its inflateInit size check (build 206: every zone
+    // "invalid or truncated fastfile stream"). Pass bundled size.
+    if (inflateInit2_(&zs, 15, "1.2.3",
+                      (int)(sizeof(z_stream) - sizeof(unsigned long))) != Z_OK) {
+        fprintf(stderr, "mpconvert207: inflateInit failed\n");
+        return {};
+    }
+#else
     if (inflateInit(&zs) != Z_OK) return {};
+#endif
     zs.next_in = (Bytef *)src; zs.avail_in = (uInt)srcLen;
     int status;
     for (;;) {
