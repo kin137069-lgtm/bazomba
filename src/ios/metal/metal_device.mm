@@ -2359,7 +2359,7 @@ static bool s_bufValid[34] = {};
 static int s_visModeBound = -1; static NSUInteger s_visOffBound = 0;
 // PHASE190: query END sets Disabled directly; invalidate the cache so
 // the next counting draw re-issues its mode instead of trusting stale.
-void Metal_InvalidateVisibilityCache(void) { s_visModeBound = -1; }
+static void Metal_InvalidateVisibilityCacheImpl(void) { s_visModeBound = -1; }
 static void Metal_BindBufferCached(id<MTLRenderCommandEncoder> enc, bool vertex, id<MTLBuffer> buf, NSUInteger off, NSUInteger idx) {
     unsigned slot = (vertex ? 0 : 17) + (unsigned)idx; // VS 0..16, FS 17..33 (idx<=16 used: 0,1,2,3,29,30 -> FS29/30 exceed; handled below)
     if (idx > 16) slot = vertex ? 16 : 33; // const buffers: one slot per stage (only idx 30 VS / 29 FS)
@@ -2783,6 +2783,7 @@ bool Metal_BindVertexBuffers(MetalDeviceState *state, UINT startVertex)
 // namespace (internal linkage); this wrapper is the externally
 // visible symbol. Named *Impl above so the two do not collide.
 extern "C" void Metal_Fps188Counts(unsigned *slots, unsigned *binds) { *slots = s_fps188SlotsSkipped; *binds = s_fps188BindsSkipped; }
+void Metal_InvalidateVisibilityCache(void) { Metal_InvalidateVisibilityCacheImpl(); }
 extern "C" void Metal_Fps189Counts(unsigned *tex, unsigned *samp, unsigned *decl) { *tex = s_fps189TexHits; *samp = s_fps189SampHits; *decl = s_fps189DeclHits; }
 void Metal_DiagSessionTotals(void)
 {
