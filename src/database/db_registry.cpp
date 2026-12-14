@@ -78,10 +78,10 @@ extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*
 #define POOLSIZE_DESTRUCTIBLEDEF   64
 #define POOLSIZE_XANIM             10240 // was 5100: the pre-warm base resident set alone (frontend + shared zones kept resident by UNLOADFIX3 + background .kbz loads) exceeds 5100 — ERR_DROPped on "Exceeded limit of 5100 'xanim' assets" while registering common_zombie.kbz at sweep start (2026-12-10 15:23:38), before any sweep zone loaded. Measured .kbz XAnimParts counts: common_zombie 1882, common 1320, largest sweep zone creek_1 1498, 20964 across all 94 .kbz. Full-base peak ~6100 + largest zone ~1500 = ~7600, so 10240 gives ~35% headroom. XAnimParts pool is a compile-time template array (DB_InitPool<XAssetPool<XAnimParts, POOLSIZE_XANIM>>), so this only grows the array (+5140 entries x 0x68 = ~535 KB).
 #define POOLSIZE_XMODEL            4096 // FILLPOOL: was 2048 (stub accumulation, see above); was 1000: the pre-warm sweep + background .kbz load peak past 1000 xmodels (frontend + pentagon + .kbz + one sweep zone) and ERR_DROPped on "Exceeded limit of 1000 'xmodel' assets" (2026-12-10 08:34:53); 2048 gives headroom for the sweep peak. XModel pool is a compile-time template array (DB_InitPool<XAssetPool<XModel, POOLSIZE_XMODEL>>), so this only grows the array.
-#define POOLSIZE_MATERIAL          5120 // was 4096: measured .kbz Material peak is base 1575 + largest zone cuba 2160 = 3735 (0.91 of 4096) — within 20% of the limit, would crash next (2026-12-10). 5120 gives ~37% headroom. RAM only: compile-time template array, +1024 entries x 192 B = ~192 KB. Disk storage untouched.
+#define POOLSIZE_MATERIAL          8192 // build208: MP sweep base 2631 + map zone // was 4096: measured .kbz Material peak is base 1575 + largest zone cuba 2160 = 3735 (0.91 of 4096) — within 20% of the limit, would crash next (2026-12-10). 5120 gives ~37% headroom. RAM only: compile-time template array, +1024 entries x 192 B = ~192 KB. Disk storage untouched.
 #define POOLSIZE_TECHSET           4096 // FILLPOOL: was 2048 (stub accumulation, see above; techset stub sampled in 18:07 log)
 //#define POOLSIZE_IMAGE             4224
-#define POOLSIZE_IMAGE             5632 // was 4608: measured .kbz GfxImage peak is base 1842 + largest zone zombietron 2263 = 4105 (0.89 of 4608) — within 20% of the limit, would crash next (2026-12-10). 5632 gives ~37% headroom. RAM only: compile-time template array, +1024 entries x 72 B = ~72 KB. Disk storage untouched.
+#define POOLSIZE_IMAGE             8192 // build208: MP sweep base 2959 + map zone // was 4608: measured .kbz GfxImage peak is base 1842 + largest zone zombietron 2263 = 4105 (0.89 of 4608) — within 20% of the limit, would crash next (2026-12-10). 5632 gives ~37% headroom. RAM only: compile-time template array, +1024 entries x 72 B = ~72 KB. Disk storage untouched.
 #define POOLSIZE_SOUND             32
 #define POOLSIZE_SOUND_PATCH       16
 #define POOLSIZE_COL_MAP_SP        1
@@ -98,7 +98,7 @@ extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*
 #define POOLSIZE_MENUFILE          512 // FILLPOOL: was 164 (stub accumulation, see above)
 //#define POOLSIZE_MENU              850
 #define POOLSIZE_MENU              2048 // FILLPOOL: was 1024 (stub accumulation, see above)
-#define POOLSIZE_LOCALIZE          10240
+#define POOLSIZE_LOCALIZE          32768 // build208 mpbuild208: MP sweep died "Exceeded limit of 10240 localize" (SP frontend+common_mp resident 7468 + en_code_post_gfx_mp); RAM-only array
 #define POOLSIZE_WEAPON            4096 // FILLPOOL: was 2048 (stub accumulation, see above)
 #define POOLSIZE_WEAPONDEF         0
 #define POOLSIZE_WEAPONVARIANT     0

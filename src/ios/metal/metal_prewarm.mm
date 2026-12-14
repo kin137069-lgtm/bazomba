@@ -696,9 +696,13 @@ void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
     // the zone asymptotically, same as FillShowProgress. Building is
     // NOT skipped; progress must visibly move while it runs.
     static unsigned long long s_startMs = 0;
+    static unsigned s_maxElapsed = 0, s_maxPipelines = 0;
     if (!s_startMs) s_startMs = (unsigned long long)Sys_Milliseconds();
-    const unsigned elapsedSec =
+    unsigned elapsedSec =
         (unsigned)(((unsigned long long)Sys_Milliseconds() - s_startMs) / 1000);
+    if (elapsedSec < s_maxElapsed) elapsedSec = s_maxElapsed; else s_maxElapsed = elapsedSec;
+    unsigned livePipes = g_fillLivePipelines.load(std::memory_order_acquire);
+    if (livePipes < s_maxPipelines) livePipes = s_maxPipelines; else s_maxPipelines = livePipes;
     const unsigned zoneBuilt = g_fillZoneBuilt.load(std::memory_order_acquire);
     const float zoneFrac = (float)zoneBuilt / ((float)zoneBuilt + 2000.0f);
     char text[512];
@@ -708,8 +712,8 @@ void PrewarmShowProgress(unsigned done, unsigned total, const char *zone,
              "By Hamza_focuses — updates on GitHub: github.com/kin137069-lgtm/bazomba-ios\n"
              "Zone %u/%u: %s — %u shaders, %u pipelines built so far\n"
              "%u seconds elapsed — keep the app open",
-             done + 1, total, zone, shadersBuilt,
-             g_fillLivePipelines.load(std::memory_order_acquire), elapsedSec);
+             total && done + 1 <= total ? done + 1 : total, total, zone, shadersBuilt,
+             livePipes, elapsedSec);
     IOS_ShaderProgress(text, total ? ((float)done + zoneFrac) / (float)total
                                    : -1.0f);
 }
@@ -1041,6 +1045,7 @@ long long RamCapRelief(const char *zone, const char *phase) {
 
 void FillShowProgress(const char *zone) {
     if (g_fillFused) return; // sweep ticker owns the overlay text
+    if (g_fill.zones.empty()) return; // build208: MP sweep has no fill zones; Zone 0/0 flicker
     const unsigned done = g_fillZonesDone.load(std::memory_order_acquire);
     const unsigned total = (unsigned)g_fill.zones.size();
     const unsigned zoneBuilt = g_fillZoneBuilt.load(std::memory_order_acquire);
@@ -2967,6 +2972,7 @@ extern "C" void Metal_PrewarmMpZones(void) {
     g_prewarmTickTotal.store(kMpPrewarmZoneCount, std::memory_order_release);
     g_prewarmTickZone.store(nullptr, std::memory_order_release);
     Metal_SetArchiveFillActive(true);
+    g_fillFused = true; // build208 mpbuild208: ticker sole overlay painter
     bool sharedWasResident[2] = {DB_IsZoneLoaded("common_mp"),
                                  DB_IsZoneLoaded("patch_mp")};
     try {
@@ -3082,12 +3088,14 @@ extern "C" void Metal_PrewarmMpZones(void) {
     } catch (...) {
         Metal_Log("mpshader206: exception during MP building — no marker, resumes next open build=206");
         IOS_PrewarmOverlay(nullptr);
+        g_fillFused = false;
         Metal_SetArchiveFillActive(false);
         IOS_Verdict(102, "mpshader206", "FAIL",
                     "exception=1 done=%u failed=%u resumeNextOpen=1 build=206",
                     done, failed);
         return;
     }
+    g_fillFused = false;
     Metal_SetArchiveFillActive(false);
     IOS_PrewarmOverlay(nullptr);
     unsigned stillPending = 0;
@@ -3108,6 +3116,8 @@ extern "C" void Metal_PrewarmMpZones(void) {
     IOS_DiagNote("mpshader206: DONE done=%u failed=%u pending=%u compiled=%u seconds=%.1f build=206",
                  done, failed, stillPending,
                  endStats.compiled - baseStats.compiled, sec);
+    IOS_Verdict(103, "mpbuild208", "ARMED",
+                "localizePool32768=1 singleOverlayPainter=1 monotonic=1 resumeManifest=1 build=208");
     IOS_Verdict(102, "mpshader206",
                 stillPending == 0 ? "PASS" : "ARMED",
                 "done=%u failed=%u pending=%u zones=%u compiled=%u "

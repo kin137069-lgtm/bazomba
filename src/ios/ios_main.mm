@@ -321,8 +321,7 @@ static void BO1ShowShaderProgress(NSString *text, float fraction) {
         [UIApplication sharedApplication].idleTimerDisabled = NO;
         return;
     }
-    UIView *parent = s_gameView ? s_gameView.superview : nil;
-    if (!parent) parent = s_gameView;
+    UIView *parent = s_gameView; // build208: landscape game view, not portrait root
     if (!parent) return; // window not built yet: nothing to show on
     if (!s_shaderProgressView) {
         s_shaderProgressView = [[UIView alloc] initWithFrame:parent.bounds];
