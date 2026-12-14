@@ -23,6 +23,18 @@ set(CMAKE_CXX_USE_RESPONSE_FILE_FOR_LIBRARIES 0)
 
 set(IOS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/ios")
 option(IOS_SP "Build the single-player / Zombies executable (KISAK_SP)" ON)
+# MP-PHASEA (from ios-mp 8200ffe): MP sources (client_mp/cgame_mp/
+# game_mp/server_mp/ui_mp, incl. sv_bot_mp bots) wired into the iOS
+# build as a compile-time mode, same shape as Windows KISAK_SP / Switch
+# NX_SP. One mode per binary until the one-IPA unification lands;
+# SP stays the default and is byte-for-byte the same defines as before.
+option(IOS_MP "Build the multiplayer executable (KISAK_MP, bots/Combat Training)" OFF)
+if(IOS_SP AND IOS_MP)
+    message(FATAL_ERROR "IOS_SP and IOS_MP are mutually exclusive until the one-IPA unification — pick one mode")
+endif()
+if(NOT IOS_SP AND NOT IOS_MP)
+    message(FATAL_ERROR "Pick a game mode: IOS_SP (default) or IOS_MP")
+endif()
 option(IOS_DXVK "Use DXVK D3D9 -> Vulkan -> static MoltenVK -> Metal" ON)
 option(IOS_METAL "Use native Metal D3D9 backend (DESIGN.md §7)" OFF)
 if(IOS_DXVK AND IOS_METAL)
@@ -84,7 +96,11 @@ target_link_libraries(${BIN_NAME} PRIVATE
     "${OPENBLOPS_FFMPEG_DIR}/lib/libavutil.a")
 
 target_compile_definitions(${BIN_NAME} PUBLIC
-    KISAK_SP
+    $<$<BOOL:${IOS_SP}>:KISAK_SP>
+    $<$<BOOL:${IOS_MP}>:KISAK_MP>
+    # MP-PHASEA: direct-connect / no-Steam for MP (connect <ip>, bots
+    # offline); OPENBLOPS_NO_STEAM_AUTH below already applies to both.
+    $<$<BOOL:${IOS_MP}>:KISAK_DIRECT_CONNECT>
     KISAK_IOS
     # NX_DXVK (not just IOS_DXVK): the D3D9 facade header (src/ios/compat/
     # d3d9.h) puts the IDirect3D* classes in namespace kisak_d3d9 only when

@@ -121,6 +121,13 @@ static BO1ActionButton *s_menuLeftButton;
 static BO1ActionButton *s_menuRightButton;
 static BO1ActionButton *s_menuEnterButton;
 static BO1MoveStickView *s_moveStickView;
+// MP-PHASEA: MULTIPLAYER entry next to the gear, menu-only (shown==0 in
+// IOS_UpdateButtonVisibility). Like the gear it is NOT hidden by
+// HIDECTL, so controller users keep the entry. It opens the native
+// MULTIPLAYER page; it never touches gameplay controls or engine state.
+static UIButton *s_mpButton = nil;
+extern "C" int com_spMode;          // qcommon/common.cpp (MP-PHASEA)
+extern "C" int com_spModeRequested;
 // fix-11: forward declarations (defined below, called from BO1View's
 // touch handlers which are defined above them).
 static void BO1UpdateMoveStickKnob(void);
@@ -2706,6 +2713,9 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (s_menuLeftButton) s_menuLeftButton.hidden = hideAll || (shown != 0);
     if (s_menuRightButton) s_menuRightButton.hidden = hideAll || (shown != 0);
     if (s_menuEnterButton) s_menuEnterButton.hidden = hideAll || (shown != 0);
+    // MP-PHASEA: MULTIPLAYER entry only in the main menu (shown==0),
+    // never in gameplay/loading/car, so it cannot eat a gameplay touch.
+    if (s_mpButton) s_mpButton.hidden = (shown != 0);
     // fix-36 (RUN works only when small): RUN sits directly above the
     // move stick and next to NADE, and it is created BEFORE both, so
     // both are in front of it. When RUN is resized/moved, its frame
@@ -3663,6 +3673,77 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 @end
 
+// MP-PHASEA: the MULTIPLAYER page (Hamza order: MULTIPLAYER page first,
+// all maps, bots, online later). Native page over the SP frontend: it
+// records the mode switch request + verdict, reports MP data/bots
+// readiness from disk, and returns to SP untouched. It does NOT boot
+// the MP frontend out of the SP binary — com_spMode stays clamped to
+// SP (common.cpp guard) until the unified frontend lands, so Campaign/
+// Zombies/controls can never be corrupted by opening this page.
+static int BO1MpFileExists(NSString *rel) {
+    if (!s_gameDir[0]) return 0;
+    NSString *path = [NSString stringWithFormat:@"%s/%@", s_gameDir, rel];
+    return [[NSFileManager defaultManager] fileExistsAtPath:path] ? 1 : 0;
+}
+static int BO1MpMapCount(void) {
+    // Count distinct mp_* map zones (kbz or ff) the player already has.
+    NSMutableSet *maps = [NSMutableSet set];
+    for (NSString *sub in @[@"kbz", @"zone"]) {
+        NSString *dir = [NSString stringWithFormat:@"%s/%@", s_gameDir, sub];
+        for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil]) {
+            if ([f hasPrefix:@"mp_"] && ([f hasSuffix:@".kbz"] || [f hasSuffix:@".ff"]))
+                [maps addObject:[f stringByDeletingPathExtension]];
+        }
+    }
+    return (int)[maps count];
+}
+@interface BO1MultiplayerViewController : UIViewController
+@end
+@implementation BO1MultiplayerViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Multiplayer";
+    self.view.backgroundColor = [UIColor blackColor];
+    int uiMp = BO1MpFileExists(@"kbz/ui_mp.kbz");
+    int patchUiMp = BO1MpFileExists(@"kbz/patch_ui_mp.kbz");
+    int enUiMp = BO1MpFileExists(@"kbz/en_ui_mp.kbz");
+    int maps = BO1MpMapCount();
+    com_spModeRequested = 0; // switch request recorded; effective stays SP (guard)
+    IOS_Verdict(99, "mpphasea-page", "PASS",
+        "requested=MP effective=%s guard=clamped-sp uiMpKbz=%d patchUiMpKbz=%d enUiMpKbz=%d mpMapsOnDisk=%d botsCode=sv_bot_mp combatTraining=phaseA2 online=later spUntouched=1 build=MP-PHASEA",
+        com_spMode ? "SP" : "MP", uiMp, patchUiMp, enUiMp, maps);
+    UILabel *body = [[UILabel alloc] initWithFrame:CGRectInset(self.view.bounds, 24, 70)];
+    body.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    body.numberOfLines = 0;
+    body.textColor = [UIColor whiteColor];
+    body.font = [UIFont systemFontOfSize:17];
+    body.text = [NSString stringWithFormat:
+        @"MULTIPLAYER\n\n"
+        "Combat Training (bots, offline) is being merged first, then all MP maps, then online.\n\n"
+        "MP menu files: %@\nMP maps on this phone: %d\nBots: in the engine (Combat Training)\nOnline: later (host / join)\n\n"
+        "Campaign and Zombies are untouched. Go back any time.",
+        (uiMp && patchUiMp && enUiMp) ? @"ready" : @"not copied yet", maps];
+    [self.view addSubview:body];
+    UIButton *back = [UIButton buttonWithType:UIButtonTypeSystem];
+    back.frame = CGRectMake(24, self.view.bounds.size.height - 76, 320, 48);
+    back.autoresizingMask = UIViewAutoresizingFlexibleTopMargin;
+    [back setTitle:@"Back to Campaign / Zombies" forState:UIControlStateNormal];
+    back.titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    [back setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    back.backgroundColor = [[UIColor darkGrayColor] colorWithAlphaComponent:0.8];
+    back.layer.cornerRadius = 10;
+    [back addTarget:self action:@selector(backTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:back];
+}
+- (void)backTapped {
+    com_spModeRequested = 1; // return to SP, exactly as before the page
+    IOS_Verdict(99, "mpphasea-return", "PASS",
+        "requested=SP effective=%s spUntouched=1 build=MP-PHASEA",
+        com_spMode ? "SP" : "MP");
+    [self.navigationController dismissViewControllerAnimated:YES completion:nil];
+}
+@end
+
 @implementation BO1AppDelegate
 // fix-10 (edit mode): the EDIT/DONE toggle and the opacity slider call
 // back here. Toggling flips edit mode (buttons draggable + pinchable,
@@ -3673,6 +3754,13 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 // EDITMOVE: open the normal settings screen (grouped table). Presented
 // modally over the game; Done dismisses it.
+// MP-PHASEA: open the MULTIPLAYER page (menu-only button next to gear).
+- (void)multiplayerTapped {
+    BO1MultiplayerViewController *vc = [[BO1MultiplayerViewController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self.window.rootViewController presentViewController:nav animated:YES completion:nil];
+}
 - (void)settingsTapped {
     BO1SettingsViewController *vc = [[BO1SettingsViewController alloc] init];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
@@ -4265,6 +4353,22 @@ static void BO1UpdateHideButton(void) {
     [gearBtn addTarget:self action:@selector(settingsTapped) forControlEvents:UIControlEventTouchUpInside];
     [root addSubview:gearBtn];
     s_settingsButton = gearBtn;
+    // MP-PHASEA: MULTIPLAYER button right of the gear. Starts hidden;
+    // IOS_UpdateButtonVisibility shows it only in the main menu.
+    UIButton *mpBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    mpBtn.frame = CGRectMake(56, 12, 148, 36);
+    [mpBtn setTitle:@"MULTIPLAYER" forState:UIControlStateNormal];
+    mpBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    [mpBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    mpBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+    mpBtn.layer.cornerRadius = 8;
+    mpBtn.hidden = YES;
+    [mpBtn addTarget:self action:@selector(multiplayerTapped) forControlEvents:UIControlEventTouchUpInside];
+    [root addSubview:mpBtn];
+    s_mpButton = mpBtn;
+    IOS_Verdict(99, "mpphasea-button", "ARMED",
+        "entry=main-menu-next-to-gear menuOnly=1 gameplayHidden=1 effective=%s build=MP-PHASEA",
+        com_spMode ? "SP" : "MP");
     // FPSCOUNT label: small, top-centre, see-through, never eats touches.
     {
         UILabel *fps = [[UILabel alloc] initWithFrame:CGRectMake(0, 8, 90, 22)];

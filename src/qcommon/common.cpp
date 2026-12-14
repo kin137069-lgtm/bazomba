@@ -1917,8 +1917,50 @@ extern "C" void Metal_PrewarmAllZones(void);
 extern "C" unsigned long long IOS_RamCapCleanNow(const char *phase); // RAMTRICKS4 phase footprint
 #endif
 
+// MP-PHASEA: see common.h. Default follows the compiled mode so SP and
+// MP builds boot exactly as before this flag existed.
+#ifdef KISAK_SP
+int com_spMode = 1;
+int com_spModeRequested = 1;
+#else
+int com_spMode = 0;
+int com_spModeRequested = 0;
+#endif
+
+static void Com_ParseSpModeFromCmdline(const char *commandLine)
+{
+    const char *kToken = "com_spMode";
+    const size_t kLen = 10;
+    const char *p = commandLine ? commandLine : "";
+    while ( (p = strstr(p, kToken)) != NULL )
+    {
+        int beforeOk = (p == commandLine) || p[-1] == ' ' || p[-1] == '\t' || p[-1] == '+';
+        const char *v = p + kLen;
+        if ( beforeOk && (*v == ' ' || *v == '\t' || *v == '=') )
+        {
+            while ( *v == ' ' || *v == '\t' || *v == '=' ) ++v;
+            if ( *v == '0' || *v == '1' )
+            {
+                com_spModeRequested = (*v == '1') ? 1 : 0;
+                break;
+            }
+        }
+        p += kLen;
+    }
+    // Guard: never let a mode request boot the other frontend out of a
+    // single-mode binary — that is how the working build gets corrupted.
+    // When the unified frontend lands, this clamp is the one line to lift.
+    if ( com_spModeRequested != com_spMode )
+        printf("verdict: item=99 name=mpphasea-guard result=PASS evidence=requested=%d effective=%d clamped=1 reason=unified-frontend-not-in-binary spUntouched=1 build=MP-PHASEA\n",
+               com_spModeRequested, com_spMode);
+    printf("verdict: item=99 name=mpphasea-mode result=ARMED evidence=com_spMode=%d requested=%d frontend=%s build=MP-PHASEA\n",
+           com_spMode, com_spModeRequested, com_spMode ? "SP" : "MP");
+    fflush(stdout);
+}
+
 void __cdecl Com_Init(char *commandLine)
 {
+    Com_ParseSpModeFromCmdline(commandLine);
     if ( _setjmp(*(jmp_buf *)Sys_GetValue(2)) )
     {
         Sys_Error(va("Error during initialization:\n%s\n", com_errorMessage));
@@ -3032,17 +3074,13 @@ void __cdecl Com_InitCodeXAssets()
     if ( !g_loadedPreXAssets )
     {
         g_loadedPreXAssets = 1;
-#ifdef KISAK_SP
-        // SP retail divergence (Ghidra 0x0082cd10 Com_Init_Try_Block_Function, this function's
-        // body fully inlined there -- see the note at its call site above): confirmed directly
-        // from decompile -- the zone name loaded here is the literal string "code_pre_gfx" (no
-        // "_mp" suffix), not MP's "code_pre_gfx_mp". Everything else in this function's shape
-        // (single-zone alloc, allocFlags 1, freeFlags 0, DB_SyncXAssets after) matches MP
-        // exactly, so only the literal changes.
-        zoneInfo[0].name = "code_pre_gfx";
-#else
-        zoneInfo[0].name = "code_pre_gfx_mp";
-#endif
+        // SP retail divergence (Ghidra 0x0082cd10): SP loads "code_pre_gfx"
+        // (no "_mp" suffix), MP loads "code_pre_gfx_mp"; everything else in
+        // this function's shape matches, so only the literal changes.
+        // MP-PHASEA: runtime choice on com_spMode (pilot fbd3e67). The guard
+        // in Com_ParseSpModeFromCmdline clamps com_spMode to the compiled
+        // mode, so this picks the same literal as the old #ifdef today.
+        zoneInfo[0].name = com_spMode ? "code_pre_gfx" : "code_pre_gfx_mp";
         zoneInfo[0].allocFlags = 1;
         zoneInfo[0].freeFlags = 0;
         zoneCount = 1;

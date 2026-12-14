@@ -193,6 +193,17 @@ void __cdecl Com_UnloadLevelFastFiles();
 void __cdecl Com_LoadLevelFastFiles(char *mapName);
 char *__cdecl Com_GetLevelSharedFastFile(char *mapName);
 void Com_LoadCommonFastFile();
+// MP-PHASEA (one-IPA merge, from ios-oneipa pilot fbd3e67): launch-time
+// mode flag. 1 = SP frontend (Campaign/Zombies), 0 = MP frontend.
+// Parsed once in Com_Init from "+set com_spMode <0|1>" before
+// Com_Init_Try_Block_Function (code-zone name is chosen there, before
+// any +set is applied). HARD GUARD (Hamza: never corrupt the current
+// build): the unified SP+MP frontend is not in this binary yet, so the
+// effective com_spMode is clamped to the compiled mode (KISAK_SP -> 1,
+// KISAK_MP -> 0) and a mismatched request is logged, never obeyed.
+// com_spModeRequested keeps what was asked for, for the verdict log.
+extern int com_spMode;
+extern int com_spModeRequested;
 void __cdecl Com_LoadFrontEnd();
 void __cdecl Com_UnloadFrontEnd();
 void __cdecl Com_AssetLoadUI();
