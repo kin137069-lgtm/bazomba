@@ -3002,10 +3002,17 @@ void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffe
     if (!state || !cb || !s_frameWaitDone)
         return;
     ++s_phase190Consumed;
-    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-        (void)done;
+    // CRASH193: addCompletedHandler after commit asserts in Metal
+    // (build191 startup crash). Only attach pre-commit; if this
+    // buffer was already committed, signal directly instead.
+    if (cb.status < MTLCommandBufferStatusCommitted) {
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            (void)done;
+            Metal_SignalFrameSlot(state);
+        }];
+    } else {
         Metal_SignalFrameSlot(state);
-    }];
+    }
     s_frameWaitDone = false;
 }
 
@@ -3026,18 +3033,35 @@ bool Metal_WaitCompletedBounded191(id<MTLCommandBuffer> cb, const char *what)
 {
     if (!cb) return false;
     if (cb.status == MTLCommandBufferStatusCompleted) return true;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-        (void)done; dispatch_semaphore_signal(sem);
-    }];
-    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3LL * NSEC_PER_SEC)) == 0)
-        return true;
+    if (cb.status == MTLCommandBufferStatusError) return false;
+    // CRASH193: every caller commits BEFORE calling this, and
+    // addCompletedHandler after commit is a Metal assertion
+    // (build191 crashed at startup in Metal_ReadImageFirstPixel:
+    // "Completed handler provided after commit call"). Never attach
+    // a handler to a committed buffer: poll status, bounded 3s.
+    if (cb.status >= MTLCommandBufferStatusCommitted) {
+        const double start = CFAbsoluteTimeGetCurrent();
+        while (CFAbsoluteTimeGetCurrent() - start < 3.0) {
+            MTLCommandBufferStatus st = cb.status;
+            if (st == MTLCommandBufferStatusCompleted) return true;
+            if (st == MTLCommandBufferStatusError) return false;
+            struct timespec ts{0, 200000}; // 0.2ms
+            nanosleep(&ts, nullptr);
+        }
+    } else {
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            (void)done; dispatch_semaphore_signal(sem);
+        }];
+        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3LL * NSEC_PER_SEC)) == 0)
+            return cb.status != MTLCommandBufferStatusError;
+    }
     ++s_freeze191Recoveries;
     Metal_Log("freeze191: waitUntilCompleted timeout what=%s status=%ld recoveries=%u presentLag=%u",
               what ? what : "?", (long)cb.status,
               s_freeze191Recoveries.load(), Metal_PresentLag191());
     IOS_Verdict(77, "freeze191", "FAIL",
-        "waitTimeout=1 what=%s recoveries=%u presentLag=%u build=191",
+        "waitTimeout=1 what=%s recoveries=%u presentLag=%u crash193=1 build=193",
         what ? what : "?", s_freeze191Recoveries.load(), Metal_PresentLag191());
     return false;
 }

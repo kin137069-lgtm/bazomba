@@ -861,7 +861,7 @@ extern "C" void IOS_FpsLogTick(void) {
     static unsigned s_last189Tex=0,s_last189Samp=0,s_last189Decl=0;
     unsigned d189Tex=fps189Tex-s_last189Tex, d189Samp=fps189Samp-s_last189Samp, d189Decl=fps189Decl-s_last189Decl;
     s_last189Tex=fps189Tex; s_last189Samp=fps189Samp; s_last189Decl=fps189Decl;
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u build=192",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u build=193",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
@@ -882,7 +882,8 @@ extern "C" void IOS_FpsLogTick(void) {
         unsigned p190w=0,p190s=0,p190r=0,p190c=0; Metal_Phase190Counts(&p190w,&p190s,&p190r,&p190c);
         IOS_Verdict(76, "phase190", "ARMED", "remoteNestingBalance=1 frameSlotBoundedWait=1 slotConsumePaths=1 resourceLockLeak=1 bindCacheBypass=1 waits=%u signals=%u recoveries=%u consumed=%u build=191", p190w,p190s,p190r,p190c);
         IOS_Verdict(77, "freeze191", "ARMED", "presentBacklogCap=1 boundedGpuWait=1 drawableTimeout=1 watchdogUnstick=1 presentLag=%u build=191", Metal_PresentLag191());
-        IOS_Verdict(78, "encode192", "ARMED", "blitBatch=1 passReuseEndScene=1 splitInvalidate=1 dsCache=1 readbackThrottle=1 diagKeepOpen=1 qualityCut=0 fpsCap=0 build=192"); }
+        IOS_Verdict(78, "encode192", "ARMED", "blitBatch=1 passReuseEndScene=1 splitInvalidate=1 dsCache=1 readbackThrottle=1 diagKeepOpen=1 qualityCut=0 fpsCap=0 build=193");
+        IOS_Verdict(79, "crash193", "ARMED", "noHandlerAfterCommit=1 boundedWaitPoll=1 consumeGuard=1 presentGuard=1 build=193"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
       where, then unstick slots/drawable. Throttled to once per 10s.*/

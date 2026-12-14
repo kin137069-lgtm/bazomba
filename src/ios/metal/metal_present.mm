@@ -174,10 +174,15 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
         // is balanced by its completion handler, then give up the frame.
         if (state->cmdBuf) {
             if (waited) {
-                [state->cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-                    (void)cb;
+                // CRASH193: never addCompletedHandler after commit.
+                if (state->cmdBuf.status < MTLCommandBufferStatusCommitted) {
+                    [state->cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+                        (void)cb;
+                        Metal_SignalFrameSlot(state);
+                    }];
+                } else {
                     Metal_SignalFrameSlot(state);
-                }];
+                }
             }
             [state->cmdBuf commit];
             Metal_NotePresentCommit(); // drawdiag: command buffer committed
@@ -202,10 +207,15 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
     // here. The handler only signals the semaphore — it never touches
     // the wait flag (see metal_device.mm).
     if (waited) {
-        [state->cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-            (void)cb;
+        // CRASH193: never addCompletedHandler after commit.
+        if (state->cmdBuf.status < MTLCommandBufferStatusCommitted) {
+            [state->cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+                (void)cb;
+                Metal_SignalFrameSlot(state);
+            }];
+        } else {
             Metal_SignalFrameSlot(state);
-        }];
+        }
     }
     const auto commitStart = std::chrono::steady_clock::now();
     // BGRETURN: never present while backgrounded (occluded present
