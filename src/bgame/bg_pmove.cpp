@@ -2454,6 +2454,35 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
                 }
                 else
                     s_bit10HeldSince210 = 0;
+                // BUILD210 run210 log (Hamza: inspect sprint block in
+                // Campaign opening vs Vorkuta): once/sec while RUN held,
+                // name every sprint-start blocker so logs prove script
+                // flag vs stuck button vs speed/state, no guessing.
+                {
+                    static int s_run210LogAt = 0;
+                    if ( pm->cmd.button_bits.testBit(1u)
+                        && pm->cmd.serverTime - s_run210LogAt >= 1000 )
+                    {
+                        s_run210LogAt = pm->cmd.serverTime;
+                        printf("run210: t=%d pmFlags=0x%x cmdBits=0x%x bit10jump=%d bit11ads=%d forward=%d sprinting=%d sprintDelay=%d sprintCooldown=%d lastStart=%d lastEnd=%d maxLen=%d weaponstate=%d pmType=%d water=%d lean=%.2f interfering=%d stuckJump210=%d build=210\n",
+                            pm->cmd.serverTime, ps->pm_flags,
+                            pm->cmd.button_bits.array[0],
+                            pm->cmd.button_bits.testBit(0xAu) ? 1 : 0,
+                            pm->cmd.button_bits.testBit(0xBu) ? 1 : 0,
+                            pm->cmd.forwardmove,
+                            (ps->pm_flags & 0x8000) ? 1 : 0,
+                            ps->sprintState.sprintDelay,
+                            ps->sprintState.sprintCooldown,
+                            ps->sprintState.lastSprintStart,
+                            ps->sprintState.lastSprintEnd,
+                            ps->sprintState.sprintStartMaxLength,
+                            ps->weaponstate, ps->pm_type, ps->waterlevel,
+                            ps->leanf,
+                            PM_SprintStartInterferingButtons(ps, pm->cmd.forwardmove, &pm->cmd.button_bits) ? 1 : 0,
+                            stuckJump210 ? 1 : 0);
+                        fflush(stdout);
+                    }
+                }
                 bitarray<51> startBits210 = pm->cmd.button_bits;
                 if ( stuckJump210 )
                 {
