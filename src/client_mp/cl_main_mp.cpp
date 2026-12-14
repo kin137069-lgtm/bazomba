@@ -4245,7 +4245,12 @@ void __cdecl CL_startSingleplayer_f()
     }
 #if defined(KISAK_IOS)
     com_spMode = 1; com_spModeRequested = 1;
-    Com_Printf(14, "verdict: item=100 name=mp205 result=ARMED evidence=switchTo=SP com_spMode=1 build=206\n");
+    // Build 213 item108 mp213: MP menu script sets ui_changed_exe=1
+    // before startSingleplayer (retail: fresh SP exe defaults it 0).
+    // In-process switch must clear it or SCR_DrawScreenField never
+    // refreshes UI -> black screen + menu script reopen loop noise.
+    Dvar_SetBoolByName("ui_changed_exe", false);
+    Com_Printf(14, "verdict: item=108 name=mp213 result=ARMED evidence=switchTo=SP uiChangedExeCleared=1 build=213\n");
     Com_Error(ERR_DISCONNECT, "EXE_DISCONNECTEDFROMOWNLISTENSERVER");
 #else
     Sys_QuitAndStartProcess("CoDSP_rd.exe");
@@ -4281,7 +4286,15 @@ void __cdecl CL_startMultiplayer_f()
     }
 #endif
     com_spMode = 0; com_spModeRequested = 0;
-    Com_Printf(14, "verdict: item=100 name=mp205 result=ARMED evidence=tvMultiplayerClick=1 switchTo=MP com_spMode=0 quitHandoff=0 realMpMenu=ui_mp-main-main_text build=206\n");
+    // Build 213 item108 mp213: SP quit_to_mp menu script sets
+    // ui_changed_exe=1 before startmp (proven in en_patch_ui zone:
+    // "setdvar ui_changed_exe 1 ; uiScript sendMenuNotify startmp").
+    // Retail MP exe boots fresh with it 0; our in-process switch kept
+    // it 1, so SCR_DrawScreenField skipped UI_Refresh forever:
+    // black screen draws=0, Com_UpdateMenu reopened main every frame
+    // (sendMenuNotify/profile loop = broken noise). Clear it.
+    Dvar_SetBoolByName("ui_changed_exe", false);
+    Com_Printf(14, "verdict: item=108 name=mp213 result=ARMED evidence=tvMultiplayerClick=1 switchTo=MP uiChangedExeCleared=1 realMpMenu=ui_mp-main-main_text build=213\n");
     Com_Error(ERR_DISCONNECT, "EXE_DISCONNECTEDFROMOWNLISTENSERVER");
 #else
     Com_Printf(14, "SP startMultiplayer command: handing off to BlackOpsMP.exe\n");

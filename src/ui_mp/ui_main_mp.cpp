@@ -3291,7 +3291,16 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
             break;
         case UIMENU_MAIN:
             Key_SetCatcher(localClientNum, 16);
-            Menus_OpenByName(localClientNum, &uiInfo->uiDC, "main");
+            // Build 213 item108 mp213: Com_UpdateMenu calls this every
+            // frame while disconnected+not-fullscreen; reopening main
+            // each time reran its onOpen scripts (sendMenuNotify /
+            // profile dump / menu sfx loop = broken noise). Already
+            // open -> leave it alone.
+            {
+                menuDef_t *mainMenu213 = Menus_FindByName(&uiInfo->uiDC, "main");
+                if (!mainMenu213 || !Menus_MenuIsInStack(&uiInfo->uiDC, mainMenu213))
+                    Menus_OpenByName(localClientNum, &uiInfo->uiDC, "main");
+            }
             buf = Dvar_GetString("com_errorMessage");
             if ( strlen(buf) )
             {

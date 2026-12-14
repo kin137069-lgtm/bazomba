@@ -3753,6 +3753,11 @@ void __cdecl Com_AssetLoadUI()
     // claim. MP's build is unaffected either way and keeps exercising its own real, working
     // behavior when useFastFile is enabled.
 #endif
+    // Build 213 item108 mp213: belt-and-braces for the in-process
+    // SP<->MP switch -- ui_changed_exe is a fresh-exe-default-0 dvar
+    // the outgoing menu script sets to 1; never let it survive a
+    // frontend reload or UI_Refresh stays blocked (black screen).
+    Dvar_SetBoolByName("ui_changed_exe", false);
     if ( useFastFile->current.enabled )
     {
         Com_LoadCommonFastFile();
