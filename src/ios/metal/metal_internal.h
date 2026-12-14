@@ -92,6 +92,7 @@ struct MetalDeviceState {
     // helpers and already skips redundant sets; this cache is the second
     // line of defence and the source of truth for pipeline-state keys.
     DWORD renderState[256];                  // D3DRS_* values (0 = unset)
+    bool defaultsDone = false;               // FPS189: no per-draw hash-set lookup
     DWORD samplerState[20][32];              // [sampler][D3DSAMP_*]
     IDirect3DBaseTexture9 *boundTexture[20] = {}; // 16 PS + 4 VS samplers
     IDirect3DVertexBuffer9 *streamSource[4] = {};
@@ -292,6 +293,12 @@ struct MetalVertexDecl {
     unsigned count = 0;
     MTLVertexDescriptor *vertexDesc = nil;   // built at creation
     uint64_t contentHash = 0; // PIPEKEY: FNV over elements
+    // FPS189: derived once in Metal_BuildVertexDescriptor. The draw
+    // path used to re-read MTLVertexDescriptor layouts/attributes
+    // (93 ObjC descriptor accesses) on every draw.
+    unsigned summedStride[3] = {0, 0, 0};
+    unsigned streamMask = 0;     // streams named by any element
+    unsigned attrStreamMask = 0; // streams referenced by an attribute
 };
 
 // Shader (VS or PS). Holds the translated MSL source + compiled library +

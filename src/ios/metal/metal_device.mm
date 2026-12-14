@@ -871,7 +871,6 @@ bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
 // Read by the Metal scopelog line in Metal_EndFrameBookkeeping.
 float s_lastHalfPixelX = 0.0f;
 float s_lastHalfPixelY = 0.0f;
-std::unordered_set<MetalDeviceState *> s_defaultsDone;
 
 // Single cached swap chain (the app creates one device).
 MetalSwapChain *s_swapChain = nullptr;
@@ -890,9 +889,9 @@ void Metal_InvalidatePipeline(MetalDeviceState *state)
 // SetRenderState afterwards.
 void Metal_EnsureStateDefaults(MetalDeviceState *state)
 {
-    if (!state || s_defaultsDone.count(state))
+    if (!state || state->defaultsDone)
         return;
-    s_defaultsDone.insert(state);
+    state->defaultsDone = true;
     DWORD *rs = state->renderState;
     rs[D3DRS_ZENABLE] = D3DZB_TRUE;
     rs[D3DRS_FILLMODE] = D3DFILL_SOLID;
@@ -975,6 +974,7 @@ uint64_t Metal_ShaderIdentity(const MetalShader *sh, uint32_t *compiledOut)
 }
 std::atomic<uint64_t> s_nextShaderId{1};
 unsigned s_pipeHits = 0, s_pipeMisses = 0, s_pipeNilHits = 0, s_pipeAbaGuard = 0;
+unsigned s_fps189DeclHits = 0, s_fps189TexHits = 0, s_fps189SampHits = 0;
 // LOGSYS cause counters defined at global scope below (extern in
 // metal_internal.h; defining them in this anonymous namespace made
 // every use ambiguous).
@@ -1009,6 +1009,15 @@ struct Metal_PipelineKeyData {
 // replayed tuple lands under exactly the key play will request.
 // Callers pass blend already alpha-resolved; disabled blend is
 // canonicalized here, matching Metal_NormalizeBlend.
+// FPS189: splitmix-style field mixing replaces byte-at-a-time FNV
+// over 60-80 byte key structs on every draw. Cache-local identity
+// only; journal tuples store fields and recompute through here.
+static inline uint64_t Metal_Mix64(uint64_t h, uint64_t v) {
+    uint64_t z = h + v + 0x9e3779b97f4a7c15ull;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
 uint64_t Metal_PipelineKeyFromFields(uint64_t vs, uint64_t ps, uint64_t decl,
                                      const unsigned strides[3],
                                      uint32_t colorFmt, uint32_t depthFmt,
@@ -1039,7 +1048,13 @@ uint64_t Metal_PipelineKeyFromFields(uint64_t vs, uint64_t ps, uint64_t decl,
     d.srcBlend = srcRGB; d.dstBlend = dstRGB; d.blendOp = opRGB;
     d.srcBlendAlpha = srcA; d.dstBlendAlpha = dstA; d.blendOpAlpha = opA;
     d.colorWriteMask = writeMask;
-    return Metal_Fnv1a(&d, sizeof(d)) | 1ull; // 0 is the dirty marker
+    uint64_t h = 1469598103934665603ull;
+    h = Metal_Mix64(h, d.vs); h = Metal_Mix64(h, d.ps); h = Metal_Mix64(h, d.decl);
+    h = Metal_Mix64(h, ((uint64_t)d.rtFormat << 32) | d.depthFormat);
+    h = Metal_Mix64(h, ((uint64_t)d.streamStride0 << 42) ^ ((uint64_t)d.streamStride1 << 21) ^ d.streamStride2);
+    h = Metal_Mix64(h, ((uint64_t)d.blendEnable << 56) ^ ((uint64_t)d.srcBlend << 42) ^ ((uint64_t)d.dstBlend << 28) ^ ((uint64_t)d.blendOp << 14) ^ d.colorWriteMask);
+    h = Metal_Mix64(h, ((uint64_t)d.srcBlendAlpha << 42) ^ ((uint64_t)d.dstBlendAlpha << 28) ^ ((uint64_t)d.blendOpAlpha << 14));
+    return h | 1ull; // 0 is the dirty marker
 }
 
 uint64_t Metal_PipelineKey(MetalDeviceState *state)
@@ -1053,21 +1068,11 @@ uint64_t Metal_PipelineKey(MetalDeviceState *state)
     MetalVertexDecl *decl = state->vertexDecl
         ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
     if (decl && decl->vertexDesc) {
+        ++s_fps189DeclHits;
         for (unsigned sIdx = 0; sIdx < 3; ++sIdx) {
-            const unsigned summed =
-                (unsigned)decl->vertexDesc.layouts[sIdx].stride;
+            const unsigned summed = decl->summedStride[sIdx];
             unsigned eff = (strides[sIdx] && summed) ? strides[sIdx] : summed;
-            if (eff) {
-                bool used = false;
-                for (unsigned a = 0; a < 31; ++a) {
-                    if (decl->vertexDesc.attributes[a].format != MTLVertexFormatInvalid &&
-                        decl->vertexDesc.attributes[a].bufferIndex == sIdx) {
-                        used = true;
-                        break;
-                    }
-                }
-                if (!used) eff = 0;
-            }
+            if (eff && !(decl->attrStreamMask & (1u << sIdx))) eff = 0;
             strides[sIdx] = eff;
         }
     }
@@ -1128,7 +1133,12 @@ uint64_t Metal_DepthStencilKey(MetalDeviceState *state)
     d.ccwFail = rs[D3DRS_CCW_STENCILFAIL];
     d.ccwZFail = rs[D3DRS_CCW_STENCILZFAIL];
     d.ccwPass = rs[D3DRS_CCW_STENCILPASS];
-    return Metal_Fnv1a(&d, sizeof(d)) | 1ull;
+    uint64_t h = 1469598103934665603ull;
+    h = Metal_Mix64(h, ((uint64_t)d.zEnable << 42) ^ ((uint64_t)d.zFunc << 28) ^ ((uint64_t)d.zWrite << 14) ^ d.stencilEnable);
+    h = Metal_Mix64(h, ((uint64_t)d.func << 42) ^ ((uint64_t)d.fail << 28) ^ ((uint64_t)d.zfail << 14) ^ d.pass);
+    h = Metal_Mix64(h, ((uint64_t)d.mask << 32) | d.writeMask);
+    h = Metal_Mix64(h, ((uint64_t)d.twoSided << 56) ^ ((uint64_t)d.ccwFunc << 42) ^ ((uint64_t)d.ccwFail << 28) ^ ((uint64_t)d.ccwZFail << 14) ^ d.ccwPass);
+    return h | 1ull;
 }
 
 void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline)
@@ -1219,20 +1229,9 @@ void Metal_EffectiveStrides(MetalVertexDecl *decl, const unsigned strides[3],
                             unsigned effective[3])
 {
     for (unsigned s = 0; s < 3; ++s) {
-        const unsigned summed = (unsigned)decl->vertexDesc.layouts[s].stride;
+        const unsigned summed = decl->summedStride[s];
         unsigned eff = (strides[s] && summed) ? strides[s] : summed;
-        if (eff) {
-            bool used = false;
-            for (unsigned a = 0; a < 31; ++a) {
-                if (decl->vertexDesc.attributes[a].format != MTLVertexFormatInvalid &&
-                    decl->vertexDesc.attributes[a].bufferIndex == s) {
-                    used = true;
-                    break;
-                }
-            }
-            if (!used)
-                eff = 0;
-        }
+        if (eff && !(decl->attrStreamMask & (1u << s))) eff = 0;
         effective[s] = eff;
     }
 }
@@ -1583,7 +1582,7 @@ MTLRenderPipelineDescriptor *Metal_MakePipelineDescriptor(
     Metal_EffectiveStrides(decl, strides, effective);
     for (unsigned s = 0; s < 3; ++s) {
         const unsigned live = strides[s];
-        const unsigned summed = (unsigned)decl->vertexDesc.layouts[s].stride;
+        const unsigned summed = decl->summedStride[s];
         if (live && !summed) {
             // VDESCFIX: the live SetStreamSource stride is STALE \u2014 the
             // declaration has no attributes on this stream, so setting a
@@ -2332,6 +2331,20 @@ static void *s_texKeyRT = nullptr, *s_texKeyDS = nullptr;
 static __strong id<MTLTexture> s_texBound[20];
 static __strong id<MTLSamplerState> s_sampBound[20];
 static bool s_texCacheValid = false;
+// FPS189 resolved-binding cache. Identity resolutions only: depth-copy
+// and feedback-fallback results are never cached, so those guards stay
+// exact. A hit still verifies handle + RT/DS handles + RT/DS textures
+// + the source MTLTexture, so upload recreation cannot go stale. This
+// removes a registry mutex + hash-set lookup and a sampler hash-map
+// lookup from every used slot of every draw (Cuba: ~6600 draws/frame).
+static void *s_texResolvedHandle[20] = {};
+static void *s_texResolvedRT[20] = {};
+static void *s_texResolvedDS[20] = {};
+static __strong id<MTLTexture> s_texResolved[20];
+static __strong id<MTLTexture> s_texResolvedRTTex[20];
+static __strong id<MTLTexture> s_texResolvedDSTex[20];
+static DWORD s_sampWords[20][9] = {};
+static bool s_sampWordsValid[20] = {};
 // FPS188: log-proven CPU submission cost (Cuba 6600 draws/frame,
 // only ~175k tris, 30 FPS; high-end theater median 30 at 1421 draws).
 // Cache every unchanged encoder bind and skip shader-unused slots.
@@ -2366,18 +2379,75 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
     MetalShader *fpsVs = state->vertexShader ? Metal_Unwrap<MetalShader>(state->vertexShader) : nullptr;
     const uint32_t fpsMask = (fpsPs ? (fpsPs->samplerMask & 0xFFFFu) : 0xFFFFu) |
                              (fpsVs ? ((fpsVs->samplerMask & 0xFu) << 16) : 0xF0000u);
+    MetalSurface *rtSurf = state->renderTarget ? Metal_Unwrap<MetalSurface>(state->renderTarget) : nullptr;
+    MetalSurface *dsSurf = state->depthStencil ? Metal_Unwrap<MetalSurface>(state->depthStencil) : nullptr;
+    id<MTLTexture> rtTex = rtSurf ? rtSurf->tex : nil;
+    id<MTLTexture> dsTex = dsSurf ? dsSurf->tex : nil;
+    static const unsigned kSampWordIdx[9] = {
+        D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER,
+        D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_ADDRESSW,
+        D3DSAMP_MAXANISOTROPY, D3DSAMP_MIPMAPLODBIAS, D3DSAMP_BORDERCOLOR
+    };
     for (unsigned i = 0; i < 20; ++i) {
         if (!(fpsMask & (1u << i))) { ++s_fps188SlotsSkipped; continue; }
-        // Resolve every used slot (guards/feedback/upload recreation stay
-        // exact); only the encoder call is skipped when unchanged.
-        id<MTLTexture> tex = Metal_TextureForBinding(state, state->boundTexture[i]);
+        IDirect3DBaseTexture9 *handle = state->boundTexture[i];
+        id<MTLTexture> tex = nil;
+        // Bound slots hold a ref (BOUNDFIX BindSlot is the only writer),
+        // so unwrapping a bound handle on a cache hit is safe.
+        if (handle && s_texResolved[i] &&
+            s_texResolvedHandle[i] == (void *)handle &&
+            s_texResolvedRT[i] == (void *)state->renderTarget &&
+            s_texResolvedDS[i] == (void *)state->depthStencil &&
+            s_texResolvedRTTex[i] == rtTex && s_texResolvedDSTex[i] == dsTex) {
+            MetalTexture *mt = Metal_Unwrap<MetalTexture>(handle);
+            if (mt && mt->tex && mt->tex == s_texResolved[i]) {
+                tex = s_texResolved[i];
+                ++s_fps189TexHits;
+            }
+        }
+        if (!tex) {
+            tex = Metal_TextureForBinding(state, handle);
+            // Cache identity resolutions only. A non-fallback result
+            // proves the handle was live; depth-copy/feedback results
+            // (tex != mt->tex) stay uncached and re-resolve every draw.
+            bool cached = false;
+            if (handle && tex && tex != Metal_FallbackTexture(state)) {
+                MetalTexture *mt = Metal_Unwrap<MetalTexture>(handle);
+                if (mt && mt->tex == tex) {
+                    s_texResolvedHandle[i] = (void *)handle;
+                    s_texResolvedRT[i] = (void *)state->renderTarget;
+                    s_texResolvedDS[i] = (void *)state->depthStencil;
+                    s_texResolved[i] = tex;
+                    s_texResolvedRTTex[i] = rtTex;
+                    s_texResolvedDSTex[i] = dsTex;
+                    cached = true;
+                }
+            }
+            if (!cached) {
+                s_texResolvedHandle[i] = nullptr;
+                s_texResolved[i] = nil;
+            }
+        }
         if (tex != s_texBound[i]) {
             if (i < 16) [enc setFragmentTexture:tex atIndex:i];
             else [enc setVertexTexture:tex atIndex:i];
             s_texBound[i] = tex;
         }
-        s_texKeyHandle[i] = (void *)state->boundTexture[i];
-        id<MTLSamplerState> sampler = Metal_SamplerFor(state, i);
+        s_texKeyHandle[i] = (void *)handle;
+        DWORD words[9];
+        for (unsigned w = 0; w < 9; ++w) words[w] = state->samplerState[i][kSampWordIdx[w]];
+        id<MTLSamplerState> sampler = nil;
+        if (s_sampWordsValid[i] && s_sampBound[i] &&
+            std::memcmp(s_sampWords[i], words, sizeof(words)) == 0) {
+            sampler = s_sampBound[i];
+            ++s_fps189SampHits;
+        } else {
+            sampler = Metal_SamplerFor(state, i);
+            if (sampler) {
+                std::memcpy(s_sampWords[i], words, sizeof(words));
+                s_sampWordsValid[i] = true;
+            }
+        }
         if (sampler && sampler != s_sampBound[i]) {
             if (i < 16) [enc setFragmentSamplerState:sampler atIndex:i];
             else [enc setVertexSamplerState:sampler atIndex:i];
@@ -2608,15 +2678,7 @@ void Metal_BindShaderUniforms(MetalDeviceState *state)
 // Streams used by the current declaration (bitmask over streams 0..2).
 unsigned Metal_DeclStreamMask(MetalVertexDecl *decl)
 {
-    unsigned mask = 0;
-    if (!decl)
-        return mask;
-    for (unsigned i = 0; i < decl->count; ++i) {
-        const unsigned s = decl->elements[i].Stream;
-        if (s < 3)
-            mask |= (1u << s);
-    }
-    return mask;
+    return decl ? decl->streamMask : 0;
 }
 
 // Bind streamSource buffers for streams 0..2. startVertex (DrawPrimitive)
@@ -2629,9 +2691,8 @@ bool Metal_BindVertexBuffers(MetalDeviceState *state, UINT startVertex)
     const unsigned usedMask = Metal_DeclStreamMask(decl);
     // Decl strides per stream (from the vertex descriptor layouts).
     unsigned declStride[3] = {0, 0, 0};
-    if (decl && decl->vertexDesc) {
-        for (unsigned s = 0; s < 3; ++s)
-            declStride[s] = (unsigned)decl->vertexDesc.layouts[s].stride;
+    if (decl) {
+        for (unsigned s = 0; s < 3; ++s) declStride[s] = decl->summedStride[s];
     }
     for (unsigned s = 0; s < 3; ++s) {
         if (!(usedMask & (1u << s)))
@@ -2715,6 +2776,7 @@ bool Metal_BindVertexBuffers(MetalDeviceState *state, UINT startVertex)
 // namespace (internal linkage); this wrapper is the externally
 // visible symbol. Named *Impl above so the two do not collide.
 extern "C" void Metal_Fps188Counts(unsigned *slots, unsigned *binds) { *slots = s_fps188SlotsSkipped; *binds = s_fps188BindsSkipped; }
+extern "C" void Metal_Fps189Counts(unsigned *tex, unsigned *samp, unsigned *decl) { *tex = s_fps189TexHits; *samp = s_fps189SampHits; *decl = s_fps189DeclHits; }
 void Metal_DiagSessionTotals(void)
 {
     Metal_DiagSessionTotalsImpl();
@@ -4772,9 +4834,13 @@ void Metal_BuildVertexDescriptor(MetalVertexDecl *decl)
 {
     MTLVertexDescriptor *vd = [[MTLVertexDescriptor alloc] init];
     unsigned stride[3] = {0, 0, 0};
+    decl->streamMask = 0;
+    decl->attrStreamMask = 0;
+    decl->summedStride[0] = decl->summedStride[1] = decl->summedStride[2] = 0;
     static bool loggedSkip = false;
     for (unsigned i = 0; i < decl->count; ++i) {
         const D3DVERTEXELEMENT9 &e = decl->elements[i];
+        if (e.Stream < 3) decl->streamMask |= (1u << e.Stream);
         if (e.Stream > 2) {
             if (!loggedSkip) {
                 loggedSkip = true;
@@ -4803,9 +4869,11 @@ void Metal_BuildVertexDescriptor(MetalVertexDecl *decl)
         vd.attributes[loc].format = format;
         vd.attributes[loc].offset = e.Offset;
         vd.attributes[loc].bufferIndex = e.Stream;
+        decl->attrStreamMask |= (1u << e.Stream);
         stride[e.Stream] += size;
     }
     for (unsigned s = 0; s < 3; ++s) {
+        decl->summedStride[s] = stride[s];
         if (stride[s] > 0) {
             vd.layouts[s].stride = stride[s];
             vd.layouts[s].stepFunction = MTLVertexStepFunctionPerVertex;
