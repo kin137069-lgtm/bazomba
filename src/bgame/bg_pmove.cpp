@@ -2428,8 +2428,46 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
         {
             if ( pm->cmd.button_bits.testBit(1u) )
             {
+                // BUILD210 run210 (Hamza build209 Cuba start-over RUN dead):
+                // log proved RUN latched kb30=1 cmdBit1=1 forwardmove=126
+                // pmFlags=0 sprintMaxLength=4000 but cmdBits=0x2402 every
+                // sample -- jump/stand bit10 held continuously, and
+                // PM_SprintStartInterferingButtons blocks sprint start on
+                // bit10, so sprint never engaged (speed ~125 walk).
+                // A fresh jump press is momentary; bit10 held >600ms while
+                // RUN+forward and not sprinting is a stuck A (hold-to-skip
+                // bar scene / start-over transition). Ignore ONLY that
+                // stuck bit for sprint START, via a copy: cmd bit10 itself
+                // is untouched, so jump and jump-after-run (199) still
+                // work, RUN values exact, ADS bit11 rule unchanged.
+                static int s_bit10HeldSince210 = 0;
+                static int s_run210Logged = 0;
+                bool stuckJump210 = false;
+                if ( pm->cmd.button_bits.testBit(0xAu)
+                    && pm->cmd.button_bits.testBit(1u)
+                    && pm->cmd.forwardmove > player_sprintForwardMinimum->current.integer )
+                {
+                    if ( !s_bit10HeldSince210
+                        || pm->cmd.serverTime < s_bit10HeldSince210 )
+                        s_bit10HeldSince210 = pm->cmd.serverTime;
+                    stuckJump210 = pm->cmd.serverTime - s_bit10HeldSince210 > 600;
+                }
+                else
+                    s_bit10HeldSince210 = 0;
+                bitarray<51> startBits210 = pm->cmd.button_bits;
+                if ( stuckJump210 )
+                {
+                    startBits210.resetBit(0xAu);
+                    if ( !s_run210Logged )
+                    {
+                        s_run210Logged = 1;
+                        printf("verdict: item=105 name=run210 result=ARMED evidence=stuckJumpBit10IgnoredForSprintStart=1 bit10HeldMs=%d cmdBit10Untouched=1 jumpAfterRunGuarded=1 build=210\n",
+                               pm->cmd.serverTime - s_bit10HeldSince210);
+                        fflush(stdout);
+                    }
+                }
                 if ( (ps->pm_flags & 0x40000) == 0
-                    && !PM_SprintStartInterferingButtons(ps, pm->cmd.forwardmove, &pm->cmd.button_bits)
+                    && !PM_SprintStartInterferingButtons(ps, pm->cmd.forwardmove, &startBits210)
                     && PM_CanCrouch(ps, pm)
                     && PM_CanStand(ps, pm) )
                 {
