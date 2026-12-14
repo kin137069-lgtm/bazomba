@@ -50,15 +50,31 @@ void __cdecl R_BuildQuadStampCodeMeshVerts(
     float leftUp[3]; // [esp+1A4h] [ebp-Ch]
 
 #ifdef KISAK_IOS
-    { /*GLOWDOWN stringsprobe: corona+streak refuted; next mechanism fx
-         sprite quad geometry — a stretched quad reads as a string.
-         Count + widest left/up + material, 1/s window via counter.*/
-      static unsigned s_n=0; static float s_maxL=0,s_maxU=0; static const char *s_mat="?";
+    { /*DETAIL187 whitestrings187: log only, no renderer fix.
+         A stretched sprite quad reads as a string, so record the
+         aspect extremes that prove it: left/up lengths, ratio,
+         extreme-aspect count (>8:1 either way), non-finite/zero
+         axes, widest material + its origin/rgba/uv. Corona and
+         streak state are logged in their own paths; photo decides.*/
+      static unsigned s_n=0,s_extreme=0,s_bad=0;
+      static float s_maxL=0,s_maxU=0,s_maxRatio=0;
+      static const char *s_mat="?";
+      static float s_org[3]={0,0,0}; static unsigned s_rgba=0;
+      static int s_uv[4]={0,0,0,0};
       float ll=left[0]*left[0]+left[1]*left[1]+left[2]*left[2];
       float uu=up[0]*up[0]+up[1]*up[1]+up[2]*up[2];
-      ++s_n; if(ll>s_maxL){s_maxL=ll; s_mat=(material&&material->info.name)?material->info.name:"?";}
+      float lenL=sqrtf(ll), lenU=sqrtf(uu);
+      float ratio=(lenL>0.001f&&lenU>0.001f)?(lenL>lenU?lenL/lenU:lenU/lenL):0.0f;
+      ++s_n;
+      if(!(ll>=0.0f)||!(uu>=0.0f)||lenL<=0.001f||lenU<=0.001f) ++s_bad;
+      if(ratio>8.0f) ++s_extreme;
+      if(ll>s_maxL){s_maxL=ll; s_mat=(material&&material->info.name)?material->info.name:"?";
+        s_org[0]=origin[0]; s_org[1]=origin[1]; s_org[2]=origin[2];
+        s_rgba=rgbaColor?((unsigned)rgbaColor[0]|((unsigned)rgbaColor[1]<<8)|((unsigned)rgbaColor[2]<<16)|((unsigned)rgbaColor[3]<<24)):0;
+        s_uv[0]=s0; s_uv[1]=t0; s_uv[2]=s1; s_uv[3]=t1;}
       if(uu>s_maxU)s_maxU=uu;
-      if(s_n>=600){ Com_Printf(14, "stringsprobe: sprites=%u maxLeft=%.1f maxUp=%.1f widestMat=%s corona=stock streak=stock verdict=item2-white-strings build=AIMRED tangent=reverted\n",s_n,sqrtf(s_maxL),sqrtf(s_maxU),s_mat); s_n=0;s_maxL=0;s_maxU=0; } }
+      if(ratio>s_maxRatio)s_maxRatio=ratio;
+      if(s_n>=600){ Com_Printf(14, "stringsprobe: sprites=%u maxLeft=%.1f maxUp=%.1f maxRatio=%.1f extremeAspect=%u badAxis=%u widestMat=%s origin=(%.0f,%.0f,%.0f) rgba=0x%08x uv=(%d,%d,%d,%d) corona=stock streak=logged verdict=item73-whitestrings187 build=187 rendererFix=0\n",s_n,sqrtf(s_maxL),sqrtf(s_maxU),s_maxRatio,s_extreme,s_bad,s_mat,s_org[0],s_org[1],s_org[2],s_rgba,s_uv[0],s_uv[1],s_uv[2],s_uv[3]); s_n=0;s_extreme=0;s_bad=0;s_maxL=0;s_maxU=0;s_maxRatio=0; } }
 #endif
     if ( R_ReserveCodeMeshVerts(4, &baseVertex) && R_ReserveCodeMeshIndices(6, &indices) )
     {

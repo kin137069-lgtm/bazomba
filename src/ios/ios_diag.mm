@@ -765,60 +765,120 @@ void IOS_DiagRunButton(void *runButton, int runHiddenFlag) {
 // second's evidence (pipeline compiles, memory, low power, draws).
 extern "C" void IOS_FpsLogTick(void) {
     static unsigned s_lastP = 0, s_lastF = 0, s_lastMiss = 0, s_lastEvict = 0;
+    static unsigned s_lastHit = 0, s_lastDistinct = 0;
+    static uint64_t s_lastBuildUs = 0, s_lastSerUs = 0, s_lastWaitUs = 0;
     static CFAbsoluteTime s_lastT = 0;
     unsigned curP = Metal_GetPresentedFrameCount();
     unsigned curF = Metal_GetFrameIndex();
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (s_lastT == 0) { s_lastP = curP; s_lastF = curF; s_lastT = now; return; }
+    if (s_lastT == 0) {
+        unsigned h=0,m=0,e=0,d=0,z=0,c=0;
+        Metal_GetPipelineCacheCounts(&h,&m,&e,&d,&z,&c);
+        s_lastP = curP; s_lastF = curF; s_lastHit = h; s_lastMiss = m;
+        s_lastEvict = e; s_lastDistinct = d;
+        s_lastBuildUs = g_logPipeBuildUs.load(std::memory_order_relaxed);
+        s_lastSerUs = g_logSerializeUsTotal.load(std::memory_order_relaxed);
+        s_lastWaitUs = g_logPresentWaitUs.load(std::memory_order_relaxed);
+        s_lastT = now; return;
+    }
     double dt = now - s_lastT;
     if (dt < 0.9) return;
-    double presentFps = (double)(curP - s_lastP) / dt;
-    double frameFps = (double)(curF - s_lastF) / dt;
+    unsigned presentedDelta = curP - s_lastP;
+    unsigned frameDelta = curF - s_lastF;
+    unsigned droppedDelta = frameDelta > presentedDelta ? frameDelta - presentedDelta : 0;
+    double presentFps = (double)presentedDelta / dt;
+    double frameFps = (double)frameDelta / dt;
     double frameMs = frameFps > 0 ? 1000.0 / frameFps : 0.0;
+    double presentMs = presentFps > 0 ? 1000.0 / presentFps : 0.0;
     unsigned hit=0,miss=0,evict=0,distinct=0,size=0,cap=0;
     Metal_GetPipelineCacheCounts(&hit,&miss,&evict,&distinct,&size,&cap);
+    unsigned dHit = hit - s_lastHit;
     unsigned dMiss = miss - s_lastMiss, dEvict = evict - s_lastEvict;
+    unsigned dDistinct = distinct - s_lastDistinct;
+    uint64_t buildUs = g_logPipeBuildUs.load(std::memory_order_relaxed);
+    uint64_t serUs = g_logSerializeUsTotal.load(std::memory_order_relaxed);
+    uint64_t waitUs = g_logPresentWaitUs.load(std::memory_order_relaxed);
+    double pipeBuildMs = (buildUs - s_lastBuildUs) / 1000.0;
+    double serializeMs = (serUs - s_lastSerUs) / 1000.0;
+    double presentWaitMs = (waitUs - s_lastWaitUs) / 1000.0;
+    double windowMs = dt * 1000.0;
     unsigned draws = Metal_GetLastFrameDraws();
     int lowPower = [NSProcessInfo processInfo].lowPowerModeEnabled ? 1 : 0;
-    // BUILD186 heat/FPS (JOJO: heats super fast, FPS fluctuates):
-    // log thermalState (0 nominal,1 fair,2 serious,3 critical) every
-    // second so the next logs prove heat throttling instead of
-    // guessing. No FPS cap (FPSFREE order stands), no quality cut.
     int thermal = (int)[NSProcessInfo processInfo].thermalState;
+    int resChoice = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"BO1Resolution"];
+    int maxFps = (int)[UIScreen mainScreen].maximumFramesPerSecond;
     char mb[64]="?"; const char *cx="menu";
     Metal_CurrentMapAndContext(mb, sizeof(mb), &cx);
+    /*DETAIL187 (Hamza: detailed log for white strings, frame drops,
+      low FPS even on high-end devices, lag and everything about the
+      frame rate; graphical glitches NOT fixed this round): one
+      fps1s line every second now separates rendered frames from
+      presented frames (dropped = rendered - presented), and names
+      where the second went: pipeline build ms, archive serialize
+      ms, present/drawable wait ms, cache hit/miss/evict/distinct,
+      draws, memory split, thermal, low power, resolution choice
+      and panel refresh. Cause is picked from the biggest measured
+      consumer first, so a high-end phone at low FPS proves whether
+      it is compile, present wait, memory, heat, draws, or plain
+      CPU/GPU frame cost. Log only; no renderer behaviour change,
+      no FPS cap, no quality cut, RUN/arrows/controller untouched.*/
     const char *cause = "none";
-    if (presentFps > 0 && presentFps < 30.0) {
-        if (dMiss > 0 || dEvict > 0) cause = "shader-compile-cache-thrash";
+    if (presentFps > 0 && (presentFps < 30.0 || droppedDelta >= 5)) {
+        if (pipeBuildMs > windowMs * 0.15) cause = "pipeline-build";
+        else if (presentWaitMs > windowMs * 0.15) cause = "present-wait";
+        else if (serializeMs > windowMs * 0.10) cause = "archive-serialize";
+        else if (dEvict > 0 && dMiss > 0) cause = "shader-compile-cache-thrash";
         else if (s_lastAvailMB > 0 && s_lastAvailMB < 300) cause = "memory-pressure";
         else if (thermal >= 2) cause = "thermal-throttle";
         else if (lowPower) cause = "low-power-mode";
         else if (draws > 4000) cause = "gpu-draws";
         else cause = "cpu-or-gpu-frame-cost";
     } else if (lowPower && presentFps > 0 && presentFps < 45.0) cause = "low-power-mode";
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f draws=%u dMiss=%u dEvict=%u pipeSize=%u footprintMB=%llu availMB=%llu lowPower=%d thermal=%d map=%s context=%s lagCause=%s build=186",
-        presentFps, frameFps, frameMs, draws, dMiss, dEvict, size,
+    else if (thermal >= 2 && presentFps > 0 && presentFps < 45.0) cause = "thermal-throttle";
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s build=187",
+        presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
+        droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
+        pipeBuildMs, serializeMs, presentWaitMs,
         (unsigned long long)s_lastFootprintMB, (unsigned long long)s_lastAvailMB,
-        lowPower, thermal, mb, cx, cause);
+        (unsigned long long)s_lastInternalMB, (unsigned long long)s_lastCompressedMB,
+        (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
+        lowPower, thermal, resChoice, maxFps, mb, cx, cause);
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
         IOS_Verdict(66, "heat186", "ARMED", "thermalInFps1s=1 fpsCap=0 qualityCut=0 build=186");
-        IOS_Verdict(69, "glitch186", "ARMED", "firefightPipelineSpikeLog=1 rendererGuess=0 photoDecides=1 build=186"); }
-    /*GLITCH186 (JOJO: graphical glitches in intense firefights, no
-      photo/log of the glitch yet): capture pipeline compile/evict
-      spikes during gameplay at most every 30s so the next logs +
-      photo prove the cause. No renderer change guessed here;
-      white-strings/streak changes stay avoided/backed-up.*/
+        IOS_Verdict(69, "glitch186", "ARMED", "firefightPipelineSpikeLog=1 rendererGuess=0 photoDecides=1 build=186");
+        IOS_Verdict(71, "fpsdetail187", "ARMED", "presentedVsRendered=1 dropped=1 pipeBuildMs=1 serializeMs=1 presentWaitMs=1 cacheHitMissEvict=1 memorySplit=1 thermal=1 res=1 maxFps=1 graphicalFix=0 build=187");
+        IOS_Verdict(73, "whitestrings187", "ARMED", "spriteAspect=1 coronaDetail=1 streakState=1 rendererFix=0 photoDecides=1 build=187"); }
+    /*GLITCH186: pipeline spikes in gameplay, at most every 30s.
+      No renderer change guessed; graphical fix is for another time.*/
     if (cx && cx[0] == 'g' && (dMiss > 0 || dEvict > 0)) {
         static CFAbsoluteTime s_lastGlitchLog = 0;
         if (now - s_lastGlitchLog >= 30.0) { s_lastGlitchLog = now;
             IOS_Verdict(69, "glitch186", "ARMED",
-                "map=%s fps=%.1f draws=%u dMiss=%u dEvict=%u pipeSize=%u thermal=%d build=186",
+                "map=%s fps=%.1f draws=%u dMiss=%u dEvict=%u pipeSize=%u thermal=%d build=187",
                 mb, presentFps, draws, dMiss, dEvict, size, thermal);
         }
     }
-    s_lastP = curP; s_lastF = curF; s_lastMiss = miss; s_lastEvict = evict; s_lastT = now;
+    /*DETAIL187 frame-drop event: the exact second FPS fell, with the
+      measured consumers, throttled to one verdict per 5s in game.*/
+    if (cx && cx[0] == 'g' && presentFps > 0 &&
+        (presentFps < 30.0 || droppedDelta >= 5)) {
+        static CFAbsoluteTime s_lastDropLog = 0;
+        if (now - s_lastDropLog >= 5.0) { s_lastDropLog = now;
+            IOS_Verdict(72, "framedrop187", "FAIL",
+                "map=%s presentFps=%.1f frameMs=%.1f dropped=%u draws=%u dMiss=%u dEvict=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu thermal=%d lowPower=%d res=%d maxFps=%d lagCause=%s build=187",
+                mb, presentFps, frameMs, droppedDelta, draws, dMiss, dEvict,
+                pipeBuildMs, serializeMs, presentWaitMs,
+                (unsigned long long)s_lastFootprintMB,
+                (unsigned long long)s_lastAvailMB,
+                thermal, lowPower, resChoice, maxFps, cause);
+        }
+    }
+    s_lastP = curP; s_lastF = curF; s_lastHit = hit; s_lastMiss = miss;
+    s_lastEvict = evict; s_lastDistinct = distinct;
+    s_lastBuildUs = buildUs; s_lastSerUs = serUs; s_lastWaitUs = waitUs;
+    s_lastT = now;
 }
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();

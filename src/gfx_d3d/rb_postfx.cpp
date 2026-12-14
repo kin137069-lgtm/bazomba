@@ -1917,6 +1917,20 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
                        viewInfo->bloom.bloomCurveBreakpoint[3]);
         }
 #ifdef KISAK_IOS
+        /*DETAIL187 whitestrings187 streak state, log only, every
+          10s: whether the streak ran this frame and the bloom
+          breakpoint, so a white-string photo can be matched to
+          streak on/off in the same session. No streak change.*/
+        { static int s_streak187Last = 0; int now187 = Sys_Milliseconds();
+          if (now187 - s_streak187Last >= 10000) { s_streak187Last = now187;
+            Com_Printf(14, "streak187: skipped=%d frontend=%d bp=(%.3f,%.3f,%.3f,%.3f) verdict=item73-whitestrings187 build=187 rendererFix=0\n",
+                       streakSkipped ? 1 : 0, IOS_IsFrontendMap() ? 1 : 0,
+                       viewInfo->bloom.bloomCurveBreakpoint[0],
+                       viewInfo->bloom.bloomCurveBreakpoint[1],
+                       viewInfo->bloom.bloomCurveBreakpoint[2],
+                       viewInfo->bloom.bloomCurveBreakpoint[3]); } }
+#endif
+#ifdef KISAK_IOS
         static bool s_redStringsVerdictLogged = false;
         if ( streakSkipped && !s_redStringsVerdictLogged )
         {

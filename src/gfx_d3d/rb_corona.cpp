@@ -72,7 +72,21 @@ void __cdecl RB_DrawCoronas(unsigned int localClientNum)
     else
         coronaMaterial = rgp.lightCoronaMaterial;
 #ifdef KISAK_IOS
-    { static int s_last=0; int now=Sys_Milliseconds(); if(now-s_last>=1000){s_last=now; float sv=0,mr=0; int act=0; for(i=0;i<16;++i) if(state->active[i].inUse){act++; sv+=state->active[i].currentVisibility; if(state->active[i].info&&state->active[i].info->radius>mr)mr=state->active[i].info->radius;} Com_Printf(14,"coronatest: active=%d pending=%d sumVis=%.2f maxRadius=%.1f mat=%s skipped=0\n",act,state->numPending,sv,mr,coronaMaterial&&coronaMaterial->info.name?coronaMaterial->info.name:"(null)");} }
+    { /*DETAIL187 whitestrings187 corona detail, log only: active/
+         pending, visibility sum/max, target sum, radius and
+         intensity maxima, brightest vis*intensity product. Stock
+         corona drawing unchanged (refuted mechanism, revert rule).*/
+      static int s_last=0; int now=Sys_Milliseconds();
+      if(now-s_last>=1000){s_last=now; float sv=0,mr=0,mv=0,mt=0,mi=0,mb2=0; int act=0;
+        for(i=0;i<16;++i) if(state->active[i].inUse){act++;
+          sv+=state->active[i].currentVisibility;
+          if(state->active[i].currentVisibility>mv)mv=state->active[i].currentVisibility;
+          mt+=state->active[i].targetVisibility;
+          if(state->active[i].info){ if(state->active[i].info->radius>mr)mr=state->active[i].info->radius;
+            if(state->active[i].info->intensity>mi)mi=state->active[i].info->intensity;
+            float b=state->active[i].currentVisibility*state->active[i].info->intensity;
+            if(b>mb2)mb2=b; } }
+        Com_Printf(14,"coronatest: active=%d pending=%d sumVis=%.2f maxVis=%.2f sumTarget=%.2f maxRadius=%.1f maxIntensity=%.2f maxBright=%.2f mat=%s skipped=0 verdict=item73-whitestrings187 build=187 rendererFix=0\n",act,state->numPending,sv,mv,mt,mr,mi,mb2,coronaMaterial&&coronaMaterial->info.name?coronaMaterial->info.name:"(null)");} }
 #endif
     for (i = 0; i < 16; ++i)
         RB_DrawCorona(&state->active[i], frameTime, coronaMaterial);
