@@ -98,6 +98,7 @@ id<MTLTexture> Metal_DepthCopyTexture(MetalDeviceState *state);
 bool Metal_TextureEnsureGPU(MetalTexture *tex);
 void Metal_EndRenderPass(MetalDeviceState *state);
 bool Metal_PaintBackbufferEdge(MetalDeviceState *state); // metal_target.mm: bottom-line edge repaint (6h round)
+extern "C" void Metal_Encode192PassReuseInc(void); // ENCODE192
 HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9 *src, const RECT *srcRect,
                           kisak_d3d9::IDirect3DSurface9 *dst, const RECT *dstRect,
                           kisak_d3d9::D3DTEXTUREFILTERTYPE filter);
@@ -658,7 +659,8 @@ void Metal_FlashEmitVerdict(const char *endReason) {
     // presented 0.877 at cuba loading start (black backing ->
     // authored y=230 cinematic frame, no fade-in). PASS needs
     // sampled presented frames, first mean <=0.35, no jump >0.25.
-    bool pass = s_flash.readOk && s_flash.presSamples >= 10
+    // ENCODE192: sampling is first + every 4th frame now.
+    bool pass = s_flash.readOk && s_flash.presSamples >= 3
         && s_flash.presMeanFirst >= 0 && s_flash.presMeanFirst <= 0.35f
         && s_flash.presJumpMax <= 0.25f
         && (s_flash.cine || (s_flash.fullWhiteMs <= 400.0 && s_flash.maxConsecWhite <= 15));
@@ -891,6 +893,44 @@ void Metal_InvalidatePipeline(MetalDeviceState *state)
     // 0 is the dirty marker: a real key is never 0 (FNV-1a OR-ed with 1).
     state->pipelineKey = 0;
     state->depthStencilKey = 0;
+}
+
+// ENCODE192 split invalidation: SetRenderState used to zero BOTH
+// keys on ANY change, so the next draw recomputed both keys + map
+// lookups even when nothing pipeline/DS-relevant changed (cull,
+// stencil ref, depth bias, blend factor, scissor, alpha test are
+// encoder/uniform state, re-applied per draw regardless). Only the
+// states below feed Metal_PipelineKey / Metal_DepthStencilKey
+// (verified against both key builders + Metal_BuildPipeline).
+unsigned s_encode192RsSkip = 0;
+extern "C" unsigned Metal_Encode192RsSkip(void) { return s_encode192RsSkip; }
+static bool Metal_RsFeedsPipeline(unsigned idx)
+{
+    switch (idx) {
+    case D3DRS_ALPHABLENDENABLE: case D3DRS_SRCBLEND:
+    case D3DRS_DESTBLEND: case D3DRS_BLENDOP:
+    case D3DRS_SEPARATEALPHABLENDENABLE: case D3DRS_SRCBLENDALPHA:
+    case D3DRS_DESTBLENDALPHA: case D3DRS_BLENDOPALPHA:
+    case D3DRS_COLORWRITEENABLE:
+        return true;
+    default:
+        return false;
+    }
+}
+static bool Metal_RsFeedsDepthStencil(unsigned idx)
+{
+    switch (idx) {
+    case D3DRS_ZENABLE: case D3DRS_ZFUNC: case D3DRS_ZWRITEENABLE:
+    case D3DRS_STENCILENABLE: case D3DRS_STENCILFUNC:
+    case D3DRS_STENCILFAIL: case D3DRS_STENCILZFAIL:
+    case D3DRS_STENCILPASS: case D3DRS_STENCILMASK:
+    case D3DRS_STENCILWRITEMASK: case D3DRS_TWOSIDEDSTENCILMODE:
+    case D3DRS_CCW_STENCILFUNC: case D3DRS_CCW_STENCILFAIL:
+    case D3DRS_CCW_STENCILZFAIL: case D3DRS_CCW_STENCILPASS:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // D3D9 default render states (spec defaults — the skeleton's
@@ -1856,6 +1896,14 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
             state->pipelineKey = 0;
         }
     }
+    // ENCODE192 fast path: key still valid means no pipeline input
+    // changed since it was computed (every input invalidates on
+    // change: VS/PS/decl, RT/DS, blend/write states, stream
+    // strides, Reset, memwarn trim above). Skip key recompute.
+    if (state->pipelineKey != 0 && state->pipeline != nil) {
+        ++s_pipeHits;
+        return true;
+    }
     const uint64_t key = Metal_PipelineKey(state);
     if (key == state->pipelineKey && state->pipeline != nil) {
         ++s_pipeHits;
@@ -2042,12 +2090,27 @@ id<MTLDepthStencilState> Metal_BuildDepthStencilState(MetalDeviceState *state)
 
 bool Metal_EnsureDepthStencil(MetalDeviceState *state)
 {
+    // ENCODE192: fast path + key-map cache. Before, only the last
+    // key was cached, so toggling back to an earlier DS combo
+    // rebuilt the descriptor + driver object on the draw path.
+    if (state->depthStencilKey != 0 && state->depthStencilState != nil)
+        return true;
     const uint64_t key = Metal_DepthStencilKey(state);
     if (key == state->depthStencilKey && state->depthStencilState != nil)
         return true;
+    static std::unordered_map<uint64_t, id<MTLDepthStencilState>> s_dsCache;
+    auto it = s_dsCache.find(key);
+    if (it != s_dsCache.end()) {
+        state->depthStencilState = it->second;
+        state->depthStencilKey = key;
+        return true;
+    }
     id<MTLDepthStencilState> ds = Metal_BuildDepthStencilState(state);
     if (!ds)
         return false;
+    if (s_dsCache.size() >= 256)
+        s_dsCache.clear(); // DS combos are few; full clear is cheapest
+    s_dsCache.emplace(key, ds);
     state->depthStencilState = ds;
     state->depthStencilKey = key;
     return true;
@@ -3489,7 +3552,13 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     double centTW = 0.0, centTX = 0.0, centTY = 0.0; // GLOWCENT2
     double swW[4]={0,0,0,0}, swX[4]={0,0,0,0}, swY[4]={0,0,0,0}; // GLOWSWEEP thr .005/.01/.04/.08
     unsigned bboxX = 0, bboxY = 0;
-    const double count = (double)w * (double)h;
+    // ENCODE192: stride-sample large targets (SCENE 1624x750 =
+    // 1.22M px full CPU scan per readback, during firefights).
+    // Means/whiteFrac are coarse thresholds; max becomes sampled
+    // max. Seam bands and the luma grid keep the exact full scan.
+    const unsigned scanStep =
+        ((uint64_t)w * h > 600000 && !seamCols && !lumaGrid) ? 2u : 1u;
+    double count = 0.0;
     // VIDFIX3 seam bands: luma sums in 32px bands either side of
     // x=512 / x=1024 (seam) and x=384 / x=896 (controls).
     double seamSum[8] = {0,0,0,0,0,0,0,0}; unsigned seamN[8] = {0,0,0,0,0,0,0,0};
@@ -3501,11 +3570,12 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                  : (1.0 + frac / 1024.0) * exp2((double)((int)exp - 15));
         return sign ? -f : f;
     };
-    for (unsigned y = 0; y < h; ++y)
+    for (unsigned y = 0; y < h; y += scanStep)
     {
         const unsigned char *rowB = bits + (size_t)y * pitch;
-        for (unsigned x = 0; x < w; ++x)
+        for (unsigned x = 0; x < w; x += scanStep)
         {
+            count += 1.0;
             double r, g, b, a;
             if (fmtKind <= 1) {
                 const unsigned short *px = (const unsigned short *)rowB + (size_t)x * 4;
@@ -4095,7 +4165,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     // each GPU-sync waitUntilCompleted; framespike ~90ms every 60f
     // pipeBuilds=0 presentWait=0 in logs1815. Throttled %300 (~10s);
     // verdicts still emit, no quality/render change.
-    if (s_frameIndex % 300 == 0)
+    if (s_frameIndex % 900 == 0) // ENCODE192: was %300, 7 GPU-sync readbacks
     {
         float m3r = 0.0f, m3g = 0.0f, m3b = 0.0f, m3max = 0.0f, pgr = 0.0f, pgg = 0.0f, pgb = 0.0f, pgmax = 0.0f,
               por = 0.0f, pog = 0.0f, pob = 0.0f, pomax = 0.0f;
@@ -4459,7 +4529,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     // forces this read (only this read — not the whole %30
     // bloomsum/viewprobe block above) for the first frames after a
     // shock enable edge, when the flash window actually is.
-    if (s_frameIndex % 300 == 0 || s_savedReadDue > 0) // LAGFIX throttle, forced reads kept
+    if (s_frameIndex % 900 == 0 || s_savedReadDue > 0) // ENCODE192 // LAGFIX throttle, forced reads kept
     {
         if (s_savedReadDue > 0)
             --s_savedReadDue;
@@ -4481,7 +4551,11 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         const char *fwhy = "none";
         // FLASHCINE: sample presented only first 2s of cine episode
         // (flash window); end checks below run regardless.
-        bool sampleDue = !s_flash.cine || CFAbsoluteTimeGetCurrent() - s_flash.start <= 2.0;
+        // ENCODE192: was a GPU-sync readback EVERY frame of a fade
+        // episode (up to 2/frame with fallback). Sample first +
+        // every 4th frame; verdict windows are >=0.5s.
+        bool sampleDue = (!s_flash.cine || CFAbsoluteTimeGetCurrent() - s_flash.start <= 2.0)
+            && (s_flash.presSamples == 0 || (s_frameIndex % 4) == 0);
         bool fok = sampleDue && Metal_BloomDiagReadRT(state, R_RENDERTARGET_FRAME_BUFFER, fr,fg,fb,fmax,fw,fh,&fwhy,
                                          nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,false,&fwhite);
         const char *rtUsed = "FRAME_BUFFER";
@@ -4519,7 +4593,9 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     // HITSTOCK: presented-frame sampling while hit flash active.
     // SCENE read = retained swapchain presented frame (see
     // Metal_BloomDiagReadRT). Dark frame = presented mean < 0.05.
-    if (s_hitActive) {
+    // ENCODE192: was a GPU-sync readback EVERY frame while hit
+    // flash active — exactly during firefights. First + every 4th.
+    if (s_hitActive && (s_hitPresSamples == 0 || (s_frameIndex % 4) == 0)) {
         float hr=0,hg=0,hb=0,hmax=0; unsigned hw=0,hh=0;
         const char *hwhy = "none";
         if (Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, hr,hg,hb,hmax,hw,hh,&hwhy,
@@ -5013,8 +5089,37 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
 {
     if (!state)
         return false;
-    if (state->encoder)
-        return true;
+    if (state->encoder) {
+        if (!state->encoderDeferredEnd)
+            return true;
+        // ENCODE192: EndScene kept this pass open. Reuse it only when
+        // the next draw targets exactly the same surfaces/textures
+        // and no pending clear is waiting for these targets (Clear
+        // hard-ends, so a matching pending clear cannot exist here;
+        // checked anyway). Any mismatch hard-ends and begins fresh
+        // below — never draw into the wrong pass.
+        MetalSurface *curRT = state->renderTarget
+            ? Metal_Unwrap<MetalSurface>(state->renderTarget) : nullptr;
+        MetalSurface *curDS = state->depthStencil
+            ? Metal_Unwrap<MetalSurface>(state->depthStencil) : nullptr;
+        id<MTLTexture> curColor = curRT ? curRT->tex : nil;
+        if (!curColor && state->drawable)
+            curColor = state->drawable.texture;
+        id<MTLTexture> curDepth = curDS ? curDS->tex : nil;
+        bool pendingClearHere = s_pendingClearValid &&
+            s_pendingClearRT == state->renderTarget &&
+            s_pendingClearDS == state->depthStencil;
+        if (!pendingClearHere &&
+            state->encoderRT == state->renderTarget &&
+            state->encoderDS == state->depthStencil &&
+            state->encoderColorTex == curColor &&
+            state->encoderDepthTex == curDepth) {
+            state->encoderDeferredEnd = false;
+            Metal_Encode192PassReuseInc();
+            return true;
+        }
+        Metal_EndRenderPass(state);
+    }
     MetalSurface *bb = Metal_BackbufferSurface(state);
     if (state->renderTarget) {
         MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
@@ -5936,7 +6041,14 @@ HRESULT IDirect3DDevice9::EndScene()
     if (!state)
         return D3DERR_INVALIDCALL;
     state->inScene = false;
-    Metal_EndRenderPass(state);
+    // ENCODE192: keep the pass open across EndScene/BeginScene when
+    // the next draw reuses the same attachments (per-view splits
+    // flushed tile memory + re-encoded a pass every view). Hard
+    // ends still happen on SetRenderTarget/SetDepthStencil/Clear/
+    // blit/readback/Present/Reset/query-flush, and EnsureRenderPass
+    // validates the attachments before reusing.
+    if (state->encoder)
+        state->encoderDeferredEnd = true;
     return D3D_OK;
 }
 
@@ -6023,9 +6135,12 @@ HRESULT IDirect3DDevice9::SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
     const unsigned idx = (unsigned)state;
     if (idx < 256 && s->renderState[idx] != value) {
         s->renderState[idx] = value;
-        // Any render-state change may change the pipeline inputs
-        // (blend/depth/stencil/cull/fill/scissor) — invalidate it.
-        Metal_InvalidatePipeline(s);
+        // ENCODE192: invalidate only the key this state feeds.
+        bool pipe = Metal_RsFeedsPipeline(idx);
+        bool ds = Metal_RsFeedsDepthStencil(idx);
+        if (pipe) s->pipelineKey = 0;
+        if (ds) s->depthStencilKey = 0;
+        if (!pipe && !ds) ++s_encode192RsSkip;
     }
     return D3D_OK;
 }
@@ -6332,9 +6447,12 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
     if (s_flash.presented > s_flash.peak) s_flash.peak = s_flash.presented;
     s_flash.target = target; s_flash.coverage = coverage;
     s_flash.lastSeen = now; s_flash.lastUpdate = now; ++s_flash.frames;
-    IOS_DiagNote("flashenv: frame=%u cine=%d target=%.3f presented=%.3f coverage=%.3f phase=%d spent=%d fullWhiteMs=%.0f",
-                 s_frameIndex, isCine ? 1 : 0, target, s_flash.presented, coverage, s_flash.phase,
-                 s_flash.spent ? 1 : 0, s_flash.fullWhiteMs);
+    // ENCODE192: was an unthrottled diag file write every frame of
+    // a flash/cinematic episode on the render thread.
+    if ((s_frameIndex % 15) == 0)
+        IOS_DiagNote("flashenv: frame=%u cine=%d target=%.3f presented=%.3f coverage=%.3f phase=%d spent=%d fullWhiteMs=%.0f",
+                     s_frameIndex, isCine ? 1 : 0, target, s_flash.presented, coverage, s_flash.phase,
+                     s_flash.spent ? 1 : 0, s_flash.fullWhiteMs);
     unsigned presentedA = (unsigned)(s_flash.presented * 255.0f + 0.5f);
     if (presentedA == ((whiteCol >> 24) & 0xff)) return;
     // Scratch clone: dest offset = absVert*stride, bind offset 0.
@@ -7067,6 +7185,13 @@ HRESULT IDirect3DDevice9::SetStreamSource(UINT streamNumber, IDirect3DVertexBuff
     if (streamNumber < 4) {
         Metal_BindSlot(s->streamSource[streamNumber], vb); // BOUNDFIX
         s->streamOffset[streamNumber] = offsetInBytes;
+        // ENCODE192 trap: stream strides feed the pipeline key but
+        // SetStreamSource never invalidated — per-draw key recompute
+        // caught stride changes. With the EnsurePipeline fast path,
+        // a stride change on streams 0..2 must zero the key here or
+        // a wrong-stride pipeline is reused (stretched geometry).
+        if (streamNumber < 3 && s->streamStride[streamNumber] != stride)
+            s->pipelineKey = 0;
         s->streamStride[streamNumber] = stride;
     }
     return D3D_OK;

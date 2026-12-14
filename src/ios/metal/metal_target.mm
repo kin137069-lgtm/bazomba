@@ -101,6 +101,10 @@ struct MetalClearParams {
     uint32_t clearStencilValue = 0;
 };
 
+unsigned s_encode192Passes = 0, s_encode192BlitEnc = 0;
+unsigned s_encode192BlitOps = 0, s_encode192BlitReuse = 0;
+unsigned s_encode192PassReuse = 0, s_encode192Readbacks = 0;
+
 namespace {
 
 // The depth-copy texture for the INTZ resolve (see header comment).
@@ -114,6 +118,11 @@ struct DepthCopyEntry {
 };
 DepthCopyEntry s_depthCopy;
 
+// ENCODE192 counters: Hamza photo 2026-12-14 showed Metal warnings
+// "high CPU encoding cost" + "high number of interleaved blit command
+// encoder and other types of encoders" in Campaign. fps1s carries
+// these per second so the next logs prove encoder counts fell.
+
 // End the active render encoder, if any. A blit encoder cannot run
 // while a render encoder is active on the same command buffer.
 void Metal_EndEncoder(MetalDeviceState *state)
@@ -121,29 +130,62 @@ void Metal_EndEncoder(MetalDeviceState *state)
     if (state) {
         // OCCQ: the pass that carried visBuffer is over.
         state->visBufferInPass = false;
+        state->encoderDeferredEnd = false;
         if (state->encoder) {
             [state->encoder endEncoding];
             state->encoder = nil;
         }
+        state->encoderRT = nullptr;
+        state->encoderDS = nullptr;
+        state->encoderColorTex = nil;
+        state->encoderDepthTex = nil;
     }
 }
 
-// Get a command buffer to encode a blit into: the state's current one
-// when it exists (ordering preserved), else a fresh one. Returns null
-// when there is no queue. *own is set true when the caller owns the
-// buffer and must commit it.
-id<MTLCommandBuffer> Metal_BlitCmdBuf(MetalDeviceState *state, bool *own)
+// ENCODE192: end the shared blit encoder, if any.
+void Metal_EndBlitEncoder(MetalDeviceState *state)
+{
+    if (state && state->blitEncoder) {
+        [state->blitEncoder endEncoding];
+        state->blitEncoder = nil;
+    }
+}
+
+// ENCODE192: get a blit encoder, batching consecutive blits into ONE
+// encoder on the frame command buffer. Ends the render encoder
+// first. When the frame buffer exists the blit encoder stays open
+// for the next blit (ended by BeginRenderPass/EndRenderPass/
+// readback/Present); *own=false. With no frame buffer a fresh
+// command buffer is created and *own=true: caller must endEncoding
+// + commit it (and must not store it in state->blitEncoder).
+id<MTLBlitCommandEncoder> Metal_BlitEncoder192(MetalDeviceState *state, bool *own,
+                                               id<MTLCommandBuffer> *outCmdBuf)
 {
     *own = false;
+    *outCmdBuf = nil;
     if (!state || !state->queue)
         return nil;
     Metal_EndEncoder(state);
-    if (state->cmdBuf)
-        return state->cmdBuf;
-    id<MTLCommandBuffer> cmdBuf = [state->queue commandBuffer];
-    if (cmdBuf)
+    if (state->blitEncoder) {
+        ++s_encode192BlitReuse;
+        *outCmdBuf = state->cmdBuf;
+        return state->blitEncoder;
+    }
+    id<MTLCommandBuffer> cmdBuf = state->cmdBuf;
+    if (!cmdBuf) {
+        cmdBuf = [state->queue commandBuffer];
+        if (!cmdBuf)
+            return nil;
         *own = true;
-    return cmdBuf;
+    }
+    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    if (!blit)
+        return nil;
+    ++s_encode192BlitEnc;
+    if (!*own)
+        state->blitEncoder = blit;
+    *outCmdBuf = cmdBuf;
+    return blit;
 }
 
 bool Metal_PixelFormatHasStencil(MTLPixelFormat fmt)
@@ -287,6 +329,7 @@ void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clea
     if (!state || !state->queue)
         return;
     Metal_EndEncoder(state);
+    Metal_EndBlitEncoder(state); // ENCODE192: one encoder at a time
     if (!state->cmdBuf) {
         state->cmdBuf = [state->queue commandBuffer];
         if (!state->cmdBuf)
@@ -375,13 +418,24 @@ void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clea
     }
     state->encoder = encoder;
     state->visBufferInPass = state->visBuffer != nil;
+    // ENCODE192: remember the exact attachments for EndScene reuse.
+    ++s_encode192Passes;
+    state->encoderRT = state->renderTarget;
+    state->encoderDS = state->depthStencil;
+    state->encoderColorTex = colorTex;
+    state->encoderDepthTex = desc.depthAttachment.texture;
+    state->encoderDeferredEnd = false;
 }
 
 // End the current render pass. No-op when no encoder is active. Does
 // NOT commit the command buffer — Present owns the commit.
 void Metal_EndRenderPass(MetalDeviceState *state)
 {
+    // ENCODE192: hard end — render AND shared blit encoder. Every
+    // commit site (Present/Reset/query flush/readback) goes through
+    // here or BeginRenderPass, so no encoder is open at commit.
     Metal_EndEncoder(state);
+    Metal_EndBlitEncoder(state);
 }
 
 // Bottom-line fix (6h round, linefix3 follow-up): repaint the drawable's
@@ -436,16 +490,13 @@ bool Metal_PaintBackbufferEdge(MetalDeviceState *state)
         return false;
     }
     bool own = false;
-    id<MTLCommandBuffer> cmdBuf = Metal_BlitCmdBuf(state, &own);
-    if (!cmdBuf) {
-        logFailThrottled();
-        return false;
-    }
-    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    id<MTLCommandBuffer> cmdBuf = nil;
+    id<MTLBlitCommandEncoder> blit = Metal_BlitEncoder192(state, &own, &cmdBuf);
     if (!blit) {
         logFailThrottled();
         return false;
     }
+    ++s_encode192BlitOps;
     // Column first: (W-2, y) -> (W-1, y) for all y.
     [blit copyFromTexture:tex
               sourceSlice:0
@@ -466,9 +517,10 @@ bool Metal_PaintBackbufferEdge(MetalDeviceState *state)
          destinationSlice:0
          destinationLevel:0
         destinationOrigin:MTLOriginMake(0, h - 1, 0)];
-    [blit endEncoding];
-    if (own)
+    if (own) {
+        [blit endEncoding];
         [cmdBuf commit];
+    }
     return true;
 }
 
@@ -569,20 +621,15 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
     const unsigned dstX = dstRect ? (unsigned)dstRect->left : 0;
     const unsigned dstY = dstRect ? (unsigned)dstRect->top : 0;
     bool own = false;
-    id<MTLCommandBuffer> cmdBuf = Metal_BlitCmdBuf(state, &own);
-    if (!cmdBuf) {
-        Metal_Log("StretchRect: no command buffer");
-        Metal_LogSurface(state, "src", srcSurf, srcTex);
-        Metal_LogSurface(state, "dst", dstSurf, dstTex);
-        return D3DERR_INVALIDCALL;
-    }
-    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    id<MTLCommandBuffer> cmdBuf = nil;
+    id<MTLBlitCommandEncoder> blit = Metal_BlitEncoder192(state, &own, &cmdBuf);
     if (!blit) {
         Metal_Log("StretchRect: blitCommandEncoder returned nil");
         Metal_LogSurface(state, "src", srcSurf, srcTex);
         Metal_LogSurface(state, "dst", dstSurf, dstTex);
         return D3DERR_INVALIDCALL;
     }
+    ++s_encode192BlitOps;
     [blit copyFromTexture:srcTex
               sourceSlice:0
               sourceLevel:0
@@ -592,19 +639,32 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
          destinationSlice:0
          destinationLevel:0
         destinationOrigin:MTLOriginMake(dstX, dstY, 0)];
-    [blit endEncoding];
-    if (own)
+    if (own) {
+        [blit endEncoding];
         [cmdBuf commit];
+    }
     // Black-screen diagnostic: the postfx chain resolves SCENE (= the
     // backbuffer drawable) into RESOLVED_SCENE ~2x/frame and then paints
     // fullscreen quads over the world. If this line never appears during
     // a black map frame, the resolve never runs; if it appears and the
     // screen is still black, the blit copied black or the quads output
     // black — not the target flow.
-    Metal_Log("StretchRect OK srcBB=%d fmt %u %ux%u -> fmt %u %ux%u",
-              (int)(srcSurf == Metal_BackbufferSurface(state)),
-              (unsigned)srcTex.pixelFormat, srcW, srcH,
-              (unsigned)dstTex.pixelFormat, dstW, dstH);
+    // ENCODE192: was printf+fflush on EVERY resolve (~2/frame) on
+    // the render thread. Throttle to 1/s with the count carried.
+    {
+        static unsigned s_stretchOkCount = 0;
+        static double s_stretchOkLastLog = 0;
+        ++s_stretchOkCount;
+        double nowSec = CFAbsoluteTimeGetCurrent();
+        if (nowSec - s_stretchOkLastLog >= 1.0) {
+            s_stretchOkLastLog = nowSec;
+            Metal_Log("StretchRect OK count=%u srcBB=%d fmt %u %ux%u -> fmt %u %ux%u",
+                      s_stretchOkCount,
+                      (int)(srcSurf == Metal_BackbufferSurface(state)),
+                      (unsigned)srcTex.pixelFormat, srcW, srcH,
+                      (unsigned)dstTex.pixelFormat, dstW, dstH);
+        }
+    }
     return D3D_OK;
 }
 
@@ -667,6 +727,8 @@ HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3D
     // draws agent's BeginRenderPass / Present must create a fresh
     // command buffer when state->cmdBuf is nil.
     Metal_EndEncoder(state);
+    Metal_EndBlitEncoder(state); // ENCODE192: commit below needs no open encoder
+    ++s_encode192Readbacks;
     id<MTLCommandBuffer> cmdBuf = state->cmdBuf;
     bool own = false;
     if (!cmdBuf) {
@@ -787,12 +849,11 @@ void Metal_ResolveDepthCopy(MetalDeviceState *state)
         s_depthCopy.format = fmt;
     }
     bool own = false;
-    id<MTLCommandBuffer> cmdBuf = Metal_BlitCmdBuf(state, &own);
-    if (!cmdBuf)
-        return;
-    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    id<MTLCommandBuffer> cmdBuf = nil;
+    id<MTLBlitCommandEncoder> blit = Metal_BlitEncoder192(state, &own, &cmdBuf);
     if (!blit)
         return;
+    ++s_encode192BlitOps;
     [blit copyFromTexture:srcTex
               sourceSlice:0
               sourceLevel:0
@@ -802,9 +863,10 @@ void Metal_ResolveDepthCopy(MetalDeviceState *state)
          destinationSlice:0
          destinationLevel:0
         destinationOrigin:MTLOriginMake(0, 0, 0)];
-    [blit endEncoding];
-    if (own)
+    if (own) {
+        [blit endEncoding];
         [cmdBuf commit];
+    }
 }
 
 // The depth-copy texture produced by the last Metal_ResolveDepthCopy
@@ -818,3 +880,14 @@ id<MTLTexture> Metal_DepthCopyTexture(MetalDeviceState *state)
         return nil;
     return s_depthCopy.tex;
 }
+
+// ENCODE192 counters for fps1s (ios_diag.mm).
+extern "C" void Metal_Encode192Counts(unsigned *passes, unsigned *blitEnc,
+                                      unsigned *blitOps, unsigned *blitReuse,
+                                      unsigned *passReuse, unsigned *readbacks)
+{
+    *passes = s_encode192Passes; *blitEnc = s_encode192BlitEnc;
+    *blitOps = s_encode192BlitOps; *blitReuse = s_encode192BlitReuse;
+    *passReuse = s_encode192PassReuse; *readbacks = s_encode192Readbacks;
+}
+extern "C" void Metal_Encode192PassReuseInc(void) { ++s_encode192PassReuse; }

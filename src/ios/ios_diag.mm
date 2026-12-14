@@ -35,6 +35,8 @@ void Metal_GetPipelineCacheCounts(unsigned*,unsigned*,unsigned*,unsigned*,unsign
 extern "C" void Metal_Fps189Counts(unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Phase190Counts(unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" unsigned Metal_PresentLag191(void);
+extern "C" void Metal_Encode192Counts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*);
+extern "C" unsigned Metal_Encode192RsSkip(void);
 extern "C" void Metal_Freeze191Unstick(void);
 
 // fix-12 (perk songs): the music dvars. Jingles are SND_CATEGORY_MUSIC,
@@ -121,13 +123,19 @@ static double diagNow(void) {
 static void diagRotateIfNeeded(void); // defined below diagWrite
 
 static std::mutex s_diagWriteMutex;
+// ENCODE192: was fopen/fprintf/fclose per line on the caller
+// (render) thread. Keep the file open + fflush per line: crash
+// loss window stays one line, open/close syscalls are gone.
+static FILE *s_diagFile = nullptr;
 static void diagWrite(const char *line) {
     std::lock_guard<std::mutex> writeLock(s_diagWriteMutex);
     diagRotateIfNeeded();
-    FILE *f = fopen(s_diagLog, "a");
-    if (!f) return;
-    fprintf(f, "[%6.1fs] %s\n", diagNow() - s_t0, line);
-    fclose(f);
+    if (!s_diagFile) {
+        s_diagFile = fopen(s_diagLog, "a");
+        if (!s_diagFile) return;
+    }
+    fprintf(s_diagFile, "[%6.1fs] %s\n", diagNow() - s_t0, line);
+    fflush(s_diagFile);
 }
 
 // Phase 2: rotate ios-diag.log mid-session. The size check used to
@@ -146,6 +154,7 @@ void IOS_SetStorageSummary(const char *line) {
     if (line) snprintf(s_storageSummary, sizeof(s_storageSummary), "%s", line);
 }
 static void diagRotateNow(void) {
+    if (s_diagFile) { fclose(s_diagFile); s_diagFile = nullptr; }
     remove(s_diagOld);
     rename(s_diagLog, s_diagOld);
     FILE *f = fopen(s_diagLog, "a");
@@ -839,19 +848,28 @@ extern "C" void IOS_FpsLogTick(void) {
         else cause = "cpu-or-gpu-frame-cost";
     } else if (lowPower && presentFps > 0 && presentFps < 45.0) cause = "low-power-mode";
     else if (thermal >= 2 && presentFps > 0 && presentFps < 45.0) cause = "thermal-throttle";
+    unsigned encPass=0,encBlit=0,encOps=0,encReuse=0,encPassReuse=0,encRead=0;
+    Metal_Encode192Counts(&encPass,&encBlit,&encOps,&encReuse,&encPassReuse,&encRead);
+    static unsigned s_lastEncPass=0,s_lastEncBlit=0,s_lastEncOps=0,s_lastEncReuse=0,s_lastEncPassReuse=0,s_lastEncRead=0,s_lastRsSkip=0;
+    unsigned dEncPass=encPass-s_lastEncPass, dEncBlit=encBlit-s_lastEncBlit, dEncOps=encOps-s_lastEncOps;
+    unsigned dEncReuse=encReuse-s_lastEncReuse, dEncPassReuse=encPassReuse-s_lastEncPassReuse, dEncRead=encRead-s_lastEncRead;
+    unsigned rsSkipNow=Metal_Encode192RsSkip(); unsigned dRsSkip=rsSkipNow-s_lastRsSkip;
+    s_lastEncPass=encPass; s_lastEncBlit=encBlit; s_lastEncOps=encOps;
+    s_lastEncReuse=encReuse; s_lastEncPassReuse=encPassReuse; s_lastEncRead=encRead; s_lastRsSkip=rsSkipNow;
     unsigned fps189Tex=0,fps189Samp=0,fps189Decl=0;
     Metal_Fps189Counts(&fps189Tex,&fps189Samp,&fps189Decl);
     static unsigned s_last189Tex=0,s_last189Samp=0,s_last189Decl=0;
     unsigned d189Tex=fps189Tex-s_last189Tex, d189Samp=fps189Samp-s_last189Samp, d189Decl=fps189Decl-s_last189Decl;
     s_last189Tex=fps189Tex; s_last189Samp=fps189Samp; s_last189Decl=fps189Decl;
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u build=191",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u build=192",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
         (unsigned long long)s_lastFootprintMB, (unsigned long long)s_lastAvailMB,
         (unsigned long long)s_lastInternalMB, (unsigned long long)s_lastCompressedMB,
         (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
-        lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191());
+        lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191(),
+        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip);
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
@@ -863,7 +881,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(75, "fps189", "ARMED", "declCache=1 texResolveCache=1 samplerWordCache=1 fastStateKeys=1 guardsExact=1 qualityCut=0 fpsCap=0 build=190");
         unsigned p190w=0,p190s=0,p190r=0,p190c=0; Metal_Phase190Counts(&p190w,&p190s,&p190r,&p190c);
         IOS_Verdict(76, "phase190", "ARMED", "remoteNestingBalance=1 frameSlotBoundedWait=1 slotConsumePaths=1 resourceLockLeak=1 bindCacheBypass=1 waits=%u signals=%u recoveries=%u consumed=%u build=191", p190w,p190s,p190r,p190c);
-        IOS_Verdict(77, "freeze191", "ARMED", "presentBacklogCap=1 boundedGpuWait=1 drawableTimeout=1 watchdogUnstick=1 presentLag=%u build=191", Metal_PresentLag191()); }
+        IOS_Verdict(77, "freeze191", "ARMED", "presentBacklogCap=1 boundedGpuWait=1 drawableTimeout=1 watchdogUnstick=1 presentLag=%u build=191", Metal_PresentLag191());
+        IOS_Verdict(78, "encode192", "ARMED", "blitBatch=1 passReuseEndScene=1 splitInvalidate=1 dsCache=1 readbackThrottle=1 diagKeepOpen=1 qualityCut=0 fpsCap=0 build=192"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
       where, then unstick slots/drawable. Throttled to once per 10s.*/

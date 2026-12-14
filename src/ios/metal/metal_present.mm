@@ -150,6 +150,10 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
     // Pending Clear() with no following draw, or a frame with no pass
     // at all (black frame so the app does not stall).
     Metal_PresentPassSetup(state);
+    // ENCODE192: PresentPassSetup may leave the shared blit encoder
+    // open (edge paint batching). End it before presentDrawable /
+    // commit — no encoder may be open at commit.
+    Metal_EndRenderPass(state);
     if (!state->queue) {
         // PHASE190: never abandon a waited frame slot.
         if (Metal_FrameSlotWaited())

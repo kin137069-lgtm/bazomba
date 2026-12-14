@@ -75,6 +75,19 @@ struct MetalDeviceState {
     id<CAMetalDrawable> drawable = nil;      // current frame's drawable (nil outside Present)
     id<MTLCommandBuffer> cmdBuf = nil;       // current frame's command buffer
     id<MTLRenderCommandEncoder> encoder = nil; // current render pass encoder (nil between passes)
+    // ENCODE192: shared blit encoder on the frame command buffer.
+    // Consecutive blits (resolve/depth-copy/edge paint) batch into
+    // one encoder instead of interleaving blit/render/blit; ended by
+    // Metal_EndRenderPass / Metal_BeginRenderPass / readback / Present.
+    id<MTLBlitCommandEncoder> blitEncoder = nil;
+    // ENCODE192: attachments the open render encoder was begun with,
+    // so an EndScene-deferred encoder is only reused when the next
+    // draw targets exactly the same surfaces/textures.
+    IDirect3DSurface9 *encoderRT = nullptr;
+    IDirect3DSurface9 *encoderDS = nullptr;
+    id<MTLTexture> encoderColorTex = nil;
+    id<MTLTexture> encoderDepthTex = nil;
+    bool encoderDeferredEnd = false; // EndScene kept the pass open
 
     // Presentation parameters (from CreateDevice / Reset).
     unsigned backBufferWidth = 812;
