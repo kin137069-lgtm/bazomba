@@ -1624,7 +1624,6 @@ static UITouch *s_runFallbackTouch = nil;
     // the button the user actually aims with while shooting.
     UITouch *t = [touches anyObject];
     _aimLast = [t locationInView:self.superview];
-    _downTime210 = CFAbsoluteTimeGetCurrent();
     _touchCount += (int)[touches count];
     if (_touchCount > (int)[touches count]) return; /*second finger: already held*/
     [self setHeld:YES];
