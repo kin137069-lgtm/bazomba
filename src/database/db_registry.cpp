@@ -2762,6 +2762,37 @@ static int DB_CountZoneHashEntries(unsigned int zoneIndex)
 // caller frees next — the 18:11:42 SIGSEGV. The counts are measured by
 // scanning the hash table before and after the unload, under the same
 // CRITSECT_DBHASH the unlink holds.
+// Build212 mp212: free ONE named zone's memory. The tier-wide
+// DB_UnloadXAssetsMemoryForZone(0x100) freed patch_mp then common_mp
+// while en_patch_mp (loaded before patch_mp, after common_mp) still
+// sat between them on the PMem LIFO stack -> Com_ERROR "free does
+// not match allocation" (log 2026-12-14 22:15, common_mp index=7
+// count=9 blocking='en_patch_mp'). Callers free in exact reverse
+// load order: patch_mp, en_patch_mp, common_mp, en_common_mp.
+int DB_PrewarmUnloadZoneMemory(const char *name)
+{
+    unsigned int zoneIndex = 0;
+    for (unsigned int i = 1; i < 0x21; ++i)
+    {
+        if (g_zoneNames[i].name[0] && !I_stricmp(g_zoneNames[i].name, name))
+        {
+            zoneIndex = i;
+            break;
+        }
+    }
+    if (!zoneIndex)
+        return 0;
+    for (int i = 0; i < g_zoneCount; ++i)
+    {
+        if (g_zones[i].index == zoneIndex)
+        {
+            DB_UnloadXAssetsMemory(&g_zones[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int DB_PrewarmUnloadZoneEntries(const char *name, int *entriesRemovedOut, int *staleRemainingOut)
 {
     if (entriesRemovedOut)

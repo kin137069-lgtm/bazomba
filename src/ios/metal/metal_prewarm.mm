@@ -208,6 +208,7 @@ void DB_PrewarmRestoreWorld(void);
 // use — unload would Sys_Error "Cannot unload world while it is in
 // use"; the zone stays resident, unloadfix2).
 int DB_PrewarmUnloadZoneEntries(const char *name, int *entriesRemovedOut, int *staleRemainingOut);
+int DB_PrewarmUnloadZoneMemory(const char *name); // build212 mp212
 // FILLPOOL (2026-12-11): live pool entries (main + override) and pool
 // sizes per asset type, one hash scan (db_registry.cpp). Logged at each
 // fill zone end so pool headroom — and in-use default-stub accumulation
@@ -3079,9 +3080,22 @@ extern "C" void Metal_PrewarmMpZones(void) {
                       zone, removed, stale);
         }
         if (anySharedUnload) {
-            DB_UnloadXAssetsMemoryForZone(0x100, 0x100);
-            DB_UnloadXAssetsMemoryForZone(0x200, 0x200);
-            DB_UnloadXAssetsMemoryForZone(0x400, 0x400);
+            // Build212 mp212: exact reverse load order (companions load
+            // BEFORE their owning zone: en_common_mp, common_mp,
+            // en_patch_mp, patch_mp). Tier-wide frees interleaved the
+            // two zones and hit PMem LIFO Com_ERROR on common_mp.
+            const char *freeOrder[4] = {"patch_mp", "en_patch_mp",
+                                        "common_mp", "en_common_mp"};
+            for (int f = 0; f < 4; ++f) {
+                const char *base = (f < 2) ? "patch_mp" : "common_mp";
+                int idx = strcmp(base, "common_mp") == 0 ? 0 : 1;
+                if (sharedWasResident[idx]) continue;
+                int freed = DB_PrewarmUnloadZoneMemory(freeOrder[f]);
+                Metal_Log("mp212: shared free zone=%s freed=%d build=212",
+                          freeOrder[f], freed);
+            }
+            IOS_Verdict(107, "mp212", "ARMED",
+                        "sharedUnloadReverseLifo=1 order=patch_mp,en_patch_mp,common_mp,en_common_mp build=212");
             DB_PrewarmRestoreWorld();
             DB_FreeUnusedResources();
         }
