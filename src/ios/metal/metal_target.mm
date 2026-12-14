@@ -71,6 +71,7 @@
 #include <cstring>
 
 #include "metal_internal.h"
+bool Metal_WaitCompletedBounded191(id<MTLCommandBuffer> cb, const char *what); // FREEZE191
 extern "C" void IOS_BgCounterInc(int);
 
 // Cross-module helpers (defined elsewhere; declared here for the
@@ -692,7 +693,7 @@ HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3D
     [cmdBuf commit];
     if (!own)
         state->cmdBuf = nil;
-    [cmdBuf waitUntilCompleted];
+    Metal_WaitCompletedBounded191(cmdBuf, "readback");
     // Copy into the destination surface's persistent readback buffer.
     // LockRect on the dest surface returns this buffer (not a fresh
     // malloc), so the pixels survive UnlockRect for the engine to read.

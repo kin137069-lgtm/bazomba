@@ -55,6 +55,7 @@
 #include <unordered_map>
 
 #include "metal_internal.h"
+bool Metal_WaitCompletedBounded191(id<MTLCommandBuffer> cb, const char *what); // FREEZE191
 #include "../ios_bc_decode.h"
 #include <gfx_d3d/r_material.h> // GfxImage (whiteprobe pixel read)
 #include <gfx_d3d/r_image.h> // MAPTYPE_2D (whiteprobe pixel read)
@@ -658,7 +659,7 @@ bool Metal_UploadRegion(MetalTexture *tex, unsigned level, unsigned slice,
         destinationOrigin:MTLOriginMake(0, 0, z)];
     [blit endEncoding];
     [cmdBuf commit];
-    [cmdBuf waitUntilCompleted];
+    Metal_WaitCompletedBounded191(cmdBuf, "upload");
     return true;
 }
 
@@ -1365,7 +1366,7 @@ bool Metal_ReadImageFirstPixel(GfxImage *image, unsigned char outRGBA[4])
         destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blit endEncoding];
     [cmdBuf commit];
-    [cmdBuf waitUntilCompleted];
+    Metal_WaitCompletedBounded191(cmdBuf, "upload");
     unsigned char px[4] = { 0, 0, 0, 0 };
     [staging getBytes:px bytesPerRow:4 fromRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0];
     if (fmt == MTLPixelFormatBGRA8Unorm || fmt == MTLPixelFormatBGRA8Unorm_sRGB)

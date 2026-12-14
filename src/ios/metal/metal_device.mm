@@ -870,6 +870,13 @@ bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
 // exactly one signal, on Present, Reset, query-flush and readback paths.
 unsigned s_phase190Waits = 0, s_phase190Signals = 0;
 unsigned s_phase190Recoveries = 0, s_phase190Consumed = 0;
+// FREEZE191: present backlog accounting. Hamza build190 Vorkuta logs:
+// rendered=53 presented=1 dropped=52 in one second, then rendered=0
+// forever, no phase190 slot timeout in 20s, and 54 presented handlers
+// flushed after resign/becomeActive. Presents were queueing far ahead
+// of the compositor until the engine blocked unbounded. Cap the lag.
+std::atomic<unsigned> s_presentCommits191{0};
+std::atomic<unsigned> s_freeze191Recoveries{0};
 // scopelog (M): last halfPixel uniform written by
 // Metal_BindShaderUniforms (expect 0,0 after the half-pixel fix).
 // Read by the Metal scopelog line in Metal_EndFrameBookkeeping.
@@ -2939,6 +2946,53 @@ void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffe
     s_frameWaitDone = false;
 }
 
+extern "C" unsigned Metal_PresentLag191(void)
+{
+    unsigned c = s_presentCommits191.load(std::memory_order_acquire);
+    unsigned p = s_presentedFrames.load(std::memory_order_acquire);
+    return c > p ? c - p : 0;
+}
+extern "C" void Metal_NotePresentCommit191(void)
+{
+    s_presentCommits191.fetch_add(1, std::memory_order_acq_rel);
+}
+// FREEZE191: bounded replacement for waitUntilCompleted. A GPU buffer
+// that never completes must not freeze the engine thread forever;
+// log item77 and return so the frame can proceed/drop.
+bool Metal_WaitCompletedBounded191(id<MTLCommandBuffer> cb, const char *what)
+{
+    if (!cb) return false;
+    if (cb.status == MTLCommandBufferStatusCompleted) return true;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        (void)done; dispatch_semaphore_signal(sem);
+    }];
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3LL * NSEC_PER_SEC)) == 0)
+        return true;
+    ++s_freeze191Recoveries;
+    Metal_Log("freeze191: waitUntilCompleted timeout what=%s status=%ld recoveries=%u presentLag=%u",
+              what ? what : "?", (long)cb.status,
+              s_freeze191Recoveries.load(), Metal_PresentLag191());
+    IOS_Verdict(77, "freeze191", "FAIL",
+        "waitTimeout=1 what=%s recoveries=%u presentLag=%u build=191",
+        what ? what : "?", s_freeze191Recoveries.load(), Metal_PresentLag191());
+    return false;
+}
+// FREEZE191 watchdog unstick (diag thread): replenish frame slots and
+// invalidate the drawable so a blocked acquire/wait can proceed.
+extern "C" void Metal_Freeze191Unstick(void)
+{
+    ++s_freeze191Recoveries;
+    s_invalidateDrawablePending.store(true, std::memory_order_release);
+    MetalDeviceState *state = Metal_GetCurrentDeviceState();
+    if (state && state->frameSemaphore) {
+        dispatch_semaphore_signal(state->frameSemaphore);
+        dispatch_semaphore_signal(state->frameSemaphore);
+        dispatch_semaphore_signal(state->frameSemaphore);
+    }
+    Metal_Log("freeze191: watchdog unstick recoveries=%u presentLag=%u",
+              s_freeze191Recoveries.load(), Metal_PresentLag191());
+}
 extern "C" void Metal_Phase190Counts(unsigned *waits, unsigned *signals,
                                      unsigned *recoveries, unsigned *consumed)
 {
@@ -2985,6 +3039,11 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
         state->drawable = nil;
     if (state->drawable)
         return state->drawable.texture;
+    // FREEZE191: never let nextDrawable block unbounded on an empty pool.
+    if (!state->layer.allowsNextDrawableTimeout)
+        state->layer.allowsNextDrawableTimeout = YES;
+    if (state->layer.maximumDrawableCount < 3)
+        state->layer.maximumDrawableCount = 3;
     Metal_WaitForFrameSlot(state);
     // 1FPS proof (FINDINGS-20261211-1fps-stall): time drawable acquisition;
     // a ~1 s block here was the prime suspect and was previously untimed.

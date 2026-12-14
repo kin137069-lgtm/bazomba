@@ -34,6 +34,8 @@ extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
 void Metal_GetPipelineCacheCounts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Fps189Counts(unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Phase190Counts(unsigned*,unsigned*,unsigned*,unsigned*);
+extern "C" unsigned Metal_PresentLag191(void);
+extern "C" void Metal_Freeze191Unstick(void);
 
 // fix-12 (perk songs): the music dvars. Jingles are SND_CATEGORY_MUSIC,
 // so their volume is (snd_menu_music)^2 * (snd_menu_master)^2. Both
@@ -842,14 +844,14 @@ extern "C" void IOS_FpsLogTick(void) {
     static unsigned s_last189Tex=0,s_last189Samp=0,s_last189Decl=0;
     unsigned d189Tex=fps189Tex-s_last189Tex, d189Samp=fps189Samp-s_last189Samp, d189Decl=fps189Decl-s_last189Decl;
     s_last189Tex=fps189Tex; s_last189Samp=fps189Samp; s_last189Decl=fps189Decl;
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u build=190",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u build=191",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
         (unsigned long long)s_lastFootprintMB, (unsigned long long)s_lastAvailMB,
         (unsigned long long)s_lastInternalMB, (unsigned long long)s_lastCompressedMB,
         (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
-        lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl);
+        lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191());
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
@@ -860,7 +862,25 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(74, "fps188", "ARMED", "samplerMaskSkip=1 bufferBindCache=1 visibilityCache=1 qualityCut=0 fpsCap=0 build=188");
         IOS_Verdict(75, "fps189", "ARMED", "declCache=1 texResolveCache=1 samplerWordCache=1 fastStateKeys=1 guardsExact=1 qualityCut=0 fpsCap=0 build=190");
         unsigned p190w=0,p190s=0,p190r=0,p190c=0; Metal_Phase190Counts(&p190w,&p190s,&p190r,&p190c);
-        IOS_Verdict(76, "phase190", "ARMED", "remoteNestingBalance=1 frameSlotBoundedWait=1 slotConsumePaths=1 resourceLockLeak=1 bindCacheBypass=1 waits=%u signals=%u recoveries=%u consumed=%u build=190", p190w,p190s,p190r,p190c); }
+        IOS_Verdict(76, "phase190", "ARMED", "remoteNestingBalance=1 frameSlotBoundedWait=1 slotConsumePaths=1 resourceLockLeak=1 bindCacheBypass=1 waits=%u signals=%u recoveries=%u consumed=%u build=191", p190w,p190s,p190r,p190c);
+        IOS_Verdict(77, "freeze191", "ARMED", "presentBacklogCap=1 boundedGpuWait=1 drawableTimeout=1 watchdogUnstick=1 presentLag=%u build=191", Metal_PresentLag191()); }
+    /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
+      engine blocked unbounded somewhere. Log the counters that prove
+      where, then unstick slots/drawable. Throttled to once per 10s.*/
+    {
+        static int s_zeroRenderedSecs = 0;
+        static CFAbsoluteTime s_lastUnstick = 0;
+        if (cx && cx[0] == 'g' && frameDelta == 0 && draws > 0) {
+            if (++s_zeroRenderedSecs >= 3 && now - s_lastUnstick >= 10.0) {
+                s_lastUnstick = now;
+                unsigned w=0,s=0,r=0,c=0; Metal_Phase190Counts(&w,&s,&r,&c);
+                IOS_Verdict(77, "freeze191", "FAIL",
+                    "watchdog=1 map=%s zeroRenderedSecs=%d presentLag=%u waits=%u signals=%u recoveries=%u consumed=%u draws=%u build=191",
+                    mb, s_zeroRenderedSecs, Metal_PresentLag191(), w, s, r, c, draws);
+                Metal_Freeze191Unstick();
+            }
+        } else s_zeroRenderedSecs = 0;
+    }
     /*GLITCH186: pipeline spikes in gameplay, at most every 30s.
       No renderer change guessed; graphical fix is for another time.*/
     if (cx && cx[0] == 'g' && (dMiss > 0 || dEvict > 0)) {

@@ -27,6 +27,7 @@
 #include <windows.h>
 
 #include <chrono>
+#include <ctime>
 #include <dispatch/dispatch.h>
 
 #include "metal_internal.h"
@@ -40,6 +41,8 @@ bool Metal_FrameSlotWaited();
 void Metal_PresentPassSetup(MetalDeviceState *state);
 void Metal_EndFrameBookkeeping(MetalDeviceState *state);
 void Metal_NoteFramePresented(void); // BGRETURN (metal_device.mm)
+extern "C" unsigned Metal_PresentLag191(void);
+extern "C" void Metal_NotePresentCommit191(void);
 extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
 // Build Q: screen size in points (ios_main.mm) — the contentsScale is
@@ -215,6 +218,26 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
     } else {
         // BGRETURN: count frames the compositor actually presents,
         // beside the attempt counter (tick presentFps= vs fps=).
+        // FREEZE191: cap present backlog. Build190 logs rendered 53 /
+        // presented 1 in a second, then froze; do not queue unbounded
+        // presents ahead of the compositor. Bounded 250ms catch-up.
+        if (Metal_PresentLag191() > 8) {
+            const auto lagStart = std::chrono::steady_clock::now();
+            while (Metal_PresentLag191() > 4 &&
+                   std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - lagStart).count() < 250.0) {
+                struct timespec ts{0, 1000000};
+                nanosleep(&ts, nullptr);
+            }
+            static double s_lastLagLog = 0;
+            double lagNow = CFAbsoluteTimeGetCurrent();
+            if (lagNow - s_lastLagLog >= 1.0) {
+                s_lastLagLog = lagNow;
+                Metal_Log("freeze191: present backlog lag=%u frame=%u",
+                          Metal_PresentLag191(), Metal_GetFrameIndex());
+            }
+        }
+        Metal_NotePresentCommit191();
         [state->drawable addPresentedHandler:^(id<MTLDrawable> d) {
             (void)d;
             Metal_NoteFramePresented();
