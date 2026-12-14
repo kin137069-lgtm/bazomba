@@ -44,6 +44,7 @@ extern "C" void *objc_autoreleasePoolPush(void); extern "C" void objc_autoreleas
 // an extern "C" declaration would mangle to _WinMain and never match.
 struct HINSTANCE__;
 int WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *lpCmdLine, int nCmdShow);
+extern "C" void IOS_Crumb200(int,int);
 // fix-28: Dvar_FindVar returns const dvar_s * — the struct MUST be
 // forward-declared at FILE scope. Declaring it inside the function (as
 // fix-28 first did) gives the type no linkage, and clang refuses:
@@ -3803,6 +3804,7 @@ static void BO1UpdateHideButton(void) {
                      forState:UIControlStateNormal];
 }
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    IOS_Crumb200(30, 2); /*launchlog200 didFinishLaunching*/
     (void)application; (void)launchOptions;
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *gameDir = [[docs firstObject] stringByAppendingPathComponent:@"BO1"];
@@ -4463,6 +4465,7 @@ static void BO1UpdateHideButton(void) {
     // controller, so the window installs this view from the start.
     rootVC.view = root;
     self.window.rootViewController = rootVC;
+    IOS_Crumb200(30, 4); /*launchlog200 windowKey*/
     [self.window makeKeyAndVisible];
 
     // fix-18: force landscape. The plist + landscape-only VC should make
@@ -4797,6 +4800,7 @@ static void BO1UpdateHideButton(void) {
 #endif
         chdir(s_gameDir);
         Sys_SetInstallPath(s_gameDir);
+        IOS_Crumb200(30, 5); /*launchlog200 engineThreadStart*/
         WinMain((HINSTANCE__ *)1, NULL, cmdline, 1);
     });
     return YES;
@@ -5010,6 +5014,7 @@ extern "C" int IOS_AppInBackground(void) {
 @end
 
 int main(int argc, char *argv[]) {
+    IOS_Crumb200(30, 1); /*launchlog200 main*/
     (void)argc; (void)argv;
     @autoreleasepool {
         return UIApplicationMain(argc, argv, nil, NSStringFromClass([BO1AppDelegate class]));

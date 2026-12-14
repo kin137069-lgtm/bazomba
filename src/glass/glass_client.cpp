@@ -1,4 +1,7 @@
 #include "glass_client.h"
+extern "C" void Glass_Freeze200Begin(void);
+extern "C" void Glass_Freeze200End(void);
+extern "C" void IOS_Crumb200(int code, int arg);
 #include "glass_renderer.h"
 #include <universal/com_memory.h>
 
@@ -257,6 +260,7 @@ void __thiscall GlassesClient::PreShatterNext()
 
     for ( i = 0; i < this->numGlasses; ++i )
     {
+        IOS_Crumb200(40, (int)this->lastPreShatter);
         gls = &this->glasses[this->lastPreShatter++];
         if ( this->lastPreShatter >= this->numGlasses )
             this->lastPreShatter = 0;
@@ -680,7 +684,11 @@ char __thiscall GlassClient::PreShatter()
         if ( shard->Create(this->glass) )
         {
             //numNewShards = GlassShard::Shatter(shard, newShards, 400);
+            IOS_Crumb200(41, 0);
+            Glass_Freeze200Begin();
             numNewShards = shard->Shatter(newShards, 400);
+            Glass_Freeze200End();
+            IOS_Crumb200(42, numNewShards);
             if (numNewShards <= 0)
             {
                 /*CRASH198: never orphan the temporary grouped shard.*/

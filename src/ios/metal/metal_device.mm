@@ -3111,6 +3111,7 @@ extern "C" void Metal_Freeze191Unstick(void)
 static std::atomic<int> s_stage194{0};
 static std::atomic<double> s_stage194Time{0};
 static std::atomic<unsigned> s_presentSkip194{0};
+extern "C" void IOS_Crumb200(int,int);
 extern "C" void Metal_Stage194(int stage){
     s_stage194.store(stage,std::memory_order_release);
     s_stage194Time.store(CFAbsoluteTimeGetCurrent(),std::memory_order_release);
@@ -3220,11 +3221,14 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
         state->layer.allowsNextDrawableTimeout = YES;
     if (state->layer.maximumDrawableCount < 3)
         state->layer.maximumDrawableCount = 3;
+    IOS_Crumb200(5, 0);
     Metal_Stage194(3); Metal_WaitForFrameSlot(state); Metal_Stage194(4);
+    IOS_Crumb200(6, 0); IOS_Crumb200(3, 0);
     // 1FPS proof (FINDINGS-20261211-1fps-stall): time drawable acquisition;
     // a ~1 s block here was the prime suspect and was previously untimed.
     double ndStart = CFAbsoluteTimeGetCurrent();
     id<CAMetalDrawable> drawable = [state->layer nextDrawable];
+    IOS_Crumb200(4, drawable ? 1 : 0);
     double ndMs = (CFAbsoluteTimeGetCurrent() - ndStart) * 1000.0;
     g_logPresentWaitUs.fetch_add((uint64_t)(ndMs * 1000.0),
                                  std::memory_order_relaxed); // LOGSYS

@@ -44,6 +44,7 @@ void Metal_NoteFramePresented(void); // BGRETURN (metal_device.mm)
 extern "C" unsigned Metal_PresentLag191(void);
 extern "C" void Metal_NotePresentCommit191(void);
 extern "C" void Metal_Stage194(int);
+extern "C" void IOS_Crumb200(int,int);
 extern "C" void Metal_NotePresentSkip194(void);
 extern "C" unsigned Metal_PresentSkip194(void);
 extern "C" double Metal_PresentStale195(void);
@@ -249,8 +250,10 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
         Metal_NotePresentCommit191();
         [state->drawable addPresentedHandler:^(id<MTLDrawable> d) {
             (void)d;
+            IOS_Crumb200(2, 0);
             Metal_NoteFramePresented();
         }];
+        IOS_Crumb200(1, 0);
         [state->cmdBuf presentDrawable:state->drawable];
     }
     [state->cmdBuf commit];

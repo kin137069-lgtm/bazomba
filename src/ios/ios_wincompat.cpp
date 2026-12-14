@@ -278,11 +278,12 @@ BOOL PulseEvent(HANDLE handle)
     IosHandle *h = (IosHandle *)handle;
     if (!h || h->kind != IOS_H_EVENT) return FALSE;
     pthread_mutex_lock(&h->u.ev.m);
-    if (h->u.ev.signaled) {
-        // A pulse releases waiters but does not latch the signal.
-        pthread_cond_broadcast(&h->u.ev.c);
-        h->u.ev.signaled = FALSE;
-    }
+    /*FREEZE200: Win32 PulseEvent releases current waiters whether or
+      not the event was signaled, then resets it. The old shim only
+      broadcast when already signaled, so a pulse on an unsignaled
+      event was a lost wakeup for any INFINITE waiter (mjpeg).*/
+    pthread_cond_broadcast(&h->u.ev.c);
+    h->u.ev.signaled = FALSE;
     pthread_mutex_unlock(&h->u.ev.m);
     return TRUE;
 }

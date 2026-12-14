@@ -47,6 +47,38 @@ static bool Glass197OutlineOk(const GlassShard::Outline &o)
     return o.verts && o.numVerts >= 3 && o.numVerts <= 64 && o.maxVerts >= o.numVerts &&
            Glass197Finite(o.length) && o.length > 0.0f && Glass197Finite(o.area) && o.area > 0.0f;
 }
+/*FREEZE200: build199 Shangri-La stack proved NO thread in Split and
+  splits/shatters/guards=0 (temple stall is not glass; Vorkuta was).
+  Still, guarantee termination of the whole pre-shatter path with one
+  hard total-work budget per PreShatter call, shared across
+  Split+Shatter+Chip+segment/edge walks, so no reachable loop can
+  spin the FX worker while the main thread waits in jqFlush. Budget
+  exhaustion defers pre-shatter: Split returns 0, Shatter keeps its
+  >=1 whole-shard contract, glass stays renderable whole.*/
+static std::atomic<unsigned> s_glass200BudgetHits{0};
+static thread_local int s_glass200Budget = -1; /* -1 = no budget armed */
+extern "C" void Glass_Freeze200Begin(void) { s_glass200Budget = 20000; }
+extern "C" void Glass_Freeze200End(void) { s_glass200Budget = -1; }
+extern "C" int Glass_Freeze200BudgetLeft(void) { return s_glass200Budget; }
+extern "C" void Glass_Freeze200Counts(unsigned *budgetHits)
+{
+    if (budgetHits) *budgetHits = s_glass200BudgetHits.load(std::memory_order_relaxed);
+}
+static bool Glass200Spend(int units, const char *where,
+                          const GlassShard::Outline *o)
+{
+    if (s_glass200Budget < 0) return true;
+    s_glass200Budget -= units;
+    if (s_glass200Budget >= 0) return true;
+    unsigned n = s_glass200BudgetHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 20)
+        Com_Printf(0, "freeze200: glass budget exhausted where=%s count=%u numVerts=%u maxVerts=%u length=%.3f area=%.3f preShatterDeferred=1 glassWhole=1 build=200\n",
+                   where, n,
+                   o ? (unsigned)o->numVerts : 0u,
+                   o ? (unsigned)o->maxVerts : 0u,
+                   o ? o->length : -1.0f, o ? o->area : -1.0f);
+    return false;
+}
 int GlassShard::lastFreeMemorySize;
 int GlassShard::removeReasonsCount[KISAK_TOTAL];
 
@@ -1146,8 +1178,10 @@ char __thiscall GlassShard::Outline::CloseOutline()
     v7 = Vec2Normalize(v);
     this->verts[this->numVerts - 1].edge.len = v7;
     v1 = 0;
+    int closeGuard200 = 4096;
     while ( v1 < (int)this->numVerts )
     {
+        if (--closeGuard200 < 0) { Glass197Fail("close-outline200"); return 0; }
         if ( this->verts[v1].edge.len >= 0.0099999998 )
         {
             ++v1;
@@ -1377,6 +1411,7 @@ int __thiscall GlassShard::Outline::GetNumIntersections(
 
     TEST_LENGTH = 1000.0f;
     n = 0;
+    if (this->numVerts == 0 || !this->verts) { *nearestDist = 1000.0f; return 0; }
     end[0] = (float)(1000.0 * *dir) + *start;
     end[1] = (float)(1000.0 * dir[1]) + start[1];
     *nearestDist = 1000.0f;
@@ -1470,6 +1505,7 @@ char __thiscall GlassShard::Outline::DoesIntersect(
 
     end[0] = (float)(len * *dir) + *start;
     end[1] = (float)(len * dir[1]) + start[1];
+    if (this->numVerts == 0) return 0; /*FREEZE200: numVerts-1 underflow*/
     if ( this->isClosed )
         numVerts = this->numVerts;
     else
@@ -1848,6 +1884,7 @@ char __thiscall GlassShard::Triangles::Triangulate()
     timer_8 = &clGlasses->renderer->triangulateTimer;
     timer = tlPcGetTick();
     num = this->outline->numVerts;
+    if (num < 3 || num > 64) { *timer_8 += tlPcGetTick().QuadPart - timer.QuadPart; return 0; }
     for ( i = 0; i < num; ++i )
         hullVtxIndex[i] = i;
     while ( num > 3 )
@@ -2082,6 +2119,10 @@ int __thiscall GlassShard::Shatter(const GlassShard **newShards, int maxNewShard
 
     PROF_SCOPED("GlassShard.Shatter");
     s_glass197Shatters.fetch_add(1, std::memory_order_relaxed);
+    if (!Glass200Spend(100, "shatter-entry", &this->outline)) {
+        if (newShards && maxNewShards > 0) { *newShards = this; return 1; }
+        return 0;
+    }
     if (!newShards || maxNewShards <= 0)
         return Glass197Fail("shatter-entry-noout");
     if (!this->group || !this->group->glassDef ||
@@ -2157,6 +2198,7 @@ int __thiscall GlassShard::Shatter(const GlassShard **newShards, int maxNewShard
         while (numNewShards < v5 && (*newShards)->CanSplit(maxShardSize, minShardSize) && maxSplitTries > 0)
         {
             if (--outerGuard197 < 0) { Glass197Fail("shatter-outer"); break; }
+            if (!Glass200Spend(50, "shatter-outer", &this->outline)) break;
             int triesBefore197 = numTries;
             ns = 0;
             //for ( i = 0; i < numNewShards && !ns && GlassShard::CanSplit(newShards[i], maxShardSize, minShardSize); ++i )
@@ -3557,6 +3599,10 @@ int GlassShard::Split(
     timer.start = tlPcGetTick().QuadPart;
     ++clGlasses->renderer->numSplits;
     s_glass197Splits.fetch_add(1, std::memory_order_relaxed);
+    if (!Glass200Spend(100, "split-entry", &this->outline)) {
+        *timer.counter += tlPcGetTick().QuadPart - timer.start;
+        return 0;
+    }
     if (!newShards || !Glass197OutlineOk(this->outline) ||
         !Glass197Finite(minShardSize) || minShardSize < 0.0f ||
         (startEdgeParam >= 0.0f && (startEdge >= this->outline.numVerts || !Glass197Finite(startEdgeParam))))
@@ -3680,7 +3726,8 @@ int GlassShard::Split(
         int segmentGuard197 = 64;
         while ( 1 )
         {
-            if (--segmentGuard197 < 0 || newOutline.numVerts >= 64 || otherOutline.numVerts >= 64 ||
+            if (!Glass200Spend(10, "split-segment", &this->outline) ||
+                --segmentGuard197 < 0 || newOutline.numVerts >= 64 || otherOutline.numVerts >= 64 ||
                 !Glass197Finite(newEdgeDist) || newEdgeDist < 0.0f)
             {
                 Glass197Fail("split-segment-walk");
@@ -3823,6 +3870,7 @@ int GlassShard::Chip(
     timer.start = tlPcGetTick().QuadPart;
     ++clGlasses->renderer->numSplits;
     s_glass197Splits.fetch_add(1, std::memory_order_relaxed);
+    if (!Glass200Spend(100, "chip-entry", &this->outline)) return 0;
     if (!dist || !hitPoint || !newShards || !Glass197OutlineOk(this->outline) ||
         dist->edgeIndex >= this->outline.numVerts ||
         !Glass197Finite(hitPoint[0]) || !Glass197Finite(hitPoint[1]) ||
