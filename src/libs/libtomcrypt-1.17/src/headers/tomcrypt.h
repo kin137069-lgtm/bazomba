@@ -1,7 +1,7 @@
 #ifndef TOMCRYPT_H_
 #define TOMCRYPT_H_
 
-#if defined(KISAK_SP) && !defined(KISAK_DW) && !defined(__cplusplus)
+#if (defined(KISAK_SP) || defined(KISAK_MP)) && !defined(KISAK_DW) && !defined(__cplusplus)
 #define LTC_SOURCE
 #endif
 #include <assert.h>

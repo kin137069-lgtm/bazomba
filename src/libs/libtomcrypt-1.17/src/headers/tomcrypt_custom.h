@@ -345,7 +345,7 @@
 
 #endif /* LTC_NO_PKCS */
 
-#if defined(KISAK_SP) && !defined(KISAK_DW)
+#if (defined(KISAK_SP) || defined(KISAK_MP)) && !defined(KISAK_DW)
 #ifndef LTC_DES
 #define LTC_DES
 #endif
