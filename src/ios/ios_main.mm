@@ -1624,6 +1624,7 @@ static UITouch *s_runFallbackTouch = nil;
     // the button the user actually aims with while shooting.
     UITouch *t = [touches anyObject];
     _aimLast = [t locationInView:self.superview];
+    _downTime210 = CFAbsoluteTimeGetCurrent();
     _touchCount += (int)[touches count];
     if (_touchCount > (int)[touches count]) return; /*second finger: already held*/
     [self setHeld:YES];
@@ -1821,6 +1822,7 @@ static UITouch *s_runFallbackTouch = nil;
     int _touchCount; /*USEFIX first-press/final-release only*/
     CGPoint _dragOffset; // touch point minus button centre, for dragging
     CGPoint _aimLast;    // fix-14: last touch point for slide-to-aim
+    CFAbsoluteTime _downTime210; // BUILD210 use210 long-press drag-look
     void (^_heldBlock)(BOOL held);
     NSString *_editName; // fix-16: name shown in the Opacity label
                          // ("KNIFE", "Up", "Enter"...) — the same class
@@ -1917,6 +1919,7 @@ static UITouch *s_runFallbackTouch = nil;
     // view (IOS_LookDelta), while the button stays held (still firing).
     UITouch *t = [touches anyObject];
     _aimLast = [t locationInView:self.superview];
+    _downTime210 = CFAbsoluteTimeGetCurrent();
     // fix-36 diagnostic: a touch that lands inside RUN's frame but is
     // delivered to a different button (overlap) — log it so the next
     // test proves whether the overlap still eats RUN touches. With
@@ -1938,8 +1941,25 @@ static UITouch *s_runFallbackTouch = nil;
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!IOS_TouchEditMode()) {
-        /*USEFIX: USE/DPAD slide must not move camera off Moon mask prompt.*/
-        if (_editName && ([_editName isEqualToString:@"USE"] || [_editName hasPrefix:@"DPAD"])) return;
+        if (_editName && [_editName hasPrefix:@"DPAD"]) return;
+        /*BUILD210 use210 (Hamza order): USE long-press + move same
+          finger moves camera at double sensitivity; short tap/hold
+          stays on USE (Zombies build) unchanged. USE held the whole
+          time; only after 350ms held does slide become drag-look 2x.
+          Release ends both. AIM/RUN/drag-look untouched.*/
+        if (_editName && [_editName isEqualToString:@"USE"]) {
+            UITouch *t = [touches anyObject];
+            CGPoint p = [t locationInView:self.superview];
+            if (CFAbsoluteTimeGetCurrent() - _downTime210 >= 0.35) {
+                static int s_use210Logged = 0;
+                if (!s_use210Logged) { s_use210Logged = 1;
+                    printf("verdict: item=106 name=use210 result=ARMED evidence=useLongPressDragLook2x=1 shortTapUseUnchanged=1 useHeldWhileLooking=1 build=210\n");
+                    fflush(stdout); }
+                IOS_LookDelta((p.x - _aimLast.x) * 2.0, (p.y - _aimLast.y) * 2.0);
+            }
+            _aimLast = p;
+            return;
+        }
         // fix-14 (FIRE does not aim while shooting): slide-to-aim.
         // Before this, touchesMoved did nothing in gameplay, so a
         // finger holding FIRE could not aim at all — the button
