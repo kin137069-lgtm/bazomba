@@ -4239,7 +4239,7 @@ void __cdecl CL_startSingleplayer_f()
     }
 #if defined(KISAK_IOS)
     com_spMode = 1; com_spModeRequested = 1;
-    Com_Printf(14, "verdict: item=100 name=mp205 result=ARMED evidence=switchTo=SP com_spMode=1 build=205\n");
+    Com_Printf(14, "verdict: item=100 name=mp205 result=ARMED evidence=switchTo=SP com_spMode=1 build=206\n");
     Com_Error(ERR_DISCONNECT, "EXE_DISCONNECTEDFROMOWNLISTENSERVER");
 #else
     Sys_QuitAndStartProcess("CoDSP_rd.exe");
@@ -4258,8 +4258,26 @@ void __cdecl CL_startMultiplayer_f()
     // Never quit/black-screen SP. Real MP menu/theme boots in the MP
     // frontend (ui_mp main+main_text); unified in-process switch is
     // the merge work. Stay on the TV menu, SP untouched.
+    // Build 206 item101 mpconvert206: convert MP .ff -> kbz on the
+    // phone first (progress overlay, skip done, resume-safe). If the
+    // MP files are missing/failed, stay in SP -- never black-screen.
+    {
+        extern "C" int IOS_MpConvertIfNeeded(void);
+        if (!IOS_MpConvertIfNeeded()) {
+            Com_Printf(14, "verdict: item=101 name=mpconvert206 result=FAIL evidence=stayInSP=1 switchToMP=0 build=206\n");
+            return;
+        }
+    }
+#if defined(KISAK_IOS) && defined(IOS_METAL)
+    // Build 206 item102 mpshader206: prebuild MP shaders (menu+maps,
+    // journal replay + fill) like SP, building screen, never skipped.
+    {
+        extern "C" void Metal_PrewarmMpZones(void);
+        Metal_PrewarmMpZones();
+    }
+#endif
     com_spMode = 0; com_spModeRequested = 0;
-    Com_Printf(14, "verdict: item=100 name=mp205 result=ARMED evidence=tvMultiplayerClick=1 switchTo=MP com_spMode=0 quitHandoff=0 realMpMenu=ui_mp-main-main_text build=205\n");
+    Com_Printf(14, "verdict: item=100 name=mp205 result=ARMED evidence=tvMultiplayerClick=1 switchTo=MP com_spMode=0 quitHandoff=0 realMpMenu=ui_mp-main-main_text build=206\n");
     Com_Error(ERR_DISCONNECT, "EXE_DISCONNECTEDFROMOWNLISTENSERVER");
 #else
     Com_Printf(14, "SP startMultiplayer command: handing off to BlackOpsMP.exe\n");

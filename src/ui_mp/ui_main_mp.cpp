@@ -3402,7 +3402,6 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
     }
     return result;
 }
-#endif
 
 char *__cdecl UI_TranslateIntegerToOrdinal(int integer)
 {

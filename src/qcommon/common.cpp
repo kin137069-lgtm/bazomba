@@ -1951,9 +1951,9 @@ static void Com_ParseSpModeFromCmdline(const char *commandLine)
     // single-mode binary — that is how the working build gets corrupted.
     // When the unified frontend lands, this clamp is the one line to lift.
     if ( com_spModeRequested != com_spMode )
-        printf("verdict: item=99 name=mpphasea-guard result=PASS evidence=requested=%d effective=%d clamped=1 reason=unified-frontend-not-in-binary spUntouched=1 build=205\n",
+        printf("verdict: item=99 name=mpphasea-guard result=PASS evidence=requested=%d effective=%d clamped=1 reason=unified-frontend-not-in-binary spUntouched=1 build=206\n",
                com_spModeRequested, com_spMode);
-    printf("verdict: item=99 name=mpphasea-mode result=ARMED evidence=com_spMode=%d requested=%d frontend=%s build=205\n",
+    printf("verdict: item=99 name=mpphasea-mode result=ARMED evidence=com_spMode=%d requested=%d frontend=%s build=206\n",
            com_spMode, com_spModeRequested, com_spMode ? "SP" : "MP");
     fflush(stdout);
 }
@@ -3292,7 +3292,7 @@ void Com_LoadUiFastFile()
         // ui_viewer_mp load and are MP-only; SP skips them (the #endif is after
         // that call).
         if (!com_spMode) {
-            Com_Printf(0, "verdict: item=100 name=mp205-zones result=ARMED evidence=uiZone=en_ui_mp+patch_ui_mp+ui_mp menu=main build=205\n");
+            Com_Printf(0, "verdict: item=100 name=mp205-zones result=ARMED evidence=uiZone=en_ui_mp+patch_ui_mp+ui_mp menu=main build=206\n");
             zoneInfo[zone].name = "en_ui_mp"; zoneInfo[zone].allocFlags = 0x2000000; zoneInfo[zone++].freeFlags = 0;
             zoneInfo[zone].name = "patch_ui_mp"; zoneInfo[zone].allocFlags = 0x4000000; zoneInfo[zone++].freeFlags = 0;
             zoneInfo[zone].name = "ui_mp"; zoneInfo[zone].allocFlags = 0x4000000; zoneInfo[zone++].freeFlags = 0;
@@ -3654,7 +3654,7 @@ void __cdecl Com_LoadFrontEnd()
     // sequence.
     Dvar_SetBool((dvar_s *)xblive_matchEndingSoon, 0);
     if (!com_spMode) {
-        Com_Printf(0, "verdict: item=100 name=mp205-frontend result=ARMED evidence=mpFrontend=1 setupClients=1 build=205\n");
+        Com_Printf(0, "verdict: item=100 name=mp205-frontend result=ARMED evidence=mpFrontend=1 setupClients=1 build=206\n");
         if (!IsDedicatedServer()) CL_SetupClientsForFrontend();
     } else {
         Cbuf_ExecuteBuffer(0, 0, "map frontend\n");

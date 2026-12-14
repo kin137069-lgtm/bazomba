@@ -2846,3 +2846,273 @@ extern "C" void Metal_PrewarmAllZones(void) {
     BuildResumeFinishSameLaunch("sweep");
     StartBackgroundPrecompile();
 }
+
+// ======================================================================
+// Build 206 item102 mpshader206: MP shader prebuild.
+// Hamza: prebuild shaders on multiplayer too, like SP, to avoid
+// lag/stutter. Runs on MULTIPLAYER open after item101 conversion,
+// before the MP frontend switch. Own manifest/marker
+// (prewarm-mp206-*) so the SP sweep state is never touched or
+// re-run. Same contract as SP: building screen with the phrase,
+// never skipped while unbuilt, resumable per zone, journal replay
+// first (exact real pipeline variants), archive-fill enumeration
+// per resident zone, one zone at a time, unload after each.
+// common_mp/patch_mp load first at the shared 0x100 tier and stay
+// resident during the sweep (map zones reference their assets),
+// then unload at the end so SP RAM is untouched; the MP frontend
+// reloads them from the shader cache on switch.
+// ======================================================================
+namespace {
+const char *const kMpPrewarmZones[] = {
+    "common_mp", "patch_mp",
+    "ui_mp", "patch_ui_mp", "code_pre_gfx_mp", "code_post_gfx_mp",
+    "ui_viewer_mp",
+    "mp_area51", "mp_array", "mp_berlinwall2", "mp_cairo",
+    "mp_cosmodrome", "mp_cracked", "mp_crisis", "mp_discovery",
+    "mp_drivein", "mp_duga", "mp_firingrange", "mp_golfcourse",
+    "mp_gridlock", "mp_hanoi", "mp_havoc", "mp_hotel", "mp_kowloon",
+    "mp_mountain", "mp_nuked", "mp_outskirts", "mp_radiation",
+    "mp_russianbase", "mp_silo", "mp_stadium", "mp_villa", "mp_zoo",
+};
+const unsigned kMpPrewarmZoneCount =
+    (unsigned)(sizeof(kMpPrewarmZones) / sizeof(kMpPrewarmZones[0]));
+
+void MpManifestPath(char *out, size_t n) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, n, "%s/prewarm-mp206-manifest.txt", dir ? dir : "");
+}
+void MpMarkerPath(char *out, size_t n) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, n, "%s/prewarm-mp206.done", dir ? dir : "");
+}
+// status: 0 pending, 1 done, 2 failed (retry when file appears), 3 in-progress
+void MpWriteManifest(const std::vector<int> &status) {
+    char path[1024], tmp[1024];
+    MpManifestPath(path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    fprintf(f, "tag=%s\nbuild=206\n", kPrewarmTag);
+    for (unsigned i = 0; i < kMpPrewarmZoneCount; ++i) {
+        if (status[i] == 1) fprintf(f, "%s\n", kMpPrewarmZones[i]);
+        else if (status[i] == 2) fprintf(f, "!%s\n", kMpPrewarmZones[i]);
+        else if (status[i] == 3) fprintf(f, "~%s\n", kMpPrewarmZones[i]);
+    }
+    if (fclose(f) != 0) { remove(tmp); return; }
+    rename(tmp, path);
+}
+std::vector<int> MpReadManifest() {
+    std::vector<int> status(kMpPrewarmZoneCount, 0);
+    char path[1024];
+    MpManifestPath(path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) return status;
+    char line[128];
+    bool tagOk = false;
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        while (len && (line[len-1] == '\n' || line[len-1] == '\r')) line[--len] = 0;
+        if (strncmp(line, "tag=", 4) == 0) { tagOk = strcmp(line+4, kPrewarmTag) == 0; continue; }
+        if (!line[0] || strncmp(line, "build=", 6) == 0) continue;
+        const char *name = line; int s = 1;
+        if (name[0] == '!') { s = 2; ++name; }
+        else if (name[0] == '~') { s = 3; ++name; }
+        for (unsigned i = 0; i < kMpPrewarmZoneCount; ++i)
+            if (strcmp(name, kMpPrewarmZones[i]) == 0) status[i] = s;
+    }
+    fclose(f);
+    if (!tagOk) status.assign(kMpPrewarmZoneCount, 0);
+    return status;
+}
+bool MpIsShared(const char *zone) {
+    return strcmp(zone, "common_mp") == 0 || strcmp(zone, "patch_mp") == 0;
+}
+} // namespace
+
+extern "C" void Metal_PrewarmMpZones(void) {
+    const char *dir = Metal_CacheDir();
+    if (!dir || !*dir) {
+        IOS_Verdict(102, "mpshader206", "FAIL", "noCacheDir=1 build=206");
+        return;
+    }
+    std::vector<int> status = MpReadManifest();
+    char markerPath[1024];
+    MpMarkerPath(markerPath, sizeof(markerPath));
+    unsigned done = 0, failed = 0, pending = 0;
+    for (unsigned i = 0; i < kMpPrewarmZoneCount; ++i) {
+        if (status[i] == 3) status[i] = 0; // interrupted: resume, never skip
+        if (status[i] == 2 && PrewarmZoneFileExists(kMpPrewarmZones[i]))
+            status[i] = 0; // file converted since: build it now
+        if (status[i] == 1) ++done;
+        else if (status[i] == 2) ++failed;
+        else ++pending;
+    }
+    if (pending == 0 && PrewarmFileExists(markerPath)) {
+        Metal_Log("mpshader206: already built done=%u failed=%u zones=%u build=206",
+                  done, failed, kMpPrewarmZoneCount);
+        IOS_Verdict(102, "mpshader206", "PASS",
+                    "alreadyBuilt=1 done=%u failed=%u zones=%u neverSkip=1 build=206",
+                    done, failed, kMpPrewarmZoneCount);
+        return;
+    }
+    Metal_Log("mpshader206: building start done=%u failed=%u pending=%u zones=%u build=206",
+              done, failed, pending, kMpPrewarmZoneCount);
+    IOS_DiagNote("mpshader206: building start done=%u failed=%u pending=%u zones=%u build=206",
+                 done, failed, pending, kMpPrewarmZoneCount);
+
+    const unsigned t0 = Sys_Milliseconds();
+    MetalShaderCompileStats baseStats;
+    Metal_GetShaderCompileStats(&baseStats);
+    g_prewarmTickBase.store(baseStats.distinct, std::memory_order_release);
+    g_prewarmTickTotal.store(kMpPrewarmZoneCount, std::memory_order_release);
+    g_prewarmTickZone.store(nullptr, std::memory_order_release);
+    Metal_SetArchiveFillActive(true);
+    bool sharedWasResident[2] = {DB_IsZoneLoaded("common_mp"),
+                                 DB_IsZoneLoaded("patch_mp")};
+    try {
+        PrewarmTickerGuard ticker;
+        PrewarmSweepFlagGuard sweepFlag;
+        PrewarmWorldGuard worldGuard;
+        // Journal replay first: exact real variants recorded in play.
+        g_prewarmTickDone.store(done + failed, std::memory_order_release);
+        g_prewarmTickZone.store("multiplayer", std::memory_order_release);
+        PrewarmShowProgress(done + failed, kMpPrewarmZoneCount,
+                            "multiplayer", 0);
+        int replayed = Metal_ReplayJournalTuples();
+        Metal_Log("mpshader206: journal replay built=%d build=206", replayed);
+
+        for (unsigned i = 0; i < kMpPrewarmZoneCount; ++i) {
+            const char *zone = kMpPrewarmZones[i];
+            if (status[i] == 1 || status[i] == 2) {
+                // Shared zones must be resident for later zones even
+                // when already built in an earlier session.
+                if (status[i] == 1 && MpIsShared(zone) &&
+                    !DB_IsZoneLoaded(zone) && PrewarmZoneFileExists(zone)) {
+                    XZoneInfo zi; zi.name = zone;
+                    zi.allocFlags = kPrewarmSharedAllocFlags; zi.freeFlags = 0;
+                    DB_LoadXAssets(&zi, 1, 1);
+                    DB_SyncXAssets();
+                }
+                continue;
+            }
+            g_prewarmTickDone.store(done + failed, std::memory_order_release);
+            g_prewarmTickZone.store(zone, std::memory_order_release);
+            MetalShaderCompileStats cur;
+            Metal_GetShaderCompileStats(&cur);
+            PrewarmShowProgress(done + failed, kMpPrewarmZoneCount, zone,
+                                cur.distinct - baseStats.distinct);
+            if (DB_IsZoneLoaded(zone)) {
+                FillEnumerateZone(zone, false);
+                status[i] = 1; ++done;
+                MpWriteManifest(status);
+                continue;
+            }
+            if (!PrewarmZoneFileExists(zone)) {
+                status[i] = 2; ++failed;
+                Metal_Log("mpshader206: zone=%s no kbz/ff on disk — failed, retries when converted build=206", zone);
+                IOS_DiagNote("mpshader206: zone=%s missing file build=206", zone);
+                MpWriteManifest(status);
+                continue;
+            }
+            if (RamCapRelief(zone, "before-mp-sweep-load") >= kRamGateMB) {
+                for (int waitSec = 0; waitSec < 60; waitSec += 2) {
+                    std::this_thread::sleep_for(std::chrono::seconds(2));
+                    if (RamCapRelief(zone, "mp-buildresume-pace") < kRamCapMB) break;
+                }
+            }
+            status[i] = 3;
+            MpWriteManifest(status);
+            MetalShaderCompileStats before, after;
+            Metal_GetShaderCompileStats(&before);
+            XZoneInfo zi; zi.name = zone;
+            zi.allocFlags = MpIsShared(zone) ? kPrewarmSharedAllocFlags
+                                             : kPrewarmAllocFlags;
+            zi.freeFlags = 0;
+            Metal_Log("mpshader206: zone=%s load=start build=206", zone);
+            DB_LoadXAssets(&zi, 1, 1);
+            DB_SyncXAssets();
+            Metal_GetShaderCompileStats(&after);
+            if (!DB_IsZoneLoaded(zone)) {
+                Metal_FlushShaderCache();
+                if (!MpIsShared(zone)) PrewarmUnloadSweepZone(zone);
+                status[i] = 2; ++failed;
+                Metal_Log("mpshader206: zone=%s load returned not resident compiled=%u build=206",
+                          zone, after.compiled - before.compiled);
+                IOS_DiagNote("mpshader206: zone=%s not resident build=206", zone);
+                MpWriteManifest(status);
+                continue;
+            }
+            FillEnumerateZone(zone, false); // pipelines while resident
+            Metal_FlushShaderCache();
+            Metal_EvictFunctionCache();
+            if (!MpIsShared(zone)) {
+                PrewarmUnloadSweepZone(zone);
+                RamCapRelief(zone, "mp-sweep-zone-unloaded");
+            }
+            status[i] = 1; ++done;
+            MpWriteManifest(status);
+            IOS_DiagNote("mpshader206: zone=%s compiled=%u done=%u/%u build=206",
+                         zone, after.compiled - before.compiled,
+                         done + failed, kMpPrewarmZoneCount);
+        }
+        // Unload shared MP zones we loaded, so SP RAM/menu untouched.
+        // (Ones resident before the sweep stay resident.)
+        const char *sharedNames[2] = {"patch_mp", "common_mp"};
+        bool anySharedUnload = false;
+        for (int s = 0; s < 2; ++s) {
+            const char *zone = sharedNames[s];
+            int idx = strcmp(zone, "common_mp") == 0 ? 0 : 1;
+            if (sharedWasResident[idx] || !DB_IsZoneLoaded(zone)) continue;
+            anySharedUnload = true;
+            int removed = 0, stale = 0;
+            DB_PrewarmUnloadZoneEntries(zone, &removed, &stale);
+            char companion[96];
+            snprintf(companion, sizeof(companion), "en_%s", zone);
+            DB_PrewarmUnloadZoneEntries(companion, &removed, &stale);
+            Metal_Log("mpshader206: shared zone=%s unload entries_removed=%d stale=%d build=206",
+                      zone, removed, stale);
+        }
+        if (anySharedUnload) {
+            DB_UnloadXAssetsMemoryForZone(0x100, 0x100);
+            DB_UnloadXAssetsMemoryForZone(0x200, 0x200);
+            DB_UnloadXAssetsMemoryForZone(0x400, 0x400);
+            DB_PrewarmRestoreWorld();
+            DB_FreeUnusedResources();
+        }
+    } catch (...) {
+        Metal_Log("mpshader206: exception during MP building — no marker, resumes next open build=206");
+        IOS_PrewarmOverlay(nullptr);
+        Metal_SetArchiveFillActive(false);
+        IOS_Verdict(102, "mpshader206", "FAIL",
+                    "exception=1 done=%u failed=%u resumeNextOpen=1 build=206",
+                    done, failed);
+        return;
+    }
+    Metal_SetArchiveFillActive(false);
+    IOS_PrewarmOverlay(nullptr);
+    unsigned stillPending = 0;
+    for (int s : status) if (s == 0 || s == 3) ++stillPending;
+    double sec = (double)(Sys_Milliseconds() - t0) / 1000.0;
+    MetalShaderCompileStats endStats;
+    Metal_GetShaderCompileStats(&endStats);
+    if (stillPending == 0) {
+        if (FILE *mf = fopen(markerPath, "wb")) {
+            fprintf(mf, "tag=%s\nbuild=206\ndone=%u\nfailed=%u\nseconds=%.1f\n",
+                    kPrewarmTag, done, failed, sec);
+            fclose(mf);
+        }
+    }
+    Metal_Log("mpshader206: DONE done=%u failed=%u pending=%u compiled=%u distinct=%u seconds=%.1f build=206",
+              done, failed, stillPending,
+              endStats.compiled - baseStats.compiled, endStats.distinct, sec);
+    IOS_DiagNote("mpshader206: DONE done=%u failed=%u pending=%u compiled=%u seconds=%.1f build=206",
+                 done, failed, stillPending,
+                 endStats.compiled - baseStats.compiled, sec);
+    IOS_Verdict(102, "mpshader206",
+                stillPending == 0 ? "PASS" : "ARMED",
+                "done=%u failed=%u pending=%u zones=%u compiled=%u "
+                "journalReplay=1 fillEnumerate=1 phrase=1 neverSkip=1 "
+                "seconds=%.1f build=206",
+                done, failed, stillPending, kMpPrewarmZoneCount,
+                endStats.compiled - baseStats.compiled, sec);
+}

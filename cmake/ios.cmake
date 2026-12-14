@@ -69,6 +69,14 @@ set(IOS_EXCLUDED_SOURCES
 )
 list(REMOVE_ITEM KB_SOURCES ${IOS_EXCLUDED_SOURCES})
 list(APPEND KB_SOURCES ${IOS_SOURCES})
+# Build 206 item101 mpconvert206: the ff->kbz converter compiled into
+# the app so the phone converts MP zones itself. FFCONV_INAPP turns
+# main into ffconv_convert_file and exit() into a caught throw; the
+# host tool build (tools/ffconv/build.sh) is unchanged. BC textures
+# stay BC in-app (ios_bc_to_astc_stub.cpp, engine decodes at upload).
+list(APPEND KB_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/tools/ffconv/convert.cpp")
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/tools/ffconv/convert.cpp"
+    PROPERTIES COMPILE_DEFINITIONS "FFCONV_INAPP" COMPILE_OPTIONS "-w")
 set_target_properties(${BIN_NAME} PROPERTIES SOURCES "${KB_SOURCES}")
 
 # 64-bit asset layout, zone loader and SDK stand-ins, shared with Switch.
@@ -277,6 +285,7 @@ target_link_libraries(${BIN_NAME} PRIVATE
     # MoltenVK's MVKImage::useIOSurface calls IOSurfaceCreate /
     # IOSurfaceGetWidth / kIOSurface* — the framework must be linked.
     "-framework IOSurface"
+    "z"
 )
 
 # iOS app bundle settings.

@@ -21,6 +21,16 @@
 #include <vector>
 #include "bc_to_astc.h"   // BC -> ASTC 4x4 transcoder (build-time texture conversion)
 
+#ifdef FFCONV_INAPP
+// Build 206 item101 mpconvert206: compiled into the iOS app so the phone
+// converts MP .ff zones to .kbz itself (Hamza: "cant you make the ipa
+// convert them to kbz from the phione"). Host tool build is unchanged.
+// exit() must never kill the game: every fatal path below throws instead
+// and ffconv_convert_file() turns it into an error code for that one zone.
+struct FfconvExit { int code; };
+#define exit(code) throw FfconvExit{code}
+#endif
+
 // asset type ids (src/database/db_assetnames.cpp g_assetNames)
 enum { AT_LOCALIZE = 23, AT_RAWFILE = 36, AT_STRINGTABLE = 37 };
 
@@ -4894,8 +4904,43 @@ static_assert(X_sizeof_GfxOutdoorBounds == L_sizeof_GfxOutdoorBounds, "");
 static_assert(X_sizeof_GfxHeroLight == L_sizeof_GfxHeroLight, "");
 static_assert(X_sizeof_GfxHeroLightTree == L_sizeof_GfxHeroLightTree, "");
 
+#ifdef FFCONV_INAPP
+// The host tool converts one zone per process, so its file-scope state was
+// never reset. In-app we convert many zones in one process: clear every
+// per-zone global before each zone or zone N+1 resolves refs against zone
+// N's maps and writes a corrupt .kbz. One zone at a time, freed between.
+static void ffconvResetGlobals() {
+    g_x86b4 = 0; g_b4map.clear(); g_deferred.clear();
+    g_cntAlias = 0; g_cntOffOther = 0; g_curAsset = -1;
+    g_traceB4 = false; g_b4log.clear(); g_b4ranges.clear();
+    g_x86temp = 0; g_lastXString.clear(); g_zoneStrings.clear();
+    g_aliasMap.clear(); g_cntAliasOther = 0; g_aliasOk = 0; g_aliasBad = 0;
+    g_passDesc.clear(); g_techDesc.clear(); g_techsetNames.clear();
+    g_shaderNamesX86.clear(); g_lastShaderName.clear();
+    g_zoneBase = nullptr; g_mtrace = false; g_menuIdx = -1; g_itemIdx = -1;
+    memset(g_sndFormatCount, 0, sizeof(g_sndFormatCount));
+    memset(g_sndFormatBytes, 0, sizeof(g_sndFormatBytes));
+    g_curAliasList.clear();
+}
+static int ffconvConvertInner(const char *inPath, const char *outPath);
+extern "C" int ffconv_convert_file(const char *inPath, const char *outPath) {
+    ffconvResetGlobals();
+    try {
+        return ffconvConvertInner(inPath, outPath);
+    } catch (const FfconvExit &e) {
+        fprintf(stderr, "mpconvert206: convert aborted code=%d in=%s\n", e.code, inPath);
+        return e.code ? e.code : 1;
+    } catch (...) {
+        fprintf(stderr, "mpconvert206: convert exception (alloc?) in=%s\n", inPath);
+        return 6;
+    }
+}
+static int ffconvConvertInner(const char *inPath, const char *outPath) {
+    const char *argv[3] = {"convert", inPath, outPath};
+#else
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: convert <in.ff> <out.kbz>\n"); return 1; }
+#endif
     std::vector<uint8_t> file = readFile(argv[1]);
     if (file.size() < 12 || (memcmp(file.data(), "IWffu100", 8) && memcmp(file.data(), "IWff0100", 8))) {
         fprintf(stderr, "not an IWff zone\n"); return 1;
@@ -5128,5 +5173,8 @@ void Prelink::write(const char *path) {
     uint32_t xc = (uint32_t)fxRefs.size();
     fwrite(&xc, 4, 1, f);
     for (auto &fr : fxRefs) { fwrite(&fr.first, 1, 1, f); fwrite(&fr.second, 4, 1, f); }
-    fclose(f);
+    // Build 206 item101: a short write (disk full) must fail the zone,
+    // never leave a truncated .kbz that looks converted.
+    if (ferror(f)) { fclose(f); fprintf(stderr, "short write %s\n", path); exit(1); }
+    if (fclose(f) != 0) { fprintf(stderr, "close failed %s\n", path); exit(1); }
 }
