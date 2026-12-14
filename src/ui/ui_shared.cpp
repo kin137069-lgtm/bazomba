@@ -59,6 +59,10 @@ int g_iosZomtransPresMs = 0;
 #endif
 #if defined(KISAK_SP) || defined(KISAK_NX)
 #include <ui/ui_main.h>                 // ui_menuLvlNotify, for the "cmd mlvl" menu notifications
+#endif
+#ifdef KISAK_IOS
+// MP-PHASEA: verdict decl was SP-guarded; the Online-single verdict
+// below compiles in MP too. SP sees the same declaration as before.
 extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
 #endif
 
