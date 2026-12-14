@@ -12,10 +12,41 @@
 extern const dvar_t *nx_physics;   // phys_main.cpp
 #endif
 #include <gfx_d3d/r_bsp.h>
+#include <atomic>
+#include <cmath>
 
 float hitPos[3];
 
 int GlassShard::splitFailCount[8];
+/*FREEZE197: build196 stacks proved the Vorkuta freeze is not present:
+  main thread in jqFlush/R_FinishDecalAndEmissiveDrawSurfs while the FX
+  worker spins in GlassShard::Split <- Shatter <- PreShatter. Split's
+  segment walk was while(1) and Outline::Add silently no-ops at the
+  64-vert cap, so a non-progressing walk never terminates. Bound every
+  glass split/shatter/chip loop and validate indices/finite geometry;
+  a failed split leaves glass whole instead of freezing the game.*/
+static std::atomic<unsigned> s_glass197Guards{0};
+static std::atomic<unsigned> s_glass197Splits{0};
+static std::atomic<unsigned> s_glass197Shatters{0};
+extern "C" void Glass_Freeze197Counts(unsigned *guards, unsigned *splits, unsigned *shatters)
+{
+    if (guards) *guards = s_glass197Guards.load(std::memory_order_relaxed);
+    if (splits) *splits = s_glass197Splits.load(std::memory_order_relaxed);
+    if (shatters) *shatters = s_glass197Shatters.load(std::memory_order_relaxed);
+}
+static bool Glass197Finite(float v) { return std::isfinite(v); }
+static int Glass197Fail(const char *where)
+{
+    unsigned n = s_glass197Guards.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 20)
+        Com_Printf(0, "freeze197: glass guard %s count=%u split aborted, glass left whole\n", where, n);
+    return 0;
+}
+static bool Glass197OutlineOk(const GlassShard::Outline &o)
+{
+    return o.verts && o.numVerts >= 3 && o.numVerts <= 64 && o.maxVerts >= o.numVerts &&
+           Glass197Finite(o.length) && o.length > 0.0f && Glass197Finite(o.area) && o.area > 0.0f;
+}
 int GlassShard::lastFreeMemorySize;
 int GlassShard::removeReasonsCount[KISAK_TOTAL];
 
@@ -2044,6 +2075,14 @@ int __thiscall GlassShard::Shatter(const GlassShard **newShards, int maxNewShard
     int maxSplitTries; // [esp+C8h] [ebp-4h]
 
     PROF_SCOPED("GlassShard.Shatter");
+    s_glass197Shatters.fetch_add(1, std::memory_order_relaxed);
+    if (!newShards || maxNewShards <= 0 || !this->group || !this->group->glassDef ||
+        !Glass197OutlineOk(this->outline) ||
+        !Glass197Finite(this->group->glassDef->maxShardSize) ||
+        !Glass197Finite(this->group->glassDef->minShardSize) ||
+        this->group->glassDef->maxShardSize <= 0.0f ||
+        this->group->glassDef->minShardSize < 0.0f)
+        return Glass197Fail("shatter-entry");
 
     timer_8 = &clGlasses->renderer->shatterTimer;
     timer = tlPcGetTick();
@@ -2067,6 +2106,8 @@ int __thiscall GlassShard::Shatter(const GlassShard **newShards, int maxNewShard
     maxSplits = clGlasses->renderer->maxShardSplit->current.integer;
     if ( this->group->glassDef->maxShards > 0 )
         maxSplits = this->group->glassDef->maxShards;
+    if (maxSplits < 0) maxSplits = 0;
+    if (maxSplits > 399) maxSplits = 399;
     if ( maxNewShards - 1 < maxSplits )
         v5 = maxNewShards - 1;
     else
@@ -2085,8 +2126,11 @@ int __thiscall GlassShard::Shatter(const GlassShard **newShards, int maxNewShard
     {
         PROF_SCOPED("Split");
         //while ( numNewShards < v5 && GlassShard::CanSplit(*newShards, maxShardSize, minShardSize) && maxSplitTries > 0 )
+        int outerGuard197 = maxSplitTries + v5 + 8;
         while (numNewShards < v5 && (*newShards)->CanSplit(maxShardSize, minShardSize) && maxSplitTries > 0)
         {
+            if (--outerGuard197 < 0) { Glass197Fail("shatter-outer"); break; }
+            int triesBefore197 = numTries;
             ns = 0;
             //for ( i = 0; i < numNewShards && !ns && GlassShard::CanSplit(newShards[i], maxShardSize, minShardSize); ++i )
             for (int i = 0; i < numNewShards && !ns && newShards[i]->CanSplit(maxShardSize, minShardSize); ++i)
@@ -2096,8 +2140,11 @@ int __thiscall GlassShard::Shatter(const GlassShard **newShards, int maxNewShard
                 ns = newShards[i]->Split(&newShards[numNewShards], minShardSize, 0, -1.0);
                 --maxSplitTries;
             }
+            if (numTries == triesBefore197)
+                --maxSplitTries; /* guarantee progress even if CanSplit flips mid-loop */
             if (ns)
             {
+                if (ns < 0 || numNewShards + ns > maxNewShards) { Glass197Fail("shatter-count"); break; }
                 numNewShards += ns;
                 qsort(newShards, numNewShards, sizeof((newShards)[0]), compareShards);
                 if (maxShardSize > (&(*newShards)->outline)->Area())
@@ -3435,10 +3482,26 @@ int GlassShard::Split(
     timer.counter = &clGlasses->renderer->splitTimer;
     timer.start = tlPcGetTick().QuadPart;
     ++clGlasses->renderer->numSplits;
+    s_glass197Splits.fetch_add(1, std::memory_order_relaxed);
+    if (!newShards || !Glass197OutlineOk(this->outline) ||
+        !Glass197Finite(minShardSize) || minShardSize < 0.0f ||
+        (startEdgeParam >= 0.0f && (startEdge >= this->outline.numVerts || !Glass197Finite(startEdgeParam))))
+    {
+        Glass197Fail("split-entry");
+        *timer.counter += tlPcGetTick().QuadPart - timer.start;
+        return 0;
+    }
     renderer = clGlasses->renderer;
     minEdgeLength = this->outline.Length() * renderer->shardEdgeSize->current.value;
     v25 = clGlasses->renderer;
     maxEdgeLength = this->outline.Length() * v25->shardEdgeSize->current.vector[1];
+    if (!Glass197Finite(minEdgeLength) || !Glass197Finite(maxEdgeLength) ||
+        minEdgeLength <= 0.0f || maxEdgeLength < minEdgeLength)
+    {
+        Glass197Fail("split-edge-length");
+        *timer.counter += tlPcGetTick().QuadPart - timer.start;
+        return 0;
+    }
     dirSign = 0;
     newEdgeDist = -1.0f;
     newEdgeIdx = -1;
@@ -3540,9 +3603,23 @@ int GlassShard::Split(
             this->outline.verts[startEdge].edge.dir,
             this->outline.verts[startEdge].edge.len * startEdgeParam)->isOriginalEdge = 0;
         otherOutline.Add(newOutline.verts[1].edge.origin);
+        int segmentGuard197 = 64;
         while ( 1 )
         {
+            if (--segmentGuard197 < 0 || newOutline.numVerts >= 64 || otherOutline.numVerts >= 64 ||
+                !Glass197Finite(newEdgeDist) || newEdgeDist < 0.0f)
+            {
+                Glass197Fail("split-segment-walk");
+                *timer.counter += tlPcGetTick().QuadPart - timer.start;
+                return 0;
+            }
             v35 = flrand(minEdgeLength, maxEdgeLength);
+            if (!Glass197Finite(v35) || v35 <= 0.0f)
+            {
+                Glass197Fail("split-segment-length");
+                *timer.counter += tlPcGetTick().QuadPart - timer.start;
+                return 0;
+            }
             if ( (float)(minEdgeLength * 0.5) > (float)(newEdgeDist - v35) )
                 break;
             newOutline.Add(newDir, v35)->isOriginalEdge = 0;
@@ -3583,21 +3660,41 @@ int GlassShard::Split(
                 return 0;
             }
         }
+        if (newEdgeIdx < 0 || newEdgeIdx >= this->outline.numVerts || startEdge >= this->outline.numVerts)
+        {
+            Glass197Fail("split-edge-index");
+            *timer.counter += tlPcGetTick().QuadPart - timer.start;
+            return 0;
+        }
         isOriginalEdge = this->outline.verts[newEdgeIdx].isOriginalEdge;
         newOutline.Add(newDir, newEdgeDist)->isOriginalEdge = isOriginalEdge;
         v13 = this->outline.verts[newEdgeIdx].isOriginalEdge;
         otherOutline.Add(newOutline.verts[newOutline.numVerts - 1].edge.origin)->isOriginalEdge = v13;
+        int edgeGuard197 = this->outline.numVerts + 1;
         for ( edgeIndex = ((signed int)-abs(newEdgeIdx - (this->outline.numVerts - 1)) >> 31) & (newEdgeIdx + 1);
                     edgeIndex != startEdge;
                     edgeIndex = ((signed int)-fabs(edgeIndex - (this->outline.numVerts - 1)) >> 31) & (edgeIndex + 1) )
         {
+            if (--edgeGuard197 < 0 || edgeIndex >= this->outline.numVerts)
+            {
+                Glass197Fail("split-edge-walk-a");
+                *timer.counter += tlPcGetTick().QuadPart - timer.start;
+                return 0;
+            }
             v12 = this->outline.verts[edgeIndex].isOriginalEdge;
             newOutline.Add(this->outline.verts[edgeIndex].edge.origin)->isOriginalEdge = v12;
         }
         if ( !newOutline.CloseOutline() )
             goto LABEL_36;
+        edgeGuard197 = this->outline.numVerts + 1;
         for ( edgeIndex = newEdgeIdx; edgeIndex != startEdge; edgeIndex = nextEdgeIndex )
         {
+            if (--edgeGuard197 < 0 || edgeIndex >= this->outline.numVerts)
+            {
+                Glass197Fail("split-edge-walk-b");
+                *timer.counter += tlPcGetTick().QuadPart - timer.start;
+                return 0;
+            }
             nextEdgeIndex = this->outline.numVerts
                                         - 1
                                         + (((signed int)-fabs(edgeIndex) >> 31) & (edgeIndex - this->outline.numVerts));
@@ -3651,6 +3748,16 @@ int GlassShard::Chip(
     timer.counter = &clGlasses->renderer->splitTimer;
     timer.start = tlPcGetTick().QuadPart;
     ++clGlasses->renderer->numSplits;
+    s_glass197Splits.fetch_add(1, std::memory_order_relaxed);
+    if (!dist || !hitPoint || !newShards || !Glass197OutlineOk(this->outline) ||
+        dist->edgeIndex >= this->outline.numVerts ||
+        !Glass197Finite(hitPoint[0]) || !Glass197Finite(hitPoint[1]) ||
+        !Glass197Finite(minShardSize) || minShardSize < 0.0f)
+    {
+        Glass197Fail("chip-entry");
+        *timer.counter += tlPcGetTick().QuadPart - timer.start;
+        return 0;
+    }
     outline1.verts = outline1.v;
     outline1.numVerts = 0;
     outline1.maxVerts = 64;
@@ -3672,7 +3779,8 @@ int GlassShard::Chip(
     VectorAngleMultiply(newDir, firstAngle);
     newEdgeDist = -1.0f;
     newEdgeIdx = -1;
-    if ( this->outline.GetNumIntersections(hitPoint, newDir, &newEdgeDist, &newEdgeIdx) >= 1 )
+    if ( this->outline.GetNumIntersections(hitPoint, newDir, &newEdgeDist, &newEdgeIdx) >= 1 &&
+         newEdgeIdx >= 0 && newEdgeIdx < this->outline.numVerts && Glass197Finite(newEdgeDist) && newEdgeDist >= 0.0f )
     {
         v12 = this->outline.verts[newEdgeIdx].isOriginalEdge;
         outline1.Add(newDir, newEdgeDist)->isOriginalEdge = v12;
@@ -3681,16 +3789,30 @@ int GlassShard::Chip(
         edgeIndex = newEdgeIdx + 1;
         if ( newEdgeIdx + 1 >= (unsigned int)this->outline.numVerts )
             edgeIndex = 0;
+        int chipGuard197 = this->outline.numVerts + 1;
         while ( edgeIndex != dist->edgeIndex )
         {
+            if (--chipGuard197 < 0 || edgeIndex >= this->outline.numVerts)
+            {
+                Glass197Fail("chip-edge-walk-a");
+                *timer.counter += tlPcGetTick().QuadPart - timer.start;
+                return 0;
+            }
             v10 = this->outline.verts[edgeIndex].isOriginalEdge;
             outline1.Add(this->outline.verts[edgeIndex++].edge.origin)->isOriginalEdge = v10;
             if ( edgeIndex >= this->outline.numVerts )
                 edgeIndex = 0;
         }
         outline1.CloseOutline();
+        chipGuard197 = this->outline.numVerts + 1;
         for ( edgeIndex = newEdgeIdx; edgeIndex != dist->edgeIndex; edgeIndex = v6 )
         {
+            if (--chipGuard197 < 0 || edgeIndex >= this->outline.numVerts)
+            {
+                Glass197Fail("chip-edge-walk-b");
+                *timer.counter += tlPcGetTick().QuadPart - timer.start;
+                return 0;
+            }
             if ( edgeIndex )
                 v6 = edgeIndex - 1;
             else

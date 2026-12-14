@@ -250,6 +250,10 @@ void __thiscall GlassesClient::PreShatterNext()
     unsigned int i; // [esp+18h] [ebp-8h]
 
     PROF_SCOPED("GlassesClient.PreShatterNext");
+    if (!this->glasses || this->numGlasses == 0)
+        return;
+    if (this->lastPreShatter >= this->numGlasses)
+        this->lastPreShatter = 0;
 
     for ( i = 0; i < this->numGlasses; ++i )
     {
