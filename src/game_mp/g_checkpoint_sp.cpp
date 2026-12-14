@@ -39,7 +39,12 @@
 #include <atomic>
 
 namespace {
-const dvar_s *probe,*automatic,*exitAfterProbe,*probeCount,*deathTest,*restoreTest,*enabled,*saveCycle,*restoreCount;
+const dvar_s *probe,*automatic,*exitAfterProbe,*probeCount,*deathTest,*restoreTest,*enabled,*saveCycle,*restoreCount,*zombieSaveProbe;
+// Build 214 item109 zombiesave214 probe: lift the upstream zombiemode
+// checkpoint block behind a dvar (default on, private build). Campaign
+// path unchanged (zombiemode=0 there). In-memory only this phase;
+// disk BO1/saves + Continue after app close = phase 2 after device proof.
+bool ZombieSaveAllowed214(){return !zombiemode->current.enabled||(zombieSaveProbe&&zombieSaveProbe->current.enabled);}
 unsigned int started;
 unsigned int captures;
 bool gameplayReady;
@@ -92,6 +97,7 @@ void ReportCheckpointSaveFailure_SP(const char* error){
 }
 void G_CheckpointInit_SP(){
     enabled=_Dvar_RegisterBool("campaign_checkpoints",true,0,"In-memory solo campaign checkpoints");
+    zombieSaveProbe=_Dvar_RegisterBool("zombie_save_probe",true,0,"Build214 probe: allow checkpoint save/load in Zombies");
     if(encodeJob){if(encodeJob->thread){WaitForSingleObject(encodeJob->thread,INFINITE);CloseHandle(encodeJob->thread);}encodeJob.reset();}
     fallbackImage.clear();fallbackResources={};fallbackId=0;
     requestPending=false;requestedId=preparedId=committedId=0;lastSaveSuccessful=true;loadedWallTime=0;preparedImage.clear();committedImage.clear();preparedResources={};committedResources={};
@@ -116,7 +122,7 @@ void G_CheckpointInit_SP(){
     started=static_cast<unsigned int>(level.time);captures=0;gameplayReady=false;probeImage.clear();store.Reset();resources=checkpoint::Resources{};
 }
 int G_CheckpointRequest_SP(const char* name,bool commit){
-    if(!enabled||!enabled->current.enabled||automatic->current.enabled||probe->current.enabled||requestPending||restoreQueued||zombiemode->current.enabled||Com_IsMenuLevel(Dvar_GetString("mapname"))||Dvar_GetInt("g_reloading")||!g_entities[0].client||g_entities[0].health<=0)return -1;
+    if(!enabled||!enabled->current.enabled||automatic->current.enabled||probe->current.enabled||requestPending||restoreQueued||!ZombieSaveAllowed214()||Com_IsMenuLevel(Dvar_GetString("mapname"))||Dvar_GetInt("g_reloading")||!g_entities[0].client||g_entities[0].health<=0)return -1;
     if(saveCycle&&saveCycle->current.enabled&&std::strcmp(name?name:"","checkpoint_lifecycle_test"))return -1;
     requestedId=nextSaveId++;requestedName=name&&*name?name:"auto";if(requestedName.size()>128)requestedName.resize(128);requestPending=true;commitRequested=commit;lastSaveSuccessful=false;
     Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"requested\",\"id\":%i,\"time\":%i}\n",requestedId,level.time);return requestedId;
@@ -170,7 +176,7 @@ void G_CheckpointFrame_SP(){
         }return;
     }
     if(!probe||(!requestPending&&!probe->current.enabled&&!automatic->current.enabled&&!saveCycle->current.enabled))return;
-    if(zombiemode->current.enabled||Com_IsMenuLevel(Dvar_GetString("mapname")))return;
+    if(!ZombieSaveAllowed214()||Com_IsMenuLevel(Dvar_GetString("mapname")))return;
     gentity_s* readyPlayer=nullptr;
     for(int i=0;i<level.maxclients;++i){auto& entity=g_entities[i];
         if(entity.r.inuse&&entity.client&&entity.health>0&&entity.client->sess.connected==CON_CONNECTED&&entity.client->sess.sessionState==SESS_STATE_PLAYING){readyPlayer=&entity;break;}
@@ -193,11 +199,15 @@ void G_CheckpointFrame_SP(){
 }
 namespace {
 void ManualSaveCheckpoint_SP(){
-    Com_SyncThreads();if(!com_sv_running->current.enabled||!Dvar_GetBool("sv_cheats"))return;
+    Com_SyncThreads();if(!com_sv_running->current.enabled)return;
+    if(!Dvar_GetBool("sv_cheats")&&!(zombiemode->current.enabled&&ZombieSaveAllowed214()))return;
+    Com_Printf(15,"verdict: item=109 name=zombiesave214 result=ARMED evidence=manualSave=1 zombie=%i map=%s build=214\n",zombiemode->current.enabled?1:0,Dvar_GetString("mapname"));
     if(G_CheckpointRequest_SP("manual",true)<0)Com_Printf(15,"Checkpoint save unavailable in the current state.\n");
 }
 void ManualLoadCheckpoint_SP(){
-    Com_SyncThreads();if(!com_sv_running->current.enabled||!Dvar_GetBool("sv_cheats"))return;
+    Com_SyncThreads();if(!com_sv_running->current.enabled)return;
+    if(!Dvar_GetBool("sv_cheats")&&!(zombiemode->current.enabled&&ZombieSaveAllowed214()))return;
+    Com_Printf(15,"verdict: item=109 name=zombiesave214 result=ARMED evidence=manualLoad=1 zombie=%i map=%s build=214\n",zombiemode->current.enabled?1:0,Dvar_GetString("mapname"));
     if(!G_CheckpointTryLoad_SP())Com_Printf(15,"No committed checkpoint is available.\n");
 }
 bool HasAnimatedPose_SP(const DObj* object){
@@ -281,7 +291,7 @@ void CaptureCheckpointMain_SP(){
     if(encodeJob||(!requestPending&&!probe->current.enabled&&!automatic->current.enabled))return;
     checkpoint::verifyRoundTrip=verify->current.enabled||probe->current.enabled||automatic->current.enabled||deathTest->current.enabled||restoreTest->current.enabled||saveCycle->current.enabled;
     Com_SyncThreads();iassert(Sys_IsMainThread());
-    if(!com_sv_running->current.enabled||zombiemode->current.enabled||Com_IsMenuLevel(Dvar_GetString("mapname")))return;
+    if(!com_sv_running->current.enabled||!ZombieSaveAllowed214()||Com_IsMenuLevel(Dvar_GetString("mapname")))return;
     gentity_s* readyPlayer=nullptr;
     for(int i=0;i<level.maxclients;++i){auto& entity=g_entities[i];if(entity.r.inuse&&entity.client&&entity.health>0&&entity.client->sess.connected==CON_CONNECTED&&entity.client->sess.sessionState==SESS_STATE_PLAYING){readyPlayer=&entity;break;}}
     auto &pub=gScrVarPub[SCRIPTINSTANCE_SERVER];auto &vm=gScrVmPub[SCRIPTINSTANCE_SERVER];
