@@ -76,10 +76,10 @@ extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*
 #define POOLSIZE_PHYSPRESET        384 // FILLPOOL: was 96 (stub accumulation, see above); was 64: measured .kbz PhysPreset peak is base 9 + largest zone cuba 40 = 49 (0.77 of 64) — borderline, raised as cheap insurance against another one-at-a-time pool crash (2026-12-10). RAM only: compile-time template array, +32 entries x 84 B = ~3 KB. Disk storage untouched.
 #define POOLSIZE_PHYSCONSTRAINTS   256 // FILLPOOL: was 64 (stub accumulation, see above)
 #define POOLSIZE_DESTRUCTIBLEDEF   64
-#define POOLSIZE_XANIM             10240 // was 5100: the pre-warm base resident set alone (frontend + shared zones kept resident by UNLOADFIX3 + background .kbz loads) exceeds 5100 — ERR_DROPped on "Exceeded limit of 5100 'xanim' assets" while registering common_zombie.kbz at sweep start (2026-12-10 15:23:38), before any sweep zone loaded. Measured .kbz XAnimParts counts: common_zombie 1882, common 1320, largest sweep zone creek_1 1498, 20964 across all 94 .kbz. Full-base peak ~6100 + largest zone ~1500 = ~7600, so 10240 gives ~35% headroom. XAnimParts pool is a compile-time template array (DB_InitPool<XAssetPool<XAnimParts, POOLSIZE_XANIM>>), so this only grows the array (+5140 entries x 0x68 = ~535 KB).
-#define POOLSIZE_XMODEL            4096 // FILLPOOL: was 2048 (stub accumulation, see above); was 1000: the pre-warm sweep + background .kbz load peak past 1000 xmodels (frontend + pentagon + .kbz + one sweep zone) and ERR_DROPped on "Exceeded limit of 1000 'xmodel' assets" (2026-12-10 08:34:53); 2048 gives headroom for the sweep peak. XModel pool is a compile-time template array (DB_InitPool<XAssetPool<XModel, POOLSIZE_XMODEL>>), so this only grows the array.
+#define POOLSIZE_XANIM             16384 // was 5100: the pre-warm base resident set alone (frontend + shared zones kept resident by UNLOADFIX3 + background .kbz loads) exceeds 5100 — ERR_DROPped on "Exceeded limit of 5100 'xanim' assets" while registering common_zombie.kbz at sweep start (2026-12-10 15:23:38), before any sweep zone loaded. Measured .kbz XAnimParts counts: common_zombie 1882, common 1320, largest sweep zone creek_1 1498, 20964 across all 94 .kbz. Full-base peak ~6100 + largest zone ~1500 = ~7600, so 10240 gives ~35% headroom. XAnimParts pool is a compile-time template array (DB_InitPool<XAssetPool<XAnimParts, POOLSIZE_XANIM>>), so this only grows the array (+5140 entries x 0x68 = ~535 KB).
+#define POOLSIZE_XMODEL            8192 // FILLPOOL: was 2048 (stub accumulation, see above); was 1000: the pre-warm sweep + background .kbz load peak past 1000 xmodels (frontend + pentagon + .kbz + one sweep zone) and ERR_DROPped on "Exceeded limit of 1000 'xmodel' assets" (2026-12-10 08:34:53); 2048 gives headroom for the sweep peak. XModel pool is a compile-time template array (DB_InitPool<XAssetPool<XModel, POOLSIZE_XMODEL>>), so this only grows the array.
 #define POOLSIZE_MATERIAL          8192 // build208: MP sweep base 2631 + map zone // was 4096: measured .kbz Material peak is base 1575 + largest zone cuba 2160 = 3735 (0.91 of 4096) — within 20% of the limit, would crash next (2026-12-10). 5120 gives ~37% headroom. RAM only: compile-time template array, +1024 entries x 192 B = ~192 KB. Disk storage untouched.
-#define POOLSIZE_TECHSET           4096 // FILLPOOL: was 2048 (stub accumulation, see above; techset stub sampled in 18:07 log)
+#define POOLSIZE_TECHSET           8192 // FILLPOOL: was 2048 (stub accumulation, see above; techset stub sampled in 18:07 log)
 //#define POOLSIZE_IMAGE             4224
 #define POOLSIZE_IMAGE             8192 // build208: MP sweep base 2959 + map zone // was 4608: measured .kbz GfxImage peak is base 1842 + largest zone zombietron 2263 = 4105 (0.89 of 4608) — within 20% of the limit, would crash next (2026-12-10). 5632 gives ~37% headroom. RAM only: compile-time template array, +1024 entries x 72 B = ~72 KB. Disk storage untouched.
 #define POOLSIZE_SOUND             32
@@ -95,16 +95,16 @@ extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*
 #define POOLSIZE_UI_MAP            0
 #define POOLSIZE_FONT              64 // FILLPOOL: was 16 (stub accumulation, see above)
 //#define POOLSIZE_MENUFILE          128
-#define POOLSIZE_MENUFILE          512 // FILLPOOL: was 164 (stub accumulation, see above)
+#define POOLSIZE_MENUFILE          1024 // FILLPOOL: was 164 (stub accumulation, see above)
 //#define POOLSIZE_MENU              850
-#define POOLSIZE_MENU              2048 // FILLPOOL: was 1024 (stub accumulation, see above)
+#define POOLSIZE_MENU              4096 // FILLPOOL: was 1024 (stub accumulation, see above)
 #define POOLSIZE_LOCALIZE          32768 // build208 mpbuild208: MP sweep died "Exceeded limit of 10240 localize" (SP frontend+common_mp resident 7468 + en_code_post_gfx_mp); RAM-only array
-#define POOLSIZE_WEAPON            4096 // FILLPOOL: was 2048 (stub accumulation, see above)
+#define POOLSIZE_WEAPON            8192 // FILLPOOL: was 2048 (stub accumulation, see above)
 #define POOLSIZE_WEAPONDEF         0
 #define POOLSIZE_WEAPONVARIANT     0
 #define POOLSIZE_SNDDRIVERGLOBALS  1
 //#define POOLSIZE_FX                450
-#define POOLSIZE_FX                4096 // FILLPOOL: was 1024 — fill died at zombietron after 39 zones (base 326 + >333 accumulated fx stubs + 365 > 1024, 2026-12-11 18:07); 4096 bounds unique fx names across all zones. RAM +3072 x 60 B = ~184 KB. Was 500: measured .kbz FxEffectDef peak is base 326 + largest zone zombietron 365 = 691 — ERR_DROPped on "Exceeded limit of 500 'fx' assets" while loading zombie_coast (base 326 + 292 = 618 > 500) on 2026-12-10 15:34:20; pool dump in the crash log confirms base 323 (common 105, common_zombie 187, frontend 26, code_post_gfx 4). 1024 gives ~48% headroom. RAM only: compile-time template array, +524 entries x 60 B = ~31 KB. Disk storage untouched.
+#define POOLSIZE_FX                8192 // FILLPOOL: was 1024 — fill died at zombietron after 39 zones (base 326 + >333 accumulated fx stubs + 365 > 1024, 2026-12-11 18:07); 4096 bounds unique fx names across all zones. RAM +3072 x 60 B = ~184 KB. Was 500: measured .kbz FxEffectDef peak is base 326 + largest zone zombietron 365 = 691 — ERR_DROPped on "Exceeded limit of 500 'fx' assets" while loading zombie_coast (base 326 + 292 = 618 > 500) on 2026-12-10 15:34:20; pool dump in the crash log confirms base 323 (common 105, common_zombie 187, frontend 26, code_post_gfx 4). 1024 gives ~48% headroom. RAM only: compile-time template array, +524 entries x 60 B = ~31 KB. Disk storage untouched.
 #define POOLSIZE_IMPACTFX          64 // FILLPOOL: was 8 (stub accumulation, see above; headroom was 4); was 4: measured .kbz FxImpactTable peak is base 3 + largest zone 1 = 4 — exactly at the limit (2026-12-10). RAM only: compile-time template array, +4 entries x 8 B = 32 B. Disk storage untouched.
 #define POOLSIZE_AITYPE            0
 #define POOLSIZE_MPTYPE            0
@@ -112,9 +112,9 @@ extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*
 #define POOLSIZE_MPHEAD            0
 #define POOLSIZE_CHARACTER         0
 #define POOLSIZE_XMODELALIAS       0
-#define POOLSIZE_RAWFILE           1536 // was 1024: measured .kbz RawFile peak is base 833 + largest zone terminal 219 = 1052 (1.03 of 1024) — already exceeds the limit, would crash next (2026-12-10). 1536 gives ~46% headroom. RAM only: compile-time template array, +512 entries x 12 B = ~6 KB. Disk storage untouched.
+#define POOLSIZE_RAWFILE           4096 // was 1024: measured .kbz RawFile peak is base 833 + largest zone terminal 219 = 1052 (1.03 of 1024) — already exceeds the limit, would crash next (2026-12-10). 1536 gives ~46% headroom. RAM only: compile-time template array, +512 entries x 12 B = ~6 KB. Disk storage untouched.
 //#define POOLSIZE_STRINGTABLE       256
-#define POOLSIZE_STRINGTABLE       1536 // FILLPOOL: was 576 (stub accumulation, see above)
+#define POOLSIZE_STRINGTABLE       4096 // FILLPOOL: was 576 (stub accumulation, see above)
 #define POOLSIZE_PACKINDEX         16
 #define POOLSIZE_XGLOBALS          1
 #define POOLSIZE_DDL               24
@@ -628,10 +628,10 @@ struct// $73C9AB3B505E60D629E435B147795978 // sizeof=0x8011C
 unsigned __int8 g_fileBuf[524288];
 
 unsigned __int16 db_hashTable[0x8000/*32768*/];
-XAssetEntryPoolEntry g_assetEntryPool[32768];
+XAssetEntryPoolEntry g_assetEntryPool[65000]; // build209: MP resident entries pass 32768; uint16 index cap 65535
 XZoneName g_zoneNames[33];
 
-XAssetEntry *g_copyInfo[3072];
+XAssetEntry *g_copyInfo[32768]; // build209 mpbuild209: en_code_post_gfx_mp alone overrides 8203 localize in one DB_LoadXAssets; was 3072 g_copyInfo exceeded
 unsigned int g_copyInfoCount;
 
 unsigned int g_zoneAllocType;
@@ -1992,7 +1992,7 @@ XAssetEntryPoolEntry *__cdecl DB_FindXAssetEntry(XAssetType type, const char *na
     if (!s_nxDiag) {
         s_nxDiag = 1;
         int inuse = 0;
-        for (int i = 1; i < 32768; ++i)
+        for (int i = 1; i < 65000; ++i)
             if (g_assetEntryPool[i].entry.inuse) ++inuse;
         printf("[nx-db] asset pool inuse=%d; looking up type=%d name='%s'\n", inuse, (int)type, name ? name : "(null)");
         for (unsigned int ai = db_hashTable[DB_HashForName(name, type) % 0x8000u]; ai; ) {
@@ -3478,10 +3478,10 @@ void __cdecl DB_DelayedCloneXAsset(XAssetEntry *newEntry)
     }
     else
     {
-        if ( g_copyInfoCount >= 0xC00 )
+        if ( g_copyInfoCount >= 32768 )
         {
             Com_Printf(0, "g_copyInfo exceeded: too many asset overrides in one call to DB_LoadXAssets.\n");
-            for ( i = 0; i < 0xC00; ++i )
+            for ( i = 0; i < g_copyInfoCount; ++i )
             {
                 v9 = DB_GetXAssetName(&g_copyInfo[i]->asset);
                 v3 = DB_GetXAssetTypeName(g_copyInfo[i]->asset.type);
@@ -4279,13 +4279,14 @@ void DB_Init()
 
     g_freeAssetEntryHead = g_assetEntryPool + 16;
 
-    for (i = 1; i < 0x7FFF; ++i)
+    for (i = 1; i < 64999; ++i) // build209 mpbuild209
     {
         g_assetEntryPool[i].next = &g_assetEntryPool[i + 1];
         //g_assetEntryPool[i].entry.asset.type = g_assetEntryPool[i + 1].entry.asset.type;
     }
 
-    g_assetEntryPool[0x7FFF].next = NULL;
+    g_assetEntryPool[64999].next = NULL;
+    Com_Printf(0, "mpbuild209: pool limits localize=%d copyInfo=32768 entryPool=65000 xanim=%d xmodel=%d material=%d image=%d menu=%d weapon=%d fx=%d rawfile=%d stringtable=%d build=209\n", POOLSIZE_LOCALIZE, POOLSIZE_XANIM, POOLSIZE_XMODEL, POOLSIZE_MATERIAL, POOLSIZE_IMAGE, POOLSIZE_MENU, POOLSIZE_WEAPON, POOLSIZE_FX, POOLSIZE_RAWFILE, POOLSIZE_STRINGTABLE);
     //g_assetEntryPool[0x7FFF].entry.asset.type = ASSET_TYPE_XMODELPIECES;
 }
 
