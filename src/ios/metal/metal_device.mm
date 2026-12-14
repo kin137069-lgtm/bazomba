@@ -1,4 +1,5 @@
 // metal_device.mm — IDirect3DDevice9 for the native Metal backend.
+extern "C" void IOS_Crumb200(int,int);
 //
 // Real draws + state + swapchain wiring (impl-draws-present agent,
 // DESIGN.md §1a, §4, §5, §6). The state cache recorded by the Phase 1
