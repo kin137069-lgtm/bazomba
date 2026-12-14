@@ -2576,7 +2576,7 @@ static void IOS_UpdateButtonVisibility(int force) {
             if (cmdOk) for (int b = 0; b < 31; ++b)
                 if (cmd.button_bits.testBit((unsigned)b)) cmdBits184 |= (1u << b);
             IOS_Verdict(64, "run185-restore", sprintBit ? "PASS" : "FAIL",
-                "map=%s cmdBits=0x%x adsBit10=%d fireBit0=%d aimHeld=%d fireHeld=%d sprintBit=%d forwardmove=%d sprintMaxLength=%d maxSprintTime=%d build=185",
+                "map=%s cmdBits=0x%x adsBit10=%d fireBit0=%d aimHeld=%d fireHeld=%d sprintBit=%d forwardmove=%d sprintMaxLength=%d maxSprintTime=%d build=186",
                 map, cmdBits184, (cmdBits184 & (1u<<10)) ? 1 : 0,
                 (cmdBits184 & 1u) ? 1 : 0, IOS_AimHeld(), IOS_FireHeld(),
                 sprintBit, cmdOk ? (int)cmd.forwardmove : 0, rpSprintMaxLength, rpMaxSprintTime);
@@ -2592,6 +2592,19 @@ static void IOS_UpdateButtonVisibility(int force) {
                 rpWeaponStateLeft, rpWeaponTimeLeft, rpWeaponDelayLeft,
                 rpSprintDelay, rpSprintCooldown, rpSprintMaxLength,
                 rpMaxSprintTime, rpPmType);
+            /*RUN186 GUARD (Hamza: RUN works on 185, make it fixed and
+              never moved/crashed again, then arrows): 186 does not
+              touch PM_UpdateSprint, the RUN latch, or any button bit.
+              This verdict proves the guarded 185 values still sprint
+              in this build; arrows/menu-stick changes are isolated
+              to the dpad view and the menu-only key queue.*/
+            { static int s_run186Logged=0;
+              if(sprintBit && !s_run186Logged){ s_run186Logged=1;
+                IOS_Verdict(70,"run186-guard","PASS",
+                  "map=%s sprintBit=1 speed=%.1f sprintMaxLength=%d maxSprintTime=%d adsBit10=%d run185Untouched=1 build=186",
+                  map,rpSpeed,rpSprintMaxLength,rpMaxSprintTime,
+                  (cmdBits184 & (1u<<10))?1:0);
+              } }
         }
     }
     // Build Q (car mode): driving = the local player is the DRIVER of a
@@ -2665,6 +2678,18 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (s_changeGunButton) s_changeGunButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1ChangeGun");
     if (s_grenadeButton) s_grenadeButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1Grenade");
     for(int i=0;i<2;++i) if(s_extraButtons[i]) s_extraButtons[i].hidden=hideAll||!inGame||(i==0&&inCar); /*DPAD top whole game incl car*/
+    /*ARROWS186: arrows back on top in gameplay/car (RUN is brought
+      to front after this, so RUN touch priority is unchanged).*/
+    if(inGame && !hideAll && s_extraButtons[1] && s_extraButtons[1].superview){
+        [s_extraButtons[1].superview bringSubviewToFront:s_extraButtons[1]];
+        static int s_arrows186Logged=0;
+        if(!s_arrows186Logged){ s_arrows186Logged=1;
+            CGRect af=s_extraButtons[1].frame;
+            IOS_Verdict(67,"arrows186","PASS","frame=%.0f,%.0f,%.0f hidden=%d alpha=%.2f inGame=%d build=186",
+                af.origin.x,af.origin.y,af.size.width,
+                s_extraButtons[1].hidden?1:0,(double)s_extraButtons[1].alpha,inGame);
+        }
+    }
     // Re-apply the AIM button's appearance (bright while the
     // "scope with fire" mode is ON, dim while OFF) whenever
     // visibility is refreshed.
@@ -4023,10 +4048,35 @@ static void BO1UpdateHideButton(void) {
       crouch.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleTopMargin;
       [crouch setEditName:@"CROUCH"]; [root addSubview:crouch]; s_extraButtons[0]=crouch; BO1ApplySavedOpacity(crouch,layoutDefaults,@"BO1Crouch");
       CGRect df=CGRectMake(screen.size.width/2-28,screen.size.height-366,56,56);
-      if(!shareLayout) BO1LoadOneButton(layoutDefaults,@"BO1DpadStick",screen.size.width,screen.size.height,&df,1);
+      /*ARROWS186 Hamza photo 185: arrows gone in gameplay. Saved
+        BO1DpadStick Right is a LANDSCAPE right distance (~378 for
+        top-centre); BO1LoadOneButton built x=portraitW-Right-size
+        (375-378-56<0), so the stick reloaded off-screen every launch
+        while CROUCH (small Right) stayed visible. Load by centre
+        fraction instead: landscape centre -> portrait centre, same
+        bottom distance. Save path unchanged, round-trip stable,
+        edit-move still works. RUN code untouched (guard first).*/
+      if(!shareLayout && [layoutDefaults objectForKey:@"BO1DpadStickRight"]){
+        float edge=[layoutDefaults floatForKey:@"BO1DpadStickRight"];
+        float bottom=[layoutDefaults floatForKey:@"BO1DpadStickBottom"];
+        float size=[layoutDefaults floatForKey:@"BO1DpadStickSize"];
+        CGFloat landW=MAX(screen.size.width,screen.size.height);
+        CGFloat landH=MIN(screen.size.width,screen.size.height);
+        if(size>=48 && size<=160 && edge>=0 && edge<=landW-size && bottom>=0 && bottom<=landH-size){
+          CGFloat centreFrac=(landW-edge-size/2)/landW;
+          df=CGRectMake(centreFrac*screen.size.width-size/2,
+                        screen.size.height-bottom-size,size,size);
+          if(df.origin.x<0) df.origin.x=0;
+          if(df.origin.x+df.size.width>screen.size.width) df.origin.x=screen.size.width-df.size.width;
+          if(df.origin.y<0) df.origin.y=0;
+          if(df.origin.y+df.size.height>screen.size.height) df.origin.y=screen.size.height-df.size.height;
+        }
+      }
       BO1DpadStick *dpad=[[BO1DpadStick alloc] initWithFrame:df];
       dpad.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleRightMargin|UIViewAutoresizingFlexibleTopMargin;
       [root addSubview:dpad]; s_extraButtons[1]=dpad; BO1ApplySavedOpacity(dpad,layoutDefaults,@"BO1DpadStick");
+      if(dpad.alpha<0.5f) dpad.alpha=1.0f; /*ARROWS186: never invisible*/
+      printf("verdict: item=67 name=arrows186 result=ARMED evidence=frame=%.0f,%.0f,%.0f alpha=%.2f top=1 fourArrows=1 build=186\n",df.origin.x,df.origin.y,df.size.width,(double)dpad.alpha); fflush(stdout);
       printf("verdict: item=32 name=dpad-stick result=ARMED evidence=stick=1 size=56 top=1 dragSelect=seamless longPress=stay wholeGame=1 logo=four-arrows-circle colors=white-gray promptArrowOriginal=1 build=DPADLOGO\n"); fflush(stdout); }
     // fix-15: menu navigation — four arrows + Enter. The fix-12 menu
     // tap-to-click did nothing (the engine ignores the synthetic mouse

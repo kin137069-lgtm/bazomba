@@ -803,7 +803,21 @@ extern "C" void IOS_FpsLogTick(void) {
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
-        IOS_Verdict(66, "heat186", "ARMED", "thermalInFps1s=1 fpsCap=0 qualityCut=0 build=186"); }
+        IOS_Verdict(66, "heat186", "ARMED", "thermalInFps1s=1 fpsCap=0 qualityCut=0 build=186");
+        IOS_Verdict(69, "glitch186", "ARMED", "firefightPipelineSpikeLog=1 rendererGuess=0 photoDecides=1 build=186"); }
+    /*GLITCH186 (JOJO: graphical glitches in intense firefights, no
+      photo/log of the glitch yet): capture pipeline compile/evict
+      spikes during gameplay at most every 30s so the next logs +
+      photo prove the cause. No renderer change guessed here;
+      white-strings/streak changes stay avoided/backed-up.*/
+    if (cx && cx[0] == 'g' && (dMiss > 0 || dEvict > 0)) {
+        static CFAbsoluteTime s_lastGlitchLog = 0;
+        if (now - s_lastGlitchLog >= 30.0) { s_lastGlitchLog = now;
+            IOS_Verdict(69, "glitch186", "ARMED",
+                "map=%s fps=%.1f draws=%u dMiss=%u dEvict=%u pipeSize=%u thermal=%d build=186",
+                mb, presentFps, draws, dMiss, dEvict, size, thermal);
+        }
+    }
     s_lastP = curP; s_lastF = curF; s_lastMiss = miss; s_lastEvict = evict; s_lastT = now;
 }
 void IOS_DiagTick(void) {

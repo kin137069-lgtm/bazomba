@@ -305,6 +305,31 @@ extern "C" void IOS_GPadUpdate(void)
                     IOS_Verdict(48, "menu-dpad", "PASS",
                         "arrow=0x%02x menu=1 build=175", s_dpad[i].arrow);
                 }
+            /*MENU-STICKS186 (JOJO: analog sticks don't work in the
+              menu, only gameplay): either stick past 0.55 in a menu
+              queues the same arrow key the d-pad/touch arrows use,
+              dominant axis, first press immediate then repeat
+              400ms/160ms while held. Menu gate only — gameplay
+              sticks and RUN are untouched. Controller crash fix
+              from 182 is NOT refixed or changed here.*/
+            {
+                static int s_stickDir = 0;
+                static unsigned s_stickNextMs = 0;
+                float sx = fabsf(mx) > fabsf(lookX) ? mx : lookX;
+                float sy = fabsf(my) > fabsf(lookY) ? my : lookY;
+                int dir = 0, arrow = 0;
+                if (fabsf(sx) > 0.55f || fabsf(sy) > 0.55f) {
+                    if (fabsf(sx) > fabsf(sy)) { dir = sx > 0 ? 4 : 3; arrow = sx > 0 ? 0x9D : 0x9C; }
+                    else { dir = sy > 0 ? 1 : 2; arrow = sy > 0 ? 0x9A : 0x9B; }
+                }
+                if (dir && (dir != s_stickDir || time >= s_stickNextMs)) {
+                    IOS_QueueKey(arrow);
+                    IOS_Verdict(68, "menu-sticks186", "PASS",
+                        "arrow=0x%02x sx=%.2f sy=%.2f menu=1 build=186", arrow, sx, sy);
+                    s_stickNextMs = time + (dir != s_stickDir ? 400 : 160);
+                }
+                s_stickDir = dir;
+            }
         }
     }
     for (int i = 0; i < 16; ++i) {
