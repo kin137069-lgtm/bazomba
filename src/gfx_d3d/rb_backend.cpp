@@ -1,4 +1,5 @@
 #include "rb_backend.h"
+extern "C" void Metal_Stage194(int);
 #include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
 #include "ios/ios_diag.h" // Phase 2: IOS_DiagSummary for promptsum:
 #include <string.h> // build Q: strlen (prompt miniature label)
@@ -5970,7 +5971,7 @@ void     RB_RenderThread(unsigned int threadContext)
             PROF_SCOPED("RB_Resource_Update"); // LWSS ADD
             RB_Resource_Update(5);
         }
-        { extern "C" void Metal_Stage194(int); Metal_Stage194(1); }
+        Metal_Stage194(1);
         Sys_StopRenderer();
         Sys_StartRenderer();
 
