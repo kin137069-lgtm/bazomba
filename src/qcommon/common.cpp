@@ -1951,9 +1951,9 @@ static void Com_ParseSpModeFromCmdline(const char *commandLine)
     // single-mode binary — that is how the working build gets corrupted.
     // When the unified frontend lands, this clamp is the one line to lift.
     if ( com_spModeRequested != com_spMode )
-        printf("verdict: item=99 name=mpphasea-guard result=PASS evidence=requested=%d effective=%d clamped=1 reason=unified-frontend-not-in-binary spUntouched=1 build=204\n",
+        printf("verdict: item=99 name=mpphasea-guard result=PASS evidence=requested=%d effective=%d clamped=1 reason=unified-frontend-not-in-binary spUntouched=1 build=205\n",
                com_spModeRequested, com_spMode);
-    printf("verdict: item=99 name=mpphasea-mode result=ARMED evidence=com_spMode=%d requested=%d frontend=%s build=204\n",
+    printf("verdict: item=99 name=mpphasea-mode result=ARMED evidence=com_spMode=%d requested=%d frontend=%s build=205\n",
            com_spMode, com_spModeRequested, com_spMode ? "SP" : "MP");
     fflush(stdout);
 }

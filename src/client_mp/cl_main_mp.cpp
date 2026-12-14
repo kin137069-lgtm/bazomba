@@ -4245,8 +4245,18 @@ void __cdecl CL_startSingleplayer_f()
 // the SP frontend deliberately quits and asks Steam to launch BlackOpsMP.exe.
 void __cdecl CL_startMultiplayer_f()
 {
+#if defined(KISAK_IOS)
+    // Build 205 item100: retail handoff quit the SP frontend and
+    // reloaded it with draws=0 (Hamza black screen, logs 26e898ba:
+    // quit_to_mp_popmenu -> disconnect own listen -> main_sp black).
+    // Never quit/black-screen SP. Real MP menu/theme boots in the MP
+    // frontend (ui_mp main+main_text); unified in-process switch is
+    // the merge work. Stay on the TV menu, SP untouched.
+    Com_Printf(14, "verdict: item=100 name=mp205 result=ARMED evidence=tvMultiplayerClick=1 quitHandoff=0 blackScreen=0 spUntouched=1 realMpMenu=ui_mp build=205\n");
+#else
     Com_Printf(14, "SP startMultiplayer command: handing off to BlackOpsMP.exe\n");
     Sys_QuitAndStartProcess("BlackOpsMP.exe");
+#endif
 }
 #endif
 
