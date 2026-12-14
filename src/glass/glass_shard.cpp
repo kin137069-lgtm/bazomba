@@ -1646,6 +1646,12 @@ void __thiscall GlassShard::Mesh::Init(
 
     if ( !this->normArray )
     {
+        if (!outline || !outline->verts || outline->numVerts < 3 ||
+            outline->numVerts > 64 || !this->indices)
+        {
+            Glass197Fail("mesh-init198");
+            return;
+        }
         numTriVerts = 3 * (outline->numVerts - 2);
         memcpy(triangles, this->indices, numTriVerts);
         ptr = this->indices;
@@ -2076,13 +2082,34 @@ int __thiscall GlassShard::Shatter(const GlassShard **newShards, int maxNewShard
 
     PROF_SCOPED("GlassShard.Shatter");
     s_glass197Shatters.fetch_add(1, std::memory_order_relaxed);
-    if (!newShards || maxNewShards <= 0 || !this->group || !this->group->glassDef ||
+    if (!newShards || maxNewShards <= 0)
+        return Glass197Fail("shatter-entry-noout");
+    if (!this->group || !this->group->glassDef ||
         !Glass197OutlineOk(this->outline) ||
         !Glass197Finite(this->group->glassDef->maxShardSize) ||
         !Glass197Finite(this->group->glassDef->minShardSize) ||
         this->group->glassDef->maxShardSize <= 0.0f ||
         this->group->glassDef->minShardSize < 0.0f)
-        return Glass197Fail("shatter-entry");
+    {
+        /*CRASH198: build197 returned 0 here. Both callers assume >=1 and
+          clean up by removing newShards[0..n); 0 orphaned this temporary
+          shard in its render group with mesh.normArray==NULL (InitMesh
+          never ran), so GenerateVerts dereferenced NULL at the same
+          Vorkuta spot (SIGSEGV fault 0x0, glass guard count=14).
+          Contract: whole glass as the single shard. Log every value so
+          the next log names which entry condition actually fires.*/
+        unsigned n198 = s_glass197Guards.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n198 <= 20)
+            Com_Printf(0, "crash198: shatter-entry count=%u group=%p glassDef=%p verts=%p numVerts=%u maxVerts=%u length=%.3f area=%.3f maxShardSize=%.3f minShardSize=%.3f wholeShard=1\n",
+                n198, (void*)this->group,
+                (void*)(this->group ? this->group->glassDef : 0),
+                (void*)this->outline.verts, (unsigned)this->outline.numVerts,
+                (unsigned)this->outline.maxVerts, this->outline.length, this->outline.area,
+                this->group && this->group->glassDef ? this->group->glassDef->maxShardSize : -999.0f,
+                this->group && this->group->glassDef ? this->group->glassDef->minShardSize : -999.0f);
+        *newShards = this;
+        return 1;
+    }
 
     timer_8 = &clGlasses->renderer->shatterTimer;
     timer = tlPcGetTick();
@@ -3101,6 +3128,46 @@ void __thiscall GlassShard::Remove(GlassShard::RemoveReason reason, bool delay)
     }
 }
 
+/*CRASH198: a shard in a render group must have an initialized mesh.
+  Create() only SetTriangles (normArray=NULL, counts=0); InitMesh() is
+  the step that builds normArray/counts. Any path that leaves an
+  unmeshed shard grouped (build197 shatter-entry returning 0) crashed
+  GenerateVerts on the NULL normArray. Validate here, init on demand
+  when the triangle data is present, and refuse (invisible shard)
+  rather than dereference NULL/OOB. vertexList has 22 entries, so
+  outlines over 22 verts can never be generated safely.*/
+bool __thiscall GlassShard::EnsureRenderMesh198()
+{
+    const unsigned n = this->outline.numVerts;
+    if (!this->outline.verts || n < 3 || n > 22 ||
+        !clGlasses || !clGlasses->renderer ||
+        !clGlasses->renderer->vertexList[n - 1])
+    {
+        Glass197Fail("render-outline198");
+        return false;
+    }
+    if (!this->mesh.normArray)
+    {
+        if (!this->mesh.indices)
+        {
+            Glass197Fail("render-nomesh198");
+            return false;
+        }
+        this->InitMesh();
+    }
+    if (!this->mesh.normArray || !this->mesh.indices ||
+        this->mesh.numNorm != n + 2 ||
+        this->mesh.numVerts != 6 * n ||
+        this->mesh.numVertsLow != 2 * n ||
+        this->mesh.numIndices != 12 * (n - 1) ||
+        this->mesh.numIndicesLow != 6 * (n - 2))
+    {
+        Glass197Fail("render-meshcounts198");
+        return false;
+    }
+    return true;
+}
+
 void __thiscall GlassShard::GenerateVerts(
                 bool highLod,
                 GfxPackedVertex *baseVerts,
@@ -3300,7 +3367,8 @@ void __thiscall GlassShard::GenerateVerts(
         *idxOut++ = vertsBaseIndex + *indices++;
 #else // aislop cleanup
 
-    iassert(baseVerts);
+    if (!baseVerts || !idxOut || !this->EnsureRenderMesh198())
+        return;
 
     // Build world-space positions for each outline vertex (front and back face)
     // v52 stores float[3] positions, v54 stores packed UV coords
@@ -3402,6 +3470,12 @@ void __thiscall GlassShard::GenerateVerts(
     {
         unsigned char posIdx  = meshVerts[2 * i    ];
         unsigned char normIdx = meshVerts[2 * i + 1];
+        if (posIdx >= 2 * this->outline.numVerts || normIdx >= this->mesh.numNorm)
+        {
+            Glass197Fail("render-vertidx198");
+            posIdx = 0;
+            normIdx = 0;
+        }
 
         const float *pos = &positions[3 * posIdx];
         baseVerts->xyz[0]        = pos[0];

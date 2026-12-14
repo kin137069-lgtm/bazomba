@@ -627,7 +627,12 @@ void __thiscall GlassClient::Shatter(const float *pos, const float *dir)
                 {
                     __debugbreak();
                 }
-                if ( shard->group )
+                if (numNewShardsa <= 0)
+                {
+                    /*CRASH198: never orphan the temporary grouped shard.*/
+                    shard->Remove(GlassShard::RemoveReason::KISAK_I_HAVE_NO_CLUE_WHY, 0);
+                }
+                else if ( shard->group )
                 {
                     //GlassShard::InitPhysics(shard, newShards, numNewShardsa, glassExtent, pos, dir);
                     shard->InitPhysics(newShards, numNewShardsa, glassExtent, pos, dir);
@@ -676,6 +681,12 @@ char __thiscall GlassClient::PreShatter()
         {
             //numNewShards = GlassShard::Shatter(shard, newShards, 400);
             numNewShards = shard->Shatter(newShards, 400);
+            if (numNewShards <= 0)
+            {
+                /*CRASH198: never orphan the temporary grouped shard.*/
+                shard->Remove(GlassShard::RemoveReason::KISAK_I_HAVE_NO_CLUE_WHY, 0);
+                return 1;
+            }
             renderer = clGlasses->renderer;
             v2 = GlassClient::Outlines::CalcMemorySize(newShards, numNewShards);
             //buffer = GlassRenderer::AllocateShardMemory(renderer, v2, 0);

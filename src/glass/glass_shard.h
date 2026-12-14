@@ -289,6 +289,7 @@ struct GlassShard // sizeof=0x90
         const float *pos,
         const float *dir);
     void InitMesh();
+    bool EnsureRenderMesh198();
     char AllocateMemory(
         unsigned int nHull,
         const Triangles *triangles);

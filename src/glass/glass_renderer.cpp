@@ -2991,6 +2991,11 @@ void __thiscall ShardGroup::GenerateVerts(bool firstView, unsigned int localClie
             this->numVerts = 0;
             for ( shard = this->head; shard; shard = shard->groupNext )
             {
+                /*CRASH198: never count/generate an unmeshed or invalid
+                  shard; init its mesh on demand or exclude it (counts
+                  zeroed) so buffer sizes and writes stay exact.*/
+                if (!shard->EnsureRenderMesh198())
+                    shard->mesh.Clear();
                 if ( this->highLod )
                     numIndices = shard->mesh.numIndices;
                 else
