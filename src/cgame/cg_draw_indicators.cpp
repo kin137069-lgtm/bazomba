@@ -99,7 +99,7 @@ void __cdecl CG_DrawFlashDamage(const cg_s *cgameGlob)
                             whiteImgW = whiteImg->width;
                             whiteImgH = whiteImg->height;
                             whiteImgFmt = (int)R_ImagePixelFormat(whiteImg);
-                            pxOk = Metal_ReadImageFirstPixel(whiteImg, px);
+                            static bool s_pxCached=false; static unsigned char s_pxCache[4]={0,0,0,0}; if(s_pxCached){px[0]=s_pxCache[0];px[1]=s_pxCache[1];px[2]=s_pxCache[2];px[3]=s_pxCache[3];pxOk=true;} else {pxOk = Metal_ReadImageFirstPixel(whiteImg, px); if(pxOk){s_pxCache[0]=px[0];s_pxCache[1]=px[1];s_pxCache[2]=px[2];s_pxCache[3]=px[3];s_pxCached=true;}} // SURA213 cache whiteprobe, no per-hit GPU sync
                         }
                     }
                 }

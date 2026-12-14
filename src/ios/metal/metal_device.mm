@@ -4880,7 +4880,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
         // episode (up to 2/frame with fallback). Sample first +
         // every 4th frame; verdict windows are >=0.5s.
         bool sampleDue = (!s_flash.cine || CFAbsoluteTimeGetCurrent() - s_flash.start <= 2.0)
-            && (s_flash.presSamples == 0 || (s_frameIndex % 16) == 0);
+            && (s_flash.presSamples == 0 || (s_frameIndex % 120) == 0); // SURA213
         bool fok = sampleDue && Metal_BloomDiagReadRT(state, R_RENDERTARGET_FRAME_BUFFER, fr,fg,fb,fmax,fw,fh,&fwhy,
                                          nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,false,&fwhite);
         const char *rtUsed = "FRAME_BUFFER";
@@ -4920,7 +4920,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     // Metal_BloomDiagReadRT). Dark frame = presented mean < 0.05.
     // ENCODE192: was a GPU-sync readback EVERY frame while hit
     // flash active — exactly during firefights. First + every 4th.
-    if (s_hitActive && (s_hitPresSamples == 0 || (s_frameIndex % 16) == 0)) {
+    if (s_hitActive && s_hitPresSamples == 0) { // SURA213: was every 16th frame = ~7.5 GPU-sync RT readbacks/s at 120Hz while hit, retriggered per zombie hit; once/episode pure-win, verdict sample kept
         float hr=0,hg=0,hb=0,hmax=0; unsigned hw=0,hh=0;
         const char *hwhy = "none";
         if (Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE, hr,hg,hb,hmax,hw,hh,&hwhy,
