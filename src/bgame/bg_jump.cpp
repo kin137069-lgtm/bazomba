@@ -221,8 +221,22 @@ void __cdecl Jump_ClampVelocity(playerState_s *ps, const float *origin)
     }
 }
 
+/* JUMP201 counters (item94): jump presses while sprinting, executed,
+   last blocked reason. Log-only, no behaviour change. */
+static unsigned s_jump201PressSprint = 0, s_jump201Executed = 0;
+static int s_jump201Blocked = 0;
+extern "C" void IOS_Jump201Counts(unsigned *pressSprint, unsigned *executed, int *blocked)
+{
+    if (pressSprint) *pressSprint = s_jump201PressSprint;
+    if (executed) *executed = s_jump201Executed;
+    if (blocked) *blocked = s_jump201Blocked;
+}
 char __cdecl Jump_Check(pmove_t *pm, pml_t *pml)
 {
+    if (pm && pm->ps && pm->cmd.button_bits.testBit(10)
+        && !pm->oldcmd.button_bits.testBit(10)
+        && (pm->ps->pm_flags & 0x8000))
+        ++s_jump201PressSprint;
     playerState_s *ps; // [esp+4h] [ebp-4h]
 
     if ( !pm && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_jump.cpp", 312, 0, "%s", "pm") )
@@ -258,6 +272,7 @@ char __cdecl Jump_Check(pmove_t *pm, pml_t *pml)
     }
     else
     {
+        ++s_jump201Executed; s_jump201Blocked = 0;
         Jump_Start(pm, pml, jump_height->current.value);
         Jump_AddSurfaceEvent(ps, pml);
         if ( (ps->pm_flags & 8) != 0 )

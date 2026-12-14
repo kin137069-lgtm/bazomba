@@ -50,6 +50,8 @@ extern "C" void Metal_Replay201Counts(unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
 extern "C" void IOS_Server201Stats(unsigned*,int*);
+extern "C" void IOS_Jump201Counts(unsigned*,unsigned*,int*);
+int Dvar_GetInt(const char *);
 /*FREEZE200/LAUNCH200 (Hamza 2026-12-14 12:10-12:13 UTC: "make logs
   tell you more about freezing" + 3s black screen at launch): cheap
   breadcrumb ring (in-memory only, dump on stall), watchdog heartbeat
@@ -955,7 +957,15 @@ extern "C" void IOS_FpsLogTick(void) {
     /* FPS201 worst frame: pipeBuildMs is the measured single-second
        compile burst; worstFrameMs lower-bounds the worst frame. */
     double worstFrameMs201 = pipeBuildMs > frameMs ? pipeBuildMs : frameMs;
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u glass200=%u serBgMs=%.1f serQ=%u connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u replayIdx=%u/%u replaySlices=%u worstFrameMs=%.1f build=201",
+    static int cadisable201 = -1;
+    if (cadisable201 < 0) {
+        id v = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CADisableMinimumFrameDurationOnPhone"];
+        cadisable201 = v ? ([v boolValue] ? 1 : 0) : 0;
+        IOS_DiagNote("fps120: startup panelMaxFps=%d cadisable=%d displayLink=none build=201", maxFps, cadisable201);
+    }
+    unsigned jumpPress201=0,jumpExec201=0; int jumpBlocked201=0;
+    IOS_Jump201Counts(&jumpPress201,&jumpExec201,&jumpBlocked201);
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u glass200=%u serBgMs=%.1f serQ=%u connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u replayIdx=%u/%u replaySlices=%u worstFrameMs=%.1f panelMaxFps=%d comMaxfps=%d cadisable=%d jumpPressSprint=%u jumpExecuted=%u jumpBlocked=%d build=201",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
@@ -963,7 +973,7 @@ extern "C" void IOS_FpsLogTick(void) {
         (unsigned long long)s_lastInternalMB, (unsigned long long)s_lastCompressedMB,
         (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
         lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191(),
-        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201);
+        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201, maxFps, Dvar_GetInt("com_maxfps"), cadisable201, jumpPress201, jumpExec201, jumpBlocked201);
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
@@ -992,6 +1002,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(90, "launchlog200", "ARMED", "launchTimeline15s=1 firstPresent=1 firstPresented=1 gapLog100ms=1 build=201");
         IOS_Verdict(91, "serialize200", "ARMED", "bgWorker=1 rotateSegment=1 frameThreadSerializeMs=0 serQ=%u build=201", serQ);
         IOS_Verdict(92, "zombie201", "ARMED", "replayTimeSlice8ms=1 replayResume=1 pulseGen=1 flushWaitBound250ms=1 connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u build=201", conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201);
+        IOS_Verdict(94, "jump201", "ARMED", "jumpBit10Untouched=1 adsBit11Only=1 jumpPressSprint=%u jumpExecuted=%u build=201", jumpPress201, jumpExec201);
         IOS_Verdict(93, "fps201", "ARMED", "atomicRefcount=1 diagReadback16th=1 replayPrebuildSliced=1 qualityCut=0 fpsCap=0 presentSkip=0 lag183=0 build=201"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
