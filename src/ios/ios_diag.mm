@@ -47,6 +47,7 @@ extern "C" void Glass_Freeze197Counts(unsigned*,unsigned*,unsigned*);
 extern "C" void Glass_Freeze200Counts(unsigned*);
 extern "C" void Metal_Serialize200Counts(uint64_t*,unsigned*,unsigned*);
 extern "C" void Metal_Replay201Counts(unsigned*,unsigned*,unsigned*,unsigned*);
+extern "C" void Metal_Dips202Counts(unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
 extern "C" void IOS_Server201Stats(unsigned*,int*);
@@ -64,6 +65,7 @@ static std::atomic<unsigned> s_crumbHead200{0};
 static double s_launchT0_200 = 0;
 static std::atomic<int> s_launchDone200{0};
 static std::atomic<double> s_firstPresent200{0}, s_firstPresented200{0};
+static std::atomic<double> s_splash202{0};
 static double LaunchNow200(void) {
     return CFAbsoluteTimeGetCurrent();
 }
@@ -77,9 +79,14 @@ extern "C" void IOS_Crumb200(int code, int arg) {
         s_firstPresent200.store(c.t, std::memory_order_relaxed);
     if (code == 2 && s_firstPresented200.load(std::memory_order_relaxed) == 0)
         s_firstPresented200.store(c.t, std::memory_order_relaxed);
+    if (code == 30 && arg == 6)
+        s_splash202.store(c.t, std::memory_order_relaxed);
     if (code == 30 && !s_launchDone200.load(std::memory_order_relaxed))
-        IOS_DiagNote("launchlog200: t=%.0fms step=%d build=201",
+        IOS_DiagNote("launchlog202: t=%.0fms step=%d build=202",
                      c.t * 1000.0, arg);
+}
+extern "C" double IOS_LaunchFirstPresented202(void) {
+    return s_firstPresented200.load(std::memory_order_relaxed);
 }
 static const char *CrumbName200(int code) {
     switch (code) {
@@ -964,8 +971,10 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_DiagNote("fps120: startup panelMaxFps=%d cadisable=%d displayLink=none build=201", maxFps, cadisable201);
     }
     unsigned jumpPress201=0,jumpExec201=0; int jumpBlocked201=0;
+    unsigned pipeQ202=0,pipeReady202=0,pipeSkip202=0,pipePend202=0;
+    Metal_Dips202Counts(&pipeQ202,&pipeReady202,&pipeSkip202,&pipePend202);
     IOS_Jump201Counts(&jumpPress201,&jumpExec201,&jumpBlocked201);
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u glass200=%u serBgMs=%.1f serQ=%u connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u replayIdx=%u/%u replaySlices=%u worstFrameMs=%.1f panelMaxFps=%d comMaxfps=%d cadisable=%d jumpPressSprint=%u jumpExecuted=%u jumpBlocked=%d build=201",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u glass200=%u serBgMs=%.1f serQ=%u connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u replayIdx=%u/%u replaySlices=%u worstFrameMs=%.1f panelMaxFps=%d comMaxfps=%d cadisable=%d jumpPressSprint=%u jumpExecuted=%u jumpBlocked=%d pipeAsyncQ=%u pipeAsyncReady=%u pipeAsyncSkip=%u pipeAsyncPend=%u build=202",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
@@ -973,7 +982,7 @@ extern "C" void IOS_FpsLogTick(void) {
         (unsigned long long)s_lastInternalMB, (unsigned long long)s_lastCompressedMB,
         (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
         lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191(),
-        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201, maxFps, Dvar_GetInt("com_maxfps"), cadisable201, jumpPress201, jumpExec201, jumpBlocked201);
+        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201, maxFps, Dvar_GetInt("com_maxfps"), cadisable201, jumpPress201, jumpExec201, jumpBlocked201, pipeQ202, pipeReady202, pipeSkip202, pipePend202);
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
@@ -1003,7 +1012,9 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(91, "serialize200", "ARMED", "bgWorker=1 rotateSegment=1 frameThreadSerializeMs=0 serQ=%u build=201", serQ);
         IOS_Verdict(92, "zombie201", "ARMED", "replayTimeSlice8ms=1 replayResume=1 pulseGen=1 flushWaitBound250ms=1 connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u build=201", conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201);
         IOS_Verdict(94, "jump201", "ARMED", "jumpBit10Untouched=1 adsBit11Only=1 jumpPressSprint=%u jumpExecuted=%u build=201", jumpPress201, jumpExec201);
-        IOS_Verdict(93, "fps201", "ARMED", "atomicRefcount=1 diagReadback16th=1 replayPrebuildSliced=1 qualityCut=0 fpsCap=0 presentSkip=0 lag183=0 build=201"); }
+        IOS_Verdict(93, "fps201", "ARMED", "atomicRefcount=1 diagReadback16th=1 replayPrebuildSliced=1 qualityCut=0 fpsCap=0 presentSkip=0 lag183=0 build=201");
+        IOS_Verdict(95, "dips202", "ARMED", "asyncPipelineGame=1 probeGates251=1 pipeAsyncQ=%u pipeAsyncReady=%u pipeAsyncSkip=%u qualityCut=0 presentSkip=0 lag183=0 build=202", pipeQ202, pipeReady202, pipeSkip202);
+        IOS_Verdict(96, "launch202", "ARMED", "splashStoryboard=1 splashInApp=1 splashMs=%.0f shaderSkip=0 build=202", s_splash202.load(std::memory_order_relaxed)*1000.0); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
       where, then unstick slots/drawable. Throttled to once per 10s.*/
@@ -1066,11 +1077,12 @@ extern "C" void IOS_FpsLogTick(void) {
         double fh = s_firstPresented200.load(std::memory_order_relaxed);
         const char *cause = (fh - fp > 1.0) ? "nothing-presented"
             : (fh > 3.0 ? "black-frames-or-overlay-late" : "unknown");
-        IOS_DiagNote("launchlog200: summary blackMs=%.0f firstPresentMs=%.0f firstPresentedHandlerMs=%.0f cause=%s map=%s build=201",
-                     fh * 1000.0, fp * 1000.0, fh * 1000.0, cause, mb);
-        IOS_Verdict(90, "launchlog200", fh > 3.0 ? "FAIL" : "PASS",
-                    "blackMs=%.0f firstPresentMs=%.0f cause=%s build=201",
-                    fh * 1000.0, fp * 1000.0, cause);
+        double splashMs202 = s_splash202.load(std::memory_order_relaxed) * 1000.0;
+        IOS_DiagNote("launchlog202: summary blackMs=%.0f splashMs=%.0f firstPresentMs=%.0f firstPresentedHandlerMs=%.0f cause=%s map=%s build=202",
+                     splashMs202, splashMs202, fp * 1000.0, fh * 1000.0, cause, mb);
+        IOS_Verdict(96, "launch202", splashMs202 > 0 && splashMs202 < 500.0 ? "PASS" : "FAIL",
+                    "blackMs=%.0f splashMs=%.0f firstPresentMs=%.0f firstPresentedMs=%.0f cause=%s build=202",
+                    splashMs202, splashMs202, fp * 1000.0, fh * 1000.0, cause);
         DumpCrumbs200("launch-summary");
     }
     /*GLITCH186: pipeline spikes in gameplay, at most every 30s.

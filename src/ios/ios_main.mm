@@ -46,6 +46,7 @@ extern "C" void *objc_autoreleasePoolPush(void); extern "C" void objc_autoreleas
 struct HINSTANCE__;
 int WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *lpCmdLine, int nCmdShow);
 extern "C" void IOS_Crumb200(int,int);
+extern "C" double IOS_LaunchFirstPresented202(void);
 // fix-28: Dvar_FindVar returns const dvar_s * — the struct MUST be
 // forward-declared at FILE scope. Declaring it inside the function (as
 // fix-28 first did) gives the type no linkage, and clang refuses:
@@ -4466,6 +4467,41 @@ static void BO1UpdateHideButton(void) {
     // controller, so the window installs this view from the start.
     rootVC.view = root;
     self.window.rootViewController = rootVC;
+    // LAUNCH202 (item 96): in-app splash over the black window from
+    // the first composited frame; LaunchScreen storyboard shows the
+    // same BO1 splash before main() even runs, so launch is never a
+    // plain black screen. Removed once the first frame is presented.
+    // Shader building/deletion overlays are untouched and still run.
+    {
+        UIView *splash = [[UIView alloc] initWithFrame:root.bounds];
+        splash.backgroundColor = [UIColor blackColor];
+        splash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        splash.userInteractionEnabled = NO;
+        UILabel *title = [[UILabel alloc] initWithFrame:splash.bounds];
+        title.text = @"BO1";
+        title.textColor = [UIColor whiteColor];
+        title.textAlignment = NSTextAlignmentCenter;
+        title.font = [UIFont boldSystemFontOfSize:64];
+        title.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [splash addSubview:title];
+        UILabel *sub = [[UILabel alloc] initWithFrame:CGRectOffset(splash.bounds, 0, 90)];
+        sub.text = @"Loading...";
+        sub.textColor = [UIColor lightGrayColor];
+        sub.textAlignment = NSTextAlignmentCenter;
+        sub.font = [UIFont systemFontOfSize:17];
+        sub.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [splash addSubview:sub];
+        [root addSubview:splash];
+        IOS_Crumb200(30, 6); /*launch202 splashShown*/
+        __block NSTimer *splashTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *tm) {
+            if (IOS_LaunchFirstPresented202() > 0) {
+                [splash removeFromSuperview];
+                [tm invalidate];
+                splashTimer = nil;
+            }
+        }];
+        (void)splashTimer;
+    }
     IOS_Crumb200(30, 4); /*launchlog200 windowKey*/
     [self.window makeKeyAndVisible];
 

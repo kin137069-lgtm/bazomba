@@ -196,14 +196,12 @@ void __cdecl R_EndPixMaterialInternal(GfxCmdBufState *state)
 
 void __cdecl R_SetPixPrimarySortKey(GfxCmdBufState *state, unsigned int primarySortKey)
 {
-    const char *v2; // eax
-
     if ( state->pixPrimarySortKey != primarySortKey )
     {
         R_EndPixMaterialInternal(state);
         state->pixPrimarySortKey = primarySortKey;
-        v2 = va("key: %d", state->pixPrimarySortKey);
-        //PIXSetMarker(-1, v2);
+        // DIPS202 (FPS251): discarded va("key: %d") vsnprintf deleted;
+        // PIXSetMarker was commented out, string was thrown away.
     }
 }
 
@@ -528,14 +526,18 @@ static void RB_ProbeBriefingDraw(GfxCmdBufContext context, const GfxDrawPrimArgs
 #endif
 static void RB_ProbeMenuDraw(GfxCmdBufContext context, unsigned int passIndex)
 {
-    const Material *mat = context.state->material;
-    const char *name = (mat && mat->info.name) ? mat->info.name : "(null)";
-    const bool isFont = strstr(name, "font") != nullptr;
     struct Seen { const void *mat; unsigned int bits0, src, dst; const void *slot0; };
     static Seen s_fontSeen[24];
     static Seen s_otherSeen[8];
     static unsigned s_fontCount = 0, s_otherCount = 0;
     static bool s_fontCapLogged = false, s_otherCapLogged = false;
+    // DIPS202 (FPS251): both census caps full = probe retired; return
+    // before the per-tess-pass strstr. First census lines unchanged.
+    if (s_fontCount >= 24 && s_otherCount >= 8)
+        return;
+    const Material *mat = context.state->material;
+    const char *name = (mat && mat->info.name) ? mat->info.name : "(null)";
+    const bool isFont = strstr(name, "font") != nullptr;
     Seen *seen = isFont ? s_fontSeen : s_otherSeen;
     unsigned &count = isFont ? s_fontCount : s_otherCount;
     bool &capLogged = isFont ? s_fontCapLogged : s_otherCapLogged;

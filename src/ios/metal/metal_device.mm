@@ -678,7 +678,7 @@ void Metal_FlashEmitVerdict(const char *endReason) {
     s_flash = FlashEpisode();
 }
 unsigned s_replayBuildsTotal = 0; double s_replayMsTotal = 0;
-unsigned s_midNewKey = 0, s_midEvicted = 0;
+std::atomic<unsigned> s_midNewKey{0}, s_midEvicted{0}; // DIPS202: bg finish increments
 // PROBES1 P7 (skydraw): engine arm, backend DIP consume.
 int s_skyArmTech = -1, s_skyArmPass = 0, s_skyArmDecl = 0;
 char s_skyArmMat[64] = ""; // FLASHPROBE2: armed skybox material name
@@ -1711,26 +1711,55 @@ MTLRenderPipelineDescriptor *Metal_MakePipelineDescriptor(
 
 namespace {
 
-id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t key)
+// DIPS202 (build 202, item 95): synchronous pipeline creation on the
+// draw path is the proven remaining dip. Build 201 Vorkuta log:
+// worst frames 378.4/158.4/132.5/98.8ms exactly equal pipeBuildMs
+// with 70/22/18/67 new pipelines in that second (191 midgamebuilds
+// in the session, ~0.4-5ms each, bursting when an effect/material
+// first appears). In game context a cache miss now captures the
+// descriptor (retains shader functions) and creates the pipeline on
+// a background queue; draws for that key skip until ready (a few
+// frames of pop-in for that material instead of a 100-378ms hitch).
+// Menu/loading/replay/fill keep the exact synchronous path.
+struct MetalPipeJob202 {
+    MTLRenderPipelineDescriptor *desc = nil;
+    id<MTLDevice> device = nil;
+    MetalJournalTuple tuple = {};
+    int declType = 0;
+    char reason[24] = "new-key";
+    char context[16] = "game";
+};
+static std::atomic<unsigned> s_pipeAsyncQ202{0}, s_pipeAsyncReady202{0},
+    s_pipeAsyncSkip202{0}, s_pipeAsyncPending202{0};
+extern "C" void Metal_Dips202Counts(unsigned *q, unsigned *ready,
+                                    unsigned *skip, unsigned *pending) {
+    if (q) *q = s_pipeAsyncQ202.load(std::memory_order_relaxed);
+    if (ready) *ready = s_pipeAsyncReady202.load(std::memory_order_relaxed);
+    if (skip) *skip = s_pipeAsyncSkip202.load(std::memory_order_relaxed);
+    if (pending) *pending = s_pipeAsyncPending202.load(std::memory_order_relaxed);
+}
+static std::mutex s_pipeAsyncMutex202;
+static std::unordered_set<uint64_t> s_pipePending202;
+static std::unordered_map<uint64_t, id<MTLRenderPipelineState>> s_pipeDone202;
+
+static bool Metal_MakePipeJob202(MetalDeviceState *state, MetalPipeJob202 &job)
 {
     MetalShader *vs = state->vertexShader ? Metal_Unwrap<MetalShader>(state->vertexShader) : nullptr;
     MetalShader *ps = state->pixelShader ? Metal_Unwrap<MetalShader>(state->pixelShader) : nullptr;
     MetalVertexDecl *decl = state->vertexDecl ? Metal_Unwrap<MetalVertexDecl>(state->vertexDecl) : nullptr;
-    // A failed build is cached as nil (see Metal_EnsurePipeline), so this
-    // log fires once per distinct bad key, not once per draw.
     if (!vs || !vs->compiled || !vs->function) {
         Metal_Log("pipeline: no compiled vertex shader (vs=%p compiled=%d), skipping draw",
                   (void *)vs, vs ? (int)vs->compiled : 0);
-        return nil;
+        return false;
     }
     if (!ps || !ps->compiled || !ps->function) {
         Metal_Log("pipeline: no compiled pixel shader (ps=%p compiled=%d), skipping draw",
                   (void *)ps, ps ? (int)ps->compiled : 0);
-        return nil;
+        return false;
     }
     if (!decl || !decl->vertexDesc) {
         Metal_Log("pipeline: no vertex declaration, skipping draw");
-        return nil;
+        return false;
     }
     const DWORD *rs = state->renderState;
     if (rs[D3DRS_FILLMODE] == D3DFILL_WIREFRAME || rs[D3DRS_FILLMODE] == D3DFILL_POINT) {
@@ -1740,34 +1769,20 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
             Metal_Log("pipeline: wireframe/point fill has no Metal equivalent \u2014 rendering solid (debug-only techniques)");
         }
     }
-    // Colour format: the RT's D3D format via the shared mapping
-    // (sRGB note: textures are created _LDR always; D3DSAMP_SRGBTEXTURE
-    // is draw-time state — see the report, do not guess a fix here).
     MTLPixelFormat colorFmt = MTLPixelFormatInvalid;
     if (state->renderTarget) {
         MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
         if (rt)
             colorFmt = Metal_PixelFormatForD3D(rt->format, false);
     }
-    if (colorFmt == MTLPixelFormatInvalid) {
-        // Backbuffer placeholder (nil RT, or the backbuffer surface):
-        // the drawable format. Resolved HERE, not in
-        // Metal_MakePipelineDescriptor, where Invalid means a real
-        // depth-only pass (synthesis passes it deliberately).
+    if (colorFmt == MTLPixelFormatInvalid)
         colorFmt = state->layer ? state->layer.pixelFormat : MTLPixelFormatBGRA8Unorm;
-    }
-    // Depth format from the depth surface's D3D format — the same
-    // mapping Metal_BeginRenderPass's target uses, so pipeline and
-    // pass agree.
     MTLPixelFormat depthFmt = MTLPixelFormatInvalid;
     if (state->depthStencil) {
         MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);
         if (ds)
             depthFmt = Metal_PixelFormatForD3D(ds->format, false);
     }
-    // Blend state, alpha half resolved (separate alpha only when
-    // SEPARATEALPHABLENDENABLE is set, else alpha := RGB) — the
-    // Metal_MakePipelineDescriptor caller contract.
     const bool blendEnable = rs[D3DRS_ALPHABLENDENABLE] != 0;
     DWORD srcRGB = rs[D3DRS_SRCBLEND], dstRGB = rs[D3DRS_DESTBLEND], opRGB = rs[D3DRS_BLENDOP];
     DWORD srcA = srcRGB, dstA = dstRGB, opA = opRGB;
@@ -1778,89 +1793,165 @@ id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t
     }
     const unsigned strides[3] = {state->streamStride[0], state->streamStride[1],
                                  state->streamStride[2]};
-    // One-build (§2): descriptor construction is shared with archive-
-    // fill synthesis; blend canonicalization, depth-format->color-
-    // Invalid and unused-stream stride clearing live inside.
     MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
         vs->function, ps->function, decl, strides, colorFmt, depthFmt,
         blendEnable, srcRGB, dstRGB, opRGB, srcA, dstA, opA,
         rs[D3DRS_COLORWRITEENABLE]);
     if (!desc)
-        return nil;
-    // Binary archive: let pipeline creation consult the persisted shader
-    // cache first (miss falls through to normal compile). Nil-safe: the
-    // archive is nil until first created/loaded, and the source cache
-    // carries on regardless.
+        return false;
     id<MTLBinaryArchive> shaderArchive = Metal_GetShaderArchive(state->device);
     if (shaderArchive) desc.binaryArchives = @[ shaderArchive ];
-    NSError *error = nil;
-    // ARCHIVEFIX2: creation goes through the binary archive (proven
-    // hit/miss counting + addRenderPipelineFunctions on a miss).
-    // One-build (§5.3/§9): snapshot the miss counter so an archive-miss
-    // build in the real path journals its normalized tuple and, outside
-    // sweep/fill, emits the midgamebuild proof line.
-    MetalShaderCompileStats statsBefore, statsAfter;
-    Metal_GetShaderCompileStats(&statsBefore);
-    const double buildT0 = CFAbsoluteTimeGetCurrent();
-    id<MTLRenderPipelineState> pipeline = Metal_CreateRenderPipeline(state->device, desc, &error);
-    const double buildMs = (CFAbsoluteTimeGetCurrent() - buildT0) * 1000.0;
-    Metal_GetShaderCompileStats(&statsAfter);
+    job.desc = desc;
+    job.device = state->device;
+    MetalJournalTuple &tuple = job.tuple;
+    tuple.vsHash = vs->contentHash;
+    tuple.psHash = ps->contentHash;
+    tuple.declHash = decl->contentHash;
+    tuple.declCount = decl->count <= 64 ? decl->count : 64;
+    for (unsigned i = 0; i < tuple.declCount; ++i)
+        tuple.declElements[i] = decl->elements[i];
+    Metal_EffectiveStrides(decl, strides, tuple.strides);
+    tuple.colorFmt = (uint32_t)Metal_NormalizedColorFormat(colorFmt);
+    tuple.depthFmt = (uint32_t)depthFmt;
+    tuple.blendEnable = blendEnable;
+    tuple.srcRGB = srcRGB; tuple.dstRGB = dstRGB; tuple.opRGB = opRGB;
+    tuple.srcA = srcA; tuple.dstA = dstA; tuple.opA = opA;
+    Metal_NormalizeBlend(blendEnable, &tuple.srcRGB, &tuple.dstRGB, &tuple.opRGB,
+                         &tuple.srcA, &tuple.dstA, &tuple.opA);
+    tuple.writeMask = rs[D3DRS_COLORWRITEENABLE];
+    tuple.techType = g_metalCurrentTechType;
+    tuple.passIndex = g_metalCurrentPassIndex;
+    Metal_CopyJournalName(tuple.material, sizeof(tuple.material),
+                          g_metalCurrentMaterialName);
+    const char *context = "game";
+    Metal_CurrentMapAndContext(tuple.map, sizeof(tuple.map), &context);
+    std::snprintf(job.context, sizeof(job.context), "%s", context);
+    job.declType = g_metalCurrentVertDeclType;
+    std::snprintf(job.reason, sizeof(job.reason), "%s", s_currentBuildReason);
+    return true;
+}
+
+static void Metal_FinishPipeJob202(const MetalPipeJob202 &job,
+                                   id<MTLRenderPipelineState> pipeline,
+                                   double buildMs, uint64_t key,
+                                   const MetalShaderCompileStats &statsBefore,
+                                   const MetalShaderCompileStats &statsAfter,
+                                   NSError *error)
+{
     if (!pipeline) {
         Metal_Log("pipeline: build failed for key %llu: %s", (unsigned long long)key,
                   error ? [[error localizedDescription] UTF8String] : "unknown error");
-    } else if (statsAfter.archiveMisses > statsBefore.archiveMisses) {
-        // Archive miss: this exact descriptor was not prebuilt. Journal
-        // the NORMALIZED tuple (same normalization helpers the
-        // descriptor went through) so the next fill replays it, and
-        // name the miss in the log (§9) unless sweep/fill is running.
-        MetalJournalTuple tuple;
-        tuple.vsHash = vs->contentHash;
-        tuple.psHash = ps->contentHash;
-        tuple.declHash = decl->contentHash;
-        tuple.declCount = decl->count <= 64 ? decl->count : 64;
-        for (unsigned i = 0; i < tuple.declCount; ++i)
-            tuple.declElements[i] = decl->elements[i];
-        Metal_EffectiveStrides(decl, strides, tuple.strides);
-        tuple.colorFmt = (uint32_t)Metal_NormalizedColorFormat(colorFmt);
-        tuple.depthFmt = (uint32_t)depthFmt;
-        tuple.blendEnable = blendEnable;
-        tuple.srcRGB = srcRGB; tuple.dstRGB = dstRGB; tuple.opRGB = opRGB;
-        tuple.srcA = srcA; tuple.dstA = dstA; tuple.opA = opA;
-        Metal_NormalizeBlend(blendEnable, &tuple.srcRGB, &tuple.dstRGB, &tuple.opRGB,
-                             &tuple.srcA, &tuple.dstA, &tuple.opA);
-        tuple.writeMask = rs[D3DRS_COLORWRITEENABLE];
-        tuple.techType = g_metalCurrentTechType;
-        tuple.passIndex = g_metalCurrentPassIndex;
-        Metal_CopyJournalName(tuple.material, sizeof(tuple.material),
-                              g_metalCurrentMaterialName);
-        const char *context = "game";
-        Metal_CurrentMapAndContext(tuple.map, sizeof(tuple.map), &context);
-        Metal_JournalAppend(tuple);
-        if (!Metal_ArchiveFillActive()) {
-            IOS_LogsysCount(3);
-            if (!strcmp(s_currentBuildReason,"evicted-repeat")) ++s_midEvicted; else ++s_midNewKey;
-            const unsigned n = s_midgameBuilds.fetch_add(1, std::memory_order_acq_rel) + 1;
-            // §9 format; blend= is enable,srcRGB,dstRGB,opRGB (D3D
-            // enums, normalized) — the journal line carries the full
-            // RGB+alpha tuple.
-            Metal_Log("midgamebuild: n=%u kind=pipeline material=%s tech=%d pass=%d map=%s "
-                      "vs=%016llx ps=%016llx decl=%016llx declType=%d strides=%u,%u,%u color=%u depth=%u "
-                      "blend=%u,%u,%u,%u blendA=%u,%u,%u writeMask=%u ms=%.1f context=%s reason=%s",
-                      n, tuple.material, tuple.techType, tuple.passIndex, tuple.map,
-                      (unsigned long long)tuple.vsHash, (unsigned long long)tuple.psHash,
-                      (unsigned long long)tuple.declHash,
-                      g_metalCurrentVertDeclType,
-                      tuple.strides[0], tuple.strides[1], tuple.strides[2],
-                      tuple.colorFmt, tuple.depthFmt,
-                      tuple.blendEnable ? 1u : 0u, (unsigned)tuple.srcRGB,
-                      (unsigned)tuple.dstRGB, (unsigned)tuple.opRGB,
-                      (unsigned)tuple.srcA, (unsigned)tuple.dstA,
-                      (unsigned)tuple.opA,
-                      (unsigned)tuple.writeMask, buildMs, context,
-                      s_currentBuildReason);
-        }
+        return;
     }
+    if (statsAfter.archiveMisses <= statsBefore.archiveMisses)
+        return;
+    const MetalJournalTuple &tuple = job.tuple;
+    Metal_JournalAppend(tuple);
+    if (!Metal_ArchiveFillActive()) {
+        IOS_LogsysCount(3);
+        if (!strcmp(job.reason,"evicted-repeat")) s_midEvicted.fetch_add(1, std::memory_order_relaxed);
+        else s_midNewKey.fetch_add(1, std::memory_order_relaxed);
+        const unsigned n = s_midgameBuilds.fetch_add(1, std::memory_order_acq_rel) + 1;
+        Metal_Log("midgamebuild: n=%u kind=pipeline material=%s tech=%d pass=%d map=%s "
+                  "vs=%016llx ps=%016llx decl=%016llx declType=%d strides=%u,%u,%u color=%u depth=%u "
+                  "blend=%u,%u,%u,%u blendA=%u,%u,%u writeMask=%u ms=%.1f context=%s reason=%s",
+                  n, tuple.material, tuple.techType, tuple.passIndex, tuple.map,
+                  (unsigned long long)tuple.vsHash, (unsigned long long)tuple.psHash,
+                  (unsigned long long)tuple.declHash,
+                  job.declType,
+                  tuple.strides[0], tuple.strides[1], tuple.strides[2],
+                  tuple.colorFmt, tuple.depthFmt,
+                  tuple.blendEnable ? 1u : 0u, (unsigned)tuple.srcRGB,
+                  (unsigned)tuple.dstRGB, (unsigned)tuple.opRGB,
+                  (unsigned)tuple.srcA, (unsigned)tuple.dstA,
+                  (unsigned)tuple.opA,
+                  (unsigned)tuple.writeMask, buildMs, job.context,
+                  job.reason);
+    }
+}
+
+id<MTLRenderPipelineState> Metal_BuildPipeline(MetalDeviceState *state, uint64_t key)
+{
+    MetalPipeJob202 job;
+    if (!Metal_MakePipeJob202(state, job))
+        return nil;
+    MetalShaderCompileStats statsBefore, statsAfter;
+    Metal_GetShaderCompileStats(&statsBefore);
+    const double buildT0 = CFAbsoluteTimeGetCurrent();
+    NSError *error = nil;
+    id<MTLRenderPipelineState> pipeline = Metal_CreateRenderPipeline(job.device, job.desc, &error);
+    const double buildMs = (CFAbsoluteTimeGetCurrent() - buildT0) * 1000.0;
+    Metal_GetShaderCompileStats(&statsAfter);
+    Metal_FinishPipeJob202(job, pipeline, buildMs, key, statsBefore, statsAfter, error);
     return pipeline;
+}
+
+// Returns: 1 ready (inserted), 0 pending (skip draw), -1 not async.
+static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
+{
+    {
+        std::lock_guard<std::mutex> lock(s_pipeAsyncMutex202);
+        auto done = s_pipeDone202.find(key);
+        if (done != s_pipeDone202.end()) {
+            id<MTLRenderPipelineState> pipe = done->second;
+            s_pipeDone202.erase(done);
+            Metal_PipelineCacheInsert(key, pipe);
+            state->pipeline = pipe;
+            state->pipelineKey = key;
+            return pipe != nil ? 1 : 0;
+        }
+        if (s_pipePending202.count(key)) {
+            s_pipeAsyncSkip202.fetch_add(1, std::memory_order_relaxed);
+            return 0;
+        }
+        if (s_pipePending202.size() >= 256)
+            return -1; // queue full: synchronous fallback
+    }
+    char map[64]; const char *context = "menu";
+    Metal_CurrentMapAndContext(map, sizeof(map), &context);
+    if (strcmp(context, "game") != 0 || Metal_ArchiveFillActive())
+        return -1;
+    MetalPipeJob202 job;
+    if (!Metal_MakePipeJob202(state, job)) {
+        // Bad shader/decl: cache nil synchronously exactly as before.
+        Metal_PipelineCacheInsert(key, nil);
+        state->pipeline = nil;
+        state->pipelineKey = key;
+        return 0;
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_pipeAsyncMutex202);
+        if (s_pipePending202.count(key)) {
+            s_pipeAsyncSkip202.fetch_add(1, std::memory_order_relaxed);
+            return 0;
+        }
+        s_pipePending202.insert(key);
+    }
+    s_pipeAsyncQ202.fetch_add(1, std::memory_order_relaxed);
+    s_pipeAsyncPending202.fetch_add(1, std::memory_order_relaxed);
+    s_pipeAsyncSkip202.fetch_add(1, std::memory_order_relaxed);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            MetalShaderCompileStats statsBefore, statsAfter;
+            Metal_GetShaderCompileStats(&statsBefore);
+            const double buildT0 = CFAbsoluteTimeGetCurrent();
+            NSError *error = nil;
+            id<MTLRenderPipelineState> pipeline =
+                Metal_CreateRenderPipeline(job.device, job.desc, &error);
+            const double buildMs = (CFAbsoluteTimeGetCurrent() - buildT0) * 1000.0;
+            Metal_GetShaderCompileStats(&statsAfter);
+            Metal_FinishPipeJob202(job, pipeline, buildMs, key,
+                                   statsBefore, statsAfter, error);
+            {
+                std::lock_guard<std::mutex> lock(s_pipeAsyncMutex202);
+                s_pipePending202.erase(key);
+                s_pipeDone202[key] = pipeline;
+            }
+            s_pipeAsyncPending202.fetch_sub(1, std::memory_order_relaxed);
+            s_pipeAsyncReady202.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    return 0;
 }
 
 bool Metal_EnsurePipeline(MetalDeviceState *state)
@@ -1928,11 +2019,17 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
         return false;
     }
     ++s_pipeMisses;
-    // LOGSYS: why did fill/archive miss this — first time this exact
-    // descriptor was ever requested this session, or a repeat after
-    // eviction? (Archive hit/miss itself is in the same line's ms.)
     s_currentBuildReason =
         s_seenPipeKeys.count(key) ? "evicted-repeat" : "new-key";
+    // DIPS202: game-context miss builds in background, draw skips
+    // until ready; menu/loading keep synchronous build below.
+    {
+        const int async202 = Metal_AsyncPipe202(state, key);
+        if (async202 == 1)
+            return true;
+        if (async202 == 0)
+            return false;
+    }
     const double buildT0 = CFAbsoluteTimeGetCurrent();
     IOS_Crumb200(7, (int)(key & 0xffff));
     id<MTLRenderPipelineState> pipeline = Metal_BuildPipeline(state, key);
@@ -1991,8 +2088,8 @@ void Metal_MaybeJournalReplayImpl(void)
     static char s_activeMap[64] = {0};
     if (s_replayVerdictAt > 0 && CFAbsoluteTimeGetCurrent() >= s_replayVerdictAt) {
         s_replayVerdictAt = 0;
-        unsigned dNew = s_midNewKey - s_midNewAtReplay;
-        unsigned dEv = s_midEvicted - s_midEvictAtReplay;
+        unsigned dNew = s_midNewKey.load(std::memory_order_relaxed) - s_midNewAtReplay;
+        unsigned dEv = s_midEvicted.load(std::memory_order_relaxed) - s_midEvictAtReplay;
         unsigned thresh = s_replayBuiltCached / 10; if (thresh < 5) thresh = 5;
         IOS_Verdict(9, "journal-replay",
             (s_replayFailed==0 && dNew <= thresh) ? "PASS" : "FAIL",
@@ -2113,7 +2210,7 @@ void Metal_MaybeJournalReplayImpl(void)
                  s_activeMap, s_built, s_cached, s_failed, replayMs, context);
     snprintf(s_replayMap, sizeof(s_replayMap), "%s", s_activeMap);
     s_replayBuiltCached = s_built + s_cached; s_replayFailed = s_failed;
-    s_midNewAtReplay = s_midNewKey; s_midEvictAtReplay = s_midEvicted;
+    s_midNewAtReplay = s_midNewKey.load(std::memory_order_relaxed); s_midEvictAtReplay = s_midEvicted.load(std::memory_order_relaxed);
     s_replayVerdictAt = CFAbsoluteTimeGetCurrent() + 60.0;
     IOS_Verdict(9, "journal-replay", s_failed ? "FAIL" : "ARMED",
         "map=%s,tuples=%d,built=%u,cached=%u,failed=%u,skippedOtherMap=%u,replayMs=%.0f,contextAtReplay=%s,verdict60s=pending",
@@ -2971,7 +3068,7 @@ void Metal_SessionSummaryLog(const char *event)
       struct stat sst; long long sessBytes = (g_sessionArchivePath[0] && stat(g_sessionArchivePath,&sst)==0) ? (long long)sst.st_size : -1;
       const char *base = strrchr(g_sessionArchivePath,'/'); base = base ? base+1 : g_sessionArchivePath;
       snprintf(sessLine, sizeof(sessLine), "sessionsum: sessionFile=%s sessionBytes=%lld dirty=%u replayBuilds=%u replayMs=%.0f midNewKey=%u midEvicted=%u",
-               base[0]?base:"none", sessBytes, st.archiveDirty, s_replayBuildsTotal, s_replayMsTotal, s_midNewKey, s_midEvicted);
+               base[0]?base:"none", sessBytes, st.archiveDirty, s_replayBuildsTotal, s_replayMsTotal, s_midNewKey.load(std::memory_order_relaxed), s_midEvicted.load(std::memory_order_relaxed));
       Metal_Log("%s", sessLine); IOS_DiagNote("%s", sessLine); }
     IOS_LogsysCount(4);
     char sumLine[1024];

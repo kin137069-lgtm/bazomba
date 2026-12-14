@@ -1959,7 +1959,15 @@ unsigned int __cdecl R_RenderDrawSurfListMaterial(const GfxDrawSurfListArgs *lis
             {
                 const Material *skyMat = listArgs->context.state->material;
                 const char *skyName = (skyMat && skyMat->info.name) ? skyMat->info.name : "";
-                if (strstr(skyName, "skybox") != nullptr)
+                // DIPS202 (FPS251): material-pointer cache, strstr only
+                // when the material changes (was every pass every frame).
+                static const Material *s_skyMat202 = nullptr;
+                static bool s_skyIs202 = false;
+                if (skyMat != s_skyMat202) {
+                    s_skyMat202 = skyMat;
+                    s_skyIs202 = strstr(skyName, "skybox") != nullptr;
+                }
+                if (s_skyIs202)
                     IOS_ProbeArmSkyDraw((int)listArgs->context.state->techType,
                                         (int)passIndex,
                                         (int)listArgs->context.state->prim.vertDeclType,
