@@ -508,6 +508,7 @@ int __cdecl Sys_WaitRenderer()
     if (!Sys_IsMainThread())
         return 0;
 
+    { extern "C" void Metal_Stage194(int); Metal_Stage194(2); }
     while (Sys_QueryD3DDeviceOKEvent() && !Sys_WaitForSingleObjectTimeout(&renderCompletedEvent, 1u))
         ;
 

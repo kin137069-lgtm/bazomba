@@ -55,6 +55,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <dispatch/dispatch.h>
+#include <mach/mach.h>
+#include <dlfcn.h>
 #include <list>
 #include <mutex>
 #include <unordered_map>
@@ -3080,6 +3082,52 @@ extern "C" void Metal_Freeze191Unstick(void)
     Metal_Log("freeze191: watchdog unstick recoveries=%u presentLag=%u",
               s_freeze191Recoveries.load(), Metal_PresentLag191());
 }
+// FREEZE194: stage heartbeat + thread stack capture. Build193 logs
+// proved waits=signals and presentLag stuck at 7: GPU finished, the
+// compositor stopped presenting, engine blocked acquiring/presenting.
+// Stage names the last engine step; stacks name the exact block.
+static std::atomic<int> s_stage194{0};
+static std::atomic<double> s_stage194Time{0};
+static std::atomic<unsigned> s_presentSkip194{0};
+extern "C" void Metal_Stage194(int stage){
+    s_stage194.store(stage,std::memory_order_release);
+    s_stage194Time.store(CFAbsoluteTimeGetCurrent(),std::memory_order_release);
+}
+extern "C" void Metal_Freeze194Info(int *stage,double *ageSec,unsigned *skips){
+    *stage=s_stage194.load(std::memory_order_acquire);
+    double t=s_stage194Time.load(std::memory_order_acquire);
+    *ageSec=t>0?CFAbsoluteTimeGetCurrent()-t:0;
+    *skips=s_presentSkip194.load(std::memory_order_acquire);
+}
+extern "C" void Metal_NotePresentSkip194(void){ s_presentSkip194.fetch_add(1,std::memory_order_acq_rel); }
+extern "C" unsigned Metal_PresentSkip194(void){ return s_presentSkip194.load(std::memory_order_acquire); }
+extern "C" void Metal_Freeze194Stacks(void){
+#if defined(__arm64__)
+    thread_act_array_t threads=nullptr; mach_msg_type_number_t count=0;
+    if(task_threads(mach_task_self(),&threads,&count)!=KERN_SUCCESS) return;
+    for(mach_msg_type_number_t i=0;i<count;i++){
+        if(threads[i]==mach_thread_self()) continue;
+        thread_suspend(threads[i]);
+        arm_thread_state64_t st; mach_msg_type_number_t sc=ARM_THREAD_STATE64_COUNT;
+        char buf[1024]; int off=snprintf(buf,sizeof(buf),"freeze194: thread %u pc=0x%llx",(unsigned)i,(unsigned long long)0);
+        if(thread_get_state(threads[i],ARM_THREAD_STATE64,(thread_state_t)&st,&sc)==KERN_SUCCESS){
+            off=snprintf(buf,sizeof(buf),"freeze194: thread %u pc=0x%llx",(unsigned)i,(unsigned long long)st.__pc);
+            Dl_info di; if(dladdr((void*)st.__pc,&di)&&di.dli_sname) off+=snprintf(buf+off,sizeof(buf)-off," %s",di.dli_sname);
+            uintptr_t fp=(uintptr_t)st.__fp;
+            for(int f=0;f<10&&fp&&off<(int)sizeof(buf)-80;f++){
+                uintptr_t *fr=(uintptr_t*)fp; uintptr_t lr=fr[1]; fp=fr[0];
+                if(!lr) break;
+                off+=snprintf(buf+off,sizeof(buf)-off," <-0x%lx",(unsigned long)lr);
+                if(dladdr((void*)lr,&di)&&di.dli_sname) off+=snprintf(buf+off,sizeof(buf)-off," %s",di.dli_sname);
+            }
+        }
+        thread_resume(threads[i]);
+        Metal_Log("%s",buf);
+    }
+    for(mach_msg_type_number_t i=0;i<count;i++) mach_port_deallocate(mach_task_self(),threads[i]);
+    vm_deallocate(mach_task_self(),(vm_address_t)threads,count*sizeof(thread_act_t));
+#endif
+}
 extern "C" void Metal_Phase190Counts(unsigned *waits, unsigned *signals,
                                      unsigned *recoveries, unsigned *consumed)
 {
@@ -3131,7 +3179,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
         state->layer.allowsNextDrawableTimeout = YES;
     if (state->layer.maximumDrawableCount < 3)
         state->layer.maximumDrawableCount = 3;
-    Metal_WaitForFrameSlot(state);
+    Metal_Stage194(3); Metal_WaitForFrameSlot(state); Metal_Stage194(4);
     // 1FPS proof (FINDINGS-20261211-1fps-stall): time drawable acquisition;
     // a ~1 s block here was the prime suspect and was previously untimed.
     double ndStart = CFAbsoluteTimeGetCurrent();

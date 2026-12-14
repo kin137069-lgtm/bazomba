@@ -43,6 +43,9 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state);
 void Metal_NoteFramePresented(void); // BGRETURN (metal_device.mm)
 extern "C" unsigned Metal_PresentLag191(void);
 extern "C" void Metal_NotePresentCommit191(void);
+extern "C" void Metal_Stage194(int);
+extern "C" void Metal_NotePresentSkip194(void);
+extern "C" unsigned Metal_PresentSkip194(void);
 extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
 // Build Q: screen size in points (ios_main.mm) — the contentsScale is
@@ -235,7 +238,34 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
         // FREEZE191: cap present backlog. Build190 logs rendered 53 /
         // presented 1 in a second, then froze; do not queue unbounded
         // presents ahead of the compositor. Bounded 250ms catch-up.
-        if (Metal_PresentLag191() > 8) {
+        Metal_Stage194(5);
+        // FREEZE194: pool is 3 drawables; lag>3 means compositor
+        // stopped presenting (build193 stuck at lag=7 forever).
+        // Bounded wait, then skip presentDrawable (commit only) so
+        // the engine never blocks on a dead compositor; probe a
+        // real present every 60 skips to recover when it returns.
+        bool skipPresent194 = false;
+        if (Metal_PresentLag191() > 3) {
+            const auto lagStart194 = std::chrono::steady_clock::now();
+            while (Metal_PresentLag191() > 3 &&
+                   std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - lagStart194).count() < 100.0) {
+                struct timespec ts{0, 1000000};
+                nanosleep(&ts, nullptr);
+            }
+            if (Metal_PresentLag191() > 3 && (Metal_PresentSkip194() % 60) != 59)
+                skipPresent194 = true;
+        }
+        if (skipPresent194) {
+            Metal_NotePresentSkip194();
+            static double s_lastSkipLog194 = 0;
+            double skipNow194 = CFAbsoluteTimeGetCurrent();
+            if (skipNow194 - s_lastSkipLog194 >= 1.0) {
+                s_lastSkipLog194 = skipNow194;
+                Metal_Log("freeze194: present skipped lag=%u skips=%u frame=%u",
+                          Metal_PresentLag191(), Metal_PresentSkip194(), Metal_GetFrameIndex());
+            }
+        } else if (Metal_PresentLag191() > 8) {
             const auto lagStart = std::chrono::steady_clock::now();
             while (Metal_PresentLag191() > 4 &&
                    std::chrono::duration<double, std::milli>(
@@ -251,12 +281,14 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
                           Metal_PresentLag191(), Metal_GetFrameIndex());
             }
         }
-        Metal_NotePresentCommit191();
-        [state->drawable addPresentedHandler:^(id<MTLDrawable> d) {
-            (void)d;
-            Metal_NoteFramePresented();
-        }];
-        [state->cmdBuf presentDrawable:state->drawable];
+        if (!skipPresent194) {
+            Metal_NotePresentCommit191();
+            [state->drawable addPresentedHandler:^(id<MTLDrawable> d) {
+                (void)d;
+                Metal_NoteFramePresented();
+            }];
+            [state->cmdBuf presentDrawable:state->drawable];
+        }
     }
     [state->cmdBuf commit];
     Metal_LogSlowPresent("commit",

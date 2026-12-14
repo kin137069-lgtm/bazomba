@@ -5970,6 +5970,7 @@ void     RB_RenderThread(unsigned int threadContext)
             PROF_SCOPED("RB_Resource_Update"); // LWSS ADD
             RB_Resource_Update(5);
         }
+        { extern "C" void Metal_Stage194(int); Metal_Stage194(1); }
         Sys_StopRenderer();
         Sys_StartRenderer();
 
