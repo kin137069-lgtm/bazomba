@@ -240,37 +240,18 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
         // presented 1 in a second, then froze; do not queue unbounded
         // presents ahead of the compositor. Bounded 250ms catch-up.
         Metal_Stage194(5);
-        // FREEZE195: build193 logs prove presentLag baseline is 3-7
-        // even at healthy 60 FPS (lag=6 narrative, lag=9-10 spikes),
-        // so build194's lag>3 skip + 100ms wait would skip/wait on
-        // almost every healthy frame and destroy FPS. Skip ONLY when
-        // the compositor is proven stale: no presented handler for
-        // >500ms AND lag>3. No wait in either case (the 191 lag>8
-        // 250ms catch-up wait also fired on healthy spikes = drop
-        // frames). Probe a real present every 60 skips to recover.
-        bool skipPresent194 = false;
-        if (Metal_PresentLag191() > 3 && Metal_PresentStale195() > 0.5 &&
-            (Metal_PresentSkip194() % 60) != 59)
-            skipPresent194 = true;
-        if (skipPresent194) {
-            Metal_NotePresentSkip194();
-            static double s_lastSkipLog194 = 0;
-            double skipNow194 = CFAbsoluteTimeGetCurrent();
-            if (skipNow194 - s_lastSkipLog194 >= 1.0) {
-                s_lastSkipLog194 = skipNow194;
-                Metal_Log("freeze195: present skipped lag=%u staleSec=%.1f skips=%u frame=%u",
-                          Metal_PresentLag191(), Metal_PresentStale195(),
-                          Metal_PresentSkip194(), Metal_GetFrameIndex());
-            }
-        }
-        if (!skipPresent194) {
-            Metal_NotePresentCommit191();
-            [state->drawable addPresentedHandler:^(id<MTLDrawable> d) {
-                (void)d;
-                Metal_NoteFramePresented();
-            }];
-            [state->cmdBuf presentDrawable:state->drawable];
-        }
+        // REVERT196: present-skip (194/195) is proven harmful from
+        // Hamza logs: skipped drawables poison the pool, presented
+        // handlers stop, nextDrawable then blocks ~1s/frame and the
+        // whole game falls to 1 FPS. Restore exact build193 present:
+        // always presentDrawable, never skip, never wait. Freeze
+        // diagnosis stays via stage/stale counters + safe stacks.
+        Metal_NotePresentCommit191();
+        [state->drawable addPresentedHandler:^(id<MTLDrawable> d) {
+            (void)d;
+            Metal_NoteFramePresented();
+        }];
+        [state->cmdBuf presentDrawable:state->drawable];
     }
     [state->cmdBuf commit];
     Metal_LogSlowPresent("commit",

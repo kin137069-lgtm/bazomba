@@ -870,7 +870,7 @@ extern "C" void IOS_FpsLogTick(void) {
     unsigned cSet=0,cSame=0,cUp=0,cKB=0,cReuse=0; Metal_Const195Counts(&cSet,&cSame,&cUp,&cKB,&cReuse);
     unsigned dCSet=cSet-s_cSet,dCSame=cSame-s_cSame,dCUp=cUp-s_cUp,dCKB=cKB-s_cKB,dCReuse=cReuse-s_cReuse;
     s_cSet=cSet; s_cSame=cSame; s_cUp=cUp; s_cKB=cKB; s_cReuse=cReuse;
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u build=195",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u build=196",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
@@ -894,8 +894,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(78, "encode192", "ARMED", "blitBatch=1 passReuseEndScene=1 splitInvalidate=1 dsCache=1 readbackThrottle=1 diagKeepOpen=1 qualityCut=0 fpsCap=0 build=193");
         IOS_Verdict(79, "crash193", "ARMED", "noHandlerAfterCommit=1 boundedWaitPoll=1 consumeGuard=1 presentGuard=1 build=193");
         IOS_Verdict(80, "freeze194", "ARMED", "presentSkipLag3=1 probe60=1 stageHeartbeat=1 stackCapture=1 build=194");
-        IOS_Verdict(81, "freeze195", "ARMED", "skipOnlyStale500ms=1 noHealthyWait=1 safeStacks=1 stageAge=1 build=195");
-        IOS_Verdict(82, "const195", "ARMED", "identicalConstSkip=1 constCounters=1 build=195"); }
+        IOS_Verdict(81, "freeze195", "ARMED", "skipOnlyStale500ms=1 noHealthyWait=1 safeStacks=1 stageAge=1 build=196");
+        IOS_Verdict(82, "const195", "ARMED", "identicalConstSkip=1 constCounters=1 build=196"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
       where, then unstick slots/drawable. Throttled to once per 10s.*/
@@ -908,7 +908,7 @@ extern "C" void IOS_FpsLogTick(void) {
                 unsigned w=0,s=0,r=0,c=0; Metal_Phase190Counts(&w,&s,&r,&c);
                 int st194=0; double age194=0; unsigned sk194=0; Metal_Freeze194Info(&st194,&age194,&sk194);
                 IOS_Verdict(81, "freeze195", "FAIL",
-                    "watchdog=1 map=%s zeroRenderedSecs=%d presentLag=%u waits=%u signals=%u recoveries=%u consumed=%u draws=%u stage194=%d stageAgeSec=%.1f skip194=%u stale195=%.1f build=195",
+                    "watchdog=1 map=%s zeroRenderedSecs=%d presentLag=%u waits=%u signals=%u recoveries=%u consumed=%u draws=%u stage194=%d stageAgeSec=%.1f skip194=%u stale195=%.1f build=196",
                     mb, s_zeroRenderedSecs, Metal_PresentLag191(), w, s, r, c, draws, st194, age194, sk194, Metal_PresentStale195());
                 Metal_Freeze194Stacks();
                 Metal_Freeze191Unstick();
