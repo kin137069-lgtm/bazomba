@@ -1,4 +1,10 @@
 #include <openblops_directory/directory_engine.h>
+#if defined(KISAK_IOS)
+// Build 206 items101-102: in-phone MP ff->kbz conversion + MP shader
+// prebuild, called from CL_startMultiplayer_f.
+extern "C" int IOS_MpConvertIfNeeded(void);
+extern "C" void Metal_PrewarmMpZones(void);
+#endif
 #include "cl_main_mp.h"
 #ifdef KISAK_NX
 #include <nx/nx_load_boost.h>
@@ -4262,7 +4268,6 @@ void __cdecl CL_startMultiplayer_f()
     // phone first (progress overlay, skip done, resume-safe). If the
     // MP files are missing/failed, stay in SP -- never black-screen.
     {
-        extern "C" int IOS_MpConvertIfNeeded(void);
         if (!IOS_MpConvertIfNeeded()) {
             Com_Printf(14, "verdict: item=101 name=mpconvert206 result=FAIL evidence=stayInSP=1 switchToMP=0 build=206\n");
             return;
@@ -4272,7 +4277,6 @@ void __cdecl CL_startMultiplayer_f()
     // Build 206 item102 mpshader206: prebuild MP shaders (menu+maps,
     // journal replay + fill) like SP, building screen, never skipped.
     {
-        extern "C" void Metal_PrewarmMpZones(void);
         Metal_PrewarmMpZones();
     }
 #endif
