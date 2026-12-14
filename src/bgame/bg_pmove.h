@@ -123,6 +123,7 @@ void __cdecl PM_StartSprint(playerState_s *ps, pmove_t *pm, const pml_t *pml, in
 void __cdecl PM_EndSprint(playerState_s *ps, pmove_t *pm);
 bool __cdecl PM_SprintStartInterferingButtons(const playerState_s *ps, int forwardSpeed, bitarray<51> *button_bits);
 bool __cdecl PM_SprintEndingButtons(const pmove_t *pm);
+bool __cdecl PM_SprintEndingButtons211(const pmove_t *pm, const bitarray<51> *button_bits); // BUILD211
 bool __cdecl PM_CanCrouch(playerState_s *ps, pmove_t *pm);
 void __cdecl PM_FlyMove(pmove_t *pm, pml_t *pml);
 void __cdecl PM_Friction(playerState_s *ps, pml_t *pml, pmove_t *pm);

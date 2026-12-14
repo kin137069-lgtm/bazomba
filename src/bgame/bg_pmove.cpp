@@ -2400,6 +2400,29 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
         if ( !ps->sprintState.sprintStartMaxLength )
             ps->sprintState.sprintStartMaxLength = BG_GetMaxSprintTime(ps);
     }
+    // BUILD211 run211 (Hamza build210: RUN running and cancelling in a
+    // millisecond, repeating fast): build210 ignored the stuck jump
+    // bit10 for sprint START only, but PM_SprintEndingButtons still
+    // ended sprint on that same held bit10 the next pmove, so sprint
+    // started and cancelled in a loop (run210 census: sprinting=0,
+    // interfering=1, bit10jump=1 in every sample). Compute the stuck
+    // state once, before both branches, and ignore ONLY that stuck
+    // bit for sprint end too, via a copy. A fresh jump press (<600ms
+    // held) still ends sprint and jumps exactly as before, cmd bit10
+    // itself untouched, jump-after-run (199) preserved.
+    static int s_bit10HeldSince211 = 0;
+    bool stuckJump211 = false;
+    if ( pm->cmd.button_bits.testBit(0xAu)
+        && pm->cmd.button_bits.testBit(1u)
+        && pm->cmd.forwardmove > player_sprintForwardMinimum->current.integer )
+    {
+        if ( !s_bit10HeldSince211
+            || pm->cmd.serverTime < s_bit10HeldSince211 )
+            s_bit10HeldSince211 = pm->cmd.serverTime;
+        stuckJump211 = pm->cmd.serverTime - s_bit10HeldSince211 > 600;
+    }
+    else
+        s_bit10HeldSince211 = 0;
     if ( ps->pm_type < 2u && (ps->weaponstate < 47 || ps->weaponstate > 49) && BG_GetMaxSprintTime(ps) > 0 )
     {
         if ( (ps->pm_flags & 0x8000) != 0 )
@@ -2410,10 +2433,13 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
             if ( unlimited_sprint
                 || pm->cmd.serverTime - ps->sprintState.lastSprintStart < ps->sprintState.sprintStartMaxLength )
             {
-                if ( PM_SprintEndingButtons(pm) )
+                bitarray<51> endBits211 = pm->cmd.button_bits;
+                if ( stuckJump211 )
+                    endBits211.resetBit(0xAu);
+                if ( PM_SprintEndingButtons211(pm, &endBits211) )
                 {
                     PM_EndSprint(ps, pm);
-                    if ( pm->cmd.button_bits.testBit(0xAu) )
+                    if ( pm->cmd.button_bits.testBit(0xAu) && !stuckJump211 )
                         ps->sprintState.lastSprintEnd += 800;
                 }
             }
@@ -2440,20 +2466,8 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
                 // stuck bit for sprint START, via a copy: cmd bit10 itself
                 // is untouched, so jump and jump-after-run (199) still
                 // work, RUN values exact, ADS bit11 rule unchanged.
-                static int s_bit10HeldSince210 = 0;
                 static int s_run210Logged = 0;
-                bool stuckJump210 = false;
-                if ( pm->cmd.button_bits.testBit(0xAu)
-                    && pm->cmd.button_bits.testBit(1u)
-                    && pm->cmd.forwardmove > player_sprintForwardMinimum->current.integer )
-                {
-                    if ( !s_bit10HeldSince210
-                        || pm->cmd.serverTime < s_bit10HeldSince210 )
-                        s_bit10HeldSince210 = pm->cmd.serverTime;
-                    stuckJump210 = pm->cmd.serverTime - s_bit10HeldSince210 > 600;
-                }
-                else
-                    s_bit10HeldSince210 = 0;
+                bool stuckJump210 = stuckJump211;
                 // BUILD210 run210 log (Hamza: inspect sprint block in
                 // Campaign opening vs Vorkuta): once/sec while RUN held,
                 // name every sprint-start blocker so logs prove script
@@ -2464,7 +2478,7 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
                         && pm->cmd.serverTime - s_run210LogAt >= 1000 )
                     {
                         s_run210LogAt = pm->cmd.serverTime;
-                        printf("run210: t=%d pmFlags=0x%x cmdBits=0x%x bit10jump=%d bit11ads=%d forward=%d sprinting=%d sprintDelay=%d sprintCooldown=%d lastStart=%d lastEnd=%d maxLen=%d weaponstate=%d pmType=%d water=%d lean=%.2f interfering=%d stuckJump210=%d build=210\n",
+                        printf("run211: t=%d pmFlags=0x%x cmdBits=0x%x bit10jump=%d bit11ads=%d forward=%d sprinting=%d sprintDelay=%d sprintCooldown=%d lastStart=%d lastEnd=%d maxLen=%d weaponstate=%d pmType=%d water=%d lean=%.2f interfering=%d stuckJump210=%d sprinting211=%d build=211\n",
                             pm->cmd.serverTime, ps->pm_flags,
                             pm->cmd.button_bits.array[0],
                             pm->cmd.button_bits.testBit(0xAu) ? 1 : 0,
@@ -2479,7 +2493,8 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
                             ps->weaponstate, ps->pm_type, ps->waterlevel,
                             ps->leanf,
                             PM_SprintStartInterferingButtons(ps, pm->cmd.forwardmove, &pm->cmd.button_bits) ? 1 : 0,
-                            stuckJump210 ? 1 : 0);
+                            stuckJump210 ? 1 : 0,
+                            (ps->pm_flags & 0x8000) ? 1 : 0);
                         fflush(stdout);
                     }
                 }
@@ -2490,8 +2505,8 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
                     if ( !s_run210Logged )
                     {
                         s_run210Logged = 1;
-                        printf("verdict: item=105 name=run210 result=ARMED evidence=stuckJumpBit10IgnoredForSprintStart=1 bit10HeldMs=%d cmdBit10Untouched=1 jumpAfterRunGuarded=1 build=210\n",
-                               pm->cmd.serverTime - s_bit10HeldSince210);
+                        printf("verdict: item=105 name=run211 result=ARMED evidence=stuckJumpBit10IgnoredForSprintStartAndEnd=1 bit10HeldMs=%d cmdBit10Untouched=1 jumpAfterRunGuarded=1 build=211\n",
+                               pm->cmd.serverTime - s_bit10HeldSince211);
                         fflush(stdout);
                     }
                 }
@@ -2618,6 +2633,11 @@ bool __cdecl PM_SprintStartInterferingButtons(const playerState_s *ps, int forwa
 
 bool __cdecl PM_SprintEndingButtons(const pmove_t *pm)
 {
+    return PM_SprintEndingButtons211(pm, &pm->cmd.button_bits);
+}
+
+bool __cdecl PM_SprintEndingButtons211(const pmove_t *pm, const bitarray<51> *button_bits)
+{
 #ifdef KISAK_SP
     if (pm->ps->pm_flags & SP_PMF_NO_STAND)
         return true;
@@ -2628,27 +2648,27 @@ bool __cdecl PM_SprintEndingButtons(const pmove_t *pm)
         return 1;
     if ( pm->cmd.forwardmove <= player_sprintForwardMinimum->current.integer )
         return 1;
-    if ( pm->cmd.button_bits.testBit(0xAu) )
+    if ( button_bits->testBit(0xAu) )
         return 1;
-    if ( pm->cmd.button_bits.testBit(4u) )
+    if ( button_bits->testBit(4u) )
         return 1;
-    if ( pm->cmd.button_bits.testBit(2u) )
+    if ( button_bits->testBit(2u) )
         return 1;
-    if ( pm->cmd.button_bits.testBit(0) )
+    if ( button_bits->testBit(0) )
         return 1;
-    if ( pm->cmd.button_bits.testBit(5u) )
+    if ( button_bits->testBit(5u) )
         return 1;
-    if ( pm->cmd.button_bits.testBit(0xEu) )
+    if ( button_bits->testBit(0xEu) )
         return 1;
-    if ( pm->cmd.button_bits.testBit(0xFu) )
+    if ( button_bits->testBit(0xFu) )
         return 1;
-    if ( pm->cmd.button_bits.testBit(8u) )
+    if ( button_bits->testBit(8u) )
         return 1;
-    if ( pm->cmd.button_bits.testBit(9u) )
+    if ( button_bits->testBit(9u) )
         return 1;
     if ( pm->ps->leanf != 0.0 )
         return 1;
-    if ( pm->cmd.button_bits.testBit(0x18u)
+    if ( button_bits->testBit(0x18u)
         && BG_GetWeaponDef(pm->ps->weapon)->offhandSlot != OFFHAND_SLOT_EQUIPMENT )
     {
         return 1;
