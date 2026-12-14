@@ -2931,8 +2931,10 @@ uiMenuCommandSp_t __cdecl UI_SpMenuFromMpMenu(uiMenuCommand_t menu)
 }
 
 // MP-signature shim kept so every shared call site compiles and behaves unchanged.
+int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu);
 int __cdecl UI_SetActiveMenu(int localClientNum, uiMenuCommand_t menu)
 {
+    if (!com_spMode) return UI_SetActiveMenuMp(localClientNum, menu);
     uiMenuCommandSp_t spMenu = UI_SpMenuFromMpMenu(menu);
 
     // Refuse unmapped MP values WITHOUT touching currentMenuType, so asking for a state SP does
@@ -3252,8 +3254,8 @@ int __cdecl UI_SetActiveMenuSp(int localClientNum, uiMenuCommandSp_t menu)
         return 0;
     }
 }
-#else
-int __cdecl UI_SetActiveMenu(int localClientNum, uiMenuCommand_t menu)
+#endif
+int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
 {
     int result; // eax
     const char *v3; // eax

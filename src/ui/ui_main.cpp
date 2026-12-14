@@ -3886,15 +3886,21 @@ void UI_InitUIInfos()
         // (2026-08-05) -- these two were non-fatal warnings rather than the actual blocker, but
         // the same disease, already-evidenced.
 #ifdef KISAK_SP
-        if ( useFastFile->current.enabled )
+        if (!com_spMode) {
+            if ( useFastFile->current.enabled ) {
+                menuList = UI_LoadMenus("ui_mp/patch.txt", 3); UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
+                menuList = UI_LoadMenus("ui_mp/code.txt", 3); UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
+            }
+            menuList = UI_LoadMenus("ui_mp/menus.txt", 3); UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
+        } else if ( useFastFile->current.enabled )
         {
             menuList = UI_LoadMenus("ui/code.txt", 3);
             UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
         }
-        menuList = UI_LoadMenus("ui/menus.txt", 3);
-        UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
-        menuList = UI_LoadMenus("ui/patch_menus.txt", 3);
-        UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
+        if (com_spMode) {
+            menuList = UI_LoadMenus("ui/menus.txt", 3); UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
+            menuList = UI_LoadMenus("ui/patch_menus.txt", 3); UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
+        }
 #else
         if ( useFastFile->current.enabled )
         {

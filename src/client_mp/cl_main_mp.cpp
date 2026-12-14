@@ -4237,7 +4237,13 @@ void __cdecl CL_startSingleplayer_f()
     {
         __debugbreak();
     }
+#if defined(KISAK_IOS)
+    com_spMode = 1; com_spModeRequested = 1;
+    Com_Printf(14, "verdict: item=100 name=mp205 result=ARMED evidence=switchTo=SP com_spMode=1 build=205\n");
+    Com_Error(ERR_DISCONNECT, "EXE_DISCONNECTEDFROMOWNLISTENSERVER");
+#else
     Sys_QuitAndStartProcess("CoDSP_rd.exe");
+#endif
 }
 
 #ifdef KISAK_SP
@@ -4252,7 +4258,9 @@ void __cdecl CL_startMultiplayer_f()
     // Never quit/black-screen SP. Real MP menu/theme boots in the MP
     // frontend (ui_mp main+main_text); unified in-process switch is
     // the merge work. Stay on the TV menu, SP untouched.
-    Com_Printf(14, "verdict: item=100 name=mp205 result=ARMED evidence=tvMultiplayerClick=1 quitHandoff=0 blackScreen=0 spUntouched=1 realMpMenu=ui_mp build=205\n");
+    com_spMode = 0; com_spModeRequested = 0;
+    Com_Printf(14, "verdict: item=100 name=mp205 result=ARMED evidence=tvMultiplayerClick=1 switchTo=MP com_spMode=0 quitHandoff=0 realMpMenu=ui_mp-main-main_text build=205\n");
+    Com_Error(ERR_DISCONNECT, "EXE_DISCONNECTEDFROMOWNLISTENSERVER");
 #else
     Com_Printf(14, "SP startMultiplayer command: handing off to BlackOpsMP.exe\n");
     Sys_QuitAndStartProcess("BlackOpsMP.exe");

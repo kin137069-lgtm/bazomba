@@ -3291,6 +3291,14 @@ void Com_LoadUiFastFile()
         // NOTE: the fs_usermapDir reset + second DB_LoadXAssets below belong to the
         // ui_viewer_mp load and are MP-only; SP skips them (the #endif is after
         // that call).
+        if (!com_spMode) {
+            Com_Printf(0, "verdict: item=100 name=mp205-zones result=ARMED evidence=uiZone=en_ui_mp+patch_ui_mp+ui_mp menu=main build=205\n");
+            zoneInfo[zone].name = "en_ui_mp"; zoneInfo[zone].allocFlags = 0x2000000; zoneInfo[zone++].freeFlags = 0;
+            zoneInfo[zone].name = "patch_ui_mp"; zoneInfo[zone].allocFlags = 0x4000000; zoneInfo[zone++].freeFlags = 0;
+            zoneInfo[zone].name = "ui_mp"; zoneInfo[zone].allocFlags = 0x4000000; zoneInfo[zone++].freeFlags = 0;
+            DB_LoadXAssets(zoneInfo, zone, 0);
+            return;
+        }
         Com_Printf(0, "lifecycle: quit-to-frontend uiZone=ui loaded=1 menu=main\n");
         zoneInfo[zone].name = "ui";
         zoneInfo[zone].allocFlags = 0x4000000;
@@ -3583,7 +3591,7 @@ void Com_LoadCommonFastFile()
         else
         {
 #ifdef KISAK_SP
-            zoneName = "common";
+            zoneName = com_spMode ? "common" : "common_mp";
 #else
             zoneName = "common_mp";
 #endif
@@ -3645,7 +3653,12 @@ void __cdecl Com_LoadFrontEnd()
     // is enough to reach a menu but is NOT a byte-faithful reconstruction of SP retail's boot
     // sequence.
     Dvar_SetBool((dvar_s *)xblive_matchEndingSoon, 0);
-    Cbuf_ExecuteBuffer(0, 0, "map frontend\n");
+    if (!com_spMode) {
+        Com_Printf(0, "verdict: item=100 name=mp205-frontend result=ARMED evidence=mpFrontend=1 setupClients=1 build=205\n");
+        if (!IsDedicatedServer()) CL_SetupClientsForFrontend();
+    } else {
+        Cbuf_ExecuteBuffer(0, 0, "map frontend\n");
+    }
 #endif
 }
 
