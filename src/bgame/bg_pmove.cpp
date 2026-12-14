@@ -2410,19 +2410,34 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
     // bit for sprint end too, via a copy. A fresh jump press (<600ms
     // held) still ends sprint and jumps exactly as before, cmd bit10
     // itself untouched, jump-after-run (199) preserved.
+    // BUILD212 run212 (Hamza build211 Cuba: RUN dead until he pressed
+    // jump, then it worked): run211 census stuckJump210=0 in EVERY
+    // sample despite bit10jump=1 for seconds -- client prediction
+    // replays old cmds, serverTime goes backwards, and the old timer
+    // reset on every replay / RUN-forward flicker, so >600ms never
+    // accumulated. Track bit10 alone on a monotonic clock: replayed
+    // cmds (serverTime < last seen) never touch the timer, only a
+    // fresh cmd with bit10 clear resets it. A fresh jump press
+    // (<600ms) still blocks/ends sprint and jumps; a bit10 already
+    // held >600ms when RUN is pressed is stuck and ignored for
+    // sprint start+end via copies, no jump press required.
     static int s_bit10HeldSince211 = 0;
+    static int s_run212LastCmdTime = 0;
     bool stuckJump211 = false;
-    if ( pm->cmd.button_bits.testBit(0xAu)
-        && pm->cmd.button_bits.testBit(1u)
-        && pm->cmd.forwardmove > player_sprintForwardMinimum->current.integer )
+    if ( pm->cmd.serverTime >= s_run212LastCmdTime )
     {
-        if ( !s_bit10HeldSince211
-            || pm->cmd.serverTime < s_bit10HeldSince211 )
-            s_bit10HeldSince211 = pm->cmd.serverTime;
-        stuckJump211 = pm->cmd.serverTime - s_bit10HeldSince211 > 600;
+        s_run212LastCmdTime = pm->cmd.serverTime;
+        if ( pm->cmd.button_bits.testBit(0xAu) )
+        {
+            if ( !s_bit10HeldSince211 )
+                s_bit10HeldSince211 = pm->cmd.serverTime;
+        }
+        else
+            s_bit10HeldSince211 = 0;
     }
-    else
-        s_bit10HeldSince211 = 0;
+    stuckJump211 = s_bit10HeldSince211
+        && pm->cmd.button_bits.testBit(0xAu)
+        && pm->cmd.serverTime - s_bit10HeldSince211 > 600;
     if ( ps->pm_type < 2u && (ps->weaponstate < 47 || ps->weaponstate > 49) && BG_GetMaxSprintTime(ps) > 0 )
     {
         if ( (ps->pm_flags & 0x8000) != 0 )
@@ -2478,7 +2493,7 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
                         && pm->cmd.serverTime - s_run210LogAt >= 1000 )
                     {
                         s_run210LogAt = pm->cmd.serverTime;
-                        printf("run211: t=%d pmFlags=0x%x cmdBits=0x%x bit10jump=%d bit11ads=%d forward=%d sprinting=%d sprintDelay=%d sprintCooldown=%d lastStart=%d lastEnd=%d maxLen=%d weaponstate=%d pmType=%d water=%d lean=%.2f interfering=%d stuckJump210=%d sprinting211=%d build=211\n",
+                        printf("run212: t=%d pmFlags=0x%x cmdBits=0x%x bit10jump=%d bit11ads=%d forward=%d sprinting=%d sprintDelay=%d sprintCooldown=%d lastStart=%d lastEnd=%d maxLen=%d weaponstate=%d pmType=%d water=%d lean=%.2f interfering=%d stuckJump210=%d sprinting211=%d build=212\n",
                             pm->cmd.serverTime, ps->pm_flags,
                             pm->cmd.button_bits.array[0],
                             pm->cmd.button_bits.testBit(0xAu) ? 1 : 0,
