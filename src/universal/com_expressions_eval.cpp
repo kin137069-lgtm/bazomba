@@ -13982,17 +13982,9 @@ void __cdecl RPN_OP_COMMA(int localClientNum, itemDef_s *item, OperandStack *dat
                 v5 = finalList;
                 finalList[operand].dataType = list1.operands[list1Operand].dataType;
                 v5[v4].internals = v3;
-                if ( finalList[operand].dataType == VAL_STRING
-                    && !finalList[operand].internals.intVal
-                    && !Assert_MyHandler(
-                                "C:\\projects_pc\\cod\\codsrc\\src\\universal\\com_expressions_eval.cpp",
-                                12922,
-                                0,
-                                "%s",
-                                "finalList[operand].dataType != VAL_STRING || finalList[operand].internals.string") )
-                {
-                    __debugbreak();
-                }
+                // Build 230 item131 mp230cac: NULL string -> "" (see AddOperandToStack)
+                if ( finalList[operand].dataType == VAL_STRING && !finalList[operand].internals.string )
+                    finalList[operand].internals.string = "";
                 ++operand;
             }
             for ( list2Operand = 0; list2Operand < list2.operandCount; ++list2Operand )
@@ -14002,17 +13994,9 @@ void __cdecl RPN_OP_COMMA(int localClientNum, itemDef_s *item, OperandStack *dat
                 v8 = finalList;
                 finalList[operand].dataType = list2.operands[list2Operand].dataType;
                 v8[v7].internals = v6;
-                if ( finalList[operand].dataType == VAL_STRING
-                    && !finalList[operand].internals.intVal
-                    && !Assert_MyHandler(
-                                "C:\\projects_pc\\cod\\codsrc\\src\\universal\\com_expressions_eval.cpp",
-                                12928,
-                                0,
-                                "%s",
-                                "finalList[operand].dataType != VAL_STRING || finalList[operand].internals.string") )
-                {
-                    __debugbreak();
-                }
+                // Build 230 item131 mp230cac: NULL string -> "" (see AddOperandToStack)
+                if ( finalList[operand].dataType == VAL_STRING && !finalList[operand].internals.string )
+                    finalList[operand].internals.string = "";
                 ++operand;
             }
             ++dataStack->numOperandLists;
