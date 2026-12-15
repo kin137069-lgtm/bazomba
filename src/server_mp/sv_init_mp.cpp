@@ -805,8 +805,13 @@ void __cdecl    SV_SpawnServer(int controllerIndex, char *server, int mapIsPrelo
     // literal 0 for contextIndex -- exactly the slot this block already occupies. The
     // declaration reaches this TU through <ui_mp/ui_main_mp.h> (included in the KISAK_SP block
     // at the top of this file), which includes <ui/ui_main.h> where it is declared at :364.
-    if (!IsDedicatedServer())
+    // Build 231 item134 mp231match: SP ingame menus must not load over
+    // MP in-match menus; stage verdicts prove where spawn stops
+    // (230 freeze log 71ded0b4 ended mid mp_duga zone load).
+    if (!IsDedicatedServer() && com_spMode)
         UI_LoadIngameMenus(0);
+    if (!com_spMode)
+        Com_Printf(14, "verdict: item=134 name=mp231match result=ARMED evidence=stage=levelZonesLoaded map=%s build=231\n", server);
     if ( !savegame && !IsDedicatedServer() && com_spMode )
     {
         UI_SetActiveMenuSp(Com_LocalClients_GetPrimary(), UISP_BRIEFING);
@@ -876,6 +881,8 @@ void __cdecl    SV_SpawnServer(int controllerIndex, char *server, int mapIsPrelo
     if ( useFastFile->current.enabled && !mapIsPreloaded )
         DB_SyncXAssets();
 #endif
+    if (!com_spMode)
+        Com_Printf(14, "verdict: item=134 name=mp231match result=ARMED evidence=stage=dbSynced map=%s build=231\n", server);
     party = 1;
     if ( CCS_ShouldLoadConstConfigStrings(1) )
         CCS_LoadConstantConfigStrings(server, sv_gametype->current.string);
