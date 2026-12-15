@@ -3556,6 +3556,22 @@ bool __cdecl DB_OverrideAsset(unsigned int newZoneIndex, unsigned int existingZo
     {
         __debugbreak();
     }
+    // Build 219 item115 mp219: Hamza photo proved the MP switch painted
+    // the SP main_text (CAMPAIGN/MULTIPLAYER/ZOMBIES/SETTINGS/QUIT,
+    // main_button1..5 rect 640x80) huge, and clicking ZOMBIES there
+    // went black. Same-name menu assets from resident SP zones shadow
+    // the MP definitions because zone-flag priority favours SP patch
+    // tiers. In MP mode an _mp zone must win same-name assets; in SP
+    // mode a non-_mp zone must win them back on return.
+    {
+        const char *nn219 = g_zoneNames[newZoneIndex].name;
+        const char *en219 = g_zoneNames[existingZoneIndex].name;
+        bool newMp219 = nn219 && strstr(nn219, "_mp") != nullptr;
+        bool existMp219 = en219 && strstr(en219, "_mp") != nullptr;
+        extern int com_spMode;
+        if (!com_spMode && newMp219 && !existMp219) return true;
+        if (com_spMode && !newMp219 && existMp219) return true;
+    }
     newPriority = DB_GetZonePriority(g_zoneNames[newZoneIndex].flags & 0x17FFFFFF);
     return newPriority >= DB_GetZonePriority(g_zoneNames[existingZoneIndex].flags & 0x17FFFFFF);
 }

@@ -3351,12 +3351,10 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                     uiInfo->uiDC.blurMenuStackIndex = -1;
                     int origMainUi3d218 = mn218 ? mn218->ui3dWindowId : -99;
                     int origMainTextUi3d218 = mt218 ? mt218->ui3dWindowId : -99;
-                    if (mn218) { mn218->ui3dWindowId = -1; mn218->fullScreen = 1; mn218->fadeTimeCounter = -1; mn218->slideTimeCounter = -1;
+                    if (mn218) { /* mp219: keep stock ui3dWindowId, forcing -1 made SP menu huge */ mn218->fullScreen = 1; mn218->fadeTimeCounter = -1; mn218->slideTimeCounter = -1;
                         Window_AddDynamicFlags(uiInfo->uiDC.contextIndex, &mn218->window, 4); }
                     if (mt218) {
-                        mt218->ui3dWindowId = -1;
-                        for (int i218b = 0; i218b < mt218->itemCount; ++i218b)
-                            if (mt218->items[i218b]) mt218->items[i218b]->ui3dWindowId = -1;
+                        // mp219: stock ui3dWindowId kept
                         mt218->fullScreen = 0; mt218->fadeTimeCounter = -1; mt218->slideTimeCounter = -1;
                         Window_AddDynamicFlags(uiInfo->uiDC.contextIndex, &mt218->window, 4);
                         if (!Menus_MenuIsInStack(&uiInfo->uiDC, mt218))
@@ -3371,14 +3369,15 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                             int v218 = Window_IsVisible(uiInfo->uiDC.contextIndex, &it218->window) ? 1 : 0;
                             vis218 += v218;
                             if (it218->window.foreColor[3] <= 0.0f) ++alphaZero218;
-                            Com_Printf(14, "mp218item: i=%d name=%s type=%d vis=%d alpha=%.2f rect=%.0f,%.0f,%.0f,%.0f ui3d=%d\n",
+                            Com_Printf(14, "mp219item: i=%d name=%s text=%s type=%d vis=%d alpha=%.2f rect=%.0f,%.0f,%.0f,%.0f ui3d=%d\n",
                                 i218, it218->window.name ? it218->window.name : "?",
+                                it218->text ? it218->text : "?",
                                 it218->type, v218, it218->window.foreColor[3],
                                 it218->window.rect.x, it218->window.rect.y,
                                 it218->window.rect.w, it218->window.rect.h,
                                 it218->ui3dWindowId);
                         }
-                        Com_Printf(14, "verdict: item=114 name=mp218 result=ARMED evidence=stockFullscreenSplit=1 mainFS=%d mainTextFS=%d mainTextItems=%d visItems=%d alphaZero=%d blurCleared=1 mainUi3d=%d mainTextUi3d=%d fullscreenNow=%d build=218\n",
+                        Com_Printf(14, "verdict: item=115 name=mp219 result=ARMED evidence=stockFullscreenSplit=1 mainFS=%d mainTextFS=%d mainTextItems=%d visItems=%d alphaZero=%d blurCleared=1 mainUi3d=%d mainTextUi3d=%d fullscreenNow=%d build=219\n",
                             mn218?mn218->fullScreen:-1, mt218?mt218->fullScreen:-1,
                             mt218?mt218->itemCount:-1, vis218, alphaZero218, origMainUi3d218, origMainTextUi3d218, UI_IsFullscreen(localClientNum));
                     }
@@ -3392,7 +3391,7 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                         off215 += snprintf(stack215+off215, sizeof(stack215)-off215, "%s%s", i?",":"", m && m->window.name ? m->window.name : "?");
                         if (off215 > 200) break;
                     }
-                    Com_Printf(14, "mp218census: stack=[%s] open=%d menuCount=%d mainItems=%d uiChangedExe=%d ui_mp=%d spMode=%d\n",
+                    Com_Printf(14, "mp219census: stack=[%s] open=%d menuCount=%d mainItems=%d uiChangedExe=%d ui_mp=%d spMode=%d\n",
                         stack215, uiInfo->uiDC.openMenuCount, uiInfo->uiDC.menuCount,
                         mainMenu213 ? mainMenu213->itemCount : -1,
                         Dvar_GetBool("ui_changed_exe")?1:0, DB_IsZoneLoaded("ui_mp")?1:0, com_spMode);
