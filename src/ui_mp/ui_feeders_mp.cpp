@@ -125,16 +125,35 @@ int __cdecl UI_Project_FeederCount(int localClientNum, int contextIndex, float f
         case 49:
         case 58:
         case 97:
+            // Build 225 item121 mp225cac: stock asserted cursorPos <
+            // count here, and UI_OverrideCursorPos_Default calls this
+            // count BEFORE clamping, so an empty group (cursor 0,
+            // count 0) or a stale cursor after switching to a shorter
+            // category SIGTRAPped inside the count itself. Clamp into
+            // [0,count) instead; empty group => itemIndex -1, count 0.
             sharedUiInfo.numAttachments = BG_UnlockablesGetGroupItemCount();
-            if ( listPtr->cursorPos[contextIndex] >= sharedUiInfo.numAttachments
-                && !Assert_MyHandler(
-                            "C:\\projects_pc\\cod\\codsrc\\src\\ui_mp\\ui_feeders_mp.cpp",
-                            377,
-                            0,
-                            "%s",
-                            "listPtr->cursorPos[contextIndex] < sharedUiInfo.sortedItemPivot") )
+            if ( sharedUiInfo.numAttachments <= 0 )
             {
-                __debugbreak();
+                if ( listPtr->cursorPos[contextIndex] != 0 )
+                    Com_Printf(14, "verdict: item=121 name=mp225cac result=CLAMP evidence=feeder=%d count=0 cursorBefore=%d cursorAfter=0 build=225\n",
+                               (int)feederID, listPtr->cursorPos[contextIndex]);
+                listPtr->cursorPos[contextIndex] = 0;
+                sharedUiInfo.itemIndex = -1;
+                sharedUiInfo.itemNum = 0;
+                result = 0;
+                break;
+            }
+            if ( listPtr->cursorPos[contextIndex] >= sharedUiInfo.numAttachments
+                || listPtr->cursorPos[contextIndex] < 0 )
+            {
+                Com_Printf(14, "verdict: item=121 name=mp225cac result=CLAMP evidence=feeder=%d count=%d cursorBefore=%d cursorAfter=%d build=225\n",
+                           (int)feederID, sharedUiInfo.numAttachments,
+                           listPtr->cursorPos[contextIndex],
+                           listPtr->cursorPos[contextIndex] < 0 ? 0
+                               : sharedUiInfo.numAttachments - 1);
+                listPtr->cursorPos[contextIndex] =
+                    listPtr->cursorPos[contextIndex] < 0 ? 0
+                        : sharedUiInfo.numAttachments - 1;
             }
             sharedUiInfo.itemIndex = BG_UnlockablesGetItemIndexInSlot(listPtr->cursorPos[contextIndex]);
             sharedUiInfo.itemNum = listPtr->cursorPos[contextIndex];
@@ -151,7 +170,11 @@ int __cdecl UI_Project_FeederCount(int localClientNum, int contextIndex, float f
             sharedUiInfo.numAttachments = BG_UnlockablesGetNumItemAttachmentsWithAttachPoint(
                                                                          sharedUiInfo.itemIndex,
                                                                          attachmentFilter->current.integer);
-            if ( sharedUiInfo.numAttachments == 1 )
+            // Build 225 item121 mp225cac: numAttachments 0 gave
+            // count -1, which the generic cursor clamp asserts on.
+            if ( sharedUiInfo.numAttachments <= 0 )
+                result = 0;
+            else if ( sharedUiInfo.numAttachments == 1 )
                 result = 1;
             else
                 result = sharedUiInfo.numAttachments - 1;

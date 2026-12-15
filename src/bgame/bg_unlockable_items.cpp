@@ -3145,30 +3145,14 @@ int __cdecl BG_UnlockablesGetNumPurchasesBeforeDeclassified(int itemIndex)
 
 int __cdecl BG_UnlockablesGetItemIndexInSlot(int itemNum)
 {
-    if ( itemNum >= s_unlockableItems.numItemsInSlot
-        && !Assert_MyHandler(
-                    "C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_unlockable_items.cpp",
-                    4258,
-                    0,
-                    "%s",
-                    "itemNum < s_unlockableItems.numItemsInSlot") )
-    {
-        __debugbreak();
-    }
-    if ( !s_unlockableItems.itemsInSlot[itemNum]
-        && !Assert_MyHandler(
-                    "C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_unlockable_items.cpp",
-                    4259,
-                    0,
-                    "%s",
-                    "s_unlockableItems.itemsInSlot[ itemNum ]") )
-    {
-        __debugbreak();
-    }
-    if ( itemNum < s_unlockableItems.numItemsInSlot && s_unlockableItems.itemsInSlot[itemNum] )
-        return s_unlockableItems.itemsInSlot[itemNum]->index;
-    else
+    // Build 225 item121 mp225cac: stock asserted itemNum in range
+    // then read itemsInSlot[itemNum] unchecked (negative index too),
+    // so CAC feeder paint/count on an empty or shorter list trapped.
+    // Fail soft to -1, the value callers already handle.
+    if ( itemNum < 0 || itemNum >= s_unlockableItems.numItemsInSlot
+        || !s_unlockableItems.itemsInSlot[itemNum] )
         return -1;
+    return s_unlockableItems.itemsInSlot[itemNum]->index;
 }
 
 void __cdecl BG_UnlockablesClearWeaponInfo(int controllerIndex, int itemIndex)
