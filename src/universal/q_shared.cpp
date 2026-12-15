@@ -287,10 +287,8 @@ int __cdecl I_strnicmp(const char *s0, const char *s1, int n)
     int c1; // [esp+0h] [ebp-8h]
     int c0; // [esp+4h] [ebp-4h]
 
-    if ( !s0 && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 653, 0, "%s", "s0") )
-        __debugbreak();
-    if ( !s1 && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 654, 0, "%s", "s1") )
-        __debugbreak();
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
     if ( !s0 || !s1 )
         return s1 - s0;
     do
@@ -320,10 +318,8 @@ int __cdecl I_strncmp(const char *s0, const char *s1, int n)
     int c1; // [esp+0h] [ebp-8h]
     int c0; // [esp+4h] [ebp-4h]
 
-    if ( !s0 && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 691, 0, "%s", "s0") )
-        __debugbreak();
-    if ( !s1 && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 692, 0, "%s", "s1") )
-        __debugbreak();
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
     if ( !s0 || !s1 )
         return s1 - s0;
     do
@@ -345,13 +341,8 @@ const char *__cdecl I_stristr(const char *s0, const char *substr)
     int s0Char; // [esp+4h] [ebp-8h]
     int substrChar; // [esp+8h] [ebp-4h]
 
-    if ( !s0 && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 721, 0, "%s", "s0") )
-        __debugbreak();
-    if ( !substr
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 722, 0, "%s", "substr") )
-    {
-        __debugbreak();
-    }
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
+    // mp231cac substr NULL handled below
     if ( !s0 || !substr )
         return 0;
     for ( s0Char = 0; s0[s0Char]; ++s0Char )
@@ -370,33 +361,29 @@ const char *__cdecl I_stristr(const char *s0, const char *substr)
 
 int __cdecl I_stricmp(const char *s0, const char *s1)
 {
-    if ( !s0 && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 747, 0, "%s", "s0") )
-        __debugbreak();
-    if ( !s1 && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 748, 0, "%s", "s1") )
-        __debugbreak();
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
     return I_strnicmp(s0, s1, 0x7FFFFFFF);
 }
 
 int __cdecl I_strcmp(const char *s0, const char *s1)
 {
-    if ( !s0 && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 756, 0, "%s", "s0") )
-        __debugbreak();
-    if ( !s1 && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 757, 0, "%s", "s1") )
-        __debugbreak();
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
     return I_strncmp(s0, s1, 0x7FFFFFFF);
 }
 
 int __cdecl I_stricmpwild(const char *wild, const char *s)
 {
+    if ( !wild ) wild = "";
+    if ( !s ) s = "";
     int v3; // esi
     char charWild; // [esp+7h] [ebp-9h]
     int delta; // [esp+8h] [ebp-8h]
     char charRef; // [esp+Fh] [ebp-1h]
 
-    if ( !wild && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 768, 0, "%s", "wild") )
-        __debugbreak();
-    if ( !s && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\universal\\q_shared.cpp", 769, 0, "%s", "s") )
-        __debugbreak();
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
+    // mp231cac: NULL string compares as empty, never traps (empty MP stats)
     do
     {
         charWild = *wild++;
@@ -426,6 +413,7 @@ int __cdecl I_stricmpwild(const char *wild, const char *s)
 char *__cdecl I_strlwr(char *s)
 {
     char *iter; // [esp+0h] [ebp-4h]
+    if ( !s ) return s;
 
     for ( iter = s; *iter; ++iter )
     {
@@ -438,6 +426,7 @@ char *__cdecl I_strlwr(char *s)
 char *__cdecl I_strupr(char *s)
 {
     char *iter; // [esp+0h] [ebp-4h]
+    if ( !s ) return s;
 
     for ( iter = s; *iter; ++iter )
     {

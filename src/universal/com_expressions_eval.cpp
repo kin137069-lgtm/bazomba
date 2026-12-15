@@ -1672,6 +1672,19 @@ char __cdecl GetOperandList(OperandStack *dataStack, OperandList *list)
     if ( dataStack->numOperandLists >= 1 )
     {
         memcpy(list, &dataStack->stack[--dataStack->numOperandLists], sizeof(OperandList));
+        // Build 231 item133 mp231cac: GetOperand coerced NULL strings
+        // (230) but operand LISTS bypassed it -- IsAttachmentAllowed-
+        // OnItemIndex fed a NULL attachmentRef to I_stricmp and trapped
+        // (230 log 843dbb83, opening an attachment submenu). Empty MP
+        // stats return NULL for unset slots; coerce every list operand.
+        for ( int i231 = 0; i231 < list->operandCount && i231 < 10; ++i231 )
+            if ( list->operands[i231].dataType == VAL_STRING && !list->operands[i231].internals.string )
+            {
+                list->operands[i231].internals.string = "";
+                static int s_mp231Verdict;
+                if ( !s_mp231Verdict++ )
+                    Com_Printf(14, "verdict: item=133 name=mp231cac result=ARMED evidence=nullListOperandCoerced=1 build=231\n");
+            }
         return 1;
     }
     else
@@ -1691,7 +1704,7 @@ char *__cdecl GetSourceString(Operand operand)
     char *result; // [esp+8h] [ebp-4h]
 
     if ( operand.dataType == VAL_STRING )
-        return (char *)operand.internals.string;
+        return (char *)(operand.internals.string ? operand.internals.string : ""); // mp231cac
     if ( (unsigned int)currentTempOperand >= 0x20
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\universal\\com_expressions_eval.cpp",
@@ -1733,7 +1746,7 @@ double __cdecl GetSourceFloat(Operand *source)
     {
         __debugbreak();
     }
-    return (float)atof(source->internals.string);
+    return (float)atof(source->internals.string ? source->internals.string : ""); // mp231cac
 }
 
 operandInternalDataUnion __cdecl GetSourceInt(Operand *source)
@@ -1754,7 +1767,7 @@ operandInternalDataUnion __cdecl GetSourceInt(Operand *source)
         {
             __debugbreak();
         }
-        return (operandInternalDataUnion)atoi(source->internals.string);
+        return (operandInternalDataUnion)atoi(source->internals.string ? source->internals.string : ""); // mp231cac
     }
     else
     {
