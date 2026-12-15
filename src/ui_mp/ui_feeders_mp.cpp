@@ -3658,7 +3658,24 @@ void __cdecl UI_OverrideCursorPos_Contracts(
         }
         v5 = listPtr->cursorPos[contextIndex];
         ControllerIndex = Com_LocalClient_GetControllerIndex(localClientNum);
-        uiInfo->contractIndex = LiveContracts_GetContractIndexFromListIndex(ControllerIndex, v5);
+        // Build 226 item122 mp226contracts: with no contracts loaded
+        // (itemCount 0) stock resolved list index 0 against an empty
+        // list and trapped; keep contractIndex -1 until contracts
+        // exist. Verdict logged once per empty-focus stretch.
+        if ( itemCount > 0 && v5 >= 0 && v5 < itemCount )
+        {
+            uiInfo->contractIndex = LiveContracts_GetContractIndexFromListIndex(ControllerIndex, v5);
+        }
+        else
+        {
+            static int mp226contractsLogged;
+            uiInfo->contractIndex = -1;
+            if ( !mp226contractsLogged )
+            {
+                mp226contractsLogged = 1;
+                Com_Printf(14, "verdict: item=122 name=mp226contracts result=EMPTY evidence=itemCount=%d cursor=%d contractIndex=-1 build=226\n", itemCount, v5);
+            }
+        }
     }
 }
 

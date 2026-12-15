@@ -1040,6 +1040,15 @@ unsigned int __cdecl LiveContracts_GetContractsCountForList()
 
 int __cdecl LiveContracts_GetContractIndexFromListIndex(int controllerIndex, int listIndex)
 {
+    // Build 226 item122 mp226contracts: contract definitions only
+    // arrive via the online WAD, which this build never fetches, so
+    // the filtered list is empty and stock asserted + read
+    // s_contractFilteredList[listIndex] unchecked (SIGTRAP on merely
+    // focusing the CONTRACTS list). Fail soft to -1; every caller
+    // downstream (name/cost/locked/cooldown/purchasable) already
+    // validates the index and handles -1.
+    if ( listIndex < 0 || listIndex >= (int)s_contractFilteredListCount )
+        return -1;
     if ( (listIndex < 0 || listIndex >= (int)s_contractFilteredListCount)
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\live\\live_contracts.cpp",
