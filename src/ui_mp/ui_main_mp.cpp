@@ -3297,7 +3297,27 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
             // profile dump / menu sfx loop = broken noise). Already
             // open -> leave it alone.
             {
+                // Build 214 item110 mp214: build213 logs proved the
+                // dc still held SP main/main_text (resetstate script,
+                // menu_background_press_start_sm fullscreen, draws=3)
+                // after the switch, so MP menu never painted. MP main
+                // onOpen is "uiScript stopRefresh ; open main_text".
+                // If that script is absent, dc menus are stale SP:
+                // reset dc and load ui_mp/menus.txt fresh.
                 menuDef_t *mainMenu213 = Menus_FindByName(&uiInfo->uiDC, "main");
+                bool mpMain214 = false;
+                if (mainMenu213) {
+                    for (GenericEventHandler *h = mainMenu213->onEvent; h && !mpMain214; h = h->next)
+                        for (GenericEventScript *e = h->eventScript; e; e = e->next)
+                            if (e->action && strstr(e->action, "stopRefresh")) mpMain214 = true;
+                }
+                if (!mpMain214) {
+                    Com_Printf(14, "verdict: item=110 name=mp214 result=ARMED evidence=staleSPMenus=1 reloadMpMenus=1 menuCountBefore=%d build=214\n", uiInfo->uiDC.menuCount);
+                    Menu_Setup(&uiInfo->uiDC);
+                    UI_AddMenuList(localClientNum, &uiInfo->uiDC, UI_LoadMenus("ui_mp/menus.txt", 3), 1);
+                    mainMenu213 = Menus_FindByName(&uiInfo->uiDC, "main");
+                    Com_Printf(14, "mp214: reloaded menuCount=%d mainItems=%d\n", uiInfo->uiDC.menuCount, mainMenu213 ? mainMenu213->itemCount : -1);
+                }
                 if (!mainMenu213 || !Menus_MenuIsInStack(&uiInfo->uiDC, mainMenu213))
                     Menus_OpenByName(localClientNum, &uiInfo->uiDC, "main");
             }

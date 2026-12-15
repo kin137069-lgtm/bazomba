@@ -4943,6 +4943,7 @@ void __cdecl Menus_Open(int localClientNum, UiContext *dc, menuDef_t *menu)
     // "Redundant asset"), which drops the rows UI_AddMenu added. They are put
     // back when the menu opens (a no-op when they are there).
     UI_NX_AddAimAssistOption(menu);
+    UI_NX_AddZombieSaveButtons(menu);
 #ifdef KISAK_NX
     UI_NX_AddFrameRateOption(menu);
     UI_NX_RemoveDisplayOptions(menu);
@@ -13534,6 +13535,9 @@ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item)
 {
     if ( !item->window.name || !item->parent )
         return false;
+    // Build 214 item109 zombiesave214: Save/Load pause buttons only in Zombies.
+    if ( !strncmp(item->window.name, "pausedmenu_zombie", 17) )
+        return !Dvar_GetBool("zombiemode");
     const char *choice = nullptr;
     if ( !I_stricmp(item->window.name, "options_gamepad_nx_aimassist_hl") )
         choice = "options_gamepad_nx_aimassist";
@@ -14352,6 +14356,97 @@ static void UI_NX_AddFrameRateOption(menuDef_t *menu)
 #endif
 }
 #endif
+
+// Build 214 item109 zombiesave214 (Hamza spec): SAVE GAME / LOAD GAME
+// pause-menu buttons cloned from the official Resume row group, same
+// style/font/highlight as Resume/Restart/Quit, placed below the last
+// pause row. Hidden outside Zombies (above). In-memory probe phase.
+static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
+{
+    if ( !menu || !menu->window.name || I_stricmp(menu->window.name, "pausedmenu") )
+        return;
+    if ( UI_NX_FindItem(menu, "pausedmenu_zombiesave", nullptr) )
+        return;
+    const itemDef_s *label = nullptr;
+    for ( int i = 0; i < menu->itemCount && !label; ++i )
+    {
+        const itemDef_s *it = menu->items[i];
+        if ( it && Item_IsTextDefType(it) && it->typeData.textDef && it->typeData.textDef->text
+            && strstr(it->typeData.textDef->text, "RESUMEGAME") )
+            label = it;
+    }
+    if ( !label )
+        return;
+    float rowStep = 0.0f, lastY = label->window.rect.y;
+    for ( int i = 0; i < menu->itemCount; ++i )
+    {
+        const itemDef_s *it = menu->items[i];
+        if ( !it || it->window.rect.h > 60.0f || it->window.rect.w > 400.0f )
+            continue;
+        const float dy = it->window.rect.y - label->window.rect.y;
+        if ( dy > 1.0f && (rowStep == 0.0f || dy < rowStep) )
+            rowStep = dy;
+        if ( it->window.name && !strncmp(it->window.name, "pausedmenu_", 11)
+            && it->window.rect.y > lastY )
+            lastY = it->window.rect.y;
+    }
+    if ( rowStep <= 0.0f )
+        return;
+    itemDef_s *added[32] = {};
+    int addedCount = 0;
+    const char *names[2] = { "pausedmenu_zombiesave", "pausedmenu_zombieload" };
+    const char *texts[2] = { "SAVE GAME", "LOAD GAME" };
+    const char *scripts[2] = {
+        "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_save ;",
+        "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_load ;" };
+    for ( int row = 0; row < 2; ++row )
+    {
+        const float dy = lastY + rowStep * (row + 1) - label->window.rect.y;
+        for ( int i = 0; i < menu->itemCount && addedCount < 32; ++i )
+        {
+            const itemDef_s *src = menu->items[i];
+            if ( !src || src->window.rect.x != label->window.rect.x
+                || src->window.rect.y != label->window.rect.y
+                || src->window.rect.w != label->window.rect.w
+                || src->window.rect.h != label->window.rect.h )
+                continue;
+            itemDef_s *copy = UI_NX_CloneItem(menu, src, names[row], dy, true);
+            if ( !copy )
+                continue;
+            copy->visibleExp = {};
+            copy->showBits = 0;
+            copy->hideBits = ~0ULL;
+            if ( Item_IsTextDefType(copy) && copy->typeData.textDef )
+            {
+                copy->typeData.textDef->text = texts[row];
+                copy->typeData.textDef->textExpData = nullptr;
+            }
+            // action handler on every cloned layer; only focusable fires
+            GenericEventHandler *handler = (GenericEventHandler *)UI_NX_MenuAlloc(menu, sizeof(GenericEventHandler));
+            GenericEventScript *script = (GenericEventScript *)UI_NX_MenuAlloc(menu, sizeof(GenericEventScript));
+            if ( handler && script )
+            {
+                memset(script, 0, sizeof(*script));
+                script->action = scripts[row];
+                handler->name = "action";
+                handler->eventScript = script;
+                handler->next = copy->onEvent;
+                copy->onEvent = handler;
+            }
+            added[addedCount++] = copy;
+        }
+    }
+    if ( !addedCount )
+        return;
+    itemDef_s **items = (itemDef_s **)UI_NX_MenuAlloc(menu, (menu->itemCount + addedCount) * sizeof(itemDef_s *));
+    if ( !items )
+        return;
+    memcpy(items, menu->items, menu->itemCount * sizeof(itemDef_s *));
+    memcpy(&items[menu->itemCount], added, addedCount * sizeof(itemDef_s *));
+    menu->items = items;
+    menu->itemCount += addedCount;
+    Com_Printf(14, "verdict: item=109 name=zombiesave214 result=ARMED evidence=pauseButtons=save+load officialStyle=resumeClone added=%d build=214\n", addedCount);
+}
 
 void __cdecl UI_AddMenu(int localClientNum, UiContext *dc, menuDef_t *menu, int close)
 {
