@@ -80,6 +80,7 @@ void CaptureCheckpointMain_SP();
 void RestoreCheckpointMain_SP();
 void VerifyCheckpointMain_SP();
 void ManualSaveCheckpoint_SP();
+void ZombieContinue214();
 void ManualLoadCheckpoint_SP();
 // Persists across a full map reload, but never across application launches.
 unsigned deathTestStage;
