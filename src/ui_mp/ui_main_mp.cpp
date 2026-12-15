@@ -3371,7 +3371,7 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                             if (it218->window.foreColor[3] <= 0.0f) ++alphaZero218;
                             Com_Printf(14, "mp219item: i=%d name=%s text=%s type=%d vis=%d alpha=%.2f rect=%.0f,%.0f,%.0f,%.0f ui3d=%d\n",
                                 i218, it218->window.name ? it218->window.name : "?",
-                                it218->text ? it218->text : "?",
+                                (it218->typeData.textDef && it218->typeData.textDef->text) ? it218->typeData.textDef->text : "?",
                                 it218->type, v218, it218->window.foreColor[3],
                                 it218->window.rect.x, it218->window.rect.y,
                                 it218->window.rect.w, it218->window.rect.h,
