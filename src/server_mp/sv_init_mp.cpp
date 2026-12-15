@@ -744,9 +744,16 @@ void __cdecl    SV_SpawnServer(int controllerIndex, char *server, int mapIsPrelo
             // the "primary" bit Com_LocalClient_SetPrimary sets/clears on ClientGameState::flags,
             // so this reconstruction's existing helper is reused rather than porting FUN_005BEE40
             // fresh under a new name.
-            if (!IsDedicatedServer())
+            // Build 230 item132 mp230match: SP spawn path unloaded the
+            // frontend tiers (0x6000000 = en_ui_mp/patch_ui_mp/ui_mp/
+            // code_post_gfx_mp in MP mode) then opened the SP briefing
+            // menu; its paint on the render thread waited forever in
+            // DB_FindXAssetHeader for localize assets just unloaded,
+            // while main waited in R_EndRemoteScreenUpdate (229 freeze
+            // log dc9b9e6f). MP keeps its zones and loading screen.
+            if (!IsDedicatedServer() && com_spMode)
                 Com_UnloadFrontEnd();
-            if ( !savegame && !IsDedicatedServer() )
+            if ( !savegame && !IsDedicatedServer() && com_spMode )
             {
                 R_Cinematic_UpdateFrame(1);
 #ifdef KISAK_NX
@@ -754,6 +761,8 @@ void __cdecl    SV_SpawnServer(int controllerIndex, char *server, int mapIsPrelo
 #endif
                 UI_SetActiveMenuSp(Com_LocalClients_GetPrimary(), UISP_BRIEFING);
             }
+            if (!com_spMode)
+                Com_Printf(14, "verdict: item=132 name=mp230match result=ARMED evidence=map=%s frontendKept=1 briefingSkipped=1 build=230\n", server);
 #endif
             Com_LoadLevelFastFiles(server);
 
@@ -798,7 +807,7 @@ void __cdecl    SV_SpawnServer(int controllerIndex, char *server, int mapIsPrelo
     // at the top of this file), which includes <ui/ui_main.h> where it is declared at :364.
     if (!IsDedicatedServer())
         UI_LoadIngameMenus(0);
-    if ( !savegame && !IsDedicatedServer() )
+    if ( !savegame && !IsDedicatedServer() && com_spMode )
     {
         UI_SetActiveMenuSp(Com_LocalClients_GetPrimary(), UISP_BRIEFING);
     }
