@@ -848,7 +848,22 @@ void __cdecl    SV_SpawnServer(int controllerIndex, char *server, int mapIsPrelo
                 45,
                 bspVersion);
     }
+    // Build 232 item135 mp232match: 231 freeze log 137adc7d stop point
+    // proven between stage=levelZonesLoaded and stage=dbSynced:
+    // main in CM_LoadMap->DB_FindXAssetHeader mutex-wait, DB thread
+    // fread mp_cracked.kbz, render in DB_Find localize wait. Level
+    // zones were queued async and only synced AFTER CM_LoadMap, so
+    // CM spun the DB_Find wait loop contending CRITSECT_DBHASH with
+    // the loader registering 3410 assets. MP syncs queued level
+    // zones before CM_LoadMap; SP path unchanged.
+    if (!com_spMode && useFastFile->current.enabled && !mapIsPreloaded)
+    {
+        DB_SyncXAssets();
+        Com_Printf(14, "verdict: item=135 name=mp232match result=ARMED evidence=stage=preCmSync map=%s build=232\n", server);
+    }
     CM_LoadMap(filename, &checksum);
+    if (!com_spMode)
+        Com_Printf(14, "verdict: item=135 name=mp232match result=ARMED evidence=stage=cmLoaded map=%s build=232\n", server);
     Com_LoadWorld(filename);
     if ( !G_OnlyConnectingPaths() && !useFastFile->current.enabled )
         Com_UnloadBsp();

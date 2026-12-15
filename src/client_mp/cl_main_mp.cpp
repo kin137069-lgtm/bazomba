@@ -4250,6 +4250,19 @@ void __cdecl CL_startSingleplayer_f()
         __debugbreak();
     }
 #if defined(KISAK_IOS)
+    // Build 232 item136 mp232return: MAIN MENU back crash attempt was
+    // not captured in 231 logs (no switchTo=SP line; log ends in the
+    // match-load freeze). Disconnecting while the DB thread is still
+    // loading queued zones unloads zones under the loader. Sync any
+    // in-flight zone load before the disconnect, verdict either way.
+    {
+        extern volatile unsigned int g_loadingAssets;
+        unsigned int loading232 = g_loadingAssets;
+        if (loading232)
+            DB_SyncXAssets();
+        Com_Printf(14, "verdict: item=136 name=mp232return result=ARMED evidence=dbLoadingAtReturn=%u synced=%d build=232\n",
+            loading232, loading232 ? 1 : 0);
+    }
     com_spMode = 1; com_spModeRequested = 1;
     { extern bool mp216MenusLoaded; mp216MenusLoaded = false; }
     // Build 213 item108 mp213: MP menu script sets ui_changed_exe=1
