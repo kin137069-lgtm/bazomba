@@ -4263,6 +4263,24 @@ void __cdecl CL_startSingleplayer_f()
         Com_Printf(14, "verdict: item=136 name=mp232return result=ARMED evidence=dbLoadingAtReturn=%u synced=%d build=232\n",
             loading232, loading232 ? 1 : 0);
     }
+    // Build 233 item138 mp233return: MAIN MENU back still crashing
+    // (Hamza 23:53, attempt not captured in logs). The disconnect
+    // unloads the MP menu zones (0x6000000 tiers) while the
+    // remote-screen-update pump can still paint the open MP menus
+    // from those definitions. Close every MP menu before the
+    // disconnect so nothing paints unloading menuDefs; the SP
+    // return path (mp228return) reopens main/main_text after the
+    // frontend reloads. The 232 DB sync above can also no longer
+    // hang on the missing MPTIP localize (item137 loads
+    // en_code_post_gfx_mp).
+    {
+        uiInfo_s *info233 = UI_GetInfo(0);
+        int open233 = info233 ? info233->uiDC.openMenuCount : -1;
+        if (info233)
+            Menus_CloseAll(0, &info233->uiDC);
+        Com_Printf(14, "verdict: item=138 name=mp233return result=ARMED evidence=mpMenusClosed=%d openAfter=%d build=233\n",
+            open233, info233 ? info233->uiDC.openMenuCount : -1);
+    }
     com_spMode = 1; com_spModeRequested = 1;
     { extern bool mp216MenusLoaded; mp216MenusLoaded = false; }
     // Build 213 item108 mp213: MP menu script sets ui_changed_exe=1
