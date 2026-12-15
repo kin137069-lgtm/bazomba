@@ -591,6 +591,11 @@ int __cdecl BG_UnlockablesGetProfessionalIndex()
     return s_unlockableItems.professionalPerkIndex;
 }
 
+int __cdecl BG_UnlockablesMaxItem()
+{
+    return s_unlockableItems.maxItem;
+}
+
 void __cdecl BG_InitUnlockables()
 {
     int numUnlockables; // [esp+0h] [ebp-4h]
@@ -2427,16 +2432,12 @@ int __cdecl BG_UnlockablesGetItemIndexFromName(const char *itemName)
 
     PROF_SCOPED("BG_UnlockablesGetItemIndexFromName");
 
-    if ( !s_unlockableItems.maxItem
-        && !Assert_MyHandler(
-                    "C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_unlockable_items.cpp",
-                    2711,
-                    0,
-                    "%s",
-                    "s_unlockableItems.maxItem") )
-    {
-        __debugbreak();
-    }
+    // Build 222 item118 mp222: unlockables never initialised in SP
+    // boot (mp/statstable.csv only in code_post_gfx_mp, not resident),
+    // so maxItem==0 trapped MP submenu paint (220 PLAY SIGTRAP).
+    // Not initialised -> not found, never trap.
+    if ( !s_unlockableItems.maxItem )
+        return -1;
     if ( !itemName
         && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_unlockable_items.cpp", 2712, 0, "%s", "itemName") )
     {
@@ -2485,16 +2486,12 @@ int __cdecl BG_UnlockablesGetItemIndexFromRef(const char *itemName)
     int itemIndex; // [esp+0h] [ebp-8h]
     int searchHash; // [esp+4h] [ebp-4h]
 
-    if ( !s_unlockableItems.maxItem
-        && !Assert_MyHandler(
-                    "C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_unlockable_items.cpp",
-                    2749,
-                    0,
-                    "%s",
-                    "s_unlockableItems.maxItem") )
-    {
-        __debugbreak();
-    }
+    // Build 222 item118 mp222: unlockables never initialised in SP
+    // boot (mp/statstable.csv only in code_post_gfx_mp, not resident),
+    // so maxItem==0 trapped MP submenu paint (220 PLAY SIGTRAP).
+    // Not initialised -> not found, never trap.
+    if ( !s_unlockableItems.maxItem )
+        return -1;
     if ( !itemName
         && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_unlockable_items.cpp", 2750, 0, "%s", "itemName") )
     {
@@ -2535,16 +2532,12 @@ int __cdecl BG_UnlockablesGetItemIndexforWeapon(unsigned int weaponIndex)
     const char *weaponReference; // [esp+18h] [ebp-8h]
     const WeaponVariantDef *weaponVariantDef; // [esp+1Ch] [ebp-4h]
 
-    if ( !s_unlockableItems.maxItem
-        && !Assert_MyHandler(
-                    "C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_unlockable_items.cpp",
-                    2776,
-                    0,
-                    "%s",
-                    "s_unlockableItems.maxItem") )
-    {
-        __debugbreak();
-    }
+    // Build 222 item118 mp222: unlockables never initialised in SP
+    // boot (mp/statstable.csv only in code_post_gfx_mp, not resident),
+    // so maxItem==0 trapped MP submenu paint (220 PLAY SIGTRAP).
+    // Not initialised -> not found, never trap.
+    if ( !s_unlockableItems.maxItem )
+        return -1;
     if ( !weaponIndex )
         return -1;
     weaponVariantDef = BG_GetWeaponVariantDef(weaponIndex);

@@ -3296,7 +3296,14 @@ void Com_LoadUiFastFile()
             zoneInfo[zone].name = "en_ui_mp"; zoneInfo[zone].allocFlags = 0x2000000; zoneInfo[zone++].freeFlags = 0;
             zoneInfo[zone].name = "patch_ui_mp"; zoneInfo[zone].allocFlags = 0x4000000; zoneInfo[zone++].freeFlags = 0;
             zoneInfo[zone].name = "ui_mp"; zoneInfo[zone].allocFlags = 0x4000000; zoneInfo[zone++].freeFlags = 0;
+            // Build 222 item118 mp222: mp/statstable.csv lives only in
+            // code_post_gfx_mp; without it resident BG_InitUnlockables
+            // leaves maxItem=0 and PLAY submenu paint trapped (220).
+            // Retail MP exe boots with it resident; load it with the
+            // MP frontend zones, same tier as ui_mp.
+            zoneInfo[zone].name = "code_post_gfx_mp"; zoneInfo[zone].allocFlags = 0x4000000; zoneInfo[zone++].freeFlags = 0;
             DB_LoadXAssets(zoneInfo, zone, 0);
+            Com_Printf(14, "mp222: code_post_gfx_mp loaded=%d ui_mp=%d\n", DB_IsZoneLoaded("code_post_gfx_mp")?1:0, DB_IsZoneLoaded("ui_mp")?1:0);
             return;
         }
         Com_Printf(0, "lifecycle: quit-to-frontend uiZone=ui loaded=1 menu=main\n");

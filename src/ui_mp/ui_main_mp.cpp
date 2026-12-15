@@ -3318,6 +3318,18 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                 menuDef_t *mainMenu213 = Menus_FindByName(&uiInfo->uiDC, "main");
                 if (!mp216MenusLoaded) {
                     mp216MenusLoaded = true;
+                    // Build 222 item118 mp222: SP boot never initialised
+                    // unlockables (statstable not resident then), so
+                    // PLAY submenu paint hit maxItem=0 SIGTRAP on 220.
+                    // code_post_gfx_mp now loads with the MP frontend
+                    // zones; initialise once per switch before paint.
+                    {
+                        int mp222before = BG_UnlockablesMaxItem();
+                        if (!mp222before)
+                            BG_InitUnlockables();
+                        Com_Printf(14, "verdict: item=118 name=mp222 result=ARMED evidence=maxItemBefore=%d maxItemAfter=%d codePostGfxMp=%d build=222\n",
+                            mp222before, BG_UnlockablesMaxItem(), DB_IsZoneLoaded("code_post_gfx_mp")?1:0);
+                    }
                     Com_Printf(14, "mp216: reset dc, MP zones resident ui_mp=%d patch=%d en=%d menuCountBefore=%d\n",
                         DB_IsZoneLoaded("ui_mp")?1:0, DB_IsZoneLoaded("patch_ui_mp")?1:0, DB_IsZoneLoaded("en_ui_mp")?1:0, uiInfo->uiDC.menuCount);
                     Menu_Setup(&uiInfo->uiDC);

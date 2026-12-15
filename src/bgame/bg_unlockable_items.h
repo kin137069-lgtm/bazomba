@@ -188,6 +188,7 @@ void __cdecl BG_UnlockablesSetClanTagFeatureNew(int controllerIndex, unsigned in
 void __cdecl BG_UnlockablesPurchaseClanTagFeature(int controllerIndex, unsigned int index);
 int __cdecl BG_UnlockablesGetProfessionalIndex();
 void __cdecl BG_InitUnlockables();
+int __cdecl BG_UnlockablesMaxItem(); // build222 mp222
 void BG_UnlockablesBuildDefaultClasses();
 const char *__cdecl BG_UnlockablesGetLoadoutName(loadoutSlot_t loadoutSlot);
 int __cdecl BG_UnlockablesCompareItemsBySortKey(const void *arg0, const void *arg1);
