@@ -1634,17 +1634,13 @@ char __cdecl GetOperand(OperandStack *dataStack, Operand *data)
             data->dataType = list->operands[0].dataType;
             data->internals = v4;
             --dataStack->numOperandLists;
-            if ( data->dataType == VAL_STRING
-                && !data->internals.string
-                && !Assert_MyHandler(
-                            "C:\\projects_pc\\cod\\codsrc\\src\\universal\\com_expressions_eval.cpp",
-                            191,
-                            0,
-                            "%s",
-                            "data->dataType != VAL_STRING || data->internals.string") )
-            {
-                __debugbreak();
-            }
+            // Build 230 item131 mp230cac: empty MP stats make CAC
+            // expression getters (getWeaponOptionImage first, 229 log
+            // 74e20ab1) return NULL for unset slots; retail stats are
+            // always populated so the assert never fired there. A NULL
+            // string operand is an empty string, not a crash.
+            if ( data->dataType == VAL_STRING && !data->internals.string )
+                data->internals.string = "";
             return 1;
         }
         else
@@ -1843,16 +1839,16 @@ void __cdecl AddOperandToStack(OperandStack *dataStack, Operand *data)
     operandInternalDataUnion v2; // eax
     int numOperandLists; // ecx
 
-    if ( data->dataType == VAL_STRING
-        && !data->internals.string
-        && !Assert_MyHandler(
-                    "C:\\projects_pc\\cod\\codsrc\\src\\universal\\com_expressions_eval.cpp",
-                    225,
-                    0,
-                    "%s",
-                    "data->dataType != VAL_STRING || data->internals.string") )
+    // Build 230 item131 mp230cac: see GetOperand -- NULL string
+    // results from any expression getter become "" here, sweeping
+    // the whole CAC paint class (weapon option/attachment/item
+    // name/image/desc) instead of trapping on the first one.
+    if ( data->dataType == VAL_STRING && !data->internals.string )
     {
-        __debugbreak();
+        static int s_mp230NullStrings;
+        if ( ++s_mp230NullStrings == 1 )
+            Com_Printf(14, "verdict: item=131 name=mp230cac result=ARMED evidence=nullStringOperandCoerced=1 build=230\n");
+        data->internals.string = "";
     }
     // nx-port: (int) here invoked operandInternalDataUnion::operator int(), which
     // returns intVal -- so every operand pushed lost the top half of its pointer
