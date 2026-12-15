@@ -3332,6 +3332,34 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                 }
                 if (!mainMenu213 || !Menus_MenuIsInStack(&uiInfo->uiDC, mainMenu213))
                     Menus_OpenByName(localClientNum, &uiInfo->uiDC, "main");
+                // Build 217 item113 mp217: build216 census proved stack=
+                // [main,main_text] menuCount=270 mainItems=0 mainTextItems=15
+                // uiChangedExe=0 yet draws=0-3 black, fullscreen=0,
+                // connstate=0. Menus open but not fullscreen/visible, so
+                // SCR_DrawScreenField disconnected branch clears screen and
+                // items never paint. MP only: force main+main_text
+                // fullscreen+visible, open main_text, skip lockout.
+                {
+                    Dvar_SetBoolByName("ui_skipMainLockout", true);
+                    menuDef_t *mt217 = Menus_FindByName(&uiInfo->uiDC, "main_text");
+                    menuDef_t *mn217 = Menus_FindByName(&uiInfo->uiDC, "main");
+                    if (mn217) { mn217->fullScreen = 1; Window_AddDynamicFlags(uiInfo->uiDC.contextIndex, &mn217->window, 4); }
+                    if (mt217) {
+                        mt217->fullScreen = 1;
+                        Window_AddDynamicFlags(uiInfo->uiDC.contextIndex, &mt217->window, 4);
+                        if (!Menus_MenuIsInStack(&uiInfo->uiDC, mt217))
+                            Menus_OpenByName(localClientNum, &uiInfo->uiDC, "main_text");
+                    }
+                    static int mp217log = 0;
+                    if (!mp217log) { mp217log = 1;
+                        int vis217 = 0;
+                        if (mt217) for (int i217 = 0; i217 < mt217->itemCount; ++i217)
+                            if (mt217->items[i217] && Window_IsVisible(uiInfo->uiDC.contextIndex, &mt217->items[i217]->window)) ++vis217;
+                        Com_Printf(14, "verdict: item=113 name=mp217 result=ARMED evidence=forceFullscreenVisible=1 mainFS=%d mainTextFS=%d mainTextItems=%d mainTextVisItems=%d fullscreenNow=%d build=217\n",
+                            mn217?mn217->fullScreen:-1, mt217?mt217->fullScreen:-1,
+                            mt217?mt217->itemCount:-1, vis217, UI_IsFullscreen(localClientNum));
+                    }
+                }
                 // Per-second MP menu census (Hamza order).
                 if (++mpCensus215 >= 60) {
                     mpCensus215 = 0;
@@ -3341,7 +3369,7 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                         off215 += snprintf(stack215+off215, sizeof(stack215)-off215, "%s%s", i?",":"", m && m->window.name ? m->window.name : "?");
                         if (off215 > 200) break;
                     }
-                    Com_Printf(14, "mp216census: stack=[%s] open=%d menuCount=%d mainItems=%d uiChangedExe=%d ui_mp=%d spMode=%d\n",
+                    Com_Printf(14, "mp217census: stack=[%s] open=%d menuCount=%d mainItems=%d uiChangedExe=%d ui_mp=%d spMode=%d\n",
                         stack215, uiInfo->uiDC.openMenuCount, uiInfo->uiDC.menuCount,
                         mainMenu213 ? mainMenu213->itemCount : -1,
                         Dvar_GetBool("ui_changed_exe")?1:0, DB_IsZoneLoaded("ui_mp")?1:0, com_spMode);
