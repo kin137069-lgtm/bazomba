@@ -19,6 +19,10 @@ void __cdecl CL_BuildRankXPTable()
 
     memset(&s_rankData, 0, sizeof(s_rankData));
     StringTable_GetAsset("mp/rankTable.csv", (XAssetHeader *)&table);
+    // Build 224 item120 mp224rank: one-IPA switch may reach here
+    // before the MP tables are resident; never deref a null table.
+    if ( !table )
+        return;
     s_rankData.topRow = table->rowCount - 1;
     if ( table->rowCount >= 96
         && !Assert_MyHandler(
@@ -54,6 +58,8 @@ int __cdecl CL_GetMaxXP()
     if ( !s_maxxp )
     {
         StringTable_GetAsset("mp/rankTable.csv", (XAssetHeader *)&table);
+        if ( !table || !s_rankData.isValid ) // build224 mp224rank
+            return 0;
         ColumnValueForRow = StringTable_GetColumnValueForRow(table, s_rankData.topRow, 7);
         s_maxxp = atoi(ColumnValueForRow);
     }
@@ -82,11 +88,10 @@ int __cdecl CL_GetRankForXp(int xp)
     int bottomrow; // [esp+Ch] [ebp-8h]
     int minxp; // [esp+10h] [ebp-4h]
 
-    if ( !s_rankData.isValid
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\client_mp\\cl_rank.cpp", 87, 0, "%s", "s_rankData.isValid") )
-    {
-        __debugbreak();
-    }
+    // Build 224 item120 mp224rank: CL_BuildRankXPTable had zero
+    // callers in the one-IPA build, so isValid stayed 0 and the
+    // first getRank menu paint SIGTRAPped here. Fail soft to
+    // rank 0 instead; the table is built at the MP switch.
     if ( !s_rankData.isValid )
         return 0;
     toprow = s_rankData.topRow;

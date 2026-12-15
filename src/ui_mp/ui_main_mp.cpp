@@ -14,6 +14,7 @@
 #include <ui/ui_feeders.h>
 #include <game_mp/g_main_mp.h>
 #include <game_mp/ui_gameinfo_mp.h> // build223 mp223
+#include <client/cl_rank.h> // build224 mp224rank
 #include <ui/ui_shared_obj.h>
 #include <gfx_d3d/r_rendercmds.h>
 #include <universal/com_stringtable.h>
@@ -3347,6 +3348,18 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                             mp223mapsBefore, sharedUiInfo.mapCount,
                             sharedUiInfo.mapCount > 0 ? sharedUiInfo.mapList[0].mapLoadName : "(none)",
                             mp223gtBefore, sharedUiInfo.numCustomMatchGameTypes);
+                    }
+                    // Build 224 item120 mp224rank: CL_BuildRankXPTable
+                    // had zero callers (retail MP-exe call site never
+                    // transcribed), so s_rankData.isValid stayed 0 and
+                    // the first getRank paint (player card / CAC /
+                    // clan tag) SIGTRAPped in CL_GetRankForXp. Build
+                    // it once per switch now that ui_mp +
+                    // code_post_gfx_mp (mp/rankTable.csv) are resident.
+                    {
+                        CL_BuildRankXPTable();
+                        Com_Printf(14, "verdict: item=120 name=mp224rank result=ARMED evidence=rank0=%d maxXP=%d build=224\n",
+                            CL_GetRankForXp(0), CL_GetMaxXP());
                     }
                     Com_Printf(14, "mp216: reset dc, MP zones resident ui_mp=%d patch=%d en=%d menuCountBefore=%d\n",
                         DB_IsZoneLoaded("ui_mp")?1:0, DB_IsZoneLoaded("patch_ui_mp")?1:0, DB_IsZoneLoaded("en_ui_mp")?1:0, uiInfo->uiDC.menuCount);
