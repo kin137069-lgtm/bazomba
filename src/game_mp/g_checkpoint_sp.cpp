@@ -49,7 +49,22 @@ bool ZombieSaveAllowed214(){return !zombiemode->current.enabled||(zombieSaveProb
 // Build 214 final spec: ONE zombie save slot on disk (overwrite),
 // Save and Quit in pause, Continue under Solo in Zombies menu.
 bool zombieContinuePending=false; char zombieContinueMap[64]={};
+// Build 215: commit runs on the SERVER thread; FS write asserts main
+// thread (Hamza zombie_moon crash SIGTRAP FS_HandleForFile). Queue the
+// image and write it from a main-thread command.
+std::vector<std::uint8_t> zombiePendingImage; char zombiePendingMap[64]={};
+void ZombieSaveWriteMain215(){
+    if(zombiePendingImage.empty())return;
+    int h=FS_FOpenFileWrite((char*)"saves/zombie_save.bin"); if(!h){zombiePendingImage.clear();return;}
+    char hdr[80]; int n=snprintf(hdr,sizeof(hdr),"BZOMBIE1 %s\n",zombiePendingMap);
+    FS_Write(hdr,n,h); FS_Write((char*)zombiePendingImage.data(),(unsigned)zombiePendingImage.size(),h); FS_FCloseFile(h);
+    Dvar_SetBoolByName("zombie_save_exists",true);
+    Com_Printf(15,"verdict: item=109 name=zombiesave215 result=ARMED evidence=diskWriteMainThread=1 bytes=%u map=%s build=215\n",(unsigned)zombiePendingImage.size(),zombiePendingMap);
+    zombiePendingImage.clear();
+}
 void ZombieSaveWriteDisk214(const std::vector<std::uint8_t>& image){
+    zombiePendingImage=image; snprintf(zombiePendingMap,sizeof(zombiePendingMap),"%s",Dvar_GetString("mapname"));
+    Cbuf_AddText(0,"zombie_save_write_main\n"); return;
     int h=FS_FOpenFileWrite((char*)"saves/zombie_save.bin"); if(!h)return;
     char hdr[80]; int n=snprintf(hdr,sizeof(hdr),"BZOMBIE1 %s\n",Dvar_GetString("mapname"));
     FS_Write(hdr,n,h); FS_Write((char*)image.data(),(unsigned)image.size(),h); FS_FCloseFile(h);
@@ -127,7 +142,7 @@ void G_CheckpointInit_SP(){
     fallbackImage.clear();fallbackResources={};fallbackId=0;
     requestPending=false;requestedId=preparedId=committedId=0;lastSaveSuccessful=true;loadedWallTime=0;preparedImage.clear();committedImage.clear();preparedResources={};committedResources={};
     ++mapGeneration;captureQueued=false;restoreQueued=false;restoredAt=0;verifyQueued=false;G_CheckpointClearLiveReferences_SP();
-    if(!commandsRegistered){Cmd_AddCommandInternal("checkpoint_capture_main",CaptureCheckpointMain_SP,&captureCommand);Cmd_AddCommandInternal("checkpoint_restore_main",RestoreCheckpointMain_SP,&restoreCommand);Cmd_AddCommandInternal("checkpoint_verify_main",VerifyCheckpointMain_SP,&verifyCommand);Cmd_AddCommandInternal("checkpoint_save",ManualSaveCheckpoint_SP,&manualSaveCommand);Cmd_AddCommandInternal("checkpoint_load",ManualLoadCheckpoint_SP,&manualLoadCommand); static cmd_function_s zombieContinueCommand; Cmd_AddCommandInternal("zombie_continue",ZombieContinue214,&zombieContinueCommand);commandsRegistered=true;}
+    if(!commandsRegistered){Cmd_AddCommandInternal("checkpoint_capture_main",CaptureCheckpointMain_SP,&captureCommand);Cmd_AddCommandInternal("checkpoint_restore_main",RestoreCheckpointMain_SP,&restoreCommand);Cmd_AddCommandInternal("checkpoint_verify_main",VerifyCheckpointMain_SP,&verifyCommand);Cmd_AddCommandInternal("checkpoint_save",ManualSaveCheckpoint_SP,&manualSaveCommand);Cmd_AddCommandInternal("checkpoint_load",ManualLoadCheckpoint_SP,&manualLoadCommand); static cmd_function_s zombieContinueCommand; Cmd_AddCommandInternal("zombie_continue",ZombieContinue214,&zombieContinueCommand); static cmd_function_s zombieWriteCommand; Cmd_AddCommandInternal("zombie_save_write_main",ZombieSaveWriteMain215,&zombieWriteCommand);commandsRegistered=true;}
     probe=_Dvar_RegisterBool("checkpoint_probe",false,0,"Capture a diagnostic script snapshot at a safe server-frame boundary");
     automatic=_Dvar_RegisterBool("checkpoint_probe_auto",false,0,"Capture diagnostic checkpoints at ten-second gameplay intervals");
     exitAfterProbe=_Dvar_RegisterBool("checkpoint_probe_exit",false,0,"Exit after the opt-in automated checkpoint probe");

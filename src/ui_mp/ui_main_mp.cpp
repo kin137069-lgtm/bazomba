@@ -48,6 +48,7 @@
 #include <client_mp/cl_ui_mp.h>
 #include <demo/demo_ui.h>
 #include <database/db_file_load.h>
+#include <database/db_registry.h>
 #include <cgame/cg_info.h>
 #ifdef KISAK_SP
 #include <gfx_d3d/r_cinematic.h>
@@ -3297,13 +3298,15 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
             // profile dump / menu sfx loop = broken noise). Already
             // open -> leave it alone.
             {
-                // Build 214 item110 mp214: build213 logs proved the
-                // dc still held SP main/main_text (resetstate script,
-                // menu_background_press_start_sm fullscreen, draws=3)
-                // after the switch, so MP menu never painted. MP main
-                // onOpen is "uiScript stopRefresh ; open main_text".
-                // If that script is absent, dc menus are stale SP:
-                // reset dc and load ui_mp/menus.txt fresh.
+                // Build 215 item111 mp215: build214 logs proved the
+                // reload loop: every frame staleSPMenus=1,
+                // menuCount=269 mainItems=0, SP resetstate script
+                // reran. ui_mp zone was not resident, so
+                // DB_FindXAssetHeader(ui_mp/menus.txt) returned SP
+                // menus. Load MP UI zones explicitly ONCE per switch
+                // (free SP UI tiers first), then patch/code/menus.
+                static bool mpMenusLoaded215 = false;
+                static int mpCensus215 = 0;
                 menuDef_t *mainMenu213 = Menus_FindByName(&uiInfo->uiDC, "main");
                 bool mpMain214 = false;
                 if (mainMenu213) {
@@ -3311,15 +3314,46 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                         for (GenericEventScript *e = h->eventScript; e; e = e->next)
                             if (e->action && strstr(e->action, "stopRefresh")) mpMain214 = true;
                 }
-                if (!mpMain214) {
-                    Com_Printf(14, "verdict: item=110 name=mp214 result=ARMED evidence=staleSPMenus=1 reloadMpMenus=1 menuCountBefore=%d build=214\n", uiInfo->uiDC.menuCount);
+                if (!mpMain214 && !mpMenusLoaded215) {
+                    mpMenusLoaded215 = true;
+                    Com_Printf(14, "mp215: loading MP UI zones ui_mpLoaded=%d patchLoaded=%d enLoaded=%d menuCountBefore=%d\n",
+                        DB_IsZoneLoaded("ui_mp")?1:0, DB_IsZoneLoaded("patch_ui_mp")?1:0, DB_IsZoneLoaded("en_ui_mp")?1:0, uiInfo->uiDC.menuCount);
+                    {
+                        XZoneInfo zi[4]; int zc = 0;
+                        zi[zc].name = 0; zi[zc].allocFlags = 0; zi[zc++].freeFlags = 0x6000000;
+                        DB_LoadXAssets(zi, zc, 0);
+                        zc = 0;
+                        zi[zc].name = "en_ui_mp"; zi[zc].allocFlags = 0x2000000; zi[zc++].freeFlags = 0;
+                        zi[zc].name = "patch_ui_mp"; zi[zc].allocFlags = 0x4000000; zi[zc++].freeFlags = 0;
+                        zi[zc].name = "ui_mp"; zi[zc].allocFlags = 0x4000000; zi[zc++].freeFlags = 0;
+                        DB_LoadXAssets(zi, zc, 0);
+                    }
                     Menu_Setup(&uiInfo->uiDC);
+                    UI_AddMenuList(localClientNum, &uiInfo->uiDC, UI_LoadMenus("ui_mp/patch.txt", 3), 1);
+                    UI_AddMenuList(localClientNum, &uiInfo->uiDC, UI_LoadMenus("ui_mp/code.txt", 3), 1);
                     UI_AddMenuList(localClientNum, &uiInfo->uiDC, UI_LoadMenus("ui_mp/menus.txt", 3), 1);
                     mainMenu213 = Menus_FindByName(&uiInfo->uiDC, "main");
-                    Com_Printf(14, "mp214: reloaded menuCount=%d mainItems=%d\n", uiInfo->uiDC.menuCount, mainMenu213 ? mainMenu213->itemCount : -1);
+                    menuDef_t *mainText215 = Menus_FindByName(&uiInfo->uiDC, "main_text");
+                    Com_Printf(14, "verdict: item=111 name=mp215 result=ARMED evidence=mpZonesLoaded ui_mp=%d patch=%d en=%d menuCount=%d mainItems=%d mainTextItems=%d build=215\n",
+                        DB_IsZoneLoaded("ui_mp")?1:0, DB_IsZoneLoaded("patch_ui_mp")?1:0, DB_IsZoneLoaded("en_ui_mp")?1:0,
+                        uiInfo->uiDC.menuCount, mainMenu213 ? mainMenu213->itemCount : -1, mainText215 ? mainText215->itemCount : -1);
                 }
                 if (!mainMenu213 || !Menus_MenuIsInStack(&uiInfo->uiDC, mainMenu213))
                     Menus_OpenByName(localClientNum, &uiInfo->uiDC, "main");
+                // Per-second MP menu census (Hamza order).
+                if (++mpCensus215 >= 60) {
+                    mpCensus215 = 0;
+                    char stack215[256] = {}; int off215 = 0;
+                    for (int i = 0; i < uiInfo->uiDC.openMenuCount && i < 16; ++i) {
+                        menuDef_t *m = uiInfo->uiDC.menuStack[i].menu;
+                        off215 += snprintf(stack215+off215, sizeof(stack215)-off215, "%s%s", i?",":"", m && m->window.name ? m->window.name : "?");
+                        if (off215 > 200) break;
+                    }
+                    Com_Printf(14, "mp215census: stack=[%s] open=%d menuCount=%d mainItems=%d uiChangedExe=%d ui_mp=%d spMode=%d\n",
+                        stack215, uiInfo->uiDC.openMenuCount, uiInfo->uiDC.menuCount,
+                        mainMenu213 ? mainMenu213->itemCount : -1,
+                        Dvar_GetBool("ui_changed_exe")?1:0, DB_IsZoneLoaded("ui_mp")?1:0, com_spMode);
+                }
             }
             buf = Dvar_GetString("com_errorMessage");
             if ( strlen(buf) )
