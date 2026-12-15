@@ -3369,15 +3369,23 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                             int v218 = Window_IsVisible(uiInfo->uiDC.contextIndex, &it218->window) ? 1 : 0;
                             vis218 += v218;
                             if (it218->window.foreColor[3] <= 0.0f) ++alphaZero218;
-                            Com_Printf(14, "mp219item: i=%d name=%s text=%s type=%d vis=%d alpha=%.2f rect=%.0f,%.0f,%.0f,%.0f ui3d=%d\n",
+                            // Build 220 item116 mp220: build219 crash proven
+                            // (logs 985b17f8): SIGSEGV fault 0x0 in Com_Printf
+                            // from UI_SetActiveMenuMp after mp219item i=14.
+                            // typeData is a union; dereferencing it as textDef
+                            // for every item reads image/ownerDraw/blankButton
+                            // data as textDef_s, so ->text is garbage. Use
+                            // Item_GetTextDef, which checks dataType first.
+                            textDef_s *td220 = Item_GetTextDef(it218);
+                            Com_Printf(14, "mp220item: i=%d name=%s text=%s type=%d dataType=%d vis=%d alpha=%.2f rect=%.0f,%.0f,%.0f,%.0f ui3d=%d\n",
                                 i218, it218->window.name ? it218->window.name : "?",
-                                (it218->typeData.textDef && it218->typeData.textDef->text) ? it218->typeData.textDef->text : "?",
-                                it218->type, v218, it218->window.foreColor[3],
+                                (td220 && td220->text) ? td220->text : "?",
+                                it218->type, it218->dataType, v218, it218->window.foreColor[3],
                                 it218->window.rect.x, it218->window.rect.y,
                                 it218->window.rect.w, it218->window.rect.h,
                                 it218->ui3dWindowId);
                         }
-                        Com_Printf(14, "verdict: item=115 name=mp219 result=ARMED evidence=stockFullscreenSplit=1 mainFS=%d mainTextFS=%d mainTextItems=%d visItems=%d alphaZero=%d blurCleared=1 mainUi3d=%d mainTextUi3d=%d fullscreenNow=%d build=219\n",
+                        Com_Printf(14, "verdict: item=116 name=mp220 result=ARMED evidence=censusTextDefGuarded=1 stockFullscreenSplit=1 mainFS=%d mainTextFS=%d mainTextItems=%d visItems=%d alphaZero=%d blurCleared=1 mainUi3d=%d mainTextUi3d=%d fullscreenNow=%d build=220\n",
                             mn218?mn218->fullScreen:-1, mt218?mt218->fullScreen:-1,
                             mt218?mt218->itemCount:-1, vis218, alphaZero218, origMainUi3d218, origMainTextUi3d218, UI_IsFullscreen(localClientNum));
                     }
@@ -3391,7 +3399,7 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                         off215 += snprintf(stack215+off215, sizeof(stack215)-off215, "%s%s", i?",":"", m && m->window.name ? m->window.name : "?");
                         if (off215 > 200) break;
                     }
-                    Com_Printf(14, "mp219census: stack=[%s] open=%d menuCount=%d mainItems=%d uiChangedExe=%d ui_mp=%d spMode=%d\n",
+                    Com_Printf(14, "mp220census: stack=[%s] open=%d menuCount=%d mainItems=%d uiChangedExe=%d ui_mp=%d spMode=%d\n",
                         stack215, uiInfo->uiDC.openMenuCount, uiInfo->uiDC.menuCount,
                         mainMenu213 ? mainMenu213->itemCount : -1,
                         Dvar_GetBool("ui_changed_exe")?1:0, DB_IsZoneLoaded("ui_mp")?1:0, com_spMode);
