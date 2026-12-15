@@ -3260,7 +3260,29 @@ XAssetEntryPoolEntry *__cdecl DB_LinkXAssetEntry(XAssetEntry *newEntry, int allo
                        g_zoneNames[existingEntrya->entry.zoneIndex].name,
                        g_zoneNames[newEntry->zoneIndex].name);
         }
-        if ( !*g_defaultAssetName[type] && type != ASSET_TYPE_RAWFILE && type != ASSET_TYPE_MAP_ENTS
+        // Build 227 item124 mp227override: Hamza 226 crash proven
+        // (kisakblack-9e44f748) loading code_post_gfx_mp at MP switch:
+        // Com_ERROR Attempting to override asset 'singleton' from zone
+        // 'code_post_gfx' with zone 'code_post_gfx_mp'. Build 226 raised
+        // the snddriverglobals pool so allocation passed, then this gate
+        // killed it: snddriverglobals/xglobals/glasses/emblemset all have
+        // empty g_defaultAssetName, and retail never co-resides SP+MP
+        // zones (separate exes). Same class next: emblemset in
+        // code_post_gfx_mp, glasses + world singletons in every mp_* map
+        // zone. When either zone is _mp, hand the decision to
+        // DB_OverrideAsset priority (mp219: _mp wins in MP mode, non-_mp
+        // wins back in SP mode) instead of the fatal error. SP-vs-SP
+        // overrides keep the exact retail fatal gate.
+        bool mp227 = strstr(g_zoneNames[newEntry->zoneIndex].name, "_mp") != nullptr
+            || strstr(g_zoneNames[existingEntrya->entry.zoneIndex].name, "_mp") != nullptr;
+        if ( mp227 && !*g_defaultAssetName[type] )
+        {
+            Com_Printf(16, "mp227override: type=%d '%s' from zone '%s' with zone '%s' resolved by priority item=124\n",
+                       (int)type, name,
+                       g_zoneNames[existingEntrya->entry.zoneIndex].name,
+                       g_zoneNames[newEntry->zoneIndex].name);
+        }
+        if ( !mp227 && !*g_defaultAssetName[type] && type != ASSET_TYPE_RAWFILE && type != ASSET_TYPE_MAP_ENTS
             && type != ASSET_TYPE_DDL && type != ASSET_TYPE_SOUND && type != ASSET_TYPE_DESTRUCTIBLEDEF )
 #else
         if ( !*g_defaultAssetName[type] && type != ASSET_TYPE_RAWFILE && type != ASSET_TYPE_MAP_ENTS )
@@ -4333,6 +4355,7 @@ void DB_Init()
     }
 
     g_assetEntryPool[64999].next = NULL;
+    Com_Printf(0, "verdict: item=124 name=mp227override result=ARMED evidence=mpZoneOverrideByPriority=1 spGateUnchanged=1 build=227\n");
     Com_Printf(0, "verdict: item=123 name=mp226snd result=ARMED evidence=snddriverglobalsPool=%d xglobalsPool=%d glassesPool=%d build=226\n", POOLSIZE_SNDDRIVERGLOBALS, POOLSIZE_XGLOBALS, POOLSIZE_GLASSES);
     Com_Printf(0, "mpbuild209: pool limits localize=%d copyInfo=32768 entryPool=65000 xanim=%d xmodel=%d material=%d image=%d menu=%d weapon=%d fx=%d rawfile=%d stringtable=%d build=209\n", POOLSIZE_LOCALIZE, POOLSIZE_XANIM, POOLSIZE_XMODEL, POOLSIZE_MATERIAL, POOLSIZE_IMAGE, POOLSIZE_MENU, POOLSIZE_WEAPON, POOLSIZE_FX, POOLSIZE_RAWFILE, POOLSIZE_STRINGTABLE);
     //g_assetEntryPool[0x7FFF].entry.asset.type = ASSET_TYPE_XMODELPIECES;
