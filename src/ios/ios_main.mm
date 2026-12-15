@@ -2360,6 +2360,12 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (IOS_TouchEditMode()) return;
     static int s_lastShown = -1; // -1 = unknown, 0 = menu, 1 = gameplay, 2 = loading
     int menu = (Key_IsCatcherActive(0, -1) || UI_IsFullscreen(0)) ? 1 : 0;
+    // Build 228 item125 mp228return: frontend clock room is a menu
+    // level; never show gameplay controls there even if the menu
+    // stack is momentarily empty (227 photo).
+    { const char *Dvar_GetString(const char *name);
+      const char *mn228 = Dvar_GetString("mapname");
+      if (mn228 && strcmp(mn228, "frontend") == 0) menu = 1; }
     int paused = Dvar_GetInt("cl_paused");
     int gameplay = (!menu && !paused) ? 1 : 0;
     // fix-28 (controls appear at the wrong time): a Bink cinematic or

@@ -4233,6 +4233,21 @@ char Com_UpdateMenu()
 
     clcState = CL_GetLocalClientConnectionState(0);
     IsFullscreen = UI_IsFullscreen(0);
+#if defined(KISAK_IOS)
+    // Build 228 item125 mp228return: after MP MAIN MENU return the
+    // frontend map is CA_ACTIVE with an empty menu stack (227 logs
+    // c5317b73 stack=[] menu=0, clock room + gameplay controls).
+    // Com_UpdateMenu only opened main while disconnected, and the
+    // boot resetstate notify never arrives on return. Reopen main
+    // whenever SP frontend has no menu open; stack check prevents
+    // the every-frame reopen loop of build213.
+    {
+        extern int UI_OpenMenuCount228(int);
+        extern int com_spMode;
+        if (com_spMode && Com_IsMenuLevel(0) && UI_OpenMenuCount228(0) <= 0)
+            return UI_SetActiveMenu(0, UIMENU_MAIN);
+    }
+#endif
     if ( !IsFullscreen && (clcState == CA_DISCONNECTED || clcState == CA_UICINEMATIC) )
     {
         IsFullscreen = CG_IsShowingZombieMap();

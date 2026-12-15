@@ -2936,6 +2936,8 @@ uiMenuCommandSp_t __cdecl UI_SpMenuFromMpMenu(uiMenuCommand_t menu)
 // Build 216 item112 mp216: reset by CL_startMultiplayer_f /
 // CL_startSingleplayer_f on every SP<->MP switch.
 bool mp216MenusLoaded = false;
+// Build 228 item125 mp228return: stack depth for Com_UpdateMenu.
+int UI_OpenMenuCount228(int localClientNum) { return UI_GetInfo(localClientNum)->uiDC.openMenuCount; }
 // MP-signature shim kept so every shared call site compiles and behaves unchanged.
 int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu);
 int __cdecl UI_SetActiveMenu(int localClientNum, uiMenuCommand_t menu)
@@ -3028,7 +3030,40 @@ int __cdecl UI_SetActiveMenuSp(int localClientNum, uiMenuCommandSp_t menu)
         // TODO(SP): unconfirmed, see Ghidra 0x00610a60. An unnamed __fastcall helper taking one
         // register argument (writes into a stack buffer via 0x00445ff0) runs here, between the
         // catcher set and opening "main". Not transcribed -- identity not resolved.
+        // Build 228 item125 mp228return: mirror of mp216 for the SP
+        // return. Build227 logs (c5317b73) + Hamza photo: MAIN MENU
+        // disconnects, frontend clock room reloads connstate=10, but
+        // stack=[] menu=0 -- dc still holds MP menu definitions
+        // (ui_mp unloaded to stubs) and the boot sendMenuNotify
+        // resetstate that opens main/main_lockout never arrives, so
+        // gameplay controls show over the clock. Once per switch
+        // reset dc and re-add SP lists, but only when they actually
+        // load (patch_ui resident); before that keep dc untouched
+        // and retry on the next UISP_MAIN call.
+        if (!mp216MenusLoaded) {
+            MenuList *code228 = UI_LoadMenus("ui/code.txt", 3);
+            MenuList *menus228 = UI_LoadMenus("ui/menus.txt", 3);
+            MenuList *patch228 = UI_LoadMenus("ui/patch_menus.txt", 3);
+            if (menus228 && menus228->menuCount > 0) {
+                mp216MenusLoaded = true;
+                Menu_Setup(&uiInfo->uiDC);
+                if (code228) UI_AddMenuList(localClientNum, &uiInfo->uiDC, code228, 1);
+                UI_AddMenuList(localClientNum, &uiInfo->uiDC, menus228, 1);
+                if (patch228) UI_AddMenuList(localClientNum, &uiInfo->uiDC, patch228, 1);
+                menuDef_t *main228 = Menus_FindByName(&uiInfo->uiDC, "main");
+                menuDef_t *mainText228 = Menus_FindByName(&uiInfo->uiDC, "main_text");
+                Com_Printf(14, "verdict: item=125 name=mp228return result=ARMED evidence=dcResetSP=1 menuCount=%d mainItems=%d mainTextItems=%d patchUi=%d build=228\n",
+                    uiInfo->uiDC.menuCount, main228 ? main228->itemCount : -1,
+                    mainText228 ? mainText228->itemCount : -1, DB_IsZoneLoaded("patch_ui")?1:0);
+            }
+        }
         Menus_OpenByName(localClientNum, &uiInfo->uiDC, "main");
+        // mp228return: SP main onOpen normally sendMenuNotify
+        // resetstate -> script opens main_text/main_lockout. On the
+        // MP return that notify never arrives (227 logs), so open
+        // main_text directly when main opened but nothing else did.
+        if (uiInfo->uiDC.openMenuCount <= 1)
+            Menus_OpenByName(localClientNum, &uiInfo->uiDC, "main_text");
         if ( Dvar_GetInt("loc_language") == 8 && Dvar_GetInt("com_first_time_pc") )
             Menus_OpenByName(localClientNum, &uiInfo->uiDC, "russian_content_warning");
         Dvar_SetIntByName("com_first_time_pc", 0);
