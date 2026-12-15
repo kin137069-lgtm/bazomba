@@ -709,8 +709,15 @@ void __cdecl SV_Map_f()
         CL_ShutdownDemo();
     if ( !Com_IsMenuLevel(0) )
         Com_SetErrorMessage((char *)"");
-    UI_SetActiveMenuSp(Com_LocalClients_GetPrimary(), UISP_PREGAME);
-    UI_CreditsInit_SP();
+    // Build 229 item130 mp229match: SP pregame menu must not open
+    // over an MP match spawn (Summit loading freeze path).
+    { extern int com_spMode;
+      Com_Printf(14, "verdict: item=130 name=mp229match result=ARMED evidence=map=%s spMode=%d maxclients=%d gametype=%s build=229\n",
+          mapname, com_spMode, Dvar_GetInt("com_maxclients"), Dvar_GetString("g_gametype"));
+      if (com_spMode) {
+          UI_SetActiveMenuSp(Com_LocalClients_GetPrimary(), UISP_PREGAME);
+          UI_CreditsInit_SP();
+      } }
 #endif
 }
 

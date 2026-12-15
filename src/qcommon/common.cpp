@@ -2799,7 +2799,11 @@ void Com_InitDvars()
     unsigned int CpuCount; // eax
 
 #ifdef KISAK_SP
-    com_maxclients = _Dvar_RegisterInt("com_maxclients", 4, 1, 4, 0x44u, "");
+    // Build 229 item130 mp229match: domain was 1..4 (SP), so MP
+    // sizing 18 was rejected ("'18' is not a valid value", Summit
+    // log d3c5ec96) and the match spawned Zombies-sized. Default
+    // stays 4; MP mode may raise to 18, SP sizing sets 4/1.
+    com_maxclients = _Dvar_RegisterInt("com_maxclients", 4, 1, 32, 0x44u, "");
 #else
     com_maxclients = _Dvar_RegisterInt("com_maxclients", 18, 1, 32, 0x44u, "Maximum amount of clients on the server");
 #endif
@@ -3467,8 +3471,18 @@ void __cdecl Com_LoadLevelFastFiles(char *mapName)
         // the engine reloads them when returning to the menu. This is
         // quality-preserving (the menu is not visible in-game) and keeps
         // shadows at full quality (sm_maxLights stays 4).
-        DB_UnloadXAssetsMemoryForZone(0x2000000, 0x2000000);
-        DB_UnloadXAssetsMemoryForZone(0x4000000, 0x4000000);
+        // Build 229 item130 mp229match: in MP mode those tiers are
+        // ui_mp/patch_ui_mp/en_ui_mp + code_post_gfx_mp; unloading
+        // them entering the match (Summit log) kills in-match class
+        // menus and leaves emblem/unlockable pointers stale.
+        if (com_spMode) {
+            DB_UnloadXAssetsMemoryForZone(0x2000000, 0x2000000);
+            DB_UnloadXAssetsMemoryForZone(0x4000000, 0x4000000);
+        } else {
+            Com_Printf(14, "mp229match: keeping MP menu zones resident ui_mp=%d code_post_gfx_mp=%d common_mp=%d map=%s\n",
+                DB_IsZoneLoaded("ui_mp")?1:0, DB_IsZoneLoaded("code_post_gfx_mp")?1:0,
+                DB_IsZoneLoaded("common_mp")?1:0, mapName);
+        }
     }
     else
     {
