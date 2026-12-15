@@ -14394,12 +14394,13 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
         return;
     itemDef_s *added[32] = {};
     int addedCount = 0;
-    const char *names[2] = { "pausedmenu_zombiesave", "pausedmenu_zombieload" };
-    const char *texts[2] = { "SAVE GAME", "LOAD GAME" };
-    const char *scripts[2] = {
+    const char *names[3] = { "pausedmenu_zombiesave", "pausedmenu_zombieload", "pausedmenu_zombiesavequit" };
+    const char *texts[3] = { "SAVE GAME", "LOAD GAME", "SAVE AND QUIT" };
+    const char *scripts[3] = {
         "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_save ;",
-        "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_load ;" };
-    for ( int row = 0; row < 2; ++row )
+        "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_load ;",
+        "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_save ; exec disconnect ;" };
+    for ( int row = 0; row < 3; ++row )
     {
         const float dy = lastY + rowStep * (row + 1) - label->window.rect.y;
         for ( int i = 0; i < menu->itemCount && addedCount < 32; ++i )
