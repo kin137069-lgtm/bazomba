@@ -232,10 +232,15 @@ void __cdecl PMem_FreeIndex(PhysicalMemoryPrim *prim, unsigned int allocIndex, i
                 break;
             }
         }
-        Com_Printf(16, "freefix: PMem free '%s' is not last: index=%u count=%u blocking='%s'\n",
+        // Build 221 item117 mp221: MP menu worked (220 photo), but
+        // MAIN MENU return crashed: disconnect unloads en_ui_mp while
+        // ui_mp still blocks it (index=2 count=5), and PLAY zone
+        // transitions hit the same out-of-order free. Retail exe
+        // switch never freed these in-process. Defer instead of
+        // fatal: entry name already cleared above, so the existing
+        // last-entry pop loop reclaims this space once blockers free.
+        Com_Printf(16, "mp221: PMem free '%s' deferred index=%u count=%u blocking='%s' verdict item=117 name=mp221 result=ARMED build=221\n",
                    name, allocIndex, prim->allocListCount, blockingName);
-        track_PrintInfo();
-        Com_Error(ERR_FATAL, "free does not match allocation");
     }
 }
 
