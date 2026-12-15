@@ -4257,10 +4257,15 @@ void __cdecl UI_DrawMapLevelshot(int localClientNum)
             // Therefore the fix is "don't paint a menu whose strings can't resolve", never
             // "stop entering the wait" -- changing waitTime, reordering DB_SetInitializing(0)
             // or forcing the RG event would all diverge from retail and hide the real bug.
+            // Build 233 item137 mp233match: MP mode paints retail
+            // MP's "connect" loading menu (code_post_gfx_mp), not
+            // SP "briefing"; its MPTIP_* tips resolve from
+            // en_code_post_gfx_mp, now loaded with the MP frontend
+            // zones. SP mode keeps briefing exactly.
             if ( useFastFile->current.enabled )
-                menua = DB_FindXAssetHeader(ASSET_TYPE_MENU, (char*)"briefing", 1, -1).menu;
+                menua = DB_FindXAssetHeader(ASSET_TYPE_MENU, (char*)(com_spMode ? "briefing" : "connect"), 1, -1).menu;
             else
-                menua = Menus_FindByName(&uiInfo->uiDC, "briefing");
+                menua = Menus_FindByName(&uiInfo->uiDC, com_spMode ? "briefing" : "connect");
 #else
             if ( useFastFile->current.enabled )
                 menua = DB_FindXAssetHeader(ASSET_TYPE_MENU, (char*)"connect", 1, -1).menu;

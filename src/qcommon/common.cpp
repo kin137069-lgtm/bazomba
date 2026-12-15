@@ -3262,7 +3262,7 @@ void Com_LoadUiFastFile()
 {
     // this doesn't show in IDA, but you can actually find it in the asm here
     // I just byte patch the ASM to 1 instead of 0 in a cmp and it shows it.
-    XZoneInfo zoneInfo[4];
+    XZoneInfo zoneInfo[8]; // build233: MP frontend set is 5 zones
 
     if (!IsDedicatedServer())
     {
@@ -3305,9 +3305,22 @@ void Com_LoadUiFastFile()
             // leaves maxItem=0 and PLAY submenu paint trapped (220).
             // Retail MP exe boots with it resident; load it with the
             // MP frontend zones, same tier as ui_mp.
+            // Build 233 item137 mp233match: retail MP loads
+            // code_post_gfx_mp at allocFlags=1, whose localized
+            // companion en_code_post_gfx_mp carries every MPTIP_*
+            // loading-tip localize. Build 222 loaded it at
+            // 0x4000000, a tier with no companion in the SP
+            // expansion table, so en_code_post_gfx_mp never loaded
+            // (232 log 9531b570: no such queue line; Hamza photo
+            // raw MPTIP_PINPOINT_MORTAR_TIP). Painting the loading
+            // menu then waited forever in DB_FindXAssetHeader for
+            // the missing tip while the remote-screen-update pump
+            // held CRITSECT_DBHASH, so the DB thread could never
+            // register the map zone: START MATCH freeze.
+            zoneInfo[zone].name = "en_code_post_gfx_mp"; zoneInfo[zone].allocFlags = 0x2000000; zoneInfo[zone++].freeFlags = 0;
             zoneInfo[zone].name = "code_post_gfx_mp"; zoneInfo[zone].allocFlags = 0x4000000; zoneInfo[zone++].freeFlags = 0;
             DB_LoadXAssets(zoneInfo, zone, 0);
-            Com_Printf(14, "mp222: code_post_gfx_mp loaded=%d ui_mp=%d\n", DB_IsZoneLoaded("code_post_gfx_mp")?1:0, DB_IsZoneLoaded("ui_mp")?1:0);
+            Com_Printf(14, "verdict: item=137 name=mp233match result=ARMED evidence=enCodePostGfxMp=%d codePostGfxMp=%d ui_mp=%d build=233\n", DB_IsZoneLoaded("en_code_post_gfx_mp")?1:0, DB_IsZoneLoaded("code_post_gfx_mp")?1:0, DB_IsZoneLoaded("ui_mp")?1:0);
             return;
         }
         Com_Printf(0, "lifecycle: quit-to-frontend uiZone=ui loaded=1 menu=main\n");
