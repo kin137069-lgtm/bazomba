@@ -4245,6 +4245,7 @@ void __cdecl CL_startSingleplayer_f()
     }
 #if defined(KISAK_IOS)
     com_spMode = 1; com_spModeRequested = 1;
+    { extern bool mp216MenusLoaded; mp216MenusLoaded = false; }
     // Build 213 item108 mp213: MP menu script sets ui_changed_exe=1
     // before startSingleplayer (retail: fresh SP exe defaults it 0).
     // In-process switch must clear it or SCR_DrawScreenField never
@@ -4286,6 +4287,7 @@ void __cdecl CL_startMultiplayer_f()
     }
 #endif
     com_spMode = 0; com_spModeRequested = 0;
+    { extern bool mp216MenusLoaded; mp216MenusLoaded = false; }
     // Build 213 item108 mp213: SP quit_to_mp menu script sets
     // ui_changed_exe=1 before startmp (proven in en_patch_ui zone:
     // "setdvar ui_changed_exe 1 ; uiScript sendMenuNotify startmp").
