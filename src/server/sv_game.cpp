@@ -882,7 +882,22 @@ void __cdecl SV_SetGametype()
         I_strncpyz(gametype, sv_gametype->current.string, 64);
     for (s = gametype; *s; ++s)
         *s = tolower(*s);
-    if (!Scr_IsValidGameType(gametype))
+    // Build 228 item126 mp228match: MP Combat Training tdm was
+    // stomped to cmp by SP validation (log 10cb6780: g_gametype tdm
+    // not valid, defaulting cmp) so the MP map loaded with the
+    // campaign gametype and stuck on loading. In MP mode accept
+    // the MP gametypes; SP unchanged.
+    extern int com_spMode;
+    if (!com_spMode && (!I_stricmp(gametype,"tdm") || !I_stricmp(gametype,"dm")
+        || !I_stricmp(gametype,"dom") || !I_stricmp(gametype,"sd")
+        || !I_stricmp(gametype,"sab") || !I_stricmp(gametype,"koth")
+        || !I_stricmp(gametype,"ctf") || !I_stricmp(gametype,"dem")
+        || !I_stricmp(gametype,"hq") || !I_stricmp(gametype,"twar")
+        || !I_stricmp(gametype,"gun") || !I_stricmp(gametype,"oic")
+        || !I_stricmp(gametype,"hlnd") || !I_stricmp(gametype,"shrp"))) {
+        Com_Printf(14, "verdict: item=126 name=mp228match result=ARMED evidence=gametypeKept=%s build=228\n", gametype);
+    }
+    else if (!Scr_IsValidGameType(gametype))
     {
 #ifdef KISAK_SP
         Com_Printf(15, "g_gametype %s is not a valid gametype, defaulting to cmp\n", gametype);

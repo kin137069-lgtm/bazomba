@@ -3140,8 +3140,14 @@ void __cdecl CL_AllocatePerLocalClientMemory()
     int maxClients; // [esp+4h] [ebp-8h]
 
 #ifdef KISAK_SP
-    maxClients = onlinegame->current.enabled || Com_IsMenuLevel(mapName)
-        || Dvar_GetBool("systemlink") ? 4 : 1;
+    // Build 228 item126 mp228match: MP match (Combat Training
+    // Havana log 10cb6780) spawned with Zombies sizing 4 while
+    // bots/lobby ask for up to 18. MP mode: 18 (player + 17 bots),
+    // SP unchanged.
+    extern int com_spMode;
+    maxClients = !com_spMode ? 18
+        : (onlinegame->current.enabled || Com_IsMenuLevel(mapName)
+        || Dvar_GetBool("systemlink") ? 4 : 1);
 #else
     if (IsDedicatedServer())
     {

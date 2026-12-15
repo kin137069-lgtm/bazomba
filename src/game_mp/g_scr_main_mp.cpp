@@ -347,7 +347,20 @@ void __cdecl GScr_LoadGameTypeScript()
     // does and is not the bug; something else is meant to populate it before a level load, and
     // nothing in this tree does. Until then this load can only ever miss -- which is the same
     // outcome the old g_gametype spelling had, so this is not a regression.
-    if ( ui_gametype )
+    // Build 228 item126 mp228match: MP mode loads the MP gametype
+    // script (maps/mp/gametypes/tdm main) + MP callbacksetup, not
+    // SP cmp/init + maps/_callbacksetup (Havana stuck loading).
+    extern int com_spMode;
+    const char *callback228 = com_spMode ? "maps/_callbacksetup"
+                                         : "maps/mp/gametypes/_callbacksetup";
+    if ( !com_spMode )
+    {
+        Com_sprintf(filename, 0x40u, "maps/mp/gametypes/%s", g_gametype->current.string);
+        g_scr_data.gametype.main = GScr_LoadScriptAndLabel(SCRIPTINSTANCE_SERVER, filename, "main", 0);
+        Com_Printf(14, "mp228match: gametypeScript=%s main=%d callback=%s\n",
+            filename, g_scr_data.gametype.main, callback228);
+    }
+    else if ( ui_gametype )
     {
         Com_sprintf(filename, 0x40u, GSCR_GAMETYPE_DIR "%s", ui_gametype->current.string);
         g_scr_data.gametype.main = GScr_LoadScriptAndLabel(SCRIPTINSTANCE_SERVER, filename, "init", 0);
@@ -365,42 +378,42 @@ void __cdecl GScr_LoadGameTypeScript()
 #endif
     g_scr_data.gametype.startupgametype = GScr_LoadScriptAndLabel(
                                                                                     SCRIPTINSTANCE_SERVER,
-                                                                                    GSCR_CALLBACKSETUP_SCRIPT,
+                                                                                    callback228,
                                                                                     "CodeCallback_StartGameType",
                                                                                     1);
     g_scr_data.gametype.playerconnect = GScr_LoadScriptAndLabel(
                                                                                 SCRIPTINSTANCE_SERVER,
-                                                                                GSCR_CALLBACKSETUP_SCRIPT,
+                                                                                callback228,
                                                                                 "CodeCallback_PlayerConnect",
                                                                                 1);
     g_scr_data.gametype.playerdisconnect = GScr_LoadScriptAndLabel(
                                                                                      SCRIPTINSTANCE_SERVER,
-                                                                                     GSCR_CALLBACKSETUP_SCRIPT,
+                                                                                     callback228,
                                                                                      "CodeCallback_PlayerDisconnect",
                                                                                      1);
     g_scr_data.gametype.playerdamage = GScr_LoadScriptAndLabel(
                                                                              SCRIPTINSTANCE_SERVER,
-                                                                             GSCR_CALLBACKSETUP_SCRIPT,
+                                                                             callback228,
                                                                              "CodeCallback_PlayerDamage",
                                                                              1);
     g_scr_data.gametype.playerkilled = GScr_LoadScriptAndLabel(
                                                                              SCRIPTINSTANCE_SERVER,
-                                                                             GSCR_CALLBACKSETUP_SCRIPT,
+                                                                             callback228,
                                                                              "CodeCallback_PlayerKilled",
                                                                              1);
     g_scr_data.gametype.actordamage = GScr_LoadScriptAndLabel(
                                                                             SCRIPTINSTANCE_SERVER,
-                                                                            GSCR_CALLBACKSETUP_SCRIPT,
+                                                                            callback228,
                                                                             "CodeCallback_ActorDamage",
                                                                             1);
     g_scr_data.gametype.actorkilled = GScr_LoadScriptAndLabel(
                                                                             SCRIPTINSTANCE_SERVER,
-                                                                            GSCR_CALLBACKSETUP_SCRIPT,
+                                                                            callback228,
                                                                             "CodeCallback_ActorKilled",
                                                                             1);
     g_scr_data.gametype.vehicledamage = GScr_LoadScriptAndLabel(
                                                                                 SCRIPTINSTANCE_SERVER,
-                                                                                GSCR_CALLBACKSETUP_SCRIPT,
+                                                                                callback228,
                                                                                 "CodeCallback_VehicleDamage",
                                                                                 1);
 #ifndef KISAK_SP
@@ -415,19 +428,19 @@ void __cdecl GScr_LoadGameTypeScript()
     // See the matching early-return in Scr_VehicleRadiusDamage below -- guarded as a coherent unit.
     g_scr_data.gametype.vehicleradiusdamage = GScr_LoadScriptAndLabel(
                                                                                             SCRIPTINSTANCE_SERVER,
-                                                                                            GSCR_CALLBACKSETUP_SCRIPT,
+                                                                                            callback228,
                                                                                             "CodeCallback_VehicleRadiusDamage",
                                                                                             1);
 #endif
     g_scr_data.gametype.playerlaststand = GScr_LoadScriptAndLabel(
                                                                                     SCRIPTINSTANCE_SERVER,
-                                                                                    GSCR_CALLBACKSETUP_SCRIPT,
+                                                                                    callback228,
                                                                                     "CodeCallback_PlayerLastStand",
                                                                                     1);
 
     g_scr_data.levelnotify = GScr_LoadScriptAndLabel(
                                         SCRIPTINSTANCE_SERVER,
-                                        GSCR_CALLBACKSETUP_SCRIPT,
+                                        callback228,
                                         "CodeCallback_LevelNotify",
                                         1);
 #ifdef KISAK_SP
@@ -436,7 +449,7 @@ void __cdecl GScr_LoadGameTypeScript()
 #endif
     g_scr_data.faceeventnotify = GScr_LoadScriptAndLabel(
                          SCRIPTINSTANCE_SERVER,
-                         GSCR_CALLBACKSETUP_SCRIPT,
+                         callback228,
                          "CodeCallback_FaceEventNotify",
                          0);
 #ifdef KISAK_SP
@@ -472,24 +485,24 @@ void __cdecl GScr_LoadGameTypeScript()
     // guard its consumer on handle != 0.
     g_scr_data.menumessage = GScr_LoadScriptAndLabel(
                                         SCRIPTINSTANCE_SERVER,
-                                        GSCR_CALLBACKSETUP_SCRIPT,
+                                        callback228,
                                         "CodeCallback_MenuMessage",
                                         1);
     g_scr_data.dec20message = GScr_LoadScriptAndLabel(
                                         SCRIPTINSTANCE_SERVER,
-                                        GSCR_CALLBACKSETUP_SCRIPT,
+                                        callback228,
                                         "CodeCallback_Dec20Message",
                                         1);
     // Retail slot 1 (0x006124dc, stored at 0x01c79b30), enforced like the two above.
     g_scr_data.saverestored = GScr_LoadScriptAndLabel(
                                         SCRIPTINSTANCE_SERVER,
-                                        GSCR_CALLBACKSETUP_SCRIPT,
+                                        callback228,
                                         "CodeCallback_SaveRestored",
                                         1);
 #endif
     g_scr_data.glassSmash = GScr_LoadScriptAndLabel(
                                         SCRIPTINSTANCE_SERVER,
-                                        GSCR_CALLBACKSETUP_SCRIPT,
+                                        callback228,
                                         "CodeCallback_GlassSmash",
                                         0);
 #ifdef KISAK_SP

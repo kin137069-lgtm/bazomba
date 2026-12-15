@@ -3362,7 +3362,27 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                     // zones; initialise once per switch before paint.
                     {
                         int mp222before = BG_UnlockablesMaxItem();
-                        if (!mp222before)
+                        // Build 228 item127 mp228unlock (Hamza order:
+                        // unlock all locked stuff, no online): CAC /
+                        // KILLSTREAKS showed locks because stats are
+                        // empty (rank 0, nothing purchased) and the
+                        // 37 unlockables commands were never
+                        // registered (BG_UnlockableItemsInit is
+                        // KISAK_SP-guarded out at boot). Register
+                        // once ever, then allItemsUnlocked=1 so
+                        // weapons/perks/killstreaks/camo etc are
+                        // usable offline at max unlock, no online.
+                        {
+                            static int mp228unlockInit = 0;
+                            if (!mp228unlockInit) {
+                                mp228unlockInit = 1;
+                                BG_UnlockableItemsInit();
+                            }
+                            Dvar_SetBoolByName("allItemsUnlocked", true);
+                            Com_Printf(14, "verdict: item=127 name=mp228unlock result=ARMED evidence=allItemsUnlocked=%d maxItem=%d build=228\n",
+                                Dvar_GetBool("allItemsUnlocked")?1:0, BG_UnlockablesMaxItem());
+                        }
+                        if (!BG_UnlockablesMaxItem())
                             BG_InitUnlockables();
                         Com_Printf(14, "verdict: item=118 name=mp222 result=ARMED evidence=maxItemBefore=%d maxItemAfter=%d codePostGfxMp=%d build=222\n",
                             mp222before, BG_UnlockablesMaxItem(), DB_IsZoneLoaded("code_post_gfx_mp")?1:0);
