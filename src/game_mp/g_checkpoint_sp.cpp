@@ -18,6 +18,7 @@
 #include <qcommon/cmd.h>
 #include <qcommon/threads.h>
 #include <universal/dvar.h>
+#include <universal/com_files.h>
 #include <universal/memfile.h>
 #include <cstring>
 #include <cstdlib>
@@ -45,6 +46,27 @@ const dvar_s *probe,*automatic,*exitAfterProbe,*probeCount,*deathTest,*restoreTe
 // path unchanged (zombiemode=0 there). In-memory only this phase;
 // disk BO1/saves + Continue after app close = phase 2 after device proof.
 bool ZombieSaveAllowed214(){return !zombiemode->current.enabled||(zombieSaveProbe&&zombieSaveProbe->current.enabled);}
+// Build 214 final spec: ONE zombie save slot on disk (overwrite),
+// Save and Quit in pause, Continue under Solo in Zombies menu.
+bool zombieContinuePending=false; char zombieContinueMap[64]={};
+void ZombieSaveWriteDisk214(const std::vector<std::uint8_t>& image){
+    int h=FS_FOpenFileWrite((char*)"saves/zombie_save.bin"); if(!h)return;
+    char hdr[80]; int n=snprintf(hdr,sizeof(hdr),"BZOMBIE1 %s\n",Dvar_GetString("mapname"));
+    FS_Write(hdr,n,h); FS_Write((char*)image.data(),(unsigned)image.size(),h); FS_FCloseFile(h);
+    Dvar_SetBoolByName("zombie_save_exists",true);
+    Com_Printf(15,"verdict: item=109 name=zombiesave214 result=ARMED evidence=diskWrite=1 bytes=%u map=%s build=214\n",(unsigned)image.size(),Dvar_GetString("mapname"));
+}
+bool ZombieSaveReadDisk214(std::vector<std::uint8_t>& image,char* mapOut,int mapCap){
+    int h=0; int len=FS_FOpenFileRead("saves/zombie_save.bin",&h);
+    if(len<=0||!h)return false;
+    std::vector<std::uint8_t> all(len); FS_Read(all.data(),len,h); FS_FCloseFile(h);
+    const char* nl=(const char*)memchr(all.data(),'\n',all.size()<128?all.size():128);
+    if(!nl||strncmp((const char*)all.data(),"BZOMBIE1 ",9))return false;
+    int mapLen=(int)(nl-(const char*)all.data())-9; if(mapLen<=0||mapLen>=mapCap)return false;
+    memcpy(mapOut,all.data()+9,mapLen); mapOut[mapLen]=0;
+    image.assign(all.begin()+(nl-(const char*)all.data())+1,all.end());
+    return !image.empty();
+}
 unsigned int started;
 unsigned int captures;
 bool gameplayReady;
@@ -97,12 +119,14 @@ void ReportCheckpointSaveFailure_SP(const char* error){
 }
 void G_CheckpointInit_SP(){
     enabled=_Dvar_RegisterBool("campaign_checkpoints",true,0,"In-memory solo campaign checkpoints");
-    zombieSaveProbe=_Dvar_RegisterBool("zombie_save_probe",true,0,"Build214 probe: allow checkpoint save/load in Zombies");
+    zombieSaveProbe=_Dvar_RegisterBool("zombie_save_probe",true,0,"Build214: allow checkpoint save/load in Zombies");
+    _Dvar_RegisterBool("zombie_save_exists",false,0,"Build214: one-slot zombie save on disk");
+    { std::vector<std::uint8_t> img; char m[64]; if(ZombieSaveReadDisk214(img,m,sizeof(m))) Dvar_SetBoolByName("zombie_save_exists",true); }
     if(encodeJob){if(encodeJob->thread){WaitForSingleObject(encodeJob->thread,INFINITE);CloseHandle(encodeJob->thread);}encodeJob.reset();}
     fallbackImage.clear();fallbackResources={};fallbackId=0;
     requestPending=false;requestedId=preparedId=committedId=0;lastSaveSuccessful=true;loadedWallTime=0;preparedImage.clear();committedImage.clear();preparedResources={};committedResources={};
     ++mapGeneration;captureQueued=false;restoreQueued=false;restoredAt=0;verifyQueued=false;G_CheckpointClearLiveReferences_SP();
-    if(!commandsRegistered){Cmd_AddCommandInternal("checkpoint_capture_main",CaptureCheckpointMain_SP,&captureCommand);Cmd_AddCommandInternal("checkpoint_restore_main",RestoreCheckpointMain_SP,&restoreCommand);Cmd_AddCommandInternal("checkpoint_verify_main",VerifyCheckpointMain_SP,&verifyCommand);Cmd_AddCommandInternal("checkpoint_save",ManualSaveCheckpoint_SP,&manualSaveCommand);Cmd_AddCommandInternal("checkpoint_load",ManualLoadCheckpoint_SP,&manualLoadCommand);commandsRegistered=true;}
+    if(!commandsRegistered){Cmd_AddCommandInternal("checkpoint_capture_main",CaptureCheckpointMain_SP,&captureCommand);Cmd_AddCommandInternal("checkpoint_restore_main",RestoreCheckpointMain_SP,&restoreCommand);Cmd_AddCommandInternal("checkpoint_verify_main",VerifyCheckpointMain_SP,&verifyCommand);Cmd_AddCommandInternal("checkpoint_save",ManualSaveCheckpoint_SP,&manualSaveCommand);Cmd_AddCommandInternal("checkpoint_load",ManualLoadCheckpoint_SP,&manualLoadCommand); static cmd_function_s zombieContinueCommand; Cmd_AddCommandInternal("zombie_continue",ZombieContinue214,&zombieContinueCommand);commandsRegistered=true;}
     probe=_Dvar_RegisterBool("checkpoint_probe",false,0,"Capture a diagnostic script snapshot at a safe server-frame boundary");
     automatic=_Dvar_RegisterBool("checkpoint_probe_auto",false,0,"Capture diagnostic checkpoints at ten-second gameplay intervals");
     exitAfterProbe=_Dvar_RegisterBool("checkpoint_probe_exit",false,0,"Exit after the opt-in automated checkpoint probe");
@@ -134,7 +158,7 @@ bool G_CheckpointCommit_SP(int id){
     std::string error;if(!store.Commit(error,checkpoint::verifyRoundTrip))return false;
     if(!committedImage.empty()&&committedId!=id){fallbackImage=std::move(committedImage);fallbackResources=std::move(committedResources);fallbackId=committedId;std::memcpy(fallbackOrigin,committedOrigin,sizeof(fallbackOrigin));}
     committedImage=preparedImage;committedResources=preparedResources;committedId=id;std::memcpy(committedOrigin,preparedOrigin,sizeof(committedOrigin));
-    Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"committed\",\"id\":%i,\"time\":%i}\n",id,level.time);
+    Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"committed\",\"id\":%i,\"time\":%i}\n",id,level.time); if(zombiemode->current.enabled)ZombieSaveWriteDisk214(committedImage);
     if(requestedName=="manual")SV_GameSendServerCommand(-1,SV_CMD_RELIABLE,va("g \"%cCheckpoint saved\"",21));return true;
 }
 bool G_CheckpointSaveSuccessful_SP(){return enabled&&enabled->current.enabled&&lastSaveSuccessful&&!requestPending;}
@@ -170,6 +194,11 @@ bool FinishEncodeJob_SP(){
 }
 void G_CheckpointFrame_SP(){
     if(!FinishEncodeJob_SP())return;
+    if(zombieContinuePending&&com_sv_running->current.enabled&&!Com_IsMenuLevel(Dvar_GetString("mapname"))){
+        for(int i=0;i<level.maxclients;++i){auto& e=g_entities[i];
+            if(e.r.inuse&&e.client&&e.health>0&&e.client->sess.connected==CON_CONNECTED&&e.client->sess.sessionState==SESS_STATE_PLAYING){
+                zombieContinuePending=false; G_CheckpointTryLoad_SP(); break;}}
+    }
     if(restoredAt){
         if(static_cast<unsigned>(level.time)-restoredAt>=5000u){
             if(!verifyQueued){verifyQueued=true;Cbuf_AddText(0,va("checkpoint_verify_main %u\n",mapGeneration));}
@@ -203,6 +232,14 @@ void ManualSaveCheckpoint_SP(){
     if(!Dvar_GetBool("sv_cheats")&&!(zombiemode->current.enabled&&ZombieSaveAllowed214()))return;
     Com_Printf(15,"verdict: item=109 name=zombiesave214 result=ARMED evidence=manualSave=1 zombie=%i map=%s build=214\n",zombiemode->current.enabled?1:0,Dvar_GetString("mapname"));
     if(G_CheckpointRequest_SP("manual",true)<0)Com_Printf(15,"Checkpoint save unavailable in the current state.\n");
+}
+void ZombieContinue214(){
+    std::vector<std::uint8_t> img; char m[64];
+    if(!ZombieSaveReadDisk214(img,m,sizeof(m))){Com_Printf(15,"zombiesave214: no save slot\n");return;}
+    committedImage=img; committedId=1; zombieContinuePending=true;
+    strncpy(zombieContinueMap,m,sizeof(zombieContinueMap)-1);
+    Com_Printf(15,"verdict: item=109 name=zombiesave214 result=ARMED evidence=continue=1 map=%s bytes=%u build=214\n",m,(unsigned)img.size());
+    Cbuf_AddText(0,va("map %s\n",m));
 }
 void ManualLoadCheckpoint_SP(){
     Com_SyncThreads();if(!com_sv_running->current.enabled)return;

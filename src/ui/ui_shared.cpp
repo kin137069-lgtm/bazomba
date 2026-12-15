@@ -4893,6 +4893,7 @@ void __cdecl Item_TextField_BeginEdit(int localClientNum, int contextIndex, item
 }
 
 static void UI_NX_AddAimAssistOption(menuDef_t *menu);
+static void UI_NX_AddZombieSaveButtons(menuDef_t *menu);
 #ifdef KISAK_NX
 static void UI_NX_RemoveDisplayOptions(menuDef_t *menu);
 static void UI_NX_AddFrameRateOption(menuDef_t *menu);
@@ -13538,6 +13539,8 @@ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item)
     // Build 214 item109 zombiesave214: Save/Load pause buttons only in Zombies.
     if ( !strncmp(item->window.name, "pausedmenu_zombie", 17) )
         return !Dvar_GetBool("zombiemode");
+    if ( !I_stricmp(item->window.name, "zombie_continue_btn") )
+        return !Dvar_GetBool("zombie_save_exists");
     const char *choice = nullptr;
     if ( !I_stricmp(item->window.name, "options_gamepad_nx_aimassist_hl") )
         choice = "options_gamepad_nx_aimassist";
@@ -14363,16 +14366,16 @@ static void UI_NX_AddFrameRateOption(menuDef_t *menu)
 // pause row. Hidden outside Zombies (above). In-memory probe phase.
 static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
 {
-    if ( !menu || !menu->window.name || I_stricmp(menu->window.name, "pausedmenu") )
-        return;
-    if ( UI_NX_FindItem(menu, "pausedmenu_zombiesave", nullptr) )
+    const bool pauseMenu214 = menu && menu->window.name && !I_stricmp(menu->window.name, "pausedmenu");
+    if ( UI_NX_FindItem(menu, "pausedmenu_zombiesavequit", nullptr)
+        || UI_NX_FindItem(menu, "zombie_continue_btn", nullptr) )
         return;
     const itemDef_s *label = nullptr;
     for ( int i = 0; i < menu->itemCount && !label; ++i )
     {
         const itemDef_s *it = menu->items[i];
         if ( it && Item_IsTextDefType(it) && it->typeData.textDef && it->typeData.textDef->text
-            && strstr(it->typeData.textDef->text, "RESUMEGAME") )
+            && strstr(it->typeData.textDef->text, pauseMenu214 ? "RESUMEGAME" : "MENU_SOLO_CAPS") )
             label = it;
     }
     if ( !label )
@@ -14392,17 +14395,23 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     }
     if ( rowStep <= 0.0f )
         return;
+    if ( !pauseMenu214 )
+        for ( int i = 0; i < menu->itemCount; ++i )
+        {
+            itemDef_s *it = menu->items[i];
+            if ( it && it->window.rect.h < 60.0f && it->window.rect.y > label->window.rect.y + 1.0f )
+                UI_NX_MoveItem(it, rowStep);
+        }
     itemDef_s *added[32] = {};
     int addedCount = 0;
-    const char *names[3] = { "pausedmenu_zombiesave", "pausedmenu_zombieload", "pausedmenu_zombiesavequit" };
-    const char *texts[3] = { "SAVE GAME", "LOAD GAME", "SAVE AND QUIT" };
-    const char *scripts[3] = {
-        "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_save ;",
-        "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_load ;",
-        "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_save ; exec disconnect ;" };
-    for ( int row = 0; row < 3; ++row )
+    const char *names[1] = { pauseMenu214 ? "pausedmenu_zombiesavequit" : "zombie_continue_btn" };
+    const char *texts[1] = { pauseMenu214 ? "SAVE AND QUIT" : "CONTINUE" };
+    const char *scripts[1] = { pauseMenu214
+        ? "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_save ; exec disconnect ;"
+        : "play \"uin_navigation_click\" ; exec zombie_continue ;" };
+    for ( int row = 0; row < 1; ++row )
     {
-        const float dy = lastY + rowStep * (row + 1) - label->window.rect.y;
+        const float dy = pauseMenu214 ? lastY + rowStep - label->window.rect.y : rowStep;
         for ( int i = 0; i < menu->itemCount && addedCount < 32; ++i )
         {
             const itemDef_s *src = menu->items[i];
