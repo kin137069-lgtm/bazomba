@@ -20,9 +20,14 @@
 #include <game/g_debug.h>
 #include <game/g_bsp.h>
 
-#ifdef KISAK_MP
+// Build 229 item129 mp229modes: private-match offline bots were
+// KISAK_MP-only, so this SP-compiled one-IPA never applied bot
+// counts. Enabled in MP mode only (com_spMode), SP untouched.
 bool SV_IsCustomMatchBotSession()
 {
+    extern int com_spMode;
+    if (com_spMode)
+        return false;
     bool customMatch = Dvar_GetBool("xblive_privatematch");
 #ifdef OPENBLOPS_NO_STEAM_AUTH
     // Direct listen hosts use offline System Link, including ordinary private
@@ -58,8 +63,11 @@ void SV_ApplyCustomMatchBots()
     if (privateMatch && !Dvar_GetString("scr_bot_difficulty")[0])
         Dvar_SetStringByName("scr_bot_difficulty", "normal");
     ownsManagedSettings = privateMatch;
+    if (privateMatch)
+        Com_Printf(14, "mp229modes: private bots applied total=%d friendly=%d enemy=%d difficulty=%s\n",
+            count, Dvar_GetInt("scr_num_bots_friendly"), Dvar_GetInt("scr_num_bots_enemy"),
+            Dvar_GetString("scr_bot_difficulty"));
 }
-#endif
 
 const char *botNames[47] =
 {

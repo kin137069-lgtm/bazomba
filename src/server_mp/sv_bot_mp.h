@@ -2,10 +2,8 @@
 
 #include <universal/dvar.h>
 #include <game/pathnode.h>
-#ifdef KISAK_MP
-bool SV_IsCustomMatchBotSession();
+bool SV_IsCustomMatchBotSession(); // build229 mp229modes
 void SV_ApplyCustomMatchBots();
-#endif
 
 struct bot_threat_t // sizeof=0x38
 {                                       // XREF: bot_info_t/r

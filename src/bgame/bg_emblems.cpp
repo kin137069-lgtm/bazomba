@@ -26,18 +26,22 @@ unsigned int s_useCount;
 
 const char *bg_iconNames[1024];
 
+// Build 229 item128 mp229cac: CAC paint SIGTRAPped on s_emblemSet
+// assert (228 log ab0f956e) because BG_EmblemsInit never ran in the
+// SP-compiled one-IPA binary. Init now runs at every MP switch;
+// getters also fail soft instead of trapping if the set is absent.
+static bool Mp229EmblemsReady() { return s_emblemSet != 0; }
+
 int __cdecl BG_EmblemsGetColorCount()
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 59, 0, "%s", "s_emblemSet != NULL") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     return s_emblemSet->colorCount;
 }
 
 int __cdecl BG_EmblemsGetUnlockedLayerCount(int controllerIndex)
 {
+    if (!Mp229EmblemsReady()) return 0;
+
     int prestige; // [esp+4h] [ebp-Ch]
     int layer; // [esp+8h] [ebp-8h]
     int rank; // [esp+Ch] [ebp-4h]
@@ -55,6 +59,8 @@ int __cdecl BG_EmblemsGetUnlockedLayerCount(int controllerIndex)
 
 int __cdecl BG_EmblemsGetLayerCost(int layer)
 {
+    if (!Mp229EmblemsReady()) return 0;
+
     if ( layer >= 0 && layer < s_emblemSet->layerCount )
         return s_emblemSet->layers[layer].cost;
     else
@@ -63,6 +69,8 @@ int __cdecl BG_EmblemsGetLayerCost(int layer)
 
 int __cdecl BG_EmblemsGetLayerUnlockLevel(int layer)
 {
+    if (!Mp229EmblemsReady()) return 0;
+
     if ( layer >= 0 && layer < s_emblemSet->layerCount )
         return s_emblemSet->layers[layer].unlockLevel;
     else
@@ -168,11 +176,7 @@ ResultCache *__cdecl BG_EmblemsGetResults(int controllerIndex, unsigned int incl
     {
         __debugbreak();
     }
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 230, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return &s_resultCache[0];
     currency = LiveStats_GetCurrency(controllerIndex);
     best = s_resultCache;
     for ( i = 0; i < 4; ++i )
@@ -250,6 +254,8 @@ int __cdecl BG_EmblemsGetIconCount(int controllerIndex, unsigned int include, un
 
 int __cdecl BG_EmblemsGetIconCount()
 {
+    if (!Mp229EmblemsReady()) return 0;
+
     return s_emblemSet->iconCount;
 }
 
@@ -273,11 +279,7 @@ const char *__cdecl BG_EmblemsGetIconDesc(int controllerIndex, __int16 id)
 {
     int unclassifyAt; // [esp+4h] [ebp-4h]
 
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 349, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id < 0 || id >= s_emblemSet->iconCount )
         return 0;
     if ( controllerIndex == -1 )
@@ -346,11 +348,7 @@ const char *__cdecl BG_EmblemsGetIconUnlockDesc(int controllerIndex, __int16 id)
 
 int __cdecl BG_EmblemsGetIconCost(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 403, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->iconCount )
         return s_emblemSet->icons[id].cost;
     else
@@ -359,11 +357,7 @@ int __cdecl BG_EmblemsGetIconCost(__int16 id)
 
 int __cdecl BG_EmblemsGetIconUnlockLevel(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 413, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->iconCount )
         return s_emblemSet->icons[id].unlockLevel;
     else
@@ -372,11 +366,7 @@ int __cdecl BG_EmblemsGetIconUnlockLevel(__int16 id)
 
 int __cdecl BG_EmblemsGetIconUnlockPLevel(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 423, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->iconCount )
         return s_emblemSet->icons[id].unlockPLevel;
     else
@@ -385,11 +375,7 @@ int __cdecl BG_EmblemsGetIconUnlockPLevel(__int16 id)
 
 int __cdecl BG_EmblemsGetIconUnclassifyAt(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 433, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->iconCount )
         return s_emblemSet->icons[id].unclassifyAt;
     else
@@ -398,11 +384,7 @@ int __cdecl BG_EmblemsGetIconUnclassifyAt(__int16 id)
 
 int __cdecl BG_EmblemsGetIconDefaultColor(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 444, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->iconCount )
         return s_emblemSet->icons[id].defaultColor;
     else
@@ -411,11 +393,7 @@ int __cdecl BG_EmblemsGetIconDefaultColor(__int16 id)
 
 GfxImage *__cdecl BG_EmblemsGetIconImage(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 455, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->iconCount )
         return s_emblemSet->icons[id].image;
     else
@@ -424,11 +402,7 @@ GfxImage *__cdecl BG_EmblemsGetIconImage(__int16 id)
 
 double __cdecl BG_EmblemsGetIconOutlineSize(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 465, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->iconCount )
         return s_emblemSet->icons[id].outlineSize;
     else
@@ -553,21 +527,15 @@ char __cdecl BG_EmblemsPurchaseIcon(int controllerIndex, __int16 id)
 
 int __cdecl BG_EmblemsGetCategoryCount()
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 615, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
+
+    if (!Mp229EmblemsReady()) return 0;
     return s_emblemSet->categoryCount;
 }
 
 const char *__cdecl BG_EmblemsGetCategoryDesc(int index)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 659, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( index >= 0 && index <= s_emblemSet->categoryCount )
         return s_emblemSet->categories[index].description;
     else
@@ -576,21 +544,17 @@ const char *__cdecl BG_EmblemsGetCategoryDesc(int index)
 
 int __cdecl BG_EmblemsGetBackgroundCount()
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 669, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
+
+    if (!Mp229EmblemsReady()) return 0;
     return s_emblemSet->backgroundLookupCount;
 }
 
 int __cdecl BG_EmblemsGetTotalBackgroundCount()
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 676, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
+
+    if (!Mp229EmblemsReady()) return 0;
     return s_emblemSet->backgroundCount;
 }
 
@@ -627,11 +591,7 @@ int __cdecl BG_EmblemsGetPurchasedBackgroundCount(int controllerIndex)
 
 __int16 __cdecl BG_EmblemsGetBackgroundID(int index)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 722, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( index < 0 || index >= s_emblemSet->backgroundLookupCount )
         return -1;
     else
@@ -642,11 +602,7 @@ int __cdecl BG_EmblemsGetBackgroundIndex(__int16 id)
 {
     int index; // [esp+0h] [ebp-4h]
 
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 734, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     for ( index = 0; index < s_emblemSet->backgroundLookupCount; ++index )
     {
         if ( s_emblemSet->backgroundLookup[index] == id )
@@ -659,11 +615,7 @@ const char *__cdecl BG_EmblemsGetBackgroundDesc(int controllerIndex, __int16 id)
 {
     int unclassifyAt; // [esp+4h] [ebp-4h]
 
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 747, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id < 0 || id >= s_emblemSet->backgroundCount )
         return "";
     unclassifyAt = BG_EmblemsGetBackgroundUnclassifyAt(id);
@@ -731,11 +683,7 @@ const char *__cdecl BG_EmblemsGetBackgroundUnlockDesc(int controllerIndex, __int
 
 int __cdecl BG_EmblemsGetBackgroundCost(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 799, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->backgroundCount )
         return s_emblemSet->backgrounds[id].cost;
     else
@@ -744,11 +692,7 @@ int __cdecl BG_EmblemsGetBackgroundCost(__int16 id)
 
 int __cdecl BG_EmblemsGetBackgroundUnlockLevel(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 809, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->backgroundCount )
         return s_emblemSet->backgrounds[id].unlockLevel;
     else
@@ -757,11 +701,7 @@ int __cdecl BG_EmblemsGetBackgroundUnlockLevel(__int16 id)
 
 int __cdecl BG_EmblemsGetBackgroundUnlockPLevel(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 819, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->backgroundCount )
         return s_emblemSet->backgrounds[id].unlockPLevel;
     else
@@ -770,11 +710,7 @@ int __cdecl BG_EmblemsGetBackgroundUnlockPLevel(__int16 id)
 
 int __cdecl BG_EmblemsGetBackgroundUnclassifyAt(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 829, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
+    if (!Mp229EmblemsReady()) return 0;
     if ( id >= 0 && id < s_emblemSet->backgroundCount )
         return s_emblemSet->backgrounds[id].unclassifyAt;
     else
@@ -783,12 +719,7 @@ int __cdecl BG_EmblemsGetBackgroundUnclassifyAt(__int16 id)
 
 Material *__cdecl BG_EmblemsGetBackgroundMaterial(__int16 id)
 {
-    if ( !s_emblemSet
-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_emblems.cpp", 839, 0, "%s", "s_emblemSet") )
-    {
-        __debugbreak();
-    }
-    if ( id >= 0 && id < s_emblemSet->backgroundCount )
+    if ( Mp229EmblemsReady() && id >= 0 && id < s_emblemSet->backgroundCount )
         return s_emblemSet->backgrounds[id].material;
     else
         return s_missingEmblemMaterial;
@@ -1019,13 +950,19 @@ void __cdecl BG_EmblemsInit()
 
         s_emblemSet = DB_FindXAssetHeader(ASSET_TYPE_EMBLEMSET, (char*)"emblemset", 1, -1).emblemSet;
         memset(s_resultCache, 0, sizeof(s_resultCache));
+        if (!s_emblemSet || !s_emblemSet->icons)
+        {
+            Com_Printf(14, "verdict: item=128 name=mp229cac result=FAIL evidence=emblemSet=%p build=229\n", (void*)s_emblemSet);
+            s_emblemSet = 0;
+            return;
+        }
         allEmblemsUnlocked = _Dvar_RegisterBool("allEmblemsUnlocked", 0, 0x80u, "Unlock all emblem icons and layers");
         allEmblemsPurchased = _Dvar_RegisterBool(
                                                         "allEmblemsPurchased",
                                                         0,
                                                         0x80u,
                                                         "Allows all emblem icons and layers to be purchased");
-        for ( i = 0; i < s_emblemSet->iconCount; ++i )
+        for ( i = 0; i < s_emblemSet->iconCount && i < 1023; ++i )
             bg_iconNames[i] = s_emblemSet->icons[i].description;
         bg_iconNames[i] = 0;
         bg_overridePlayerEmblemColor = _Dvar_RegisterInt(
@@ -1041,6 +978,9 @@ void __cdecl BG_EmblemsInit()
                                                                         0,
                                                                         0,
                                                                         "Override player emblem with a particular icon");
+        static int mp229cmds = 0;
+        if (mp229cmds) { BG_EmblemsClearDefaults(); Cmd_ExecuteSingleCommand(0, 0, (char*)"exec mp/default_emblems.cfg"); return; }
+        mp229cmds = 1;
         Cmd_AddCommandInternal("emblemPurchaseLayer", BG_EmblemsPurchaseLayer_f, &BG_EmblemsPurchaseLayer_f_VAR);
         Cmd_AddCommandInternal("emblemPurchaseIcon", BG_EmblemsPurchaseIcon_f, &BG_EmblemsPurchaseIcon_f_VAR);
         Cmd_AddCommandInternal(

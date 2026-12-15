@@ -894,9 +894,7 @@ void __cdecl    SV_SpawnServer(int controllerIndex, char *server, int mapIsPrelo
     SV_SetXUIDConfigStrings();
     Pregame_Reset();
     SV_SetServerDvarsBeforeScriptsInit();
-#ifdef KISAK_MP
-    SV_ApplyCustomMatchBots();
-#endif
+    SV_ApplyCustomMatchBots(); // build229 mp229modes (MP-mode gated inside)
 
     {
         ProfLoad_Begin("Init game");

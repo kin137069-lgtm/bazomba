@@ -35,6 +35,7 @@
 #include <live/live_combatrecord.h>
 #include <live/live_contracts.h>
 #include <bgame/bg_unlockable_items.h>
+#include <bgame/bg_emblems.h> // build229 mp229cac
 #include <cgame/cg_weapon_options.h>
 #include <ui/ui_playlists.h>
 #include <ui/ui_main_pc.h>
@@ -3382,6 +3383,33 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                             Com_Printf(14, "verdict: item=127 name=mp228unlock result=ARMED evidence=allItemsUnlocked=%d maxItem=%d build=228\n",
                                 Dvar_GetBool("allItemsUnlocked")?1:0, BG_UnlockablesMaxItem());
                         }
+                        // Build 229 item128 mp229cac: CAC click
+                        // SIGTRAPped painting emblem background
+                        // (s_emblemSet assert, 228 log ab0f956e)
+                        // because BG_EmblemsInit never ran in this
+                        // SP-compiled binary. Run it every MP switch
+                        // (zones resident, pointer refreshed) and
+                        // unlock emblems offline, no online.
+                        BG_EmblemsInit();
+                        Dvar_SetBoolByName("allEmblemsUnlocked", true);
+                        Dvar_SetBoolByName("allEmblemsPurchased", true);
+                        Com_Printf(14, "verdict: item=128 name=mp229cac result=ARMED evidence=icons=%d backgrounds=%d layers=%d colors=%d build=229\n",
+                            BG_EmblemsGetIconCount(), BG_EmblemsGetTotalBackgroundCount(),
+                            BG_EmblemsGetUnlockedLayerCount(0), BG_EmblemsGetColorCount());
+                        // Build 229 item129 mp229modes: private-match
+                        // bots offline by default (bot settings row
+                        // is KISAK_MP-only in this binary). Register
+                        // counts; only seed defaults when unset.
+                        _Dvar_RegisterInt("scr_num_bots", 0, 0, 17, 1u, "Number of bots in custom matches");
+                        _Dvar_RegisterInt("scr_num_bots_friendly", 0, 0, 8, 1u, "Friendly bots in team custom matches");
+                        _Dvar_RegisterInt("scr_num_bots_enemy", 0, 0, 9, 1u, "Enemy bots in team custom matches");
+                        if (!Dvar_GetInt("scr_num_bots") && !Dvar_GetInt("scr_num_bots_friendly") && !Dvar_GetInt("scr_num_bots_enemy")) {
+                            Dvar_SetIntByName("scr_num_bots", 11);
+                            Dvar_SetIntByName("scr_num_bots_friendly", 5);
+                            Dvar_SetIntByName("scr_num_bots_enemy", 6);
+                        }
+                        Com_Printf(14, "mp229modes: bots total=%d friendly=%d enemy=%d\n",
+                            Dvar_GetInt("scr_num_bots"), Dvar_GetInt("scr_num_bots_friendly"), Dvar_GetInt("scr_num_bots_enemy"));
                         if (!BG_UnlockablesMaxItem())
                             BG_InitUnlockables();
                         Com_Printf(14, "verdict: item=118 name=mp222 result=ARMED evidence=maxItemBefore=%d maxItemAfter=%d codePostGfxMp=%d build=222\n",

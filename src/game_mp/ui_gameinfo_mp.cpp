@@ -532,26 +532,42 @@ void __cdecl UI_LoadCustomMatchGameTypes()
         else
             sharedUiInfo.customMatchGameTypes[i].basictraining = 1;
     }
-#ifdef KISAK_MP
-    // The retail custom-match table excludes wager modes, but Gun Game's
-    // gameplay script also runs without wagering. Its metadata is already in
-    // the table (ID 10), beyond the eight entries listed for custom matches.
-    for (i = 0; i < sharedUiInfo.numCustomMatchGameTypes; ++i)
+    // Build 229 item129 mp229modes (Hamza: still no more modes in
+    // training, photo CHANGE GAME MODE only TDM): retail table flags
+    // only TDM/FFA basictraining=YES, so Combat Training filtered
+    // the rest out. Offline one-IPA: every mode is training +
+    // private + splitscreen eligible, and wager modes (gun/oic/
+    // hlnd/shrp, metadata in table beyond maxnum) join the list;
+    // their scripts run without wagering/CP (no online here).
     {
-        if (!I_stricmp(sharedUiInfo.customMatchGameTypes[i].gameType, "gun"))
-            return;
-    }
-    if (sharedUiInfo.numCustomMatchGameTypes < ARRAY_COUNT(sharedUiInfo.customMatchGameTypes))
-    {
-        const char *gunName = StringTable_Lookup(table, 0, "gun", 1);
-        if (gunName[0])
+        static const char *mp229wager[] = { "gun", "oic", "hlnd", "shrp" };
+        for (i = 0; i < sharedUiInfo.numCustomMatchGameTypes; ++i)
         {
-            gameTypeInfo &gun = sharedUiInfo.customMatchGameTypes[sharedUiInfo.numCustomMatchGameTypes++];
-            gun = {};
-            I_strncpyz(gun.gameType, "gun", sizeof(gun.gameType));
-            I_strncpyz(gun.gameTypeName, gunName, sizeof(gun.gameTypeName));
+            sharedUiInfo.customMatchGameTypes[i].basictraining = 1;
+            sharedUiInfo.customMatchGameTypes[i].splitscreen = 1;
         }
+        for (int w = 0; w < 4; ++w)
+        {
+            bool exists = false;
+            for (i = 0; i < sharedUiInfo.numCustomMatchGameTypes; ++i)
+                if (!I_stricmp(sharedUiInfo.customMatchGameTypes[i].gameType, mp229wager[w]))
+                    exists = true;
+            if (exists || sharedUiInfo.numCustomMatchGameTypes >= ARRAY_COUNT(sharedUiInfo.customMatchGameTypes))
+                continue;
+            const char *name229 = StringTable_Lookup(table, 0, mp229wager[w], 1);
+            if (!name229 || !name229[0])
+                continue;
+            gameTypeInfo &gt229 = sharedUiInfo.customMatchGameTypes[sharedUiInfo.numCustomMatchGameTypes++];
+            gt229 = {};
+            I_strncpyz(gt229.gameType, mp229wager[w], sizeof(gt229.gameType));
+            I_strncpyz(gt229.gameTypeName, name229, sizeof(gt229.gameTypeName));
+            gt229.basictraining = 1;
+            gt229.splitscreen = 1;
+        }
+        Com_Printf(14, "verdict: item=129 name=mp229modes result=ARMED evidence=gametypes=%d list=", sharedUiInfo.numCustomMatchGameTypes);
+        for (i = 0; i < sharedUiInfo.numCustomMatchGameTypes; ++i)
+            Com_Printf(14, "%s%s", i ? "," : "", sharedUiInfo.customMatchGameTypes[i].gameType);
+        Com_Printf(14, " build=229\n");
     }
-#endif
 }
 
