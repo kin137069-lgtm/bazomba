@@ -102,7 +102,7 @@ extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*
 #define POOLSIZE_WEAPON            8192 // FILLPOOL: was 2048 (stub accumulation, see above)
 #define POOLSIZE_WEAPONDEF         0
 #define POOLSIZE_WEAPONVARIANT     0
-#define POOLSIZE_SNDDRIVERGLOBALS  1
+#define POOLSIZE_SNDDRIVERGLOBALS  8 // build226 mp226snd: Hamza 225 crash "Exceeded limit of 1 snddriverglobals" loading code_post_gfx_mp at MP switch (SP code_post_gfx singleton resident, alloc before override link); xglobals/glasses same singleton class raised too
 //#define POOLSIZE_FX                450
 #define POOLSIZE_FX                8192 // FILLPOOL: was 1024 — fill died at zombietron after 39 zones (base 326 + >333 accumulated fx stubs + 365 > 1024, 2026-12-11 18:07); 4096 bounds unique fx names across all zones. RAM +3072 x 60 B = ~184 KB. Was 500: measured .kbz FxEffectDef peak is base 326 + largest zone zombietron 365 = 691 — ERR_DROPped on "Exceeded limit of 500 'fx' assets" while loading zombie_coast (base 326 + 292 = 618 > 500) on 2026-12-10 15:34:20; pool dump in the crash log confirms base 323 (common 105, common_zombie 187, frontend 26, code_post_gfx 4). 1024 gives ~48% headroom. RAM only: compile-time template array, +524 entries x 60 B = ~31 KB. Disk storage untouched.
 #define POOLSIZE_IMPACTFX          64 // FILLPOOL: was 8 (stub accumulation, see above; headroom was 4); was 4: measured .kbz FxImpactTable peak is base 3 + largest zone 1 = 4 — exactly at the limit (2026-12-10). RAM only: compile-time template array, +4 entries x 8 B = 32 B. Disk storage untouched.
@@ -116,9 +116,9 @@ extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*
 //#define POOLSIZE_STRINGTABLE       256
 #define POOLSIZE_STRINGTABLE       4096 // FILLPOOL: was 576 (stub accumulation, see above)
 #define POOLSIZE_PACKINDEX         16
-#define POOLSIZE_XGLOBALS          1
+#define POOLSIZE_XGLOBALS          8 // build226 mp226snd: code_post_gfx_mp carries xGlobals too, next same-class trap
 #define POOLSIZE_DDL               24
-#define POOLSIZE_GLASSES           1
+#define POOLSIZE_GLASSES           8 // build226 mp226snd: singleton-class headroom for MP zones
 //#define POOLSIZE_EMBLEMSET         2
 #define POOLSIZE_EMBLEMSET         4
 
@@ -4333,6 +4333,7 @@ void DB_Init()
     }
 
     g_assetEntryPool[64999].next = NULL;
+    Com_Printf(0, "verdict: item=123 name=mp226snd result=ARMED evidence=snddriverglobalsPool=%d xglobalsPool=%d glassesPool=%d build=226\n", POOLSIZE_SNDDRIVERGLOBALS, POOLSIZE_XGLOBALS, POOLSIZE_GLASSES);
     Com_Printf(0, "mpbuild209: pool limits localize=%d copyInfo=32768 entryPool=65000 xanim=%d xmodel=%d material=%d image=%d menu=%d weapon=%d fx=%d rawfile=%d stringtable=%d build=209\n", POOLSIZE_LOCALIZE, POOLSIZE_XANIM, POOLSIZE_XMODEL, POOLSIZE_MATERIAL, POOLSIZE_IMAGE, POOLSIZE_MENU, POOLSIZE_WEAPON, POOLSIZE_FX, POOLSIZE_RAWFILE, POOLSIZE_STRINGTABLE);
     //g_assetEntryPool[0x7FFF].entry.asset.type = ASSET_TYPE_XMODELPIECES;
 }
