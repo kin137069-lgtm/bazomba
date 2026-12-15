@@ -3313,6 +3313,13 @@ void Com_LoadUiFastFile()
         zone++;
 
         DB_LoadXAssets(zoneInfo, zone, 0);
+        // Build 223 item119 mp223: MP switch reloads mapList from the
+        // MP table; restore the SP campaign list on return so SP
+        // level select never shows MP maps.
+        UI_LoadMaps();
+        Com_Printf(14, "mp223: spRestore mapCount=%d firstMap=%s\n",
+            sharedUiInfo.mapCount,
+            sharedUiInfo.mapCount > 0 ? sharedUiInfo.mapList[0].mapLoadName : "(none)");
 #else
 #ifdef KISAK_DEDICATED
         zoneInfo[zone].name = "ui_mp";

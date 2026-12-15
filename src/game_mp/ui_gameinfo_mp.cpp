@@ -434,7 +434,14 @@ void __cdecl UI_LoadMaps()
     // dest[size-1] = 0 (q_shared.cpp:263-270). "maps/mapsTable.csv" is 18 chars, so it needs 19,
     // not the 18 the MP literal used - leaving 18 would silently truncate to "maps/mapsTable.cs"
     // and the fix would appear to do nothing. tableName is char[20], so 19 fits.
-    I_strncpyz(tableName, "maps/mapsTable.csv", 19);
+    // Build 223 item119 mp223: one-IPA runtime switch -- in MP mode
+    // the PLAY list must read the MP table (resident via
+    // code_post_gfx_mp/ui_mp since 222), not the SP campaign table
+    // loaded at boot. SP mode keeps the SP table exactly.
+    if (com_spMode)
+        I_strncpyz(tableName, "maps/mapsTable.csv", 19);
+    else
+        I_strncpyz(tableName, "mp/mapsTable.csv", 18);
 #else
     I_strncpyz(tableName, "mp/mapsTable.csv", 18);
 #endif
@@ -501,12 +508,12 @@ void __cdecl UI_LoadCustomMatchGameTypes()
     }
     v0 = StringTable_Lookup(table, 0, "maxnum_gametype", 1);
     sharedUiInfo.numCustomMatchGameTypes = atoi(v0);
-#ifdef KISAK_MP
+    // Build 223 item119 mp223: clamp in every build -- this now also
+    // runs at the MP switch in the SP-compiled one-IPA binary.
     if (sharedUiInfo.numCustomMatchGameTypes < 0)
         sharedUiInfo.numCustomMatchGameTypes = 0;
     if (sharedUiInfo.numCustomMatchGameTypes > ARRAY_COUNT(sharedUiInfo.customMatchGameTypes))
         sharedUiInfo.numCustomMatchGameTypes = ARRAY_COUNT(sharedUiInfo.customMatchGameTypes);
-#endif
     for ( i = 0; i < sharedUiInfo.numCustomMatchGameTypes; ++i )
     {
         Com_sprintf(index, 4u, "%i", i);

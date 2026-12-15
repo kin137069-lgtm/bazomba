@@ -13,6 +13,7 @@
 #include <ui/ui_utils.h>
 #include <ui/ui_feeders.h>
 #include <game_mp/g_main_mp.h>
+#include <game_mp/ui_gameinfo_mp.h> // build223 mp223
 #include <ui/ui_shared_obj.h>
 #include <gfx_d3d/r_rendercmds.h>
 #include <universal/com_stringtable.h>
@@ -3329,6 +3330,23 @@ int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu)
                             BG_InitUnlockables();
                         Com_Printf(14, "verdict: item=118 name=mp222 result=ARMED evidence=maxItemBefore=%d maxItemAfter=%d codePostGfxMp=%d build=222\n",
                             mp222before, BG_UnlockablesMaxItem(), DB_IsZoneLoaded("code_post_gfx_mp")?1:0);
+                    }
+                    // Build 223 item119 mp223: PLAY map/gametype lists
+                    // were loaded once at SP boot (SP maps table,
+                    // gametypesTable not resident -> empty), so PLAY
+                    // would list campaign maps / no gametypes even
+                    // after 222 fixed the unlockables trap. Now that
+                    // code_post_gfx_mp is resident, reload both lists
+                    // once per switch from the MP tables.
+                    {
+                        int mp223mapsBefore = sharedUiInfo.mapCount;
+                        int mp223gtBefore = sharedUiInfo.numCustomMatchGameTypes;
+                        UI_LoadMaps();
+                        UI_LoadCustomMatchGameTypes();
+                        Com_Printf(14, "verdict: item=119 name=mp223 result=ARMED evidence=mapsBefore=%d mapsAfter=%d firstMap=%s gametypesBefore=%d gametypesAfter=%d build=223\n",
+                            mp223mapsBefore, sharedUiInfo.mapCount,
+                            sharedUiInfo.mapCount > 0 ? sharedUiInfo.mapList[0].mapLoadName : "(none)",
+                            mp223gtBefore, sharedUiInfo.numCustomMatchGameTypes);
                     }
                     Com_Printf(14, "mp216: reset dc, MP zones resident ui_mp=%d patch=%d en=%d menuCountBefore=%d\n",
                         DB_IsZoneLoaded("ui_mp")?1:0, DB_IsZoneLoaded("patch_ui_mp")?1:0, DB_IsZoneLoaded("en_ui_mp")?1:0, uiInfo->uiDC.menuCount);
