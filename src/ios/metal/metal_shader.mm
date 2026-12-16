@@ -835,7 +835,7 @@ const char *kMetalShaderCacheTag = "msl5"; // ARCHIVEFIX2 tag, kept after WIPEMS
 // (malformed stream — the census found 0 of these across ~7,700 shaders).
 // The caller must own a buffer the walk can read; real streams end within
 // ~1K DWORDs, so the 1M bound is a backstop, not a size to rely on.
-unsigned Metal_ShaderTokenCount(const DWORD *tok) {
+unsigned Metal_ShaderTokenCountInner239(const DWORD *tok) {
     if (!tok) return 0;
     DWORD ver = tok[0];
     if ((ver >> 16) != 0xFFFF && (ver >> 16) != 0xFFFE) return 0;
@@ -2022,6 +2022,8 @@ void Metal_FnCacheInsertLocked(uint64_t hash, uint64_t hash2,
 
 } // namespace
 
+unsigned Metal_ShaderTokenCount(const DWORD *tok) { return Metal_ShaderTokenCountInner239(tok); } // fps239
+
 // File-scope accessor for the pipeline builder (metal_device.mm):
 // returns the session binary archive, creating it (in memory, when no
 // archive file exists yet) or loading it (when one does) as needed.
@@ -2209,7 +2211,7 @@ static bool Metal_CompileShaderInner(MetalShader *sh, id<MTLDevice> device)
     if (sh->compiled && sh->function) return true; // compiled while waiting
     Metal_FnCacheApplyPendingEvictLocked();
 
-    unsigned tokenCount = Metal_ShaderTokenCount(sh->bytecode);
+    unsigned tokenCount = Metal_ShaderTokenCountInner239(sh->bytecode);
     if (tokenCount == 0) {
         Metal_Log("shader compile: malformed token stream (no END within 1M DWORDs)");
         sh->compileFailed = true;
