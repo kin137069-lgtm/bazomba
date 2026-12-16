@@ -1017,6 +1017,22 @@ extern "C" void IOS_FpsLogTick(void) {
         unsigned cineDelta245 = cineCount245 - s_prevCine245;
         int menuVisible245 = (strcmp(mb, "frontend") == 0 || strcmp(mb, "?") == 0 ||
                               mb[0] == 0) ? 1 : 0;
+        char stack245[128] = ""; int open245=0, blackout245=0, blackoutTop245=0,
+            briefing245=0, showLoad245=0, fullscreen245=0;
+        unsigned snapSeq245=0, snapAge245=0;
+        IOS_BlackTransMenuSnapshot(stack245,(int)sizeof(stack245),&open245,
+            &blackout245,&blackoutTop245,&briefing245,&showLoad245,
+            &fullscreen245,&snapSeq245,&snapAge245);
+        static char s_prevStack245[128] = "";
+        if (strstr(stack245,"main") != nullptr) menuVisible245 = 1;
+        if (s_prevStack245[0] && strcmp(s_prevStack245, stack245) != 0) {
+            IOS_DiagNote("cutexit245: event=menuStack [%s]->[%s] open=%d briefing=%d showLoad=%d frame=%u map=%s context=%s movieFlag=%d cineDrawsLastSec=%u cineAgeSec=%.1f cineAudioAttached=%d cineAudioQueued=%u cineMixAgeSec=%.1f connstate=%d loggingOnly=1 fix=0 build=245",
+                s_prevStack245, stack245, open245, briefing245, showLoad245,
+                curF, mb, cx, movie245, cineDelta245, cineAge245,
+                audAtt245, audQ245, audMixAge245, conn201);
+            s_windowUntil245 = now245 + 10.0;
+        }
+        snprintf(s_prevStack245, sizeof(s_prevStack245), "%s", stack245);
         if (cineDelta245 > 0) { s_episodeCineSeen245 = 1; s_verdictFired245 = 0; }
         if (s_prevMovie245 >= 0 && movie245 != s_prevMovie245) {
             IOS_DiagNote("cutexit245: event=movieFlag %d->%d frame=%u map=%s context=%s cineDrawsLastSec=%u cineAgeSec=%.1f cineAudioAttached=%d cineAudioQueued=%u cineMixAgeSec=%.1f connstate=%d loggingOnly=1 fix=0 build=245",
@@ -1041,14 +1057,16 @@ extern "C" void IOS_FpsLogTick(void) {
             (movie245 || audioActive245) && !s_verdictFired245) {
             s_verdictFired245 = 1;
             IOS_Verdict(157, "cutexit245", "FAIL",
-                "menuVisible=1 movieFlag=%d cineDrawsLastSec=0 secondsSinceCineDrawStopped=%.1f cineAudioAttached=%d cineAudioQueued=%u cineMixAgeSec=%.1f map=%s context=%s connstate=%d frame=%u loggingOnly=1 fix=0 build=245",
+                "menuVisible=1 movieFlag=%d cineDrawsLastSec=0 secondsSinceCineDrawStopped=%.1f cineAudioAttached=%d cineAudioQueued=%u cineMixAgeSec=%.1f stack=[%s] briefing=%d map=%s context=%s connstate=%d frame=%u loggingOnly=1 fix=0 build=245",
                 movie245, cineAge245, audAtt245, audQ245, audMixAge245,
-                mb, cx, conn201, curF);
+                stack245, briefing245, mb, cx, conn201, curF);
         }
         if (movie245 || audAtt245 || cineDelta245 > 0 || now245 < s_windowUntil245) {
-            IOS_DiagNote("cutexit245: state frame=%u movieFlag=%d cineDrawsLastSec=%u cineAgeSec=%.1f menuVisible=%d map=%s context=%s cineAudioAttached=%d cineAudioQueued=%u cineMixAgeSec=%.1f connstate=%d loggingOnly=1 fix=0 build=245",
+            IOS_DiagNote("cutexit245: state frame=%u movieFlag=%d cineDrawsLastSec=%u cineAgeSec=%.1f menuVisible=%d stack=[%s] open=%d briefing=%d showLoad=%d map=%s context=%s cineAudioAttached=%d cineAudioQueued=%u cineMixAgeSec=%.1f connstate=%d divergence=%d loggingOnly=1 fix=0 build=245",
                 curF, movie245, cineDelta245, cineAge245, menuVisible245,
-                mb, cx, audAtt245, audQ245, audMixAge245, conn201);
+                stack245, open245, briefing245, showLoad245,
+                mb, cx, audAtt245, audQ245, audMixAge245, conn201,
+                (!movie245 && cineDelta245 > 0 && briefing245) ? 1 : 0);
         }
         s_prevMovie245 = movie245;
         s_prevCine245 = cineCount245;
