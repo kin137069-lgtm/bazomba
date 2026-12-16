@@ -1674,28 +1674,32 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                 if (stateBits0 & (1u << 27)) writeMask |= 7; // RGB
                 if (stateBits0 & (1u << 28)) writeMask |= 8; // A
 
-                // FPS240 COMPLETE rows: runtime crosses declType and
-                // strides independently (239 log: decl2 with layer
-                // strides, decl4 with 8/12/24/0, decl1 with 44,12,
-                // decl2 with 32,0 — 214 midgamebuilds despite fill
-                // DONE because fill built only own worldVertFormat
-                // row). Enumerate EVERY routing decl type that exists
-                // x EVERY stride triple play can set; effective-stride
-                // dedup below collapses unreferenced streams.
+                // FPS243 rows: pre-240 proven rows + observed cross
+                // rows only. 240 all-18x14 exploded distinct pipelines
+                // to 98296/archive 722MB, cache thrash (evict 90104).
                 struct DeclRow { int type; unsigned strides[3]; };
-                DeclRow rows[18 * 14];
+                DeclRow rows[16];
                 unsigned rowCount = 0;
-                static const unsigned kStrides240[][3] = {
-                    {32,0,0},{44,0,0},{44,0,4},
-                    {44,8,0},{44,12,0},{44,16,0},{44,20,0},
-                    {44,24,0},{44,28,0},{44,32,0},{44,36,0},{44,40,0},
-                    {16,16,0},{8,0,0},
+                auto addRow = [&](int type, unsigned s0, unsigned s1, unsigned s2) {
+                    if (type < 0 || type >= 18 || rowCount >= 16) return;
+                    if (!pass->vertexDecl->routing.decl[type]) return;
+                    rows[rowCount++] = {type, {s0, s1, s2}};
                 };
-                for (int type = 0; type < 18; ++type) {
-                    if (!pass->vertexDecl->routing.decl[type]) continue;
-                    for (auto &st : kStrides240)
-                        rows[rowCount++] = {type, {st[0], st[1], st[2]}};
+                addRow(0, 32, 0, 0);
+                addRow(1, 32, 0, 0);
+                addRow(1, 44, 12, 0);  // observed cross (239 log)
+                addRow(2, 44, 0, 4);
+                addRow(2, 44, 0, 0);
+                addRow(2, 32, 0, 0);   // observed cross (239 log)
+                const int worldType = (int)techSet->worldVertFormat + 2;
+                if (worldType >= 3 && worldType <= 13 && (tech->flags & 8)) {
+                    const unsigned layer = (unsigned)g_layerDataStride[worldType];
+                    addRow(worldType, 44, layer, 4);
+                    addRow(worldType, 44, layer, 0);
                 }
+                addRow(15, 32, 0, 0);
+                addRow(16, 16, 16, 0);
+                addRow(17, 8, 0, 0);
 
                 FillFormatPair pairs[8]; // COVERAGE: tech4 now yields 7 pairs
                 const unsigned pairCount = FillFormatPairs(techType, pairs);
@@ -2121,10 +2125,8 @@ void FillFusedZone(const char *zone) {
 // compile is a source-cache hit (~0.1-1.5 ms); a draw that beats the
 // worker compiles synchronously at the same cost, no overlay.
 void StartBackgroundPrecompile() {
-    // FPS240: no background compile that can run into gameplay.
-    // First-launch building + map gate compile everything before play.
-    Metal_Log("fps240: background precompile disabled compileInGame=0 build=240");
-    return;
+    // FPS243: menu hash precompile at background QoS (no building
+    // screen; building itself is first-launch only).
     static std::atomic<bool> s_started{false};
     if (s_started.exchange(true, std::memory_order_acq_rel)) return;
     char path[1024];
@@ -2466,27 +2468,14 @@ extern "C" void Metal_PrewarmAllZones(void) {
         }
     }
 
-    // FPS242: no complete-242 marker = complete building has not run
-    // with all variants. Reset fill claims ONCE (started stamp makes
-    // an interrupted complete building resume its manifest next launch
-    // at app start, never restart zones and never build in a map).
-    // Archive/source caches are kept, so already-built pipelines are
-    // archive hits; only missing variants actually compile.
-    if (!Complete242Done()) {
-        char started[1024]; Complete242StartedPath(started, sizeof(started));
-        if (!PrewarmFileExists(started)) {
-            for (int &status : fillSt.status) status = 0;
-            FillWriteManifest(fillSt);
-            remove(fillMarkerPath);
-            fillMarker = false; fillClaim = false;
-            fillDone = fillFailed = 0; fillPending = (unsigned)fillSt.zones.size();
-            fillTerminal = false;
-            if (FILE *sf = fopen(started, "wb")) { fputs("complete242-started\n", sf); fclose(sf); }
-            Metal_Log("fps242: complete building required building=firstLaunchOnly zones=%u mapGate=0 build=242", fillPending);
-            IOS_DiagNote("fps242: complete building at app start zones=%u mapGate=0 build=242", fillPending);
-        } else {
-            Metal_Log("fps242: complete building resuming at app start fillPending=%u mapGate=0 build=242", fillPending);
-        }
+    // FPS243: completed building is NEVER invalidated/reset again
+    // (240 hash bump black launch; 242 forced complete rebuild with
+    // cross-variant explosion). Building runs first launch / when
+    // incomplete only, at app start, all at once. Existing completed
+    // install skips straight to menu.
+    if (!Complete242Done() && sweepClaim && fillClaim && assetsAdequate &&
+        sweepTerminal && fillTerminal) {
+        Complete242WriteMarker("fps243-existing-complete");
     }
     { // FIRSTHEAL: see helper comment. Runs before any archive load.
         char stamp[1200];
@@ -2570,8 +2559,8 @@ extern "C" void Metal_PrewarmAllZones(void) {
     // adequate assets) skips on later launches.
     const char *decision;
     const char *reason;
-    if (Complete242Done() && sweepClaim && fillClaim && assetsAdequate && sweepTerminal && fillTerminal) {
-        decision = "skip"; reason = "complete242-markers-valid-assets-adequate";
+    if (sweepClaim && fillClaim && assetsAdequate && sweepTerminal && fillTerminal) {
+        decision = "skip"; reason = "fps243-markers-valid-assets-adequate";
     } else if (sweepClaim && fillClaim && assetsAdequate) {
         decision = fillTerminal ? "build-sweep" : "build-fill"; reason = "marker-manifest-mismatch";
     } else if (sweepClaim && !fillClaim) {

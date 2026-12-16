@@ -1963,24 +1963,21 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
     }
     char map[64]; const char *context = "menu";
     Metal_CurrentMapAndContext(map, sizeof(map), &context);
+    // FPS243: a gameplay pipeline miss builds OFF the frame thread
+    // (async lane below) and the draw returns when ready. Build240/241
+    // skipped it forever + IOS_Verdict/JournalAppend per miss:
+    // 308084 skipped draws, white holes/blue geometry, 22fps log spam
+    // (Hamza photos/logs 1978b3d8). Building screen stays first-launch
+    // only (242); this is no building screen, no frame-thread compile.
+    static std::atomic<unsigned> s_miss243{0};
     if (strcmp(context, "game") == 0 && !Metal_ArchiveFillActive()) {
-        // FPS240 (Hamza ultimate): NO compile during gameplay, sync or
-        // background. Gate built the whole resident set before gameplay;
-        // a miss here is a coverage FAIL: journal exact tuple for next
-        // gate, skip draw (no lag, no crash), never compile.
-        static std::atomic<unsigned> s_gateMiss240{0};
-        const unsigned n240 = s_gateMiss240.fetch_add(1, std::memory_order_relaxed) + 1;
-        MetalPipeJob202 job240;
-        if (Metal_MakePipeJob202(state, job240)) Metal_JournalAppend(job240.tuple);
-        if (n240 == 1 || (n240 % 50) == 0)
-            IOS_DiagNote("fps240: gateMiss=%u map=%s material=%s tech=%d declType=%d compileInGame=0 build=240",
-                         n240, map, g_metalCurrentMaterialName ? g_metalCurrentMaterialName : "?",
-                         g_metalCurrentTechType, g_metalCurrentVertDeclType);
-        IOS_Verdict(150, "fps240", "FAIL",
-            "gateMiss=%u,map=%s,material=%s,compileInGame=0,build=240",
-            n240, map, g_metalCurrentMaterialName ? g_metalCurrentMaterialName : "?");
-        s_pipeAsyncSkip202.fetch_add(1, std::memory_order_relaxed);
-        return 0;
+        const unsigned n243 = s_miss243.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n243 == 1 || (n243 % 500) == 0) {
+            IOS_DiagNote("fps243: missAsync=%u map=%s material=%s syncCompile=0 build=243",
+                         n243, map, g_metalCurrentMaterialName ? g_metalCurrentMaterialName : "?");
+            IOS_Verdict(153, "fps243visual", "ARMED",
+                "missAsync=%u,map=%s,skipForever=0,verdictSpam=0,building=firstLaunchOnly,build=243", n243, map);
+        }
     }
     if (strcmp(context, "game") != 0 || Metal_ArchiveFillActive())
         return -1;
@@ -2079,19 +2076,60 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
                 MetalShader *sh = sh234[i234];
                 if (!sh || sh->compiled || sh->compileFailed || !sh->bytecode) continue;
                 if (game234) {
-                    // FPS240: no shader compile in gameplay at all,
-                    // sync or background. Gate compiled every resident
-                    // material shader before gameplay; a miss skips the
-                    // draw and logs FAIL, never lags.
-                    static std::atomic<unsigned> s_shaderGateMiss240{0};
-                    const unsigned n240 = s_shaderGateMiss240.fetch_add(1, std::memory_order_relaxed) + 1;
-                    if (n240 == 1 || (n240 % 50) == 0)
-                        IOS_DiagNote("fps240: shaderGateMiss=%u map=%s material=%s compileInGame=0 build=240",
-                                     n240, map234,
-                                     g_metalCurrentMaterialName ? g_metalCurrentMaterialName : "?");
-                    IOS_Verdict(150, "fps240", "FAIL",
-                        "shaderGateMiss=%u,map=%s,compileInGame=0,build=240", n240, map234);
-                    return false;
+                    // FPS239: NEVER compile a shader synchronously in
+                    // game. drop234's 2ms budget could not preempt a
+                    // single ~50-170ms compile (238 photo: "Compiled
+                    // 57 shaders" over 6fps Zombies). Hash is cheap;
+                    // precompile by hash on the bounded lane (thread-
+                    // safe, outside g_shaderMutex), skip this draw
+                    // (pop-in), and once done the sync path below is
+                    // a fn-cache hit. Only a hash with no cached
+                    // source (never swept by building) falls through
+                    // to one synchronous compile, logged.
+                    const unsigned tc239 = Metal_ShaderTokenCount(sh->bytecode);
+                    if (!tc239) { sh->compileFailed = true; return false; }
+                    uint64_t h239 = Metal_Fnv1a(sh->bytecode, tc239 * sizeof(DWORD));
+                    const uint8_t stage239 = sh->isPixel ? 1 : 0;
+                    h239 = Metal_Fnv1a(&stage239, 1, h239);
+                    bool done239 = false, failed239 = false, queue239 = false;
+                    {
+                        std::lock_guard<std::mutex> lock(s_shaderBgMutex239);
+                        done239 = s_shaderBgDone239.count(h239) != 0;
+                        failed239 = s_shaderBgFailed239.count(h239) != 0;
+                        if (!done239 && !failed239 &&
+                            !s_shaderBgPending239.count(h239)) {
+                            s_shaderBgPending239.insert(h239);
+                            queue239 = true;
+                        }
+                    }
+                    if (!done239 && !failed239) {
+                        if (queue239) {
+                            id<MTLDevice> dev239 = state->device;
+                            const bool pix239 = sh->isPixel;
+                            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                                @autoreleasepool {
+                                    dispatch_semaphore_wait(Metal_CompileLane239(), DISPATCH_TIME_FOREVER);
+                                    const bool ok239 = Metal_PrecompileShaderHash(h239, pix239, dev239);
+                                    dispatch_semaphore_signal(Metal_CompileLane239());
+                                    std::lock_guard<std::mutex> lock(s_shaderBgMutex239);
+                                    s_shaderBgPending239.erase(h239);
+                                    if (ok239) s_shaderBgDone239.insert(h239);
+                                    else s_shaderBgFailed239.insert(h239);
+                                }
+                            });
+                            const unsigned n239 = s_shaderBg239.fetch_add(1, std::memory_order_relaxed) + 1;
+                            if (n239 == 1 || (n239 % 100) == 0)
+                                IOS_DiagNote("fps239: shaderBgQueued=%u map=%s syncGameCompiles=0 build=243", n239, map234);
+                        }
+                        s_shaderBgSkip239.fetch_add(1, std::memory_order_relaxed);
+                        return false;
+                    }
+                    if (failed239) {
+                        static std::atomic<unsigned> s_noSrc239{0};
+                        const unsigned n239 = s_noSrc239.fetch_add(1, std::memory_order_relaxed) + 1;
+                        if (n239 == 1 || (n239 % 100) == 0)
+                            IOS_DiagNote("fps239: shaderNoCachedSource=%u map=%s oneSyncCompile=1 build=243", n239, map234);
+                    }
                 }
                 double t203 = CFAbsoluteTimeGetCurrent();
                 if (Metal_CompileShader(sh, state->device)) ++s_compiledOnUse;
@@ -2214,12 +2252,12 @@ void Metal_MaybeJournalReplayImpl(void)
     // FPS242 (Hamza order): NO building in a map loading screen or
     // the middle, ever. Complete building runs only at first launch,
     // at app start, all at once (metal_prewarm.mm complete242).
-    // Gameplay compiles nothing: a miss logs FAIL and skips the draw
-    // (gateMiss paths above), never lag, never crash.
+    // FPS243: gameplay miss builds off frame thread and returns;
+    // never skipped forever, never frame-thread compile.
     static bool s_logged242 = false;
     if (!s_logged242) {
         s_logged242 = true;
-        IOS_DiagNote("fps242: mapGate=0 building=firstLaunchOnly compileInGame=0 build=242");
+        IOS_DiagNote("fps243: mapGate=0 building=firstLaunchOnly missAsync=1 build=243");
         IOS_Verdict(152, "fps242firstlaunch", "ARMED",
             "mapGate=0,building=firstLaunchOnly,compileInGame=0,build=242");
     }
