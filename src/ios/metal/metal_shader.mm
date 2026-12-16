@@ -1438,7 +1438,7 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
         }
         std::sort(ents.begin(), ents.end(),
                   [](const Ent &a, const Ent &b) { return a.mtime > b.mtime; });
-        const size_t kKeep = 32;
+        const size_t kKeep = 128; // FPS240 complete fill segments kept
         // FPS239: segments now rotate every 128 adds (~5MB), so load
         // the newest 16 small segments. Old shape (512-add ~21MB
         // segments, newest 4, 32MB total cap) decayed coverage every
@@ -1447,7 +1447,7 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
         // Shangri-La (played many times) recompiled 605 archive
         // misses. Per-file 24MB poison cap and footprint gate stay
         // exactly; only small-segment count/total rise.
-        const size_t kLoad = 16;
+        const size_t kLoad = 64; // FPS240 loadable segments; skipped oversize do not consume slots
         long long totalBytes = 0;
         long long skippedBytes = 0;
         unsigned skippedPriors = 0;
@@ -1481,7 +1481,7 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             fclose(qf);
         }
         for (size_t i = 0; i < ents.size(); ++i) {
-            if (i >= kLoad && i < kKeep) continue; // RAMTRICKS: not loaded, not deleted
+            if (g_priorSessionArchives.size() >= kLoad && i < kKeep) continue;
             if (i >= kKeep) {
                 remove(ents[i].path.c_str());
                 Metal_Log("shader cache: pruned old session archive %s (%lld bytes, keep newest %zu; journal covers residue)",
@@ -1513,7 +1513,7 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
                           baseName, ents[i].bytes, fpBefore);
                 continue;
             }
-            if (ents[i].bytes > 24000000ll || totalBytes + ents[i].bytes > 64000000ll) {
+            if (ents[i].bytes > 24000000ll || totalBytes + ents[i].bytes > 512000000ll) { // FPS240 total; per-file poison cap unchanged
                 ++skippedPriors; skippedBytes += ents[i].bytes;
                 Metal_Log("blackarchive: prior archive skipped bytes=%lld capBytes=24000000 totalBytes=%lld footprintMB=%llu build=171",
                           ents[i].bytes, totalBytes, fpBefore);
@@ -1555,7 +1555,7 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             Metal_Log("shader cache: %zu prior session archive(s) loaded read-only (%lld bytes total)",
                       g_priorSessionArchives.size(), totalBytes);
         IOS_Verdict(44, "black-archive", "PASS",
-                    "loadedPriors=%zu,loadedBytes=%lld,skippedPriors=%u,skippedBytes=%lld,capBytes=24000000,totalCapBytes=64000000,segmentAdds=128,quarantine=%s,footprintMB=%llu,buildingNeverSkip=1,build=239",
+                    "loadedPriors=%zu,loadedBytes=%lld,skippedPriors=%u,skippedBytes=%lld,capBytes=24000000,totalCapBytes=512000000,segmentAdds=512,quarantine=%s,footprintMB=%llu,buildingNeverSkip=1,build=240",
                     g_priorSessionArchives.size(), totalBytes,
                     skippedPriors, skippedBytes,
                     quarantinedName[0] ? quarantinedName : "none",
@@ -1847,7 +1847,7 @@ bool Metal_MaybeSerializeArchive(bool force) {
             return false;
         }
     } else {
-        if (dirtyTotal < 128u) // FPS239 small segments, fill too
+        if (dirtyTotal < 512u) // FPS240 segments fit load window
             return false;
         struct stat sst;
         const long long archiveBytes =
@@ -1856,7 +1856,7 @@ bool Metal_MaybeSerializeArchive(bool force) {
                 ? (long long)sst.st_size : 0;
         const long long archiveMB = archiveBytes > 0
             ? archiveBytes / (1024 * 1024) : 0;
-        long long threshold = 128; // FPS239: ~5MB segments always loadable
+        long long threshold = 512; // FPS240: ~21MB segment under 24MB cap
         g_lastThreshold = threshold; g_lastArchiveMB = archiveMB;
         if ((long long)dirtyTotal < threshold) return false;
         if (g_lastSerializeFailed &&

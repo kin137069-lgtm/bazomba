@@ -167,6 +167,14 @@ void DB_SetPrewarmSweepActive(bool active);
 // links fine, so this one is too.
 unsigned DB_BuildLoadedTechniqueSets(void);
 bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device); // ALLOCFIX
+// FPS240 gate cache exports (metal_device.mm)
+extern "C" bool Metal_PipelineCacheContains240(uint64_t key);
+extern "C" void Metal_PipelineCacheInsert240(uint64_t key, id<MTLRenderPipelineState> pipe);
+extern "C" unsigned Metal_PipelineCacheSize240(void);
+uint64_t Metal_PipelineKeyFromFields(uint64_t vs, uint64_t ps, uint64_t decl,
+    const unsigned strides[3], uint32_t colorFmt, uint32_t depthFmt,
+    bool blendEnable, uint32_t srcRGB, uint32_t dstRGB, uint32_t opRGB,
+    uint32_t srcA, uint32_t dstA, uint32_t opA, uint32_t writeMask);
 // LOADFIX: count the technique sets currently registered in the DB
 // hash (db_kbz.cpp). The deferred warm-up uses it to tell "the
 // frontend is not loaded yet" (0) from "the frontend is loaded" (>0).
@@ -878,6 +886,10 @@ struct FillState {
 
 uint64_t FillZoneListHash(const std::vector<std::string> &zones) {
     uint64_t h = 14695981039346656037ull;
+    // FPS240: enumeration v2 (all decl types x all stride variants).
+    // Hash change invalidates old fill marker/manifest once, so every
+    // install re-runs complete building; sweep/source cache untouched.
+    h = PrewarmFnv1a("fill240-v2\n", 10, h);
     for (const std::string &z : zones) {
         h = PrewarmFnv1a(z.data(), z.size(), h);
         h = PrewarmFnv1a("\n", 1, h);
@@ -1499,6 +1511,9 @@ struct FillCtx {
     id<MTLDevice> device = nil;
     const char *zone = "?";
     bool collectPrecompile = false;
+    bool gate240 = false;              // map gate: insert into pipeline cache
+    unsigned gateCached240 = 0;
+    std::unordered_set<uint64_t> *gateSeen240 = nullptr;
     unsigned materials = 0, candidates = 0, deduped = 0;
     unsigned built = 0, failed = 0, skippedPasses = 0;
     unsigned sinceOverlay = 0;
@@ -1632,31 +1647,28 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                 if (stateBits0 & (1u << 27)) writeMask |= 7; // RGB
                 if (stateBits0 & (1u << 28)) writeMask |= 8; // A
 
-                // Decl rows by draw class (§3): only rows whose routing
-                // decl exists. WORLD_T* only the technique set's own
-                // worldVertFormat row, only when technique flags & 8.
+                // FPS240 COMPLETE rows: runtime crosses declType and
+                // strides independently (239 log: decl2 with layer
+                // strides, decl4 with 8/12/24/0, decl1 with 44,12,
+                // decl2 with 32,0 — 214 midgamebuilds despite fill
+                // DONE because fill built only own worldVertFormat
+                // row). Enumerate EVERY routing decl type that exists
+                // x EVERY stride triple play can set; effective-stride
+                // dedup below collapses unreferenced streams.
                 struct DeclRow { int type; unsigned strides[3]; };
-                DeclRow rows[10];
+                DeclRow rows[18 * 14];
                 unsigned rowCount = 0;
-                auto addRow = [&](int type, unsigned s0, unsigned s1, unsigned s2) {
-                    if (type < 0 || type >= 18) return;
-                    if (!pass->vertexDecl->routing.decl[type]) return;
-                    rows[rowCount++] = {type, {s0, s1, s2}};
+                static const unsigned kStrides240[][3] = {
+                    {32,0,0},{44,0,0},{44,0,4},
+                    {44,8,0},{44,12,0},{44,16,0},{44,20,0},
+                    {44,24,0},{44,28,0},{44,32,0},{44,36,0},{44,40,0},
+                    {16,16,0},{8,0,0},
                 };
-                addRow(0, 32, 0, 0);   // GENERIC tess/2D/FX
-                addRow(1, 32, 0, 0);   // PACKED models/skinned
-                addRow(2, 44, 0, 4);   // WORLD BSP, stream2 present
-                addRow(2, 44, 0, 0);   // WORLD BSP, stream2 absent
-                const int worldType = (int)techSet->worldVertFormat + 2;
-                if (worldType >= 3 && worldType <= 13 && (tech->flags & 8)) {
-                    const unsigned layer = (unsigned)g_layerDataStride[worldType];
-                    addRow(worldType, 44, layer, 4);
-                    addRow(worldType, 44, layer, 0);
+                for (int type = 0; type < 18; ++type) {
+                    if (!pass->vertexDecl->routing.decl[type]) continue;
+                    for (auto &st : kStrides240)
+                        rows[rowCount++] = {type, {st[0], st[1], st[2]}};
                 }
-                addRow(15, 32, 0, 0);  // STATICMODELCACHE
-                addRow(16, 16, 16, 0); // WATER
-                addRow(17, 8, 0, 0);   // PARTICLECLOUD
-                // POS_TEX (14): no setter in the tree — journal covers it.
 
                 FillFormatPair pairs[8]; // COVERAGE: tech4 now yields 7 pairs
                 const unsigned pairCount = FillFormatPairs(techType, pairs);
@@ -1675,22 +1687,48 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                         if (++ctx->sinceCandidateCheck >= 4096) {
                             ctx->sinceCandidateCheck = 0;
                             ++g_fvDedupChecks;
-                            FillProgressCadence(ctx);
+                            if (!ctx->gate240) FillProgressCadence(ctx);
+                            else FillWaitWhileBackgrounded(ctx->zone);
                         }
                         const DWORD pairWm = pairs[f].wmOverride >= 0 ? (DWORD)pairs[f].wmOverride : writeMask;
                         const bool isPairTech2 = techType==2 && pairs[f].color==MTLPixelFormatB5G6R5Unorm;
                         const bool isPairTech4A = techType==4 && pairs[f].color==MTLPixelFormatRGBA16Unorm && pairs[f].depth!=MTLPixelFormatInvalid;
                         const bool isPairTech4R = techType==4 && pairs[f].color==MTLPixelFormatR32Float && pairs[f].depth!=MTLPixelFormatInvalid;
                         if (isPairTech2) ++g_pairTech2Cand;
+                        // Effective strides exactly as play computes
+                        // them, BEFORE dedup: unreferenced streams
+                        // collapse, no duplicate descriptor builds.
+                        unsigned effStrides[3];
+                        for (unsigned si = 0; si < 3; ++si) {
+                            const unsigned summed = decl->summedStride[si];
+                            unsigned eff = (rows[r].strides[si] && summed)
+                                ? rows[r].strides[si] : summed;
+                            if (eff && !(decl->attrStreamMask & (1u << si))) eff = 0;
+                            effStrides[si] = eff;
+                        }
                         const uint64_t tuple = FillTupleHash(
                             vs->contentHash, ps->contentHash, decl->contentHash,
-                            rows[r].strides, pairs[f].color, pairs[f].depth,
+                            effStrides, pairs[f].color, pairs[f].depth,
                             blendEnable, srcRGB, dstRGB, opRGB,
                             srcA, dstA, opA, pairWm);
-                        if (!g_fillSeen.insert(tuple).second) continue;
+                        std::unordered_set<uint64_t> &seen240 =
+                            ctx->gate240 && ctx->gateSeen240 ? *ctx->gateSeen240 : g_fillSeen;
+                        if (!seen240.insert(tuple).second) continue;
                         ++ctx->deduped;
+                        uint64_t gateKey240 = 0;
+                        if (ctx->gate240) {
+                            gateKey240 = Metal_PipelineKeyFromFields(
+                                vs->contentHash, ps->contentHash, decl->contentHash,
+                                effStrides, (uint32_t)pairs[f].color,
+                                (uint32_t)pairs[f].depth, blendEnable,
+                                srcRGB, dstRGB, opRGB, srcA, dstA, opA, pairWm);
+                            if (Metal_PipelineCacheContains240(gateKey240)) {
+                                ++ctx->gateCached240;
+                                continue;
+                            }
+                        }
                         MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
-                            vs->function, ps->function, decl, rows[r].strides,
+                            vs->function, ps->function, decl, effStrides,
                             pairs[f].color, pairs[f].depth, blendEnable,
                             srcRGB, dstRGB, opRGB, srcA, dstA, opA, pairWm);
                         if (!desc) { ++ctx->failed; if(isPairTech2||isPairTech4A||isPairTech4R) ++g_pairFailed; continue; }
@@ -1705,11 +1743,25 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                             g_fillLivePipelines.fetch_add(1, std::memory_order_acq_rel);
                             g_fillZoneBuilt.fetch_add(1, std::memory_order_acq_rel);
                         } else { ++ctx->failed; if(isPairTech2||isPairTech4A||isPairTech4R) ++g_pairFailed; }
-                        pipe = nil; // release immediately, no LRU insert
+                        if (pipe && ctx->gate240)
+                            Metal_PipelineCacheInsert240(gateKey240, pipe);
+                        pipe = nil; // fill: release; gate: cache retains
                         if (++ctx->sinceOverlay >= 64) {
                             ctx->sinceOverlay = 0;
-                            FillShowProgress(ctx->zone);
-                            FillProgressCadence(ctx);
+                            if (ctx->gate240) {
+                                char text240[384];
+                                snprintf(text240, sizeof(text240),
+                                    "It may look stuck but it is not\n"
+                                    "Building shaders for %s — finishing before gameplay\n"
+                                    "By Hamza_focuses — updates on GitHub: github.com/kin137069-lgtm/bazomba-ios\n"
+                                    "%u pipelines ready — keep the app open",
+                                    ctx->zone, ctx->built + ctx->gateCached240);
+                                IOS_ShaderProgress(text240, -1.0f);
+                                FillWaitWhileBackgrounded(ctx->zone);
+                            } else {
+                                FillShowProgress(ctx->zone);
+                                FillProgressCadence(ctx);
+                            }
                         }
                     }
                 }
@@ -1852,6 +1904,47 @@ bool FillEnumerateZone(const char *zone, bool collectPrecompile) {
     return flushed && ctx.failed == 0;
 }
 
+
+// FPS240 map gate: enumerate every resident material, all decl/stride
+// variants, build into pipeline cache before gameplay resumes.
+// Building screen with Hamza phrase; archive flushed at end.
+extern "C" void Metal_PrebuildGate240(const char *map) {
+    FillCtx ctx;
+    ctx.device = FillDevice();
+    ctx.zone = map ? map : "?";
+    ctx.gate240 = true;
+    std::unordered_set<uint64_t> seen;
+    ctx.gateSeen240 = &seen;
+    ctx.startMs = Sys_Milliseconds();
+    ctx.lastProgressLogMs = ctx.startMs;
+    MetalShaderCompileStats before, after;
+    Metal_GetShaderCompileStats(&before);
+    char text[384];
+    snprintf(text, sizeof(text),
+        "It may look stuck but it is not\n"
+        "Building shaders for %s — finishing before gameplay\n"
+        "By Hamza_focuses — updates on GitHub: github.com/kin137069-lgtm/bazomba-ios\n"
+        "Keep the app open", ctx.zone);
+    IOS_ShaderProgress(text, -1.0f);
+    Metal_SetArchiveFillActive(true);
+    const unsigned enumerated =
+        DB_EnumerateMaterialsForArchiveFill(&FillMaterialCallback, &ctx);
+    Metal_SetArchiveFillActive(false);
+    Metal_FlushShaderCache();
+    Metal_GetShaderCompileStats(&after);
+    IOS_DiagNote("fps240: gateEnum map=%s materials=%u enumerated=%u candidates=%u deduped=%u built=%u cached=%u failed=%u skippedPasses=%u archiveHits=%u archiveMisses=%u pipeSize=%u seconds=%.1f build=240",
+                 ctx.zone, ctx.materials, enumerated, ctx.candidates,
+                 ctx.deduped, ctx.built, ctx.gateCached240, ctx.failed,
+                 ctx.skippedPasses, after.archiveHits - before.archiveHits,
+                 after.archiveMisses - before.archiveMisses,
+                 Metal_PipelineCacheSize240(),
+                 (double)(Sys_Milliseconds() - ctx.startMs) / 1000.0);
+    IOS_Verdict(150, "fps240", ctx.failed ? "FAIL" : "ARMED",
+        "gateEnumMap=%s,deduped=%u,built=%u,cached=%u,failed=%u,pipeSize=%u,compileInGame=0,build=240",
+        ctx.zone, ctx.deduped, ctx.built, ctx.gateCached240, ctx.failed,
+        Metal_PipelineCacheSize240());
+}
+
 bool FillCollectsPrecompile(const char *zone) {
     return strcmp(zone, "builtins") == 0 || strcmp(zone, "frontend") == 0 ||
            strcmp(zone, "common") == 0 || strcmp(zone, "common_zombie") == 0;
@@ -1991,6 +2084,10 @@ void FillFusedZone(const char *zone) {
 // compile is a source-cache hit (~0.1-1.5 ms); a draw that beats the
 // worker compiles synchronously at the same cost, no overlay.
 void StartBackgroundPrecompile() {
+    // FPS240: no background compile that can run into gameplay.
+    // First-launch building + map gate compile everything before play.
+    Metal_Log("fps240: background precompile disabled compileInGame=0 build=240");
+    return;
     static std::atomic<bool> s_started{false};
     if (s_started.exchange(true, std::memory_order_acq_rel)) return;
     char path[1024];
