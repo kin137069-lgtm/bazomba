@@ -90,6 +90,7 @@ std::unordered_set<const void *> &Metal_TextureSet();
 
 // --- Cross-module entry points (see the file header for owners) --------
 bool Metal_CompileShader(MetalShader *sh, id<MTLDevice> device);
+unsigned Metal_ShaderTokenCount(const DWORD *tok); // fps239 hash without compiling
 // Phase 2: clamped bloom constants, defined in rb_postfx.cpp
 // (RB_SetBloomConstants stores them; the per-compile Metal_Log in
 // metal_shader.mm cannot see them). Declared here, not in a header,
@@ -1747,6 +1748,22 @@ extern "C" void Metal_Dips203Counts(unsigned *maxConc, unsigned *maxPend) {
 static std::mutex s_pipeAsyncMutex202;
 static std::unordered_set<uint64_t> s_pipePending202;
 static std::unordered_map<uint64_t, id<MTLRenderPipelineState>> s_pipeDone202;
+// FPS239 (build 239, item 149): ONE bounded compile lane shared by
+// async draw pipelines, journal replay and shader precompile. The
+// 238 temple log proved the old shape: replay's 8ms slice checked
+// its budget only AFTER building one archive-miss pipeline, and one
+// build costs ~100ms, so Zombies ran 6-14fps (frameMs 80-167) for
+// as long as replay had tuples, on any device. Nothing that can
+// compile may run on the engine/render thread in game context now.
+static dispatch_semaphore_t Metal_CompileLane239(void) {
+    static dispatch_semaphore_t sem = dispatch_semaphore_create(2);
+    return sem;
+}
+static std::atomic<unsigned> s_replayPending239{0}, s_replayBuilt239{0},
+    s_replayFailed239{0}, s_shaderBg239{0}, s_shaderBgSkip239{0};
+static std::mutex s_shaderBgMutex239;
+static std::unordered_set<uint64_t> s_shaderBgPending239, s_shaderBgDone239,
+    s_shaderBgFailed239;
 
 static bool Metal_MakePipeJob202(MetalDeviceState *state, MetalPipeJob202 &job)
 {
@@ -1913,8 +1930,17 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
             s_pipeAsyncSkip202.fetch_add(1, std::memory_order_relaxed);
             return 0;
         }
-        if (s_pipePending202.size() >= 256)
-            return -1; // queue full: synchronous fallback
+        if (s_pipePending202.size() >= 256) {
+            // FPS239: queue full in game = skip draw, NEVER the old
+            // synchronous fallback (one build ~100ms = one 10fps frame).
+            char qmap[64]; const char *qctx = "menu";
+            Metal_CurrentMapAndContext(qmap, sizeof(qmap), &qctx);
+            if (strcmp(qctx, "game") == 0 && !Metal_ArchiveFillActive()) {
+                s_pipeAsyncSkip202.fetch_add(1, std::memory_order_relaxed);
+                return 0;
+            }
+            return -1;
+        }
     }
     char map[64]; const char *context = "menu";
     Metal_CurrentMapAndContext(map, sizeof(map), &context);
@@ -1946,9 +1972,7 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
         @autoreleasepool {
             // DIPS203: at most 2 concurrent compiles at utility QoS
             // so a new-area burst cannot steal frame CPU (FPS252).
-            static dispatch_semaphore_t s_pipeSem203 =
-                dispatch_semaphore_create(2);
-            dispatch_semaphore_wait(s_pipeSem203, DISPATCH_TIME_FOREVER);
+            dispatch_semaphore_wait(Metal_CompileLane239(), DISPATCH_TIME_FOREVER);
             unsigned conc203 = s_pipeConc203.fetch_add(1, std::memory_order_relaxed) + 1;
             unsigned prevMax203 = s_pipeMaxConc203.load(std::memory_order_relaxed);
             while (conc203 > prevMax203 &&
@@ -1971,7 +1995,7 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
             s_pipeAsyncPending202.fetch_sub(1, std::memory_order_relaxed);
             s_pipeAsyncReady202.fetch_add(1, std::memory_order_relaxed);
             s_pipeConc203.fetch_sub(1, std::memory_order_relaxed);
-            dispatch_semaphore_signal(s_pipeSem203);
+            dispatch_semaphore_signal(Metal_CompileLane239());
         }
     });
     return 0;
@@ -2010,23 +2034,69 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
             char map234[64]; const char *ctx234 = "menu";
             Metal_CurrentMapAndContext(map234, sizeof(map234), &ctx234);
             const bool game234 = strcmp(ctx234, "game") == 0 && !Metal_ArchiveFillActive();
-            static double s_win234 = 0; static double s_spent234 = 0;
-            static unsigned s_skip234 = 0;
-            const double now234 = CFAbsoluteTimeGetCurrent();
-            if (now234 - s_win234 >= 0.016) { s_win234 = now234; s_spent234 = 0; }
             MetalShader *sh234[2] = { lvs, lps };
             for (int i234 = 0; i234 < 2; ++i234) {
                 MetalShader *sh = sh234[i234];
                 if (!sh || sh->compiled || sh->compileFailed || !sh->bytecode) continue;
-                if (game234 && s_spent234 >= 0.002) {
-                    if ((++s_skip234 % 500) == 1)
-                        Metal_Log("drop234: shader compile budget skip n=%u map=%s build=234", s_skip234, map234);
-                    return false;
+                if (game234) {
+                    // FPS239: NEVER compile a shader synchronously in
+                    // game. drop234's 2ms budget could not preempt a
+                    // single ~50-170ms compile (238 photo: "Compiled
+                    // 57 shaders" over 6fps Zombies). Hash is cheap;
+                    // precompile by hash on the bounded lane (thread-
+                    // safe, outside g_shaderMutex), skip this draw
+                    // (pop-in), and once done the sync path below is
+                    // a fn-cache hit. Only a hash with no cached
+                    // source (never swept by building) falls through
+                    // to one synchronous compile, logged.
+                    const unsigned tc239 = Metal_ShaderTokenCount(sh->bytecode);
+                    if (!tc239) { sh->compileFailed = true; return false; }
+                    uint64_t h239 = Metal_Fnv1a(sh->bytecode, tc239 * sizeof(DWORD));
+                    const uint8_t stage239 = sh->isPixel ? 1 : 0;
+                    h239 = Metal_Fnv1a(&stage239, 1, h239);
+                    bool done239 = false, failed239 = false, queue239 = false;
+                    {
+                        std::lock_guard<std::mutex> lock(s_shaderBgMutex239);
+                        done239 = s_shaderBgDone239.count(h239) != 0;
+                        failed239 = s_shaderBgFailed239.count(h239) != 0;
+                        if (!done239 && !failed239 &&
+                            !s_shaderBgPending239.count(h239)) {
+                            s_shaderBgPending239.insert(h239);
+                            queue239 = true;
+                        }
+                    }
+                    if (!done239 && !failed239) {
+                        if (queue239) {
+                            id<MTLDevice> dev239 = state->device;
+                            const bool pix239 = sh->isPixel;
+                            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                                @autoreleasepool {
+                                    dispatch_semaphore_wait(Metal_CompileLane239(), DISPATCH_TIME_FOREVER);
+                                    const bool ok239 = Metal_PrecompileShaderHash(h239, pix239, dev239);
+                                    dispatch_semaphore_signal(Metal_CompileLane239());
+                                    std::lock_guard<std::mutex> lock(s_shaderBgMutex239);
+                                    s_shaderBgPending239.erase(h239);
+                                    if (ok239) s_shaderBgDone239.insert(h239);
+                                    else s_shaderBgFailed239.insert(h239);
+                                }
+                            });
+                            const unsigned n239 = s_shaderBg239.fetch_add(1, std::memory_order_relaxed) + 1;
+                            if (n239 == 1 || (n239 % 100) == 0)
+                                IOS_DiagNote("fps239: shaderBgQueued=%u map=%s syncGameCompiles=0 build=239", n239, map234);
+                        }
+                        s_shaderBgSkip239.fetch_add(1, std::memory_order_relaxed);
+                        return false;
+                    }
+                    if (failed239) {
+                        static std::atomic<unsigned> s_noSrc239{0};
+                        const unsigned n239 = s_noSrc239.fetch_add(1, std::memory_order_relaxed) + 1;
+                        if (n239 == 1 || (n239 % 100) == 0)
+                            IOS_DiagNote("fps239: shaderNoCachedSource=%u map=%s oneSyncCompile=1 build=239", n239, map234);
+                    }
                 }
                 double t203 = CFAbsoluteTimeGetCurrent();
                 if (Metal_CompileShader(sh, state->device)) ++s_compiledOnUse;
                 const double dt234 = CFAbsoluteTimeGetCurrent() - t203;
-                s_spent234 += dt234;
                 g_shaderOnUseUs203.fetch_add((uint64_t)(dt234 * 1e6),
                     std::memory_order_relaxed);
             }
@@ -2182,6 +2252,8 @@ void Metal_MaybeJournalReplayImpl(void)
         std::snprintf(s_activeMap, sizeof(s_activeMap), "%s", map);
         s_tuples = tuples; s_count = count; s_idx = 0;
         s_built = s_cached = s_failed = s_skipped = 0;
+        s_replayBuilt239.store(0, std::memory_order_relaxed);
+        s_replayFailed239.store(0, std::memory_order_relaxed);
         s_replayMsAccum = 0;
         s_midBefore = s_midgameBuilds.load(std::memory_order_relaxed);
         s_replay201Active.store(1, std::memory_order_relaxed);
@@ -2202,65 +2274,104 @@ void Metal_MaybeJournalReplayImpl(void)
     MetalDeviceState *state = Metal_GetCurrentDeviceState();
     if (!state || !state->device)
         return;
+    // FPS239: replay NEVER builds on this thread. Enqueue tuples to
+    // the bounded compile lane (2 concurrent, utility QoS, shared
+    // with async draw pipelines); finished pipelines land in the
+    // done map and drain into the LRU on the render thread exactly
+    // like dips202. Engine thread work per call is only cheap
+    // cache/pending checks, capped by count and a 2ms budget, and
+    // enqueueing pauses while 128 jobs are pending so a 1910-tuple
+    // journal cannot flood memory or steal frame CPU on any device.
     const double sliceT0 = CFAbsoluteTimeGetCurrent();
-    const double budgetSec = 0.008;
     s_replay201Slices.fetch_add(1, std::memory_order_relaxed);
-    while (s_idx < s_count) {
+    int enqueued239 = 0;
+    while (s_idx < s_count && enqueued239 < 64 &&
+           s_replayPending239.load(std::memory_order_relaxed) < 128) {
         const int i = s_idx++;
-        @autoreleasepool {
-            const MetalJournalTuple &t = s_tuples[i];
-            if (std::strcmp(t.map, s_activeMap) != 0 &&
-                std::strcmp(t.map, "frontend") != 0 &&
-                std::strcmp(t.map, "?") != 0) {
-                ++s_skipped;
+        const MetalJournalTuple t = s_tuples[i]; // copy: bg owns it
+        if (std::strcmp(t.map, s_activeMap) != 0 &&
+            std::strcmp(t.map, "frontend") != 0 &&
+            std::strcmp(t.map, "?") != 0) {
+            ++s_skipped;
+        } else {
+            const uint64_t key = Metal_PipelineKeyFromFields(
+                t.vsHash, t.psHash, t.declHash, t.strides,
+                t.colorFmt, t.depthFmt, t.blendEnable,
+                t.srcRGB, t.dstRGB, t.opRGB, t.srcA, t.dstA, t.opA,
+                t.writeMask);
+            bool known239 = s_pipelineCache.find(key) != s_pipelineCache.end();
+            if (!known239) {
+                std::lock_guard<std::mutex> lock(s_pipeAsyncMutex202);
+                known239 = s_pipePending202.count(key) != 0 ||
+                           s_pipeDone202.find(key) != s_pipeDone202.end();
+                if (!known239) s_pipePending202.insert(key);
+            }
+            if (known239) {
+                ++s_cached;
             } else {
-                const uint64_t key = Metal_PipelineKeyFromFields(
-                    t.vsHash, t.psHash, t.declHash, t.strides,
-                    t.colorFmt, t.depthFmt, t.blendEnable,
-                    t.srcRGB, t.dstRGB, t.opRGB, t.srcA, t.dstA, t.opA,
-                    t.writeMask);
-                if (s_pipelineCache.find(key) != s_pipelineCache.end()) {
-                    ++s_cached;
-                } else {
-                    id<MTLFunction> vsFn = nil, psFn = nil;
-                    if (!Metal_FunctionForHash(t.vsHash, false, state->device, &vsFn) ||
-                        !Metal_FunctionForHash(t.psHash, true, state->device, &psFn)) {
-                        ++s_failed;
-                    } else {
-                        MetalVertexDecl decl;
-                        Metal_BuildVertexDeclFromElements(&decl, t.declElements, t.declCount);
-                        MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
-                            vsFn, psFn, &decl, t.strides,
-                            (MTLPixelFormat)t.colorFmt, (MTLPixelFormat)t.depthFmt,
-                            t.blendEnable, t.srcRGB, t.dstRGB, t.opRGB,
-                            t.srcA, t.dstA, t.opA, t.writeMask);
-                        if (!desc) { ++s_failed; }
-                        else {
-                            NSError *err = nil;
-                            id<MTLRenderPipelineState> pipe =
-                                Metal_CreateRenderPipeline(state->device, desc, &err);
-                            if (pipe) {
-                                Metal_PipelineCacheInsert(key, pipe);
-                                ++s_built;
-                            } else {
-                                ++s_failed;
+                ++enqueued239;
+                s_replayPending239.fetch_add(1, std::memory_order_relaxed);
+                s_pipeAsyncPending202.fetch_add(1, std::memory_order_relaxed);
+                id<MTLDevice> dev239 = state->device;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    @autoreleasepool {
+                        dispatch_semaphore_wait(Metal_CompileLane239(), DISPATCH_TIME_FOREVER);
+                        id<MTLRenderPipelineState> pipe = nil;
+                        id<MTLFunction> vsFn = nil, psFn = nil;
+                        if (Metal_FunctionForHash(t.vsHash, false, dev239, &vsFn) &&
+                            Metal_FunctionForHash(t.psHash, true, dev239, &psFn)) {
+                            MetalVertexDecl decl;
+                            Metal_BuildVertexDeclFromElements(&decl, t.declElements, t.declCount);
+                            MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
+                                vsFn, psFn, &decl, t.strides,
+                                (MTLPixelFormat)t.colorFmt, (MTLPixelFormat)t.depthFmt,
+                                t.blendEnable, t.srcRGB, t.dstRGB, t.opRGB,
+                                t.srcA, t.dstA, t.opA, t.writeMask);
+                            if (desc) {
+                                NSError *err = nil;
+                                pipe = Metal_CreateRenderPipeline(dev239, desc, &err);
                             }
                         }
+                        dispatch_semaphore_signal(Metal_CompileLane239());
+                        {
+                            std::lock_guard<std::mutex> lock(s_pipeAsyncMutex202);
+                            s_pipePending202.erase(key);
+                            s_pipeDone202[key] = pipe;
+                        }
+                        if (pipe) s_replayBuilt239.fetch_add(1, std::memory_order_relaxed);
+                        else s_replayFailed239.fetch_add(1, std::memory_order_relaxed);
+                        s_pipeAsyncPending202.fetch_sub(1, std::memory_order_relaxed);
+                        s_pipeAsyncReady202.fetch_add(1, std::memory_order_relaxed);
+                        s_replayPending239.fetch_sub(1, std::memory_order_relaxed);
                     }
-                }
+                });
             }
         }
-        if (CFAbsoluteTimeGetCurrent() - sliceT0 >= budgetSec)
+        if (CFAbsoluteTimeGetCurrent() - sliceT0 >= 0.002)
             break;
     }
     s_replayMsAccum += (CFAbsoluteTimeGetCurrent() - sliceT0) * 1000.0;
     s_replay201Idx.store((unsigned)s_idx, std::memory_order_relaxed);
-    if (s_idx < s_count) {
+    if (s_idx < s_count ||
+        s_replayPending239.load(std::memory_order_relaxed) > 0) {
         if ((s_idx % 200) < 20)
-            IOS_DiagNote("zombie201: replay progress map=%s idx=%d/%d built=%u cached=%u failed=%u build=201",
-                         s_activeMap, s_idx, s_count, s_built, s_cached, s_failed);
+            IOS_DiagNote("fps239: replayBg map=%s idx=%d/%d built=%u cached=%u failed=%u pending=%u engineSliceMs=%.2f build=239",
+                         s_activeMap, s_idx, s_count,
+                         s_replayBuilt239.load(std::memory_order_relaxed), s_cached,
+                         s_replayFailed239.load(std::memory_order_relaxed),
+                         s_replayPending239.load(std::memory_order_relaxed),
+                         (CFAbsoluteTimeGetCurrent() - sliceT0) * 1000.0);
         return;
     }
+    s_built = s_replayBuilt239.load(std::memory_order_relaxed);
+    s_failed = s_replayFailed239.load(std::memory_order_relaxed);
+    IOS_DiagNote("fps239: replayBgDone map=%s built=%u cached=%u failed=%u skipped=%u engineMs=%.0f syncBuilds=0 build=239",
+                 s_activeMap, s_built, s_cached, s_failed, s_skipped, s_replayMsAccum);
+    IOS_Verdict(149, "fps239", s_failed ? "FAIL" : "PASS",
+        "map=%s built=%u cached=%u failed=%u replaySyncBuilds=0 shaderBg=%u shaderBgSkip=%u build=239",
+        s_activeMap, s_built, s_cached, s_failed,
+        s_shaderBg239.load(std::memory_order_relaxed),
+        s_shaderBgSkip239.load(std::memory_order_relaxed));
     free(s_tuples); s_tuples = nullptr;
     const int count = s_count; s_count = s_idx = 0;
     s_replay201Active.store(0, std::memory_order_relaxed);
