@@ -1999,19 +1999,37 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
         MetalShader *lps = state->pixelShader ? Metal_Unwrap<MetalShader>(state->pixelShader) : nullptr;
         // DIPS203/DROPLOG203: time synchronous shader compile-on-use
         // (new-area first use) so drop lines can name it as cause.
-        if (lvs && !lvs->compiled && !lvs->compileFailed && lvs->bytecode) {
-            double t203 = CFAbsoluteTimeGetCurrent();
-            if (Metal_CompileShader(lvs, state->device)) ++s_compiledOnUse;
-            g_shaderOnUseUs203.fetch_add(
-                (uint64_t)((CFAbsoluteTimeGetCurrent() - t203) * 1e6),
-                std::memory_order_relaxed);
-        }
-        if (lps && !lps->compiled && !lps->compileFailed && lps->bytecode) {
-            double t203 = CFAbsoluteTimeGetCurrent();
-            if (Metal_CompileShader(lps, state->device)) ++s_compiledOnUse;
-            g_shaderOnUseUs203.fetch_add(
-                (uint64_t)((CFAbsoluteTimeGetCurrent() - t203) * 1e6),
-                std::memory_order_relaxed);
+        // Build 234 item141 drop234: first play of a new map compiled
+        // hundreds of shaders synchronously on first use (Hamza Nacht
+        // start drop; log compiledOnUse=682, first game second 56.9fps).
+        // In game context budget sync shader compile to 2ms per 16ms
+        // window; draws needing an uncompiled shader skip (pop-in,
+        // same trade as dips202 async pipelines) and retry next frame.
+        // Menu/loading keep synchronous compile exactly.
+        {
+            char map234[64]; const char *ctx234 = "menu";
+            Metal_CurrentMapAndContext(map234, sizeof(map234), &ctx234);
+            const bool game234 = strcmp(ctx234, "game") == 0 && !Metal_ArchiveFillActive();
+            static double s_win234 = 0; static double s_spent234 = 0;
+            static unsigned s_skip234 = 0;
+            const double now234 = CFAbsoluteTimeGetCurrent();
+            if (now234 - s_win234 >= 0.016) { s_win234 = now234; s_spent234 = 0; }
+            MetalShader *sh234[2] = { lvs, lps };
+            for (int i234 = 0; i234 < 2; ++i234) {
+                MetalShader *sh = sh234[i234];
+                if (!sh || sh->compiled || sh->compileFailed || !sh->bytecode) continue;
+                if (game234 && s_spent234 >= 0.002) {
+                    if ((++s_skip234 % 500) == 1)
+                        Metal_Log("drop234: shader compile budget skip n=%u map=%s build=234", s_skip234, map234);
+                    return false;
+                }
+                double t203 = CFAbsoluteTimeGetCurrent();
+                if (Metal_CompileShader(sh, state->device)) ++s_compiledOnUse;
+                const double dt234 = CFAbsoluteTimeGetCurrent() - t203;
+                s_spent234 += dt234;
+                g_shaderOnUseUs203.fetch_add((uint64_t)(dt234 * 1e6),
+                    std::memory_order_relaxed);
+            }
         }
     }
     // PIPECACHE: memory-warning trim, performed here on the render

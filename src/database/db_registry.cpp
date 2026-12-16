@@ -3878,8 +3878,14 @@ void __cdecl DB_LoadXAssets(XZoneInfo *zoneInfo, unsigned int zoneCount, int syn
     int language; // [esp+4h] [ebp-324h] BYREF
     unsigned int k; // [esp+8h] [ebp-320h]
     int maxZones; // [esp+Ch] [ebp-31Ch]
-    XZoneInfo locZoneInfo[10]; // [esp+10h] [ebp-318h] BYREF
-    char zoneName[10][64]; // [esp+88h] [ebp-2A0h] BYREF
+    // Build 234 item139 mp234zones: MP frontend set grew to 5 zones
+    // (233 added en_code_post_gfx_mp); retail maxZones=10 assert
+    // zoneCount*2<maxZones trapped on MULTIPLAYER yes (Hamza 233 log
+    // kisakblack-fcb56d81, DB_LoadXAssets<-Com_LoadUiFastFile).
+    // Expansion appends at most one companion per zone, so 32 holds
+    // every caller (largest set 5) with headroom.
+    XZoneInfo locZoneInfo[32];
+    char zoneName[32][64];
     unsigned int count; // [esp+310h] [ebp-18h]
     XZone *zone; // [esp+314h] [ebp-14h]
     unsigned int j; // [esp+318h] [ebp-10h]
@@ -4043,8 +4049,8 @@ void __cdecl DB_LoadXAssets(XZoneInfo *zoneInfo, unsigned int zoneCount, int syn
     if ( sync )
         DB_ArchiveAssets();
 
-    maxZones = 10;
-    if ( 2 * zoneCount >= 0xA
+    maxZones = 32; // build234 mp234zones
+    if ( 2 * zoneCount >= 32
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\database\\db_registry.cpp",
                     4783,

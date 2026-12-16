@@ -10751,6 +10751,38 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                     String = Dvar_GetString(item->dvar);
                     I_strncpyz(lowerCaseName, String, 64);
                     I_strlwr(lowerCaseName);
+                    // Build 234 item140 thumb234: WaW zombie mission-select
+                    // thumbnails painted white (Hamza photo Nacht). The
+                    // cod5 map names have no *_mini material; the mini
+                    // materials ship as loadscreen_zombie_<map>_mini in
+                    // patch.kbz. Alias cod5 names to them, and log each
+                    // loadscreen name once so the next log proves which
+                    // material the menu asked for.
+                    {
+                        static char s_thumb234Seen[16][64]; static int s_thumb234Count;
+                        if (strstr(lowerCaseName, "loadscreen") || strstr(lowerCaseName, "zombie_cod5"))
+                        {
+                            bool seen234 = false;
+                            for (int i234 = 0; i234 < s_thumb234Count; ++i234)
+                                if (!strcmp(s_thumb234Seen[i234], lowerCaseName)) seen234 = true;
+                            if (!seen234 && s_thumb234Count < 16)
+                            {
+                                I_strncpyz(s_thumb234Seen[s_thumb234Count++], lowerCaseName, 64);
+                                Com_Printf(14, "thumb234: style5 dvar=%s material=%s build=234\n",
+                                    item->dvar ? item->dvar : "?", lowerCaseName);
+                            }
+                        }
+                        const char *cod5 = strstr(lowerCaseName, "zombie_cod5_");
+                        if (cod5)
+                        {
+                            char alias234[64];
+                            Com_sprintf(alias234, sizeof(alias234), "%.*szombie_%s",
+                                (int)(cod5 - lowerCaseName), lowerCaseName, cod5 + 12);
+                            if (!strstr(alias234, "_mini"))
+                                I_strncat(alias234, sizeof(alias234), "_mini");
+                            I_strncpyz(lowerCaseName, alias234, 64);
+                        }
+                    }
                     item->window.background = Material_RegisterHandle(lowerCaseName, item->imageTrack);
                 }
                 else if ( item->type == 2 && LODWORD(item->typeData.textDef->textRect[0].x) )
