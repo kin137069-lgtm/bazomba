@@ -1229,61 +1229,34 @@ Material *__cdecl Material_RegisterHandle(char *name, int imageTrack)
         // cod5 full -> zombie mini/full. Log once per name.
         if (strstr(name, "zombie_cod5_"))
         {
-            // Build 236 item146 thumb236: still white on 235. Root
-            // proven on disk: loadscreen_zombie_cod5_<map> materials
-            // EXIST in patch.kbz (so 235's IsDefault early-return kept
-            // them) but no loadscreen_zombie_cod5_<map>.iwi image
-            // exists in any iwd -- the images ship as
-            // loadscreen_zombie_<map>[ _mini].iwi in iw_25. A material
-            // with a missing image paints white. Always alias cod5
-            // names to the zombie_<map> material, never return the
-            // cod5 material itself.
-            Material *m235 = Material_Register(name, imageTrack);
-            // Build 237 item147 thumb237: 236 log proved exact request
-            // preview_zombie_cod5_<map>; its alt preview_zombie_<map>
-            // and loadscreen_preview_zombie_<map> do not exist
-            // (altDefault=1), so 236 returned the white preview
-            // material. The real material is loadscreen_zombie_cod5_
-            // <map> in patch.kbz (kbzdump t6), textured with
-            // loadscreen_zombie_<map> 1024 image in iw_25. Swap the
-            // preview_ prefix for loadscreen_, keep cod5.
-            if (!strncmp(name, "preview_", 8))
-            {
-                char ls237[96];
-                snprintf(ls237, sizeof(ls237), "loadscreen_%s", name + 8);
-                Material *a237 = Material_Register(ls237, imageTrack);
-                static char seen237[8][96]; static int seen237n;
-                bool dup237=false;
-                for(int i=0;i<seen237n;++i) if(!strcmp(seen237[i],name)) dup237=true;
-                if(!dup237 && seen237n<8){ snprintf(seen237[seen237n++],96,"%s",name);
-                    Com_Printf(14, "thumb237: name=%s alt=%s altDefault=%d origDefault=%d verdict item=147 name=thumb237 result=ARMED build=237\n", name, ls237, Material_IsDefault(a237)?1:0, Material_IsDefault(m235)?1:0); }
-                if (!Material_IsDefault(a237)) return a237;
-            }
-            const char *cod5 = strstr(name, "zombie_cod5_");
-            char alt235[96];
-            snprintf(alt235, sizeof(alt235), "%.*szombie_%s",
-                     (int)(cod5 - name), name, cod5 + 12);
-            Material *a235 = Material_Register(alt235, imageTrack);
-            if (Material_IsDefault(a235) && !strstr(alt235, "loadscreen_"))
-            {
-                char ls236[96];
-                snprintf(ls236, sizeof(ls236), "loadscreen_%s", alt235);
-                Material *c236 = Material_Register(ls236, imageTrack);
-                if (!Material_IsDefault(c236)) { a235 = c236; snprintf(alt235, sizeof(alt235), "%s", ls236); }
-            }
-            if (Material_IsDefault(a235) && !strstr(alt235, "_mini"))
-            {
-                char mini235[96];
-                snprintf(mini235, sizeof(mini235), "%s_mini", alt235);
-                Material *b235 = Material_Register(mini235, imageTrack);
-                if (!Material_IsDefault(b235)) a235 = b235;
-            }
-            static char seen235[8][96]; static int seen235n;
-            bool dup235=false;
-            for(int i=0;i<seen235n;++i) if(!strcmp(seen235[i],name)) dup235=true;
-            if(!dup235 && seen235n<8){ snprintf(seen235[seen235n++],96,"%s",name);
-                Com_Printf(14, "thumb236: name=%s alt=%s altDefault=%d verdict item=146 name=thumb236 result=ARMED build=236\n", name, alt235, Material_IsDefault(a235)?1:0); }
-            return Material_IsDefault(a235) ? m235 : a235;
+            // Build 238 item148 thumb238: root proven from 237 log.
+            // preview_zombie_cod5_<map> EXISTS in patch.kbz textured
+            // with loadscreen_zombie_<map>_mini (256, iw_25), and
+            // loadscreen_zombie_cod5_<map> exists textured with the
+            // 1024 loadscreen image -- both painted white because
+            // ios_freeload freed every loadscreen* image at frontend
+            // load (freed 29, 25 MB) and menu paint never reloads a
+            // freed image. Working previews (cosmodrome/coast/temple/
+            // moon) use zombie_cosmo/zombie_coast/... images, never
+            // freed. Fix is in R_FreeLoadImageCB: *_mini thumbnails
+            // stay resident. Return the ORIGINAL preview material
+            // (237's loadscreen alias reverted); log its texture
+            // image + whether the GPU texture is present.
+            Material *m238 = Material_Register(name, imageTrack);
+            static char seen238[8][96]; static int seen238n;
+            bool dup238=false;
+            for(int i=0;i<seen238n;++i) if(!strcmp(seen238[i],name)) dup238=true;
+            if(!dup238 && seen238n<8){ snprintf(seen238[seen238n++],96,"%s",name);
+                const char *img238="?"; int tex238=-1, w238=0, h238=0;
+                if (m238 && m238->textureCount && m238->textureTable
+                    && m238->textureTable[0].u.image) {
+                    GfxImage *im238 = m238->textureTable[0].u.image;
+                    img238 = im238->name ? im238->name : "?";
+                    tex238 = im238->texture.basemap ? 1 : 0;
+                    w238 = im238->width; h238 = im238->height;
+                }
+                Com_Printf(14, "thumb238: name=%s image=%s %dx%d texPresent=%d origDefault=%d verdict item=148 name=thumb238 result=ARMED build=238\n", name, img238, w238, h238, tex238, Material_IsDefault(m238)?1:0); }
+            return m238;
         }
         return Material_Register(name, imageTrack);
     }

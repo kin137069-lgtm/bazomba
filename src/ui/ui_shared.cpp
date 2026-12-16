@@ -10772,16 +10772,12 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                                     item->dvar ? item->dvar : "?", lowerCaseName);
                             }
                         }
-                        const char *cod5 = strstr(lowerCaseName, "zombie_cod5_");
-                        if (cod5)
-                        {
-                            char alias234[64];
-                            Com_sprintf(alias234, sizeof(alias234), "%.*szombie_%s",
-                                (int)(cod5 - lowerCaseName), lowerCaseName, cod5 + 12);
-                            if (!strstr(alias234, "_mini"))
-                                I_strncat(alias234, sizeof(alias234), "_mini");
-                            I_strncpyz(lowerCaseName, alias234, 64);
-                        }
+                        // Build 238 item148 thumb238: 234 alias removed.
+                        // It rewrote preview_zombie_cod5_<map> to
+                        // preview_zombie_<map>_mini, a material that
+                        // does not exist. The original preview material
+                        // exists; its mini image was being freed by
+                        // ios_freeload (fixed in r_image.cpp).
                     }
                     item->window.background = Material_RegisterHandle(lowerCaseName, item->imageTrack);
                 }

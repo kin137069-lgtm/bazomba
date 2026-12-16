@@ -1313,6 +1313,7 @@ struct R_FreeLoadImagesCtx
     const char *exclude; // exact image name to keep, or NULL
     int total;   // fix-30: images the callback actually saw (enumeration proof)
     int matched; // fix-30: images matching loadscreen/_load before the 256 cap
+    int keptMini238; // thumb238: *_mini thumbnails kept resident
 };
 
 static void R_FreeLoadImageCB(GfxImage *image, void *data)
@@ -1326,6 +1327,19 @@ static void R_FreeLoadImageCB(GfxImage *image, void *data)
     if (strstr(image->name, "loadscreen") == NULL
         && strstr(image->name, "_load") == NULL)
         return;
+    // Build 238 item148 thumb238: *_mini images are the zombie
+    // mission-select thumbnails (preview_zombie_cod5_<map> materials
+    // are textured with loadscreen_zombie_<map>_mini). Freeing them
+    // here painted the WaW thumbnails white -- menu paint never
+    // reloads a freed image (237 log: freeload freed 29 loadscreen
+    // images at frontend load, thumb237 material existed, still
+    // white; working previews use zombie_cosmo etc, not loadscreen,
+    // so they were never freed). 256x256, keep them resident.
+    { size_t n238 = strlen(image->name);
+      if (n238 > 5 && strcmp(image->name + n238 - 5, "_mini") == 0) {
+          ctx->keptMini238++;
+          return;
+      } }
     ctx->matched++;
     if (ctx->count < 256)
         ctx->list[ctx->count++] = image;
@@ -1338,6 +1352,7 @@ void __cdecl R_FreeLoadImagesExcept(const char *exclude)
     ctx.exclude = exclude;
     ctx.total = 0;
     ctx.matched = 0;
+    ctx.keptMini238 = 0;
     // RAMTRICKS3: R_EnumImages saw 0 images (pre-Metal fix-31 proof);
     // R_GetImageList (DB_EnumXAssets) sees thousands. Without this the
     // CA_ACTIVE/memwarn freeload triggers freed nothing.
@@ -1358,8 +1373,8 @@ void __cdecl R_FreeLoadImagesExcept(const char *exclude)
     // total is ~0 the enumeration is broken; if matched is 0 the
     // trash is not resident yet (or already gone); if matched > freed
     // the free itself is failing.
-    Com_Printf(0, "ios_freeload: saw %d images, matched %d trash, freed %d (%ld KB)\n",
-               ctx.total, ctx.matched, freed, freedBytes / 1024);
+    Com_Printf(0, "ios_freeload: saw %d images, matched %d trash, freed %d (%ld KB) keptMini238=%d verdict item=148 name=thumb238 result=ARMED build=238\n",
+               ctx.total, ctx.matched, freed, freedBytes / 1024, ctx.keptMini238);
     IOS_DiagNote("freeload: saw %d matched %d freed %d (%ld KB)%s",
                  ctx.total, ctx.matched, freed, freedBytes / 1024,
                  exclude ? " (load start, kept new map's loadscreen)" : " (after map load)");
