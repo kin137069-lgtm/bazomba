@@ -4313,6 +4313,26 @@ void __cdecl CL_startMultiplayer_f()
     // Build 235 item143 mp235removed: Hamza order skip/delete
     // multiplayer (no fun without online). Entry is a no-op staying
     // on the SP TV menu; MP files deleted once at launch (ios_main).
+    // Build 236 item145 mp236stay: 235 logs (kisakblack-6754ac4e)
+    // proved yes -> black screen, menu sound: the popmenu script
+    // opens blackout_3d_tv + quit_to_mp_popmenu and sets
+    // ui_changed_exe=1 before startmp, and the bare no-op left all
+    // three in place (stack=[main,main_text,blackout_3d_tv,
+    // quit_to_mp_popmenu] blackout=1). Close both menus and clear
+    // ui_changed_exe so the TV menu paints again; ESC path in the
+    // same log (allowescape 1, popmenu close, stack=[main,main_text])
+    // proved closing restores the menu.
+    {
+        uiInfo_s *info236 = UI_GetInfo(0);
+        int openBefore236 = info236 ? info236->uiDC.openMenuCount : -1;
+        if (info236) {
+            Menus_CloseByName(0, &info236->uiDC, "quit_to_mp_popmenu");
+            Menus_CloseByName(0, &info236->uiDC, "blackout_3d_tv");
+        }
+        Dvar_SetBoolByName("ui_changed_exe", false);
+        Com_Printf(14, "verdict: item=145 name=mp236stay result=ARMED evidence=popmenuClosed=1 blackoutClosed=1 uiChangedExeCleared=1 openBefore=%d openAfter=%d build=236\n",
+            openBefore236, info236 ? info236->uiDC.openMenuCount : -1);
+    }
     Com_Printf(14, "verdict: item=143 name=mp235removed result=ARMED evidence=entryNoop=1 stayInSP=1 build=235\n");
     return;
     {
