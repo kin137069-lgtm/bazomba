@@ -1229,13 +1229,28 @@ Material *__cdecl Material_RegisterHandle(char *name, int imageTrack)
         // cod5 full -> zombie mini/full. Log once per name.
         if (strstr(name, "zombie_cod5_"))
         {
+            // Build 236 item146 thumb236: still white on 235. Root
+            // proven on disk: loadscreen_zombie_cod5_<map> materials
+            // EXIST in patch.kbz (so 235's IsDefault early-return kept
+            // them) but no loadscreen_zombie_cod5_<map>.iwi image
+            // exists in any iwd -- the images ship as
+            // loadscreen_zombie_<map>[ _mini].iwi in iw_25. A material
+            // with a missing image paints white. Always alias cod5
+            // names to the zombie_<map> material, never return the
+            // cod5 material itself.
             Material *m235 = Material_Register(name, imageTrack);
-            if (!Material_IsDefault(m235)) return m235;
             const char *cod5 = strstr(name, "zombie_cod5_");
             char alt235[96];
             snprintf(alt235, sizeof(alt235), "%.*szombie_%s",
                      (int)(cod5 - name), name, cod5 + 12);
             Material *a235 = Material_Register(alt235, imageTrack);
+            if (Material_IsDefault(a235) && !strstr(alt235, "loadscreen_"))
+            {
+                char ls236[96];
+                snprintf(ls236, sizeof(ls236), "loadscreen_%s", alt235);
+                Material *c236 = Material_Register(ls236, imageTrack);
+                if (!Material_IsDefault(c236)) { a235 = c236; snprintf(alt235, sizeof(alt235), "%s", ls236); }
+            }
             if (Material_IsDefault(a235) && !strstr(alt235, "_mini"))
             {
                 char mini235[96];
@@ -1247,7 +1262,7 @@ Material *__cdecl Material_RegisterHandle(char *name, int imageTrack)
             bool dup235=false;
             for(int i=0;i<seen235n;++i) if(!strcmp(seen235[i],name)) dup235=true;
             if(!dup235 && seen235n<8){ snprintf(seen235[seen235n++],96,"%s",name);
-                Com_Printf(14, "thumb235: name=%s alt=%s altDefault=%d build=235\n", name, alt235, Material_IsDefault(a235)?1:0); }
+                Com_Printf(14, "thumb236: name=%s alt=%s altDefault=%d verdict item=146 name=thumb236 result=ARMED build=236\n", name, alt235, Material_IsDefault(a235)?1:0); }
             return Material_IsDefault(a235) ? m235 : a235;
         }
         return Material_Register(name, imageTrack);
