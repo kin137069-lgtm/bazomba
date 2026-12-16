@@ -1222,7 +1222,36 @@ Material *__cdecl Material_RegisterHandle(char *name, int imageTrack)
     if ( g_alwaysUseDefaultMaterial && rgp.defaultMaterial )
         return rgp.defaultMaterial;
     if ( *name )
+    {
+        // Build 235 item142 thumb235: WaW zombie thumbnails still white
+        // on 234 (style-5 alias never fired in Hamza log). Fallback
+        // chain here covers every menu path: cod5 mini -> zombie mini,
+        // cod5 full -> zombie mini/full. Log once per name.
+        if (strstr(name, "zombie_cod5_"))
+        {
+            Material *m235 = Material_Register(name, imageTrack);
+            if (!Material_IsDefault(m235)) return m235;
+            const char *cod5 = strstr(name, "zombie_cod5_");
+            char alt235[96];
+            snprintf(alt235, sizeof(alt235), "%.*szombie_%s",
+                     (int)(cod5 - name), name, cod5 + 12);
+            Material *a235 = Material_Register(alt235, imageTrack);
+            if (Material_IsDefault(a235) && !strstr(alt235, "_mini"))
+            {
+                char mini235[96];
+                snprintf(mini235, sizeof(mini235), "%s_mini", alt235);
+                Material *b235 = Material_Register(mini235, imageTrack);
+                if (!Material_IsDefault(b235)) a235 = b235;
+            }
+            static char seen235[8][96]; static int seen235n;
+            bool dup235=false;
+            for(int i=0;i<seen235n;++i) if(!strcmp(seen235[i],name)) dup235=true;
+            if(!dup235 && seen235n<8){ snprintf(seen235[seen235n++],96,"%s",name);
+                Com_Printf(14, "thumb235: name=%s alt=%s altDefault=%d build=235\n", name, alt235, Material_IsDefault(a235)?1:0); }
+            return Material_IsDefault(a235) ? m235 : a235;
+        }
         return Material_Register(name, imageTrack);
+    }
     else
         return rgp.defaultMaterial;
 }

@@ -4310,6 +4310,11 @@ void __cdecl CL_startMultiplayer_f()
     // Build 206 item101 mpconvert206: convert MP .ff -> kbz on the
     // phone first (progress overlay, skip done, resume-safe). If the
     // MP files are missing/failed, stay in SP -- never black-screen.
+    // Build 235 item143 mp235removed: Hamza order skip/delete
+    // multiplayer (no fun without online). Entry is a no-op staying
+    // on the SP TV menu; MP files deleted once at launch (ios_main).
+    Com_Printf(14, "verdict: item=143 name=mp235removed result=ARMED evidence=entryNoop=1 stayInSP=1 build=235\n");
+    return;
     {
         if (!IOS_MpConvertIfNeeded()) {
             Com_Printf(14, "verdict: item=101 name=mpconvert206 result=FAIL evidence=stayInSP=1 switchToMP=0 build=206\n");

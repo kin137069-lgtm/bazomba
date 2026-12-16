@@ -1382,6 +1382,68 @@ static void BO1SelectDataRoot(void) {
     IOS_Verdict(26, "data-root", bestScore >= 60 ? "PASS" : "ARMED",
                 "selected=%s score=%d docs=%s build=BLACKFIX", s_gameDir, bestScore, s_docsDir);
 }
+
+// Build 235 item144 mpdelete235: Hamza order delete multiplayer
+// unwanted things incl kbz, once for him, MP removed from future
+// builds (entry no-op item143). Deletes ONLY MP zone files:
+// *_mp.ff/.kbz, mp_*.ff/.kbz, en_mp_*.ff/.kbz under kbz/ and zone/
+// recursively. SP/Zombies/main/players/metal untouched. Marker
+// makes it once-only; idempotent if interrupted (no marker).
+static bool BO1IsMpZoneFile235(const char *name) {
+    size_t n = strlen(name);
+    bool ext = (n > 3 && (!strcasecmp(name+n-3, ".ff") || !strcasecmp(name+n-4, ".kbz")));
+    if (!ext) return false;
+    if (!strncasecmp(name, "mp_", 3) || !strncasecmp(name, "en_mp_", 6)) return true;
+    const char *dot = strrchr(name, '.');
+    return dot && dot - name >= 3 && !strncasecmp(dot-3, "_mp", 3);
+}
+static void BO1DeleteMp235Dir(const char *dir, int depth,
+                              unsigned *files, long long *bytes, unsigned *fails) {
+    if (depth > 4) return;
+    DIR *d = opendir(dir); if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char path[1400]; snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        struct stat st; if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) { BO1DeleteMp235Dir(path, depth+1, files, bytes, fails); continue; }
+        if (!BO1IsMpZoneFile235(e->d_name)) continue;
+        if (unlink(path) == 0) { ++*files; *bytes += (long long)st.st_size; }
+        else ++*fails;
+    }
+    closedir(d);
+}
+static void BO1DeleteMultiplayer235(const char *gameDir) {
+    char marker[1400];
+    snprintf(marker, sizeof(marker), "%s/.bazomba-mp235-deleted", gameDir);
+    struct stat mst;
+    if (stat(marker, &mst) == 0) {
+        IOS_Verdict(144, "mpdelete235", "PASS", "alreadyDone=1 deletedThisLaunch=0 build=235");
+        return;
+    }
+    IOS_ShaderProgress("Removing multiplayer files...\n\nCampaign and Zombies are not touched.", -1.0f);
+    unsigned files = 0, fails = 0; long long bytes = 0;
+    const char *subs[] = {"kbz", "zone"};
+    for (const char *sub : subs) {
+        char dir[1400], found[1400];
+        if (BO1FindCaseInsensitive(gameDir, sub, found, sizeof(found), NULL)) {
+            snprintf(dir, sizeof(dir), "%s", found);
+            BO1DeleteMp235Dir(dir, 0, &files, &bytes, &fails);
+        }
+    }
+    int markerOk = 0;
+    if (fails == 0) {
+        FILE *mf = fopen(marker, "w");
+        if (mf) { fprintf(mf, "mp235 deletedFiles=%u deletedBytes=%lld\n", files, bytes);
+                  markerOk = (fclose(mf) == 0) ? 1 : 0; }
+    }
+    IOS_DiagNote("mpdelete235: deletedFiles=%u deletedBytes=%lld fails=%u marker=%d build=235",
+                 files, bytes, fails, markerOk);
+    IOS_Verdict(144, "mpdelete235", fails == 0 ? "PASS" : "ARMED",
+                "alreadyDone=0 deletedFiles=%u deletedBytes=%lld fails=%u markerWritten=%d spTouched=0 build=235",
+                files, bytes, fails, markerOk);
+}
+
 extern "C" void IOS_DataInventoryGate(const char *gameDir) {
     int waitedSec = 0;
     for (;;) {
@@ -1394,6 +1456,7 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
             // requires a restart (never returns that launch); later
             // launches pass straight through.
             if (!BO1Storage181FirstLaunch(gameDir)) return;
+            BO1DeleteMultiplayer235(gameDir); // build235 item144
             IOS_ShaderProgress(nullptr, -1.0f);
             IOS_DiagNote("errpop: verdict=%s missing=0 waitedSec=%d", waitedSec?"PASS":"ARMED", waitedSec);
             IOS_Verdict(15, "missing-popup", waitedSec ? "PASS" : "ARMED",
