@@ -1223,6 +1223,13 @@ void Metal_PipelineCacheInsert(uint64_t key, id<MTLRenderPipelineState> pipeline
 }
 
 // FPS240 gate exports (metal_prewarm.mm enumeration inserts into cache).
+extern "C" uint64_t Metal_PipelineKey240(uint64_t vs, uint64_t ps, uint64_t decl,
+    const unsigned strides[3], uint32_t colorFmt, uint32_t depthFmt,
+    bool blendEnable, uint32_t srcRGB, uint32_t dstRGB, uint32_t opRGB,
+    uint32_t srcA, uint32_t dstA, uint32_t opA, uint32_t writeMask) {
+    return Metal_PipelineKeyFromFields(vs, ps, decl, strides, colorFmt,
+        depthFmt, blendEnable, srcRGB, dstRGB, opRGB, srcA, dstA, opA, writeMask);
+}
 extern "C" bool Metal_PipelineCacheContains240(uint64_t key) {
     return s_pipelineCache.find(key) != s_pipelineCache.end();
 }
