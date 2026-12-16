@@ -1438,8 +1438,16 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
         }
         std::sort(ents.begin(), ents.end(),
                   [](const Ent &a, const Ent &b) { return a.mtime > b.mtime; });
-        const size_t kKeep = 16;
-        const size_t kLoad = 4; // RAMTRICKS: load newest 4 only; older stay on disk, journal+main archives cover residue
+        const size_t kKeep = 32;
+        // FPS239: segments now rotate every 128 adds (~5MB), so load
+        // the newest 16 small segments. Old shape (512-add ~21MB
+        // segments, newest 4, 32MB total cap) decayed coverage every
+        // session: Hamza's 238 log skipped a 31,704,960-byte prior
+        // archive outright and loaded only 7,694,432 bytes, so
+        // Shangri-La (played many times) recompiled 605 archive
+        // misses. Per-file 24MB poison cap and footprint gate stay
+        // exactly; only small-segment count/total rise.
+        const size_t kLoad = 16;
         long long totalBytes = 0;
         long long skippedBytes = 0;
         unsigned skippedPriors = 0;
@@ -1505,7 +1513,7 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
                           baseName, ents[i].bytes, fpBefore);
                 continue;
             }
-            if (ents[i].bytes > 24000000ll || totalBytes + ents[i].bytes > 32000000ll) {
+            if (ents[i].bytes > 24000000ll || totalBytes + ents[i].bytes > 64000000ll) {
                 ++skippedPriors; skippedBytes += ents[i].bytes;
                 Metal_Log("blackarchive: prior archive skipped bytes=%lld capBytes=24000000 totalBytes=%lld footprintMB=%llu build=171",
                           ents[i].bytes, totalBytes, fpBefore);
@@ -1547,7 +1555,7 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             Metal_Log("shader cache: %zu prior session archive(s) loaded read-only (%lld bytes total)",
                       g_priorSessionArchives.size(), totalBytes);
         IOS_Verdict(44, "black-archive", "PASS",
-                    "loadedPriors=%zu,loadedBytes=%lld,skippedPriors=%u,skippedBytes=%lld,capBytes=24000000,quarantine=%s,footprintMB=%llu,buildingNeverSkip=1,build=171",
+                    "loadedPriors=%zu,loadedBytes=%lld,skippedPriors=%u,skippedBytes=%lld,capBytes=24000000,totalCapBytes=64000000,segmentAdds=128,quarantine=%s,footprintMB=%llu,buildingNeverSkip=1,build=239",
                     g_priorSessionArchives.size(), totalBytes,
                     skippedPriors, skippedBytes,
                     quarantinedName[0] ? quarantinedName : "none",
@@ -1839,7 +1847,7 @@ bool Metal_MaybeSerializeArchive(bool force) {
             return false;
         }
     } else {
-        if (dirtyTotal < (Metal_ArchiveFillActive() ? 4096u : 512u))
+        if (dirtyTotal < 128u) // FPS239 small segments, fill too
             return false;
         struct stat sst;
         const long long archiveBytes =
@@ -1848,9 +1856,7 @@ bool Metal_MaybeSerializeArchive(bool force) {
                 ? (long long)sst.st_size : 0;
         const long long archiveMB = archiveBytes > 0
             ? archiveBytes / (1024 * 1024) : 0;
-        long long threshold = archiveMB * 128;
-        if (threshold < 512) threshold = 512;
-        if (threshold > 8192) threshold = 8192;
+        long long threshold = 128; // FPS239: ~5MB segments always loadable
         g_lastThreshold = threshold; g_lastArchiveMB = archiveMB;
         if ((long long)dirtyTotal < threshold) return false;
         if (g_lastSerializeFailed &&
