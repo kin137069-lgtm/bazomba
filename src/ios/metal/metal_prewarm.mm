@@ -886,10 +886,11 @@ struct FillState {
 
 uint64_t FillZoneListHash(const std::vector<std::string> &zones) {
     uint64_t h = 14695981039346656037ull;
-    // FPS240: enumeration v2 (all decl types x all stride variants).
-    // Hash change invalidates old fill marker/manifest once, so every
-    // install re-runs complete building; sweep/source cache untouched.
-    h = PrewarmFnv1a("fill240-v2\n", 10, h);
+    // FPS241: build240 hash bump invalidated completed building and
+    // forced a silent black-screen journal replay at launch (Hamza
+    // logs 2efcb5a9: decision=build-fill, draws=0, stack=[], 0 FPS).
+    // Enumeration v2 stays for fresh building + map gate, but a
+    // completed install is never invalidated again.
     for (const std::string &z : zones) {
         h = PrewarmFnv1a(z.data(), z.size(), h);
         h = PrewarmFnv1a("\n", 1, h);
@@ -1688,7 +1689,17 @@ void FillMaterialCallback(Material *mat, void *ctxPtr) {
                             ctx->sinceCandidateCheck = 0;
                             ++g_fvDedupChecks;
                             if (!ctx->gate240) FillProgressCadence(ctx);
-                            else FillWaitWhileBackgrounded(ctx->zone);
+                            else {
+                                char text240[384];
+                                snprintf(text240, sizeof(text240),
+                                    "It may look stuck but it is not\n"
+                                    "Building shaders for %s — finishing before gameplay\n"
+                                    "By Hamza_focuses — updates on GitHub: github.com/kin137069-lgtm/bazomba-ios\n"
+                                    "%u pipelines ready — keep the app open",
+                                    ctx->zone, ctx->built + ctx->gateCached240);
+                                IOS_ShaderProgress(text240, -1.0f);
+                                FillWaitWhileBackgrounded(ctx->zone);
+                            }
                         }
                         const DWORD pairWm = pairs[f].wmOverride >= 0 ? (DWORD)pairs[f].wmOverride : writeMask;
                         const bool isPairTech2 = techType==2 && pairs[f].color==MTLPixelFormatB5G6R5Unorm;
@@ -2163,7 +2174,27 @@ int Metal_ReplayJournalTuples(void) {
     }
     id<MTLDevice> device = FillDevice();
     unsigned built = 0, skipped = 0, failed = 0;
+    // FPS241: journal replay is building; it must paint the building
+    // screen, never run silent behind a black screen.
+    {
+        char text[384];
+        snprintf(text, sizeof(text),
+            "It may look stuck but it is not\n"
+            "Building all shaders — finishing before the menu\n"
+            "By Hamza_focuses — updates on GitHub: github.com/kin137069-lgtm/bazomba-ios\n"
+            "Journal 0/%d — keep the app open", count);
+        IOS_ShaderProgress(text, 0.0f);
+    }
     for (int i = 0; i < count; ++i) {
+        if (i > 0 && (i % 32) == 0) {
+            char text[384];
+            snprintf(text, sizeof(text),
+                "It may look stuck but it is not\n"
+                "Building all shaders — finishing before the menu\n"
+                "By Hamza_focuses — updates on GitHub: github.com/kin137069-lgtm/bazomba-ios\n"
+                "Journal %d/%d — keep the app open", i, count);
+            IOS_ShaderProgress(text, (float)i / (float)count);
+        }
         // RAMTRICKS5: journal replay is ungated compile churn; stop
         // above 1700 MB, enumeration covers the residue this launch.
         if (i > 0 && (i % 32) == 0 && IOS_RamCapCleanNow("journal") >= 1700) {
@@ -2391,6 +2422,20 @@ extern "C" void Metal_PrewarmAllZones(void) {
     }
     bool sweepTerminal = sweepPending == 0;
     bool fillTerminal = fillPending == 0;
+    // FPS241 heal: build240 deleted the fill marker when its hash
+    // bump made the manifest unreadable. A terminal manifest +
+    // adequate assets is completed building; restore the marker
+    // instead of rebuilding on a black screen.
+    if (!fillMarker && fillSt.headerValid && fillTerminal && assetsAdequate) {
+        if (FILE *mf = fopen(fillMarkerPath, "wb")) {
+            fputs("done\n", mf); fclose(mf);
+            fillMarker = true; fillClaim = true;
+            Metal_Log("fps241: fill marker restored terminalManifest=1 assetsAdequate=1 build=241");
+            IOS_DiagNote("fps241: fill marker restored build=241");
+            IOS_Verdict(151, "fps241restore", "PASS",
+                "fillMarkerRestored=1,terminalManifest=1,assetsAdequate=1,blackLaunch=0,build=241");
+        }
+    }
 
     { // FIRSTHEAL: see helper comment. Runs before any archive load.
         char stamp[1200];
