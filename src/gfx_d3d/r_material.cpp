@@ -1239,6 +1239,26 @@ Material *__cdecl Material_RegisterHandle(char *name, int imageTrack)
             // names to the zombie_<map> material, never return the
             // cod5 material itself.
             Material *m235 = Material_Register(name, imageTrack);
+            // Build 237 item147 thumb237: 236 log proved exact request
+            // preview_zombie_cod5_<map>; its alt preview_zombie_<map>
+            // and loadscreen_preview_zombie_<map> do not exist
+            // (altDefault=1), so 236 returned the white preview
+            // material. The real material is loadscreen_zombie_cod5_
+            // <map> in patch.kbz (kbzdump t6), textured with
+            // loadscreen_zombie_<map> 1024 image in iw_25. Swap the
+            // preview_ prefix for loadscreen_, keep cod5.
+            if (!strncmp(name, "preview_", 8))
+            {
+                char ls237[96];
+                snprintf(ls237, sizeof(ls237), "loadscreen_%s", name + 8);
+                Material *a237 = Material_Register(ls237, imageTrack);
+                static char seen237[8][96]; static int seen237n;
+                bool dup237=false;
+                for(int i=0;i<seen237n;++i) if(!strcmp(seen237[i],name)) dup237=true;
+                if(!dup237 && seen237n<8){ snprintf(seen237[seen237n++],96,"%s",name);
+                    Com_Printf(14, "thumb237: name=%s alt=%s altDefault=%d origDefault=%d verdict item=147 name=thumb237 result=ARMED build=237\n", name, ls237, Material_IsDefault(a237)?1:0, Material_IsDefault(m235)?1:0); }
+                if (!Material_IsDefault(a237)) return a237;
+            }
             const char *cod5 = strstr(name, "zombie_cod5_");
             char alt235[96];
             snprintf(alt235, sizeof(alt235), "%.*szombie_%s",
