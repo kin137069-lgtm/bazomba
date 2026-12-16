@@ -1383,12 +1383,13 @@ static void BO1SelectDataRoot(void) {
                 "selected=%s score=%d docs=%s build=BLACKFIX", s_gameDir, bestScore, s_docsDir);
 }
 
-// Build 235 item144 mpdelete235: Hamza order delete multiplayer
-// unwanted things incl kbz, once for him, MP removed from future
-// builds (entry no-op item143). Deletes ONLY MP zone files:
-// *_mp.ff/.kbz, mp_*.ff/.kbz, en_mp_*.ff/.kbz under kbz/ and zone/
-// recursively. SP/Zombies/main/players/metal untouched. Marker
-// makes it once-only; idempotent if interrupted (no marker).
+// Build 235 item144 mpdelete235, build 244 item155 mpdelete244:
+// Hamza order delete multiplayer unwanted things; kbz deletion was
+// ONCE for Hamza only (done build 235, marker on his phone) and is
+// REMOVED from future/people builds. From 244 this deletes ONLY
+// MP zone .ff files under zone/ recursively, NEVER .kbz, never
+// kbz/. MP removed (entry no-op item143). SP/Zombies/main/players/
+// metal untouched. Marker makes it once-only; idempotent.
 static bool BO1IsMpZoneFile235(const char *name) {
     // Exact whitelist of the 64 proven MP zone stems (converted set
     // kbz-out-mp). Anything not on this list is NEVER deleted.
@@ -1459,7 +1460,7 @@ static bool BO1IsMpZoneFile235(const char *name) {
         "ui_viewer_mp"
     };
     const char *dot = strrchr(name, '.');
-    if (!dot || (strcasecmp(dot, ".ff") && strcasecmp(dot, ".kbz"))) return false;
+    if (!dot || strcasecmp(dot, ".ff")) return false; // 244: .ff only, kbz never
     size_t stemLen = (size_t)(dot - name);
     for (const char *stem : kMpStems235)
         if (strlen(stem) == stemLen && !strncasecmp(name, stem, stemLen)) return true;
@@ -1501,16 +1502,16 @@ static void BO1DeleteMultiplayer235(const char *gameDir) {
     snprintf(marker, sizeof(marker), "%s/.bazomba-mp235-deleted", gameDir);
     struct stat mst;
     if (stat(marker, &mst) == 0) {
-        IOS_Verdict(144, "mpdelete235", "PASS", "alreadyDone=1 deletedThisLaunch=0 build=235");
+        IOS_Verdict(155, "mpdelete244", "PASS", "alreadyDone=1 deletedThisLaunch=0 ffOnly=1 kbzDeleted=0 build=244");
         return;
     }
     if (!BO1SpGuard235(gameDir)) {
-        IOS_Verdict(144, "mpdelete235", "FAIL", "aborted=1 reason=sp-guard deletedFiles=0 build=235");
+        IOS_Verdict(155, "mpdelete244", "FAIL", "aborted=1 reason=sp-guard deletedFiles=0 ffOnly=1 kbzDeleted=0 build=244");
         return;
     }
     IOS_ShaderProgress("Removing multiplayer files...\n\nCampaign and Zombies are not touched.", -1.0f);
     unsigned files = 0, fails = 0; long long bytes = 0;
-    const char *subs[] = {"kbz", "zone"};
+    const char *subs[] = {"zone"}; // 244: zone/ only, kbz/ never scanned
     for (const char *sub : subs) {
         char dir[1400], found[1400];
         if (BO1FindCaseInsensitive(gameDir, sub, found, sizeof(found), NULL)) {
@@ -1527,8 +1528,8 @@ static void BO1DeleteMultiplayer235(const char *gameDir) {
     }
     IOS_DiagNote("mpdelete235: deletedFiles=%u deletedBytes=%lld fails=%u marker=%d build=235",
                  files, bytes, fails, markerOk);
-    IOS_Verdict(144, "mpdelete235", fails == 0 ? "PASS" : "ARMED",
-                "alreadyDone=0 deletedFiles=%u deletedBytes=%lld fails=%u markerWritten=%d spGuardAfter=%d spTouched=0 build=235",
+    IOS_Verdict(155, "mpdelete244", fails == 0 ? "PASS" : "ARMED",
+                "alreadyDone=0 deletedFiles=%u deletedBytes=%lld fails=%u markerWritten=%d spGuardAfter=%d spTouched=0 ffOnly=1 kbzDeleted=0 build=244",
                 files, bytes, fails, markerOk, spOkAfter ? 1 : 0);
 }
 
