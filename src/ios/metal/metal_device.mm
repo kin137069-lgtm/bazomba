@@ -64,6 +64,8 @@ extern "C" void IOS_Crumb200(int,int);
 #include <unordered_set>
 
 #include "metal_internal.h"
+#include "dropcause245.h" // build 245 cause logging only
+extern "C" void Metal_Encode192Counts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*); // DROP245
 #include <ios/ios_diag.h> // Phase 2: IOS_DiagSummary (both-log 1/s summaries)
 
 #include <gfx_d3d/r_rendertarget.h> // gfxRenderTargets (bloomdiag MIP3 dump)
@@ -1290,6 +1292,9 @@ std::atomic<bool> s_archiveFillActive{false};
 // compile to first pipeline use; building/fill stays eager.
 std::atomic<unsigned> s_lazyDeferred{0}, s_compiledOnUse{0}, s_eagerCompiled{0};
 std::atomic<unsigned> s_midgameBuilds{0};
+// DROP245: last midgamebuild material (rare; small mutex, log only).
+static std::mutex s_lastMidMat245Mutex;
+static char s_lastMidMat245[96] = "none";
 
 // Effective layout strides for a descriptor: live stride wins when both
 // live and the decl's summed stride are non-zero; otherwise the summed
@@ -1897,6 +1902,9 @@ static void Metal_FinishPipeJob202(const MetalPipeJob202 &job,
         if (!strcmp(job.reason,"evicted-repeat")) s_midEvicted.fetch_add(1, std::memory_order_relaxed);
         else s_midNewKey.fetch_add(1, std::memory_order_relaxed);
         const unsigned n = s_midgameBuilds.fetch_add(1, std::memory_order_acq_rel) + 1;
+        { std::lock_guard<std::mutex> lk245(s_lastMidMat245Mutex);
+          snprintf(s_lastMidMat245, sizeof(s_lastMidMat245), "%s",
+                   tuple.material ? tuple.material : "none"); } // DROP245
         Metal_Log("midgamebuild: n=%u kind=pipeline material=%s tech=%d pass=%d map=%s "
                   "vs=%016llx ps=%016llx decl=%016llx declType=%d strides=%u,%u,%u color=%u depth=%u "
                   "blend=%u,%u,%u,%u blendA=%u,%u,%u writeMask=%u ms=%.1f context=%s reason=%s",
@@ -3089,6 +3097,30 @@ void Metal_DiagSessionTotals(void)
 std::atomic<uint64_t> g_logPresentWaitUs{0};
 std::atomic<uint64_t> g_logSerializeUsTotal{0};
 std::atomic<uint64_t> g_logPipeBuildUs{0};
+// DROP245 (build 245, Hamza: cause logging, not the fix): split of
+// the present wait + per-cause drop counts. Logging only — these
+// counters never feed any rendering/FPS decision.
+std::atomic<uint64_t> g_logFrameSlotWaitUs245{0};
+std::atomic<uint64_t> g_logDrawableWaitUs245{0};
+static std::atomic<unsigned> s_dropCause245Counts[6] = {};
+static std::atomic<unsigned> s_dropCause245Total{0};
+static std::atomic<unsigned> s_cineDraws245{0};
+static std::atomic<double> s_cineLastDraw245{0};
+extern "C" void Metal_CineDraw245(unsigned *count, double *lastAgeSec) {
+    if (count) *count = s_cineDraws245.load(std::memory_order_relaxed);
+    double t = s_cineLastDraw245.load(std::memory_order_relaxed);
+    if (lastAgeSec) *lastAgeSec = t > 0 ? CFAbsoluteTimeGetCurrent() - t : -1;
+}
+static std::atomic<uint64_t> s_dropCause245WorstUnexplainedUs{0};
+extern "C" void Metal_DropCause245Counts(unsigned out[6], unsigned *total,
+                                         double *worstUnexplainedMs) {
+    if (out) for (int i = 0; i < 6; i++)
+        out[i] = s_dropCause245Counts[i].load(std::memory_order_relaxed);
+    if (total) *total = s_dropCause245Total.load(std::memory_order_relaxed);
+    if (worstUnexplainedMs) *worstUnexplainedMs =
+        s_dropCause245WorstUnexplainedUs.load(std::memory_order_relaxed) / 1000.0;
+}
+
 
 // LOGSYS: pipeline cache counts for the diag tick deltas.
 void Metal_GetPipelineCacheCounts(unsigned *hit, unsigned *miss,
@@ -3118,8 +3150,10 @@ void Metal_SessionSummaryLog(const char *event)
                base[0]?base:"none", sessBytes, st.archiveDirty, s_replayBuildsTotal, s_replayMsTotal, s_midNewKey.load(std::memory_order_relaxed), s_midEvicted.load(std::memory_order_relaxed));
       Metal_Log("%s", sessLine); IOS_DiagNote("%s", sessLine); }
     IOS_LogsysCount(4);
-    char sumLine[1024];
-    snprintf(sumLine, sizeof(sumLine), "sessionsum: event=%s uptimeSec=%.0f frames=%u presented=%u worstFrameMs=%.0f pipeHit=%u pipeMiss=%u pipeEvict=%u pipeDistinct=%u pipeSize=%zu pipeCap=%u archiveHits=%u archiveMisses=%u archiveAdds=%u archiveAddMs=%.0f serializeMs=%.0f presentWaitMs=%.0f midgameBuilds=%u archiveBytes=%lld",
+    char sumLine[1400];
+    unsigned dc245[6]; unsigned dcTotal245 = 0; double dcWorst245 = 0;
+    Metal_DropCause245Counts(dc245, &dcTotal245, &dcWorst245);
+    snprintf(sumLine, sizeof(sumLine), "sessionsum: event=%s uptimeSec=%.0f frames=%u presented=%u worstFrameMs=%.0f pipeHit=%u pipeMiss=%u pipeEvict=%u pipeDistinct=%u pipeSize=%zu pipeCap=%u archiveHits=%u archiveMisses=%u archiveAdds=%u archiveAddMs=%.0f serializeMs=%.0f presentWaitMs=%.0f midgameBuilds=%u archiveBytes=%lld dropCause245Total=%u dcSlot=%u dcDrawable=%u dcPipe=%u dcShader=%u dcSerialize=%u dcUnexplained=%u dcWorstUnexplainedMs=%.1f loggingOnly=1 fix=0 build=245",
               event,
               s_launchTime ? now - s_launchTime : 0.0,
               s_frameIndex, Metal_GetPresentedFrameCount(),
@@ -3133,7 +3167,9 @@ void Metal_SessionSummaryLog(const char *event)
               g_logSerializeUsTotal.load(std::memory_order_relaxed) / 1000.0,
               g_logPresentWaitUs.load(std::memory_order_relaxed) / 1000.0,
               s_midgameBuilds.load(std::memory_order_relaxed),
-              Metal_ShaderArchiveFileBytes());
+              Metal_ShaderArchiveFileBytes(),
+              dcTotal245, dc245[0], dc245[1], dc245[2], dc245[3],
+              dc245[4], dc245[5], dcWorst245);
     Metal_Log("%s", sumLine); IOS_DiagNote("%s", sumLine);
     { unsigned lc[5]; IOS_LogsysGet(lc);
       double worstMs = s_worstFrameUs / 1000.0;
@@ -3201,6 +3237,8 @@ void Metal_WaitForFrameSlot(MetalDeviceState *state)
     double waitMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
     g_logPresentWaitUs.fetch_add((uint64_t)(waitMs * 1000.0),
                                  std::memory_order_relaxed); // LOGSYS
+    g_logFrameSlotWaitUs245.fetch_add((uint64_t)(waitMs * 1000.0),
+                                      std::memory_order_relaxed); // DROP245
     if (waitMs > 100.0) {
         Metal_Log("frameslot: wait took %.0f ms frame=%u (slot starved — completion lost/delayed?)",
                   waitMs, s_frameIndex);
@@ -3441,6 +3479,8 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     double ndMs = (CFAbsoluteTimeGetCurrent() - ndStart) * 1000.0;
     g_logPresentWaitUs.fetch_add((uint64_t)(ndMs * 1000.0),
                                  std::memory_order_relaxed); // LOGSYS
+    g_logDrawableWaitUs245.fetch_add((uint64_t)(ndMs * 1000.0),
+                                     std::memory_order_relaxed); // DROP245
     if (ndMs > 250.0) IOS_NoteNextDrawableSlow();
     if (ndMs > 50.0) {
         static double s_lastNdLog = 0;
@@ -3514,7 +3554,14 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
                     char map[64]; const char *ctx = "menu";
                     Metal_CurrentMapAndContext(map, sizeof(map), &ctx);
                     IOS_LogsysCount(0);
-                    Metal_Log("framespike: frame=%u ms=%.0f map=%s context=%s pipeBuilds=%u buildMs=%.1f archiveAddMs=%.1f serializeMs=%.1f evicts=%u presentWaitMs=%.1f suppressed=%u suppWorstMs=%.0f suppBuildMs=%.1f suppWaitMs=%.1f replayMs=%.0f",
+                    DropCause245Phases phSpike245;
+                    phSpike245.presentWaitMs = (waitUs - s_lastWaitUs) / 1000.0;
+                    phSpike245.pipeBuildMs = (buildUs - s_lastBuildUs) / 1000.0;
+                    phSpike245.serializeMs = (serUs - s_lastSerUs) / 1000.0;
+                    phSpike245.archiveAddMs = (addUs - s_lastAddUs) / 1000.0;
+                    DropCause245Result rcSpike245 =
+                        DropCause245Classify(frameMs, phSpike245);
+                    Metal_Log("framespike: frame=%u ms=%.0f map=%s context=%s pipeBuilds=%u buildMs=%.1f archiveAddMs=%.1f serializeMs=%.1f evicts=%u presentWaitMs=%.1f suppressed=%u suppWorstMs=%.0f suppBuildMs=%.1f suppWaitMs=%.1f replayMs=%.0f cause245=%s measuredMs=%.1f unexplainedMs=%.1f loggingOnly=1 build=245",
                               s_frameIndex, frameMs, map, ctx,
                               s_pipeMisses - s_lastMiss,
                               (buildUs - s_lastBuildUs) / 1000.0,
@@ -3523,7 +3570,9 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
                               evict - s_lastEvict,
                               (waitUs - s_lastWaitUs) / 1000.0,
                               s_suppressed, s_suppWorstMs, s_suppBuildMs, s_suppWaitMs,
-                              s_replayMsTotal - s_lastReplayMsTotal);
+                              s_replayMsTotal - s_lastReplayMsTotal,
+                              rcSpike245.cause, rcSpike245.measuredMs,
+                              rcSpike245.unexplainedMs);
                     s_lastSpikeLog = now;
                     s_suppressed = 0; s_suppWorstMs = 0; s_suppBuildMs = 0; s_suppWaitMs = 0;
                 } else {
@@ -5235,12 +5284,24 @@ void Metal_NoteFramePresented(void)
     static unsigned s_lastQ203 = 0, s_lastComp203 = 0;
     static uint64_t s_lastBuildUs203 = 0, s_lastWaitUs203 = 0,
                     s_lastShaderUs203 = 0;
+    // DROP245 deltas (logging only).
+    static uint64_t s_lastSlotUs245 = 0, s_lastDrawUs245 = 0,
+                    s_lastSerUs245 = 0, s_lastAddUs245 = 0;
+    static unsigned s_lastMid245 = 0, s_lastPass245 = 0, s_lastBlit245 = 0;
     double intervalMs = s_lastPres203 ? (now203 - s_lastPres203) * 1000.0 : 0;
     unsigned q203 = s_pipeAsyncQ202.load(std::memory_order_relaxed);
     unsigned comp203 = s_compiledOnUse.load(std::memory_order_relaxed);
     uint64_t buildUs203 = g_logPipeBuildUs.load(std::memory_order_relaxed);
     uint64_t waitUs203 = g_logPresentWaitUs.load(std::memory_order_relaxed);
     uint64_t shaderUs203 = g_shaderOnUseUs203.load(std::memory_order_relaxed);
+    uint64_t slotUs245 = g_logFrameSlotWaitUs245.load(std::memory_order_relaxed);
+    uint64_t drawUs245 = g_logDrawableWaitUs245.load(std::memory_order_relaxed);
+    uint64_t serUs245 = g_logSerializeUsTotal.load(std::memory_order_relaxed);
+    uint64_t addUs245 = Metal_ArchiveAddUs245();
+    unsigned mid245 = s_midgameBuilds.load(std::memory_order_relaxed);
+    unsigned pass245 = 0, blit245 = 0, encDummy245 = 0;
+    Metal_Encode192Counts(&pass245, &blit245, &encDummy245, &encDummy245,
+                          &encDummy245, &encDummy245);
     if (intervalMs > 25.0 && s_lastPres203) {
         unsigned total203 = s_dropTotal203.fetch_add(1, std::memory_order_relaxed) + 1;
         if (now203 - s_lastLog203 < 0.1) {
@@ -5272,11 +5333,60 @@ void Metal_NoteFramePresented(void)
                 s_pipeAsyncPending202.load(std::memory_order_relaxed),
                 dComp, shaderMs, pipeMs, waitMs, thermal203, low203,
                 s_dropCoalesced203.load(std::memory_order_relaxed));
+            // DROP245 (build 245, cause logging ONLY, no fix): same
+            // interval, measured phases only. draws/asyncQ/thermal/
+            // memory are fields, never causes. archiveAddMs is a
+            // sub-field of pipeBuildMs (not double counted).
+            DropCause245Phases ph245;
+            ph245.frameSlotWaitMs = (slotUs245 - s_lastSlotUs245) / 1000.0;
+            ph245.drawableWaitMs = (drawUs245 - s_lastDrawUs245) / 1000.0;
+            ph245.pipeBuildMs = pipeMs;
+            ph245.shaderMs = shaderMs;
+            ph245.serializeMs = (serUs245 - s_lastSerUs245) / 1000.0;
+            ph245.archiveAddMs = (addUs245 - s_lastAddUs245) / 1000.0;
+            DropCause245Result rc245 =
+                DropCause245Classify(intervalMs, ph245);
+            s_dropCause245Counts[rc245.causeIndex].fetch_add(
+                1, std::memory_order_relaxed);
+            unsigned total245 = s_dropCause245Total.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+            uint64_t unexpUs245 = (uint64_t)(rc245.unexplainedMs * 1000.0);
+            uint64_t worst245 =
+                s_dropCause245WorstUnexplainedUs.load(std::memory_order_relaxed);
+            while (unexpUs245 > worst245 &&
+                   !s_dropCause245WorstUnexplainedUs.compare_exchange_weak(
+                       worst245, unexpUs245, std::memory_order_relaxed)) {}
+            unsigned long long fp245 = 0, av245 = 0, cp245 = 0;
+            IOS_DiagMemSnapshot245(&fp245, &av245, &cp245);
+            char lastMid245[96];
+            { std::lock_guard<std::mutex> lk245(s_lastMidMat245Mutex);
+              snprintf(lastMid245, sizeof(lastMid245), "%s", s_lastMidMat245); }
+            IOS_DiagNote("dropcause245: n=%u intervalMs=%.1f missedVsync=%d "
+                "cause=%s measuredMs=%.1f unexplainedMs=%.1f map=%s context=%s "
+                "draws=%u passes=%u blits=%u frameSlotWaitMs=%.1f "
+                "drawableWaitMs=%.1f presentWaitMs=%.1f pipeBuildMs=%.1f "
+                "archiveAddInPipeMs=%.1f shaderMs=%.1f serializeMs=%.1f "
+                "asyncQDelta=%u asyncPend=%u newPipeKeys=%u lastMidMat=%s "
+                "footprintMB=%llu availMB=%llu compressedMB=%llu "
+                "thermal=%d lowPower=%d coalesced=%u loggingOnly=1 fix=0 build=245",
+                total245, intervalMs, (int)(intervalMs / 16.7) - 1,
+                rc245.cause, rc245.measuredMs, rc245.unexplainedMs,
+                map203, ctx203, s_lastFrameDraws,
+                pass245 - s_lastPass245, blit245 - s_lastBlit245,
+                ph245.frameSlotWaitMs, ph245.drawableWaitMs, waitMs,
+                pipeMs, ph245.archiveAddMs, shaderMs, ph245.serializeMs,
+                dQ, s_pipeAsyncPending202.load(std::memory_order_relaxed),
+                mid245 - s_lastMid245, lastMid245, fp245, av245, cp245,
+                thermal203, low203,
+                s_dropCoalesced203.load(std::memory_order_relaxed));
         }
     }
     s_lastPres203 = now203; s_lastQ203 = q203; s_lastComp203 = comp203;
     s_lastBuildUs203 = buildUs203; s_lastWaitUs203 = waitUs203;
     s_lastShaderUs203 = shaderUs203;
+    s_lastSlotUs245 = slotUs245; s_lastDrawUs245 = drawUs245;
+    s_lastSerUs245 = serUs245; s_lastAddUs245 = addUs245;
+    s_lastMid245 = mid245; s_lastPass245 = pass245; s_lastBlit245 = blit245;
 }
 
 unsigned Metal_GetFrameIndex(void)
@@ -6707,6 +6817,11 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
     // still flash, remove cinematic from this gate, no stacking.
     const bool isCine = g_metalCurrentMaterialName
         && strcmp(g_metalCurrentMaterialName, "cinematic") == 0;
+    if (isCine) { // CUTEXIT245 logging only: cinematic picture drawn
+        s_cineDraws245.fetch_add(1, std::memory_order_relaxed);
+        s_cineLastDraw245.store(CFAbsoluteTimeGetCurrent(),
+                                std::memory_order_relaxed);
+    }
     if (g_metalCurrentTechType != 4 || !g_metalCurrentMaterialName
         || (!isCine && strcmp(g_metalCurrentMaterialName, "white") != 0)
         || primCount < 2 || primCount > 4

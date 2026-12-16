@@ -120,6 +120,11 @@ struct NxVoice {
 NxVoice s_voice[SND_MAX_VOICES];
 std::recursive_mutex s_lock;
 BinkAudioQueue *s_cinematicAudio;
+// CUTEXIT245 logging only: cinematic audio timeline state.
+std::atomic<unsigned> s_cineAttach245{0}, s_cineDetach245{0};
+std::atomic<unsigned> s_cineQueued245{0};
+std::atomic<uint64_t> s_cineLastMixNs245{0}, s_cineLastAttachNs245{0},
+    s_cineLastDetachNs245{0};
 
 // A WMA decoder per voice slot, kept across sounds (flushed when the next one
 // has the same rate and channels) and apart from NxVoice, which is cleared on
@@ -563,6 +568,8 @@ void mixInto(int16_t *out)
             if (pending <= NX_OUT_BUFFERS * NX_MIX_FRAMES)
                 queued = unsigned(pending);
             s_cinematicAudio->mix(s_mix, NX_MIX_FRAMES, queued, Sys_BinkTimeUs());
+            s_cineQueued245.store(queued, std::memory_order_relaxed);
+            s_cineLastMixNs245.store(iosNowNs(), std::memory_order_relaxed);
         }
     }
     if (running > s_peakRunning)
@@ -994,14 +1001,31 @@ bool Snd_AttachCinematicAudio(BinkAudioQueue *audio)
     if (s_cinematicAudio)
         return false;
     s_cinematicAudio = audio;
+    s_cineAttach245.fetch_add(1, std::memory_order_relaxed);
+    s_cineLastAttachNs245.store(iosNowNs(), std::memory_order_relaxed);
     return true;
 }
 
 void Snd_DetachCinematicAudio(BinkAudioQueue *audio)
 {
     Lock lock;
-    if (s_cinematicAudio == audio)
+    if (s_cinematicAudio == audio) {
         s_cinematicAudio = nullptr;
+        s_cineDetach245.fetch_add(1, std::memory_order_relaxed);
+        s_cineLastDetachNs245.store(iosNowNs(), std::memory_order_relaxed);
+    }
+}
+
+extern "C" void IOS_CineAudio245(int *attached, unsigned *queued,
+                                 double *mixAgeSec, unsigned *attachCount,
+                                 unsigned *detachCount) {
+    uint64_t now = iosNowNs();
+    if (attached) *attached = s_cinematicAudio ? 1 : 0;
+    if (queued) *queued = s_cineQueued245.load(std::memory_order_relaxed);
+    uint64_t lm = s_cineLastMixNs245.load(std::memory_order_relaxed);
+    if (mixAgeSec) *mixAgeSec = lm ? (now - lm) / 1e9 : -1;
+    if (attachCount) *attachCount = s_cineAttach245.load(std::memory_order_relaxed);
+    if (detachCount) *detachCount = s_cineDetach245.load(std::memory_order_relaxed);
 }
 
 extern "C++" {

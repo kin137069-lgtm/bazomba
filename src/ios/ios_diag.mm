@@ -51,6 +51,8 @@ extern "C" void Metal_Dips202Counts(unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Dips203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Drop203Counts(unsigned*,unsigned*);
 extern "C" int IOS_GetLocalClientConnectionState(int);
+extern "C" void Metal_CineDraw245(unsigned*, double*);
+extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
 extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
 extern "C" void IOS_Server201Stats(unsigned*,int*);
 extern "C" void IOS_Jump201Counts(unsigned*,unsigned*,int*);
@@ -185,6 +187,13 @@ static uint64_t s_lastInternalMB = 0;
 static uint64_t s_lastCompressedMB = 0;
 static uint64_t s_lastExternalMB = 0;
 static uint64_t s_lastMetalMB = 0;
+void IOS_DiagMemSnapshot245(unsigned long long *footprintMB,
+                            unsigned long long *availMB,
+                            unsigned long long *compressedMB) {
+    if (footprintMB) *footprintMB = s_lastFootprintMB;
+    if (availMB) *availMB = s_lastAvailMB;
+    if (compressedMB) *compressedMB = s_lastCompressedMB;
+}
 // fix-12 (fast RAM drain): the launch baseline for the growth deltas.
 // Set on the first diag tick; the ram line then shows how much the
 // footprint and the compressed memory grew SINCE LAUNCH, so the drain
@@ -976,10 +985,80 @@ extern "C" void IOS_FpsLogTick(void) {
     unsigned pipeQ202=0,pipeReady202=0,pipeSkip202=0,pipePend202=0;
     Metal_Dips202Counts(&pipeQ202,&pipeReady202,&pipeSkip202,&pipePend202);
     unsigned maxConc203=0,maxPend203=0,dropTotal203=0,dropCoal203=0;
+    // DROP245: per-second drop-cause counts (diff of cumulative).
+    unsigned dc245[6]={0,0,0,0,0,0}; unsigned dcTotal245=0; double dcWorst245=0;
+    Metal_DropCause245Counts(dc245,&dcTotal245,&dcWorst245);
+    static unsigned s_lastDc245[6]={0,0,0,0,0,0};
+    unsigned dDc245[6]; for(int i=0;i<6;i++){dDc245[i]=dc245[i]-s_lastDc245[i];s_lastDc245[i]=dc245[i];}
+
+    // CUTEXIT245 (build 245, Hamza photo 2026-12-16: exiting Campaign
+    // during a cutscene, picture vanished early, menu appeared, sound
+    // still playing — "Build a log to tell you not a fix"). Timeline
+    // only: movie flag, cinematic draws, cinematic audio, map/context.
+    // 1s state line ONLY in the transition window; events on change;
+    // FAIL verdict once per episode if menu is visible, cinematic
+    // picture stopped, and movie/audio still active. No gating change.
+    {
+        int movie245 = 0;
+        if (Dvar_FindVar("com_movieIsPlaying"))
+            movie245 = Dvar_GetBool("com_movieIsPlaying") ? 1 : 0;
+        unsigned cineCount245 = 0; double cineAge245 = -1;
+        Metal_CineDraw245(&cineCount245, &cineAge245);
+        int audAtt245 = 0; unsigned audQ245 = 0, audAttach245 = 0, audDetach245 = 0;
+        double audMixAge245 = -1;
+        IOS_CineAudio245(&audAtt245, &audQ245, &audMixAge245,
+                         &audAttach245, &audDetach245);
+        static int s_prevMovie245 = -1;
+        static unsigned s_prevCine245 = 0, s_prevAttachN245 = 0, s_prevDetachN245 = 0;
+        static char s_prevMap245[64] = "";
+        static double s_windowUntil245 = 0, s_episodeCineSeen245 = 0;
+        static int s_verdictFired245 = 0;
+        double now245 = CFAbsoluteTimeGetCurrent();
+        unsigned cineDelta245 = cineCount245 - s_prevCine245;
+        int menuVisible245 = (strcmp(mb, "frontend") == 0 || strcmp(mb, "?") == 0 ||
+                              mb[0] == 0) ? 1 : 0;
+        if (cineDelta245 > 0) { s_episodeCineSeen245 = 1; s_verdictFired245 = 0; }
+        if (s_prevMovie245 >= 0 && movie245 != s_prevMovie245) {
+            IOS_DiagNote("cutexit245: event=movieFlag %d->%d frame=%u map=%s context=%s cineDrawsLastSec=%u cineAgeSec=%.1f cineAudioAttached=%d cineAudioQueued=%u cineMixAgeSec=%.1f connstate=%d loggingOnly=1 fix=0 build=245",
+                s_prevMovie245, movie245, curF, mb, cx, cineDelta245, cineAge245,
+                audAtt245, audQ245, audMixAge245, conn201);
+            if (!movie245) s_windowUntil245 = now245 + 10.0;
+        }
+        if (s_prevMap245[0] && strcmp(s_prevMap245, mb) != 0) {
+            IOS_DiagNote("cutexit245: event=mapChange %s->%s frame=%u context=%s movieFlag=%d cineDrawsLastSec=%u cineAgeSec=%.1f cineAudioAttached=%d cineAudioQueued=%u cineMixAgeSec=%.1f connstate=%d loggingOnly=1 fix=0 build=245",
+                s_prevMap245, mb, curF, cx, movie245, cineDelta245, cineAge245,
+                audAtt245, audQ245, audMixAge245, conn201);
+            if (menuVisible245) s_windowUntil245 = now245 + 10.0;
+        }
+        if (audAttach245 != s_prevAttachN245 || audDetach245 != s_prevDetachN245) {
+            IOS_DiagNote("cutexit245: event=cineAudio attachCount=%u detachCount=%u attached=%d queued=%u mixAgeSec=%.1f frame=%u map=%s context=%s movieFlag=%d cineDrawsLastSec=%u loggingOnly=1 fix=0 build=245",
+                audAttach245, audDetach245, audAtt245, audQ245, audMixAge245,
+                curF, mb, cx, movie245, cineDelta245);
+            s_windowUntil245 = now245 + 10.0;
+        }
+        int audioActive245 = (audAtt245 && audMixAge245 >= 0 && audMixAge245 < 2.0) ? 1 : 0;
+        if (menuVisible245 && cineDelta245 == 0 && s_episodeCineSeen245 &&
+            (movie245 || audioActive245) && !s_verdictFired245) {
+            s_verdictFired245 = 1;
+            IOS_Verdict(157, "cutexit245", "FAIL",
+                "menuVisible=1 movieFlag=%d cineDrawsLastSec=0 secondsSinceCineDrawStopped=%.1f cineAudioAttached=%d cineAudioQueued=%u cineMixAgeSec=%.1f map=%s context=%s connstate=%d frame=%u loggingOnly=1 fix=0 build=245",
+                movie245, cineAge245, audAtt245, audQ245, audMixAge245,
+                mb, cx, conn201, curF);
+        }
+        if (movie245 || audAtt245 || cineDelta245 > 0 || now245 < s_windowUntil245) {
+            IOS_DiagNote("cutexit245: state frame=%u movieFlag=%d cineDrawsLastSec=%u cineAgeSec=%.1f menuVisible=%d map=%s context=%s cineAudioAttached=%d cineAudioQueued=%u cineMixAgeSec=%.1f connstate=%d loggingOnly=1 fix=0 build=245",
+                curF, movie245, cineDelta245, cineAge245, menuVisible245,
+                mb, cx, audAtt245, audQ245, audMixAge245, conn201);
+        }
+        s_prevMovie245 = movie245;
+        s_prevCine245 = cineCount245;
+        s_prevAttachN245 = audAttach245; s_prevDetachN245 = audDetach245;
+        snprintf(s_prevMap245, sizeof(s_prevMap245), "%s", mb);
+    }
     Metal_Dips203Counts(&maxConc203,&maxPend203);
     Metal_Drop203Counts(&dropTotal203,&dropCoal203);
     IOS_Jump201Counts(&jumpPress201,&jumpExec201,&jumpBlocked201);
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u glass200=%u serBgMs=%.1f serQ=%u connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u replayIdx=%u/%u replaySlices=%u worstFrameMs=%.1f panelMaxFps=%d comMaxfps=%d cadisable=%d jumpPressSprint=%u jumpExecuted=%u jumpBlocked=%d pipeAsyncQ=%u pipeAsyncReady=%u pipeAsyncSkip=%u pipeAsyncPend=%u pipeMaxConc203=%u pipeMaxPend203=%u dropTotal203=%u dropCoalesced203=%u build=212",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u glass200=%u serBgMs=%.1f serQ=%u connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u replayIdx=%u/%u replaySlices=%u worstFrameMs=%.1f panelMaxFps=%d comMaxfps=%d cadisable=%d jumpPressSprint=%u jumpExecuted=%u jumpBlocked=%d pipeAsyncQ=%u pipeAsyncReady=%u pipeAsyncSkip=%u pipeAsyncPend=%u pipeMaxConc203=%u pipeMaxPend203=%u dropTotal203=%u dropCoalesced203=%u dc245Slot=%u dc245Drawable=%u dc245Pipe=%u dc245Shader=%u dc245Serialize=%u dc245Unexplained=%u dc245Total=%u dc245WorstUnexplainedMs=%.1f loggingOnly=1 fix=0 build=245",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
@@ -987,7 +1066,7 @@ extern "C" void IOS_FpsLogTick(void) {
         (unsigned long long)s_lastInternalMB, (unsigned long long)s_lastCompressedMB,
         (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
         lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191(),
-        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201, maxFps, Dvar_GetInt("com_maxfps"), cadisable201, jumpPress201, jumpExec201, jumpBlocked201, pipeQ202, pipeReady202, pipeSkip202, pipePend202, maxConc203, maxPend203, dropTotal203, dropCoal203);
+        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201, maxFps, Dvar_GetInt("com_maxfps"), cadisable201, jumpPress201, jumpExec201, jumpBlocked201, pipeQ202, pipeReady202, pipeSkip202, pipePend202, maxConc203, maxPend203, dropTotal203, dropCoal203, dDc245[0], dDc245[1], dDc245[2], dDc245[3], dDc245[4], dDc245[5], dcTotal245, dcWorst245);
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
@@ -1021,7 +1100,9 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(95, "dips202", "ARMED", "asyncPipelineGame=1 probeGates251=1 pipeAsyncQ=%u pipeAsyncReady=%u pipeAsyncSkip=%u qualityCut=0 presentSkip=0 lag183=0 build=202", pipeQ202, pipeReady202, pipeSkip202);
         IOS_Verdict(96, "launch202", "ARMED", "splashStoryboard=1 splashInApp=1 splashMs=%.0f shaderSkip=0 build=202", s_splash202.load(std::memory_order_relaxed)*1000.0);
         IOS_Verdict(97, "dips203", "ARMED", "asyncConcCap2=1 asyncUtilityQoS=1 journalAllTuples=1 doneDrainLru=1 maxConc=%u maxPend=%u qualityCut=0 presentSkip=0 build=211", maxConc203, maxPend203);
-        IOS_Verdict(98, "droplog203", "ARMED", "everyDropOver25ms=1 causeClassified=1 coalesce10PerSec=1 dropTotal=%u build=211", dropTotal203); }
+        IOS_Verdict(98, "droplog203", "ARMED", "everyDropOver25ms=1 causeClassified=1 coalesce10PerSec=1 dropTotal=%u build=211", dropTotal203);
+        IOS_Verdict(156, "dropcause245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 measuredPhasesOnly=1 drawsNeverCause=1 asyncNeverCause=1 unexplainedShown=1 dropCause245Total=%u build=245", dcTotal245);
+        IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
       where, then unstick slots/drawable. Throttled to once per 10s.*/

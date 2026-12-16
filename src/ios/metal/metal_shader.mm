@@ -2557,6 +2557,14 @@ void Metal_GetArchiveCounts(unsigned *hits, unsigned *misses,
     if (addFails) *addFails = g_pipelineArchiveAddFails.load(std::memory_order_relaxed);
 }
 
+// DROP245: lock-free archive-add total for drop-cause logging
+// (Metal_GetShaderCompileStats takes g_shaderMutex; the presented
+// handler must never block on it).
+uint64_t Metal_ArchiveAddUs245(void)
+{
+    return g_archiveAddUsTotal.load(std::memory_order_relaxed);
+}
+
 // DEDUPHARDEN: lock-free verify-fail count for metalsum (never blocks
 // the diag/memory-warning path on g_shaderMutex).
 unsigned Metal_FnCacheVerifyFails(void)

@@ -98,6 +98,10 @@ void IOS_LogsysGet(unsigned out[5]);
 void IOS_SetBgFlushOk(int ok);
 int IOS_GetBgFlushOk(void);
 unsigned IOS_NextDrawableSlowCount(void);
+// DROP245: last diag memory sample (MB), 0 = no sample yet.
+void IOS_DiagMemSnapshot245(unsigned long long *footprintMB,
+                            unsigned long long *availMB,
+                            unsigned long long *compressedMB);
 void IOS_NoteNextDrawableSlow(void);
 void IOS_ResetNextDrawableSlow(void);
 

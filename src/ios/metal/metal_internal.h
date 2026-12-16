@@ -860,6 +860,12 @@ extern int g_metalCurrentVertDeclType; // COVERAGE probe
 extern std::atomic<uint64_t> g_logPresentWaitUs;
 extern std::atomic<uint64_t> g_logSerializeUsTotal;
 extern std::atomic<uint64_t> g_logPipeBuildUs;
+// DROP245 (build 245, cause logging only): split of present wait.
+extern std::atomic<uint64_t> g_logFrameSlotWaitUs245;
+extern std::atomic<uint64_t> g_logDrawableWaitUs245;
+uint64_t Metal_ArchiveAddUs245(void); // lock-free, metal_shader.mm
+extern "C" void Metal_DropCause245Counts(unsigned out[6], unsigned *total,
+                                         double *worstUnexplainedMs);
 void Metal_GetPipelineCacheCounts(unsigned *hit, unsigned *miss,
                                   unsigned *evict, unsigned *distinct,
                                   unsigned *size, unsigned *cap);
