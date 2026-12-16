@@ -1648,6 +1648,21 @@ extern "C" void Metal_Serialize200Counts(uint64_t *bgUs, unsigned *queueDepth,
     if (queueDepth) *queueDepth = (unsigned)g_serQueue.size();
     if (active) *active = g_serJobActive ? 1u : 0u;
 }
+/* FPS243MEM: building backpressure. 242: adds ~250/s, serialize
+   ~3.8s per 512-add segment, queue depth 57 retained archives.
+   Fill waits here (building screen ticker keeps painting) until
+   queue drains; never called on frame thread. */
+extern "C" unsigned Metal_SerializeQueueDepth243(void) {
+    std::lock_guard<std::mutex> lock(g_serQueueMutex);
+    return (unsigned)g_serQueue.size() + (g_serJobActive ? 1u : 0u);
+}
+extern "C" unsigned Metal_WaitSerializeDrain243(unsigned maxDepth,
+                                                unsigned timeoutMs) {
+    std::unique_lock<std::mutex> lock(g_serQueueMutex);
+    g_serQueueCv.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+        [&] { return g_serQueue.size() + (g_serJobActive ? 1u : 0u) <= maxDepth; });
+    return (unsigned)g_serQueue.size() + (g_serJobActive ? 1u : 0u);
+}
 static bool Metal_SerializeJob200(const SerJob200 &job)
 {
     static unsigned s_serializeFailsSinceSuccess = 0;
@@ -1800,8 +1815,18 @@ static unsigned Metal_EnqueueSerialize200(unsigned dirtyTotal)
         }
     }
     g_serQueueCv.notify_all();
-    /* Rotated archive stays lookup-only for hits this launch. */
+    /* FPS243MEM: rotated archive stays lookup-only, but cap retained
+       priors to newest 8. 242 log: 227 rotations retained forever,
+       lookup set grew per pipeline, footprint 2.09GB, memwarn avail
+       266MB, crash building cuba. Dropped priors are already queued
+       for serialize (job retains) and on disk for next launch load;
+       fill dedup (g_fillSeen) prevents rebuilding them this session. */
     g_priorSessionArchives.push_back(g_archiveSession);
+    /* Keep disk-loaded priors (front, <=16) for hits; bound total 24
+       by dropping oldest session-rotated (index size-9). */
+    while (g_priorSessionArchives.size() > 24)
+        g_priorSessionArchives.erase(g_priorSessionArchives.begin() +
+            (long)(g_priorSessionArchives.size() - 9));
     g_archiveSession = fresh;
     g_archiveDirtyAdds.store(0, std::memory_order_release);
     const char *dir = Metal_CacheDir();
@@ -2108,7 +2133,7 @@ static id<MTLRenderPipelineState> Metal_CreateRenderPipelineInner(id<MTLDevice> 
                           hits, g_pipelineArchiveMisses.load(std::memory_order_acquire));
         } else {
             const unsigned misses = g_pipelineArchiveMisses.fetch_add(1, std::memory_order_acq_rel) + 1;
-            if (misses <= 5 || (misses % 500) == 0)
+            if (misses <= 5 || (misses % 5000) == 0)
                 Metal_Log("pipeline archive: miss (%s) — creating normally + adding (%u misses, %u hits so far)",
                           err ? [[err localizedDescription] UTF8String] : "unknown error",
                           misses, g_pipelineArchiveHits.load(std::memory_order_acquire));
@@ -2151,7 +2176,7 @@ static id<MTLRenderPipelineState> Metal_CreateRenderPipelineInner(id<MTLDevice> 
             g_archiveDirtyAdds.fetch_add(1, std::memory_order_acq_rel);
             Metal_NoteArchiveAddMs(std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - missStart).count());
-            if (adds <= 5 || (adds % 500) == 0)
+            if (adds <= 5 || (adds % 5000) == 0)
                 Metal_Log("pipeline archive: added pipeline functions (%u adds, %u addFails so far)",
                           adds, g_pipelineArchiveAddFails.load(std::memory_order_acquire));
             Metal_MaybeSerializeArchive(false);

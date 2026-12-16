@@ -660,6 +660,9 @@ void Metal_EvictFunctionCache(void);
 // entries (memory warning). Sets an atomic flag; the render thread
 // performs the eviction in Metal_EnsurePipeline. Never blocks.
 void Metal_TrimPipelineCache(void);
+// FPS243MEM building backpressure (metal_shader.mm)
+extern "C" unsigned Metal_SerializeQueueDepth243(void);
+extern "C" unsigned Metal_WaitSerializeDrain243(unsigned maxDepth, unsigned timeoutMs);
 // BGRETURN: presented-frame counter (addPresentedHandler), beside
 // Metal_GetFrameIndex (present attempts). Divergence = dropped /
 // unpresented frames (the 1 fps proof).

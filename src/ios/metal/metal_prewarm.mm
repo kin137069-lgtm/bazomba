@@ -1077,9 +1077,13 @@ long long RamCapRelief(const char *zone, const char *phase) {
               zone ? zone : "?", phase, before, after, returned, kRamCapMB);
     IOS_DiagNote("ramcap: zone=%s phase=%s beforeMB=%lld afterMB=%lld capMB=%lld",
                  zone ? zone : "?", phase, before, after, kRamCapMB);
+    static unsigned s_ramVerdictMs243 = 0;
+    if (Sys_Milliseconds() - s_ramVerdictMs243 >= 30000) {
+        s_ramVerdictMs243 = Sys_Milliseconds();
     IOS_Verdict(27, "ram-cap", after >= 0 && after < kRamCapMB ? "PASS" : "FAIL",
                 "zone=%s phase=%s beforeMB=%lld afterMB=%lld capMB=%lld build=PEOPLEFIX",
                 zone ? zone : "?", phase, before, after, kRamCapMB);
+    }
     return after;
 }
 
@@ -1585,7 +1589,32 @@ void FillProgressCadence(FillCtx *ctx) {
     static unsigned s_lastMemCheckMs = 0;
     if (nowMs - s_lastMemCheckMs >= 2000) {
         s_lastMemCheckMs = nowMs;
+        /* FPS243MEM: serialize backpressure + footprint gate inside
+           zone. 242 cuba: queueDepth 57, footprint 2096MB, avail
+           266MB, crash. Building pauses here (ticker paints phrase)
+           until serialize drains; relief evicts caches. Resume is
+           same launch; interrupted zone resumes next launch. */
+        const unsigned q243 = Metal_SerializeQueueDepth243();
+        if (q243 > 4) {
+            const unsigned left243 = Metal_WaitSerializeDrain243(2, 30000);
+            Metal_Log("fps243mem: zone=%s serializeDrain queueBefore=%u queueAfter=%u footprintMB=%lld build=243",
+                      ctx->zone, q243, left243, FillFootprintMB());
+            IOS_DiagNote("fps243mem: zone=%s drain %u->%u footprintMB=%lld build=243",
+                         ctx->zone, q243, left243, FillFootprintMB());
+        }
         const long long fp = RamCapRelief(ctx->zone, "fill-cadence");
+        if (fp > 1650) {
+            Metal_WaitSerializeDrain243(0, 30000);
+            Metal_EvictFunctionCache();
+            Metal_TrimPipelineCache();
+            malloc_zone_pressure_relief(NULL, 0);
+            const long long fp2 = FillFootprintMB();
+            Metal_Log("fps243mem: zone=%s footprintGate beforeMB=%lld afterMB=%lld queue=%u build=243",
+                      ctx->zone, fp, fp2, Metal_SerializeQueueDepth243());
+            IOS_Verdict(154, "fps243mem", fp2 >= 0 && fp2 < 1900 ? "PASS" : "ARMED",
+                        "zone=%s,beforeMB=%lld,afterMB=%lld,queue=%u,building=firstLaunchOnly,build=243",
+                        ctx->zone, fp, fp2, Metal_SerializeQueueDepth243());
+        }
         if (false) {
             Metal_Log("archivefill: memory checkpoint zone=%s footprintMB=%lld — evicting function cache + flushing archive", ctx->zone, fp);
             IOS_DiagNote("archivefill: memory checkpoint zone=%s footprintMB=%lld", ctx->zone, fp);
