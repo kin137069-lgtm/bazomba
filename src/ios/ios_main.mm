@@ -1390,12 +1390,80 @@ static void BO1SelectDataRoot(void) {
 // recursively. SP/Zombies/main/players/metal untouched. Marker
 // makes it once-only; idempotent if interrupted (no marker).
 static bool BO1IsMpZoneFile235(const char *name) {
-    size_t n = strlen(name);
-    bool ext = (n > 3 && (!strcasecmp(name+n-3, ".ff") || !strcasecmp(name+n-4, ".kbz")));
-    if (!ext) return false;
-    if (!strncasecmp(name, "mp_", 3) || !strncasecmp(name, "en_mp_", 6)) return true;
+    // Exact whitelist of the 64 proven MP zone stems (converted set
+    // kbz-out-mp). Anything not on this list is NEVER deleted.
+    static const char *kMpStems235[] = {
+        "code_post_gfx_mp",
+        "code_pre_gfx_mp",
+        "common_mp",
+        "en_code_post_gfx_mp",
+        "en_code_pre_gfx_mp",
+        "en_common_mp",
+        "en_mp_area51",
+        "en_mp_array",
+        "en_mp_berlinwall2",
+        "en_mp_cairo",
+        "en_mp_cosmodrome",
+        "en_mp_cracked",
+        "en_mp_crisis",
+        "en_mp_discovery",
+        "en_mp_drivein",
+        "en_mp_duga",
+        "en_mp_firingrange",
+        "en_mp_golfcourse",
+        "en_mp_gridlock",
+        "en_mp_hanoi",
+        "en_mp_havoc",
+        "en_mp_hotel",
+        "en_mp_kowloon",
+        "en_mp_mountain",
+        "en_mp_nuked",
+        "en_mp_outskirts",
+        "en_mp_radiation",
+        "en_mp_russianbase",
+        "en_mp_silo",
+        "en_mp_stadium",
+        "en_mp_villa",
+        "en_mp_zoo",
+        "en_patch_mp",
+        "en_ui_mp",
+        "mp_area51",
+        "mp_array",
+        "mp_berlinwall2",
+        "mp_cairo",
+        "mp_cosmodrome",
+        "mp_cracked",
+        "mp_crisis",
+        "mp_discovery",
+        "mp_drivein",
+        "mp_duga",
+        "mp_firingrange",
+        "mp_golfcourse",
+        "mp_gridlock",
+        "mp_hanoi",
+        "mp_havoc",
+        "mp_hotel",
+        "mp_kowloon",
+        "mp_mountain",
+        "mp_nuked",
+        "mp_outskirts",
+        "mp_radiation",
+        "mp_russianbase",
+        "mp_silo",
+        "mp_stadium",
+        "mp_villa",
+        "mp_zoo",
+        "patch_mp",
+        "patch_ui_mp",
+        "ui_mp",
+        "ui_viewer_mp"
+    };
     const char *dot = strrchr(name, '.');
-    return dot && dot - name >= 3 && !strncasecmp(dot-3, "_mp", 3);
+    if (!dot || (strcasecmp(dot, ".ff") && strcasecmp(dot, ".kbz"))) return false;
+    size_t stemLen = (size_t)(dot - name);
+    for (const char *stem : kMpStems235)
+        if (strlen(stem) == stemLen && !strncasecmp(name, stem, stemLen)) return true;
+    return false;
 }
 static void BO1DeleteMp235Dir(const char *dir, int depth,
                               unsigned *files, long long *bytes, unsigned *fails) {
@@ -1408,10 +1476,25 @@ static void BO1DeleteMp235Dir(const char *dir, int depth,
         struct stat st; if (stat(path, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) { BO1DeleteMp235Dir(path, depth+1, files, bytes, fails); continue; }
         if (!BO1IsMpZoneFile235(e->d_name)) continue;
-        if (unlink(path) == 0) { ++*files; *bytes += (long long)st.st_size; }
-        else ++*fails;
+        if (unlink(path) == 0) { ++*files; *bytes += (long long)st.st_size;
+            IOS_DiagNote("mpdelete235: deleted file=%s bytes=%lld build=235", path, (long long)st.st_size); }
+        else { ++*fails;
+            IOS_DiagNote("mpdelete235: delete-FAIL file=%s build=235", path); }
     }
     closedir(d);
+}
+static bool BO1SpGuard235(const char *gameDir) {
+    static const char *keys[] = {"kbz/common.kbz","kbz/frontend.kbz",
+        "kbz/en_frontend.kbz","kbz/code_post_gfx.kbz","localization.txt"};
+    for (const char *key : keys) {
+        char path[1400]; snprintf(path, sizeof(path), "%s/%s", gameDir, key);
+        struct stat st;
+        if (stat(path, &st) != 0 || st.st_size <= 0) {
+            IOS_DiagNote("mpdelete235: SP-guard missing=%s abort build=235", path);
+            return false;
+        }
+    }
+    return true;
 }
 static void BO1DeleteMultiplayer235(const char *gameDir) {
     char marker[1400];
@@ -1419,6 +1502,10 @@ static void BO1DeleteMultiplayer235(const char *gameDir) {
     struct stat mst;
     if (stat(marker, &mst) == 0) {
         IOS_Verdict(144, "mpdelete235", "PASS", "alreadyDone=1 deletedThisLaunch=0 build=235");
+        return;
+    }
+    if (!BO1SpGuard235(gameDir)) {
+        IOS_Verdict(144, "mpdelete235", "FAIL", "aborted=1 reason=sp-guard deletedFiles=0 build=235");
         return;
     }
     IOS_ShaderProgress("Removing multiplayer files...\n\nCampaign and Zombies are not touched.", -1.0f);
@@ -1431,8 +1518,9 @@ static void BO1DeleteMultiplayer235(const char *gameDir) {
             BO1DeleteMp235Dir(dir, 0, &files, &bytes, &fails);
         }
     }
+    bool spOkAfter = BO1SpGuard235(gameDir);
     int markerOk = 0;
-    if (fails == 0) {
+    if (fails == 0 && spOkAfter) {
         FILE *mf = fopen(marker, "w");
         if (mf) { fprintf(mf, "mp235 deletedFiles=%u deletedBytes=%lld\n", files, bytes);
                   markerOk = (fclose(mf) == 0) ? 1 : 0; }
@@ -1440,8 +1528,8 @@ static void BO1DeleteMultiplayer235(const char *gameDir) {
     IOS_DiagNote("mpdelete235: deletedFiles=%u deletedBytes=%lld fails=%u marker=%d build=235",
                  files, bytes, fails, markerOk);
     IOS_Verdict(144, "mpdelete235", fails == 0 ? "PASS" : "ARMED",
-                "alreadyDone=0 deletedFiles=%u deletedBytes=%lld fails=%u markerWritten=%d spTouched=0 build=235",
-                files, bytes, fails, markerOk);
+                "alreadyDone=0 deletedFiles=%u deletedBytes=%lld fails=%u markerWritten=%d spGuardAfter=%d spTouched=0 build=235",
+                files, bytes, fails, markerOk, spOkAfter ? 1 : 0);
 }
 
 extern "C" void IOS_DataInventoryGate(const char *gameDir) {
