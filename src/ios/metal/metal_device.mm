@@ -2211,91 +2211,19 @@ extern "C" void Metal_PrebuildGate240(const char *map);
 extern "C" void IOS_ShaderProgress(const char *text, float fraction);
 void Metal_MaybeJournalReplayImpl(void)
 {
-    // FPS240 (Hamza ultimate): prebuild COMPLETE before gameplay.
-    // First game-context frame of a map: building screen, enumerate
-    // every resident material (all decl/stride variants) + every
-    // journaled exact tuple for this map, build into pipeline cache,
-    // flush archive, only then gameplay resumes. No background
-    // compile during gameplay afterwards (gateMiss paths above).
-    static char s_gatedMap240[64] = {0};
-    char map[64];
-    const char *context = "menu";
-    Metal_CurrentMapAndContext(map, sizeof(map), &context);
-    if (!map[0] || std::strcmp(map, "?") == 0 ||
-        std::strcmp(map, "frontend") == 0)
-        return;
-    if (std::strcmp(context, "game") != 0)
-        return; // resident set not complete until entities exist
-    if (std::strcmp(map, s_gatedMap240) == 0)
-        return;
-    MetalDeviceState *state = Metal_GetCurrentDeviceState();
-    if (!state || !state->device || Metal_ArchiveFillActive())
-        return;
-    const double t0 = CFAbsoluteTimeGetCurrent();
-    s_replay201Active.store(1, std::memory_order_relaxed);
-    IOS_DiagNote("fps240: gate start map=%s context=%s compileInGame=0 build=240", map, context);
-    Metal_PrebuildGate240(map);
-    // Journal exact tuples (incl. non-material/Bink variants).
-    unsigned built = 0, cached = 0, failed = 0, skipped = 0;
-    MetalJournalTuple *tuples = nullptr;
-    const int count = Metal_LoadDescriptorJournal(&tuples);
-    if (count > 0 && tuples) {
-        s_replay201Total.store((unsigned)count, std::memory_order_relaxed);
-        for (int i = 0; i < count; ++i) {
-            const MetalJournalTuple &t = tuples[i];
-            if (std::strcmp(t.map, map) != 0 &&
-                std::strcmp(t.map, "frontend") != 0 &&
-                std::strcmp(t.map, "?") != 0) { ++skipped; continue; }
-            const uint64_t key = Metal_PipelineKeyFromFields(
-                t.vsHash, t.psHash, t.declHash, t.strides,
-                t.colorFmt, t.depthFmt, t.blendEnable,
-                t.srcRGB, t.dstRGB, t.opRGB, t.srcA, t.dstA, t.opA,
-                t.writeMask);
-            if (s_pipelineCache.find(key) != s_pipelineCache.end()) { ++cached; continue; }
-            @autoreleasepool {
-                id<MTLFunction> vsFn = nil, psFn = nil;
-                id<MTLRenderPipelineState> pipe = nil;
-                if (Metal_FunctionForHash(t.vsHash, false, state->device, &vsFn) &&
-                    Metal_FunctionForHash(t.psHash, true, state->device, &psFn)) {
-                    MetalVertexDecl decl;
-                    Metal_BuildVertexDeclFromElements(&decl, t.declElements, t.declCount);
-                    MTLRenderPipelineDescriptor *desc = Metal_MakePipelineDescriptor(
-                        vsFn, psFn, &decl, t.strides,
-                        (MTLPixelFormat)t.colorFmt, (MTLPixelFormat)t.depthFmt,
-                        t.blendEnable, t.srcRGB, t.dstRGB, t.opRGB,
-                        t.srcA, t.dstA, t.opA, t.writeMask);
-                    if (desc) {
-                        NSError *err = nil;
-                        pipe = Metal_CreateRenderPipeline(state->device, desc, &err);
-                    }
-                }
-                if (pipe) { Metal_PipelineCacheInsert(key, pipe); ++built; }
-                else ++failed;
-            }
-            if ((i % 64) == 0) {
-                char text[256];
-                std::snprintf(text, sizeof(text),
-                    "It may look stuck but it is not\n"
-                    "Building shaders for %s — finishing before gameplay\n"
-                    "By Hamza_focuses — updates on GitHub: github.com/kin137069-lgtm/bazomba-ios\n"
-                    "%d/%d exact pipelines — keep the app open",
-                    map, i, count);
-                IOS_ShaderProgress(text, count ? (float)i / (float)count : -1.0f);
-            }
-        }
-        free(tuples);
+    // FPS242 (Hamza order): NO building in a map loading screen or
+    // the middle, ever. Complete building runs only at first launch,
+    // at app start, all at once (metal_prewarm.mm complete242).
+    // Gameplay compiles nothing: a miss logs FAIL and skips the draw
+    // (gateMiss paths above), never lag, never crash.
+    static bool s_logged242 = false;
+    if (!s_logged242) {
+        s_logged242 = true;
+        IOS_DiagNote("fps242: mapGate=0 building=firstLaunchOnly compileInGame=0 build=242");
+        IOS_Verdict(152, "fps242firstlaunch", "ARMED",
+            "mapGate=0,building=firstLaunchOnly,compileInGame=0,build=242");
     }
-    Metal_FlushShaderCache();
-    IOS_ShaderProgress(nullptr, -1.0f);
-    std::snprintf(s_gatedMap240, sizeof(s_gatedMap240), "%s", map);
-    s_replay201Active.store(0, std::memory_order_relaxed);
-    s_replay201Idx.store(count > 0 ? (unsigned)count : 0, std::memory_order_relaxed);
-    const double ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
-    IOS_DiagNote("fps240: gate done map=%s journalBuilt=%u journalCached=%u journalFailed=%u skippedOtherMap=%u pipeSize=%zu ms=%.0f compileInGame=0 build=240",
-                 map, built, cached, failed, skipped, s_pipelineCache.size(), ms);
-    IOS_Verdict(150, "fps240", failed ? "FAIL" : "PASS",
-        "map=%s,journalBuilt=%u,journalCached=%u,journalFailed=%u,pipeSize=%zu,gateMs=%.0f,compileInGame=0,build=240",
-        map, built, cached, failed, s_pipelineCache.size(), ms);
+    return;
 }
 
 id<MTLDepthStencilState> Metal_BuildDepthStencilState(MetalDeviceState *state)

@@ -860,6 +860,32 @@ void FillMarkerPath(char *out, size_t outSize) {
     const char *dir = Metal_CacheDir();
     snprintf(out, outSize, "%s/archivefill-%s.done", dir ? dir : "", kPrewarmTag);
 }
+// FPS242 (Hamza order): building ONLY at first launch, at app start,
+// all at once, never in a map loading screen or the middle. Complete
+// enumeration (all decl/stride variants) + journal runs in the
+// first-launch fill below; this marker is written only when that
+// complete fill finishes, and no building of any kind runs after it.
+void Complete242MarkerPath(char *out, size_t outSize) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/complete242-%s.done", dir ? dir : "", kPrewarmTag);
+}
+void Complete242StartedPath(char *out, size_t outSize) {
+    const char *dir = Metal_CacheDir();
+    snprintf(out, outSize, "%s/complete242-%s.started", dir ? dir : "", kPrewarmTag);
+}
+bool Complete242Done() {
+    char path[1024]; Complete242MarkerPath(path, sizeof(path));
+    return PrewarmFileExists(path);
+}
+void Complete242WriteMarker(const char *phase) {
+    if (Complete242Done()) return;
+    char path[1024]; Complete242MarkerPath(path, sizeof(path));
+    if (FILE *f = fopen(path, "wb")) { fputs("complete242\n", f); fclose(f); }
+    Metal_Log("fps242: complete building done phase=%s building=firstLaunchOnly mapGate=0 compileInGame=0 build=242", phase);
+    IOS_DiagNote("fps242: complete building done phase=%s mapGate=0 build=242", phase);
+    IOS_Verdict(152, "fps242firstlaunch", "PASS",
+        "phase=%s,building=firstLaunchOnly,mapGate=0,compileInGame=0,build=242", phase);
+}
 void PrecompileListPath(char *out, size_t outSize) {
     const char *dir = Metal_CacheDir();
     snprintf(out, outSize, "%s/precompile-%s.txt", dir ? dir : "", kPrewarmTag);
@@ -2257,6 +2283,9 @@ static bool s_warmupPending = false;
 static unsigned s_warmupPendingSinceMs = 0;
 
 extern "C" void Metal_MaybeWarmupFrontend(void) {
+    // FPS242: building only at first launch/app start, never middle.
+    s_warmupPending = false;
+    return;
     if (!s_warmupPending) return;
     unsigned nowMs = Sys_Milliseconds();
     if (nowMs - s_warmupPendingSinceMs > 60000) {
@@ -2437,6 +2466,28 @@ extern "C" void Metal_PrewarmAllZones(void) {
         }
     }
 
+    // FPS242: no complete-242 marker = complete building has not run
+    // with all variants. Reset fill claims ONCE (started stamp makes
+    // an interrupted complete building resume its manifest next launch
+    // at app start, never restart zones and never build in a map).
+    // Archive/source caches are kept, so already-built pipelines are
+    // archive hits; only missing variants actually compile.
+    if (!Complete242Done()) {
+        char started[1024]; Complete242StartedPath(started, sizeof(started));
+        if (!PrewarmFileExists(started)) {
+            for (int &status : fillSt.status) status = 0;
+            FillWriteManifest(fillSt);
+            remove(fillMarkerPath);
+            fillMarker = false; fillClaim = false;
+            fillDone = fillFailed = 0; fillPending = (unsigned)fillSt.zones.size();
+            fillTerminal = false;
+            if (FILE *sf = fopen(started, "wb")) { fputs("complete242-started\n", sf); fclose(sf); }
+            Metal_Log("fps242: complete building required building=firstLaunchOnly zones=%u mapGate=0 build=242", fillPending);
+            IOS_DiagNote("fps242: complete building at app start zones=%u mapGate=0 build=242", fillPending);
+        } else {
+            Metal_Log("fps242: complete building resuming at app start fillPending=%u mapGate=0 build=242", fillPending);
+        }
+    }
     { // FIRSTHEAL: see helper comment. Runs before any archive load.
         char stamp[1200];
         snprintf(stamp, sizeof(stamp), "%s/firstheal-v1.done", dir);
@@ -2519,8 +2570,8 @@ extern "C" void Metal_PrewarmAllZones(void) {
     // adequate assets) skips on later launches.
     const char *decision;
     const char *reason;
-    if (sweepClaim && fillClaim && assetsAdequate && sweepTerminal && fillTerminal) {
-        decision = "skip"; reason = "markers-valid-assets-adequate";
+    if (Complete242Done() && sweepClaim && fillClaim && assetsAdequate && sweepTerminal && fillTerminal) {
+        decision = "skip"; reason = "complete242-markers-valid-assets-adequate";
     } else if (sweepClaim && fillClaim && assetsAdequate) {
         decision = fillTerminal ? "build-sweep" : "build-fill"; reason = "marker-manifest-mismatch";
     } else if (sweepClaim && !fillClaim) {
@@ -2574,11 +2625,11 @@ extern "C" void Metal_PrewarmAllZones(void) {
     }
     if (strcmp(decision, "build-fill") == 0) {
         RunArchiveFillPass(st);
-        if (FillZoneStatus("frontend") != 1 && FillZoneStatus("frontend") != 4) {
-            s_warmupPending = true;
-            s_warmupPendingSinceMs = Sys_Milliseconds();
-            Metal_Log("archivefill: frontend fill deferred until the frontend loads");
-        }
+        // FPS242: never defer building into the middle. Incomplete
+        // zones resume at next app start; complete marker only on a
+        // finished fill.
+        if (FillMarkerValid()) Complete242WriteMarker("fill");
+        else Metal_Log("fps242: complete building incomplete at app start; resumes next launch start, no map building build=242");
         BuildResumeFinishSameLaunch("fill");
         StartBackgroundPrecompile();
         return;
@@ -2986,11 +3037,8 @@ extern "C" void Metal_PrewarmAllZones(void) {
     g_fillFused = false;
     FillFinishIfComplete();
     Metal_SetArchiveFillActive(false);
-    if (FillZoneStatus("frontend") != 1 && FillZoneStatus("frontend") != 4) {
-        s_warmupPending = true;
-        s_warmupPendingSinceMs = Sys_Milliseconds();
-        Metal_Log("archivefill: frontend fill deferred until the frontend loads");
-    }
+    if (FillMarkerValid()) Complete242WriteMarker("sweep");
+    else Metal_Log("fps242: complete building incomplete at app start; resumes next launch start, no map building build=242");
     BuildResumeFinishSameLaunch("sweep");
     StartBackgroundPrecompile();
 }
