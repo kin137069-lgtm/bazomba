@@ -2969,6 +2969,18 @@ void UI_Cuba248ClearSuppress(const char *why)
         Com_Printf(14, "cuba248: suppress cleared why=%s build=248\n", why ? why : "?");
     }
 }
+// Build 251 item168 cutctl251: read-only view for touch controls.
+// Proven 250 diag250: Cuba interstitial stack=[] open=0 connstate=10
+// draws~1300 but menu=1/shown=0 only from frontend-map force, so
+// menu arrows/ENTER showed and JUMP-skip stayed hidden. 249 flipped
+// whole menu/gameplay state and other things broke, undone in 250;
+// 251 another way: state untouched, only JUMP shown in interstitial.
+bool UI_Cuba251InterstitialActive()
+{
+    return s_cuba248SuppressUntilMs != 0
+        && (int)(Sys_Milliseconds() - s_cuba248SuppressUntilMs) <= 0
+        && UI_OpenMenuCount228(0) == 0;
+}
 bool UI_Cuba248SuppressReopen()
 {
     if (!s_cuba248SuppressUntilMs)

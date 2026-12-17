@@ -2801,6 +2801,12 @@ static void IOS_UpdateButtonVisibility(int force) {
     int driving = (!loading && gameplay) ? CG_IsDrivingVehicle(0) : 0;
     IOS_SetCarMode(driving);
     int shown = loading ? 2 : (driving ? 3 : gameplay);
+    // Build 251 item168 cutctl251: Cuba interstitial only. Do NOT flip
+    // menu/gameplay/loading/shown (249 did, sensitivity/textures broke,
+    // undone 250). Only JUMP-skip visibility + menu arrows below.
+    bool UI_Cuba251InterstitialActive();
+    int cuba251 = (shown == 0 && strcmp(map, "frontend") == 0
+                   && UI_Cuba251InterstitialActive()) ? 1 : 0;
     { // Build 250 item167 diag250: LOGGING ONLY, no behaviour change.
       // 249 undone (controls/sensitivity/textures/red streaks after
       // Campaign exit, ESC freeze on stats loading screen). Record
@@ -2819,7 +2825,7 @@ static void IOS_UpdateButtonVisibility(int force) {
             IOS_BlackTransMenuSnapshot(stack250, (int)sizeof(stack250), &open250,
                 &blackout250, &blackoutTop250, &briefing250, &showLoad250,
                 &fullscreen250, &snapSeq250, &snapAge250);
-            IOS_DiagNote("diag250: shown=%d menu=%d paused=%d loading=%d gameplay=%d movie=%d map=%s connstate=%d draws=%u sceneReady=%d stack=[%s] open=%d briefing=%d showLoad=%d fullscreen=%d snapSeq=%u snapAgeMs=%u skipHidden=%d fireHidden=%d menuEnterHidden=%d touchSens=%.3f profileSens=%.3f picmip=%d loggingOnly=1 fix=0 build=250",
+            IOS_DiagNote("diag250: shown=%d menu=%d paused=%d loading=%d gameplay=%d movie=%d map=%s connstate=%d draws=%u sceneReady=%d stack=[%s] open=%d briefing=%d showLoad=%d fullscreen=%d snapSeq=%u snapAgeMs=%u skipHidden=%d fireHidden=%d menuEnterHidden=%d touchSens=%.3f profileSens=%.3f picmip=%d cuba251=%d loggingOnly=0 fix=1 build=251",
                 shown, menu, paused, loading, gameplay, movie, map, connstate,
                 Metal_GetLastFrameDraws(), s_sceneReady, stack250, open250,
                 briefing250, showLoad250, fullscreen250, snapSeq250, snapAge250,
@@ -2828,10 +2834,12 @@ static void IOS_UpdateButtonVisibility(int force) {
                 s_menuEnterButton ? (s_menuEnterButton.hidden ? 1 : 0) : -1,
                 IOS_TouchSensitivity(),
                 Dvar_FindVar("input_viewSensitivity") ? Dvar_GetFloat("input_viewSensitivity") : -1.0,
-                Dvar_FindVar("r_picmip") ? Dvar_GetInt("r_picmip") : -1);
+                Dvar_FindVar("r_picmip") ? Dvar_GetInt("r_picmip") : -1, cuba251);
         }
     }
-    if (!force && shown == s_lastShown) return;
+    static int s_lastCuba251 = -1;
+    if (!force && shown == s_lastShown && cuba251 == s_lastCuba251) return;
+    s_lastCuba251 = cuba251;
     // Build Q (car mode): relabel FIRE->GAS and AIM->BRAKE on entering the
     // car, restore on exit. The relabel is gated on the carctl: diagnostic
     // at runtime (the cuba car's gasBtn/revBtn are data, not source) — if
@@ -2916,6 +2924,24 @@ static void IOS_UpdateButtonVisibility(int force) {
     if (s_menuLeftButton) s_menuLeftButton.hidden = hideAll || (shown != 0);
     if (s_menuRightButton) s_menuRightButton.hidden = hideAll || (shown != 0);
     if (s_menuEnterButton) s_menuEnterButton.hidden = hideAll || (shown != 0);
+    // cutctl251: interstitial play control is JUMP (hold to skip);
+    // menu arrows/ENTER hide, ESC stays, all other buttons/state exact.
+    if (cuba251) {
+        if (s_skipButton) s_skipButton.hidden = hideAll || BO1ButtonHidden(@"BO1Skip");
+        if (s_menuUpButton) s_menuUpButton.hidden = YES;
+        if (s_menuDownButton) s_menuDownButton.hidden = YES;
+        if (s_menuLeftButton) s_menuLeftButton.hidden = YES;
+        if (s_menuRightButton) s_menuRightButton.hidden = YES;
+        if (s_menuEnterButton) s_menuEnterButton.hidden = YES;
+        static int s_cutctl251Logged = 0;
+        if (!s_cutctl251Logged) { s_cutctl251Logged = 1;
+            IOS_Verdict(168, "cutctl251", "ARMED",
+                "cuba251=1 shown=%d menu=%d gameplay=%d loading=%d skipHidden=%d menuEnterHidden=%d stateFlip=0 build=251",
+                shown, menu, gameplay, loading,
+                s_skipButton ? (s_skipButton.hidden ? 1 : 0) : -1,
+                s_menuEnterButton ? (s_menuEnterButton.hidden ? 1 : 0) : -1);
+        }
+    }
     // fix-36 (RUN works only when small): RUN sits directly above the
     // move stick and next to NADE, and it is created BEFORE both, so
     // both are in front of it. When RUN is resized/moved, its frame
