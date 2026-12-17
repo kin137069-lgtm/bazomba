@@ -2805,8 +2805,12 @@ static void IOS_UpdateButtonVisibility(int force) {
     // menu/gameplay/loading/shown (249 did, sensitivity/textures broke,
     // undone 250). Only JUMP-skip visibility + menu arrows below.
     bool UI_Cuba251InterstitialActive();
+    // Build 252 cuba252leak: call unconditionally so a non-frontend
+    // map clears the leaked suppress during gameplay, not only when
+    // the frontend loading screen happens to ask (251 log 102.8s).
+    int cubaActive252 = UI_Cuba251InterstitialActive() ? 1 : 0;
     int cuba251 = (shown == 0 && strcmp(map, "frontend") == 0
-                   && UI_Cuba251InterstitialActive()) ? 1 : 0;
+                   && cubaActive252) ? 1 : 0;
     { // Build 250 item167 diag250: LOGGING ONLY, no behaviour change.
       // 249 undone (controls/sensitivity/textures/red streaks after
       // Campaign exit, ESC freeze on stats loading screen). Record
@@ -2835,6 +2839,19 @@ static void IOS_UpdateButtonVisibility(int force) {
                 IOS_TouchSensitivity(),
                 Dvar_FindVar("input_viewSensitivity") ? Dvar_GetFloat("input_viewSensitivity") : -1.0,
                 Dvar_FindVar("r_picmip") ? Dvar_GetInt("r_picmip") : -1, cuba251);
+            // Build 252 item170 diag252 LOGGING ONLY (NEVER GUESS):
+            // Campaign-start cutscene missing black screen + red
+            // strings quitting Campaign are unproven in 251 logs
+            // (interstitial blackout=0 draws~1300; frontend streak
+            // already skipped since 181 yet strings remain, and
+            // streak187 only reached the rotated kisakblack log).
+            // Record blackout + suppress state in the diag log so
+            // the next photo/video can be matched to exact state.
+            if (strcmp(map, "frontend") == 0 || strcmp(map, "cuba") == 0)
+                IOS_DiagNote("diag252: black252 map=%s stack=[%s] open=%d blackout=%d blackoutTop=%d briefing=%d fullscreen=%d draws=%u cubaActive=%d cuba251=%d connstate=%d loggingOnly=1 fix=0 build=252",
+                    map, stack250, open250, blackout250, blackoutTop250,
+                    briefing250, fullscreen250, Metal_GetLastFrameDraws(),
+                    cubaActive252, cuba251, connstate);
         }
     }
     static int s_lastCuba251 = -1;

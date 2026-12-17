@@ -2977,6 +2977,20 @@ void UI_Cuba248ClearSuppress(const char *why)
 // 251 another way: state untouched, only JUMP shown in interstitial.
 bool UI_Cuba251InterstitialActive()
 {
+    // Build 252 item169 cuba252leak: 251 logs proved suppress still
+    // armed at quit-to-frontend (102.8s cuba251=1, open=0, loading),
+    // long after ChangeLevel to cuba -- the map-changed clear in
+    // SuppressReopen never ran during gameplay. A non-frontend map
+    // can never be the interstitial, so clear the leak there; JUMP
+    // buttons (fixed 251) then show only in the real interstitial.
+    if (s_cuba248SuppressUntilMs) {
+        const char *mn252 = Dvar_GetString("mapname");
+        if (mn252 && mn252[0] && I_stricmp(mn252, "frontend")) {
+            UI_Cuba248ClearSuppress("mapname252");
+            Com_Printf(14, "verdict: item=169 name=cuba252leak result=ARMED evidence=suppressClearedOnMap=%s build=252\n", mn252);
+            return false;
+        }
+    }
     return s_cuba248SuppressUntilMs != 0
         && (int)(Sys_Milliseconds() - s_cuba248SuppressUntilMs) <= 0
         && UI_OpenMenuCount228(0) == 0;
@@ -2985,6 +2999,13 @@ bool UI_Cuba248SuppressReopen()
 {
     if (!s_cuba248SuppressUntilMs)
         return false;
+    {
+        const char *mn252 = Dvar_GetString("mapname");
+        if (mn252 && mn252[0] && I_stricmp(mn252, "frontend")) {
+            UI_Cuba248ClearSuppress("mapname252");
+            return false;
+        }
+    }
     if (!Com_IsMenuLevel(0)) {
         UI_Cuba248ClearSuppress("map-changed");
         return false;
