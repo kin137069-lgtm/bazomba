@@ -2516,8 +2516,13 @@ static void IOS_UpdateButtonVisibility(int force) {
     // level; never show gameplay controls there even if the menu
     // stack is momentarily empty (227 photo).
     { const char *Dvar_GetString(const char *name);
+      bool UI_Cuba249InterstitialActive();
       const char *mn228 = Dvar_GetString("mapname");
-      if (mn228 && strcmp(mn228, "frontend") == 0) menu = 1; }
+      // cutctl249: frontend is a menu EXCEPT Cuba first interstitial,
+      // where stack is empty and play/JUMP-skip controls must show.
+      // TV menu / clock room (no Cuba suppress) unchanged menu=1.
+      if (mn228 && strcmp(mn228, "frontend") == 0
+          && !UI_Cuba249InterstitialActive()) menu = 1; }
     int paused = Dvar_GetInt("cl_paused");
     int gameplay = (!menu && !paused) ? 1 : 0;
     // fix-28 (controls appear at the wrong time): a Bink cinematic or
@@ -2815,16 +2820,19 @@ static void IOS_UpdateButtonVisibility(int force) {
             char stack249[161]; int open249=0, blackout249=0, blackoutTop249=0;
             int briefing249=0, showLoad249=0, fullscreen249=0;
             unsigned int snapSeq249=0, snapAge249=0;
+            bool UI_Cuba249InterstitialActive();
+            int cuba249 = UI_Cuba249InterstitialActive() ? 1 : 0;
             IOS_BlackTransMenuSnapshot(stack249, (int)sizeof(stack249), &open249,
                 &blackout249, &blackoutTop249, &briefing249, &showLoad249,
                 &fullscreen249, &snapSeq249, &snapAge249);
-            IOS_DiagNote("cutctl249: shown=%d menu=%d paused=%d loading=%d gameplay=%d movie=%d map=%s connstate=%d draws=%u sceneReady=%d stack=[%s] open=%d briefing=%d showLoad=%d fullscreen=%d snapAgeMs=%u skipHidden=%d fireHidden=%d menuEnterHidden=%d loggingOnly=1 fix=0 build=249",
+            IOS_DiagNote("cutctl249: shown=%d menu=%d paused=%d loading=%d gameplay=%d movie=%d map=%s connstate=%d draws=%u sceneReady=%d stack=[%s] open=%d briefing=%d showLoad=%d fullscreen=%d snapAgeMs=%u skipHidden=%d fireHidden=%d menuEnterHidden=%d cuba249=%d loggingOnly=0 fix=1 build=249",
                 shown, menu, paused, loading, gameplay, movie, map, connstate,
                 Metal_GetLastFrameDraws(), s_sceneReady, stack249, open249,
                 briefing249, showLoad249, fullscreen249, snapAge249,
                 s_skipButton ? (s_skipButton.hidden ? 1 : 0) : -1,
                 s_fireButton ? (s_fireButton.hidden ? 1 : 0) : -1,
-                s_menuEnterButton ? (s_menuEnterButton.hidden ? 1 : 0) : -1);
+                s_menuEnterButton ? (s_menuEnterButton.hidden ? 1 : 0) : -1,
+                cuba249);
         }
     }
     if (!force && shown == s_lastShown) return;
