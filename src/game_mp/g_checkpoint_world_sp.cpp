@@ -257,6 +257,18 @@ void G_CheckpointApplyWorld_SP(const std::vector<checkpoint::NativeRecord>& reco
         case 9:{SavedGlobals globals;GlobalFields(reader,globals);std::memcpy(g_path.pathLinkInfoArray,globals.blockers,sizeof(globals.blockers));g_path.pathLinkInfoArrayInited=globals.blockersInitialized;g_threatBias=globals.threat;holdrand=globals.random;physGlob.timeLastSnapshot=globals.physicsSnapshot;physGlob.timeLastUpdate=globals.physicsUpdate;G_SetAILimit_SP(globals.aiLimit);
             for(unsigned i=0;i<MAX_CONFIGSTRINGS;++i){const char* text=globals.configstrings[i]?globals.configstrings[i]:"";
                 const char* existing=sv.configstrings[i]?SL_ConvertToString(sv.configstrings[i],SCRIPTINSTANCE_SERVER):"";
+                // zombie260: configstring 3 is sv_serverId_value (sv_game.cpp
+                // SV_SetConfigstring(3, va("%i", sv_serverId_value))), owned by
+                // the CURRENT session: a fresh map load bumps it +16
+                // (sv_init_mp.cpp), the client adopts cs3 from the gamestate
+                // (CL_ServerIdChanged) and echoes it in every packet, and
+                // SV_ExecuteClientMessage resends the gamestate forever while
+                // cl->serverId != sv_serverId_value (high nibble differs).
+                // Restoring the saved session's cs3 (259 log: gamestate resent
+                // every ~33 frames, connstate 10->9 CA_PRIMED, briefing white
+                // screen, controls hidden loading) loops that resend. Keep
+                // the current session's cs3; every other configstring restores.
+                if(i==3){Com_Printf(15,"verdict: item=184 name=zombie260 result=ARMED evidence=stage=serverIdKept savedCs3=%s currentCs3=%s build=260\n",text,existing?existing:"");continue;}
                 if(std::strcmp(existing?existing:"",text))SV_SetConfigstring(i,const_cast<char*>(text));}
             G_SetTargetsFromCheckpoint(globals.targets);
             break;}

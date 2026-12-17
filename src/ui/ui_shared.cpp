@@ -13577,9 +13577,24 @@ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item)
             return true;
         const char *primary = item->window.name[0] == 'p' ? "pausedmenu_zombiesavequit" : "zombie_continue_btn";
         const menuDef_t *menu = item->parent;
+        // zombie260: 259 returned on the FIRST primary-named layer, but
+        // non-highlight layers share the primary name and have their focus
+        // bit cleared (only the primary clone is a focus stop), so SAVE
+        // never highlighted when focused (Hamza 259: look fixed, not
+        // highlighted). Scan every primary-named layer; highlight shows
+        // while any of them (the focusable clone) has focus.
         for ( int i = 0; i < menu->itemCount; ++i )
-            if ( UI_NX_ItemNamed(menu->items[i], primary) )
-                return !Window_HasFocus(contextIndex, &menu->items[i]->window);
+            if ( UI_NX_ItemNamed(menu->items[i], primary)
+                && Window_HasFocus(contextIndex, &menu->items[i]->window) )
+            {
+                static int s_zombie260HlLogged = 0;
+                if ( !s_zombie260HlLogged )
+                {
+                    s_zombie260HlLogged = 1;
+                    Com_Printf(14, "verdict: item=184 name=zombie260 result=ARMED evidence=stage=highlightShown button=%s build=260\n", primary);
+                }
+                return false;
+            }
         return true;
     }
     // Build 214 item109 zombiesave214: Save/Load pause buttons only in Zombies.
