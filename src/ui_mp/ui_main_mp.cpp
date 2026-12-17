@@ -62,6 +62,9 @@
 #include <ui/keycodes.h>                  // K_BUTTON_A etc., for the NX load-movie skip
 #endif
 
+// Build 248 item162 cuba248: defined with UI_OpenMenuCount228 below.
+void UI_Cuba248ArmSuppress();
+void UI_Cuba248ClearSuppress(const char *why);
 const char *lbTypeEnum_3[17] =
 {
   "tdm",
@@ -2584,22 +2587,18 @@ void __cdecl UI_Project_RunMenuScript(
             if ( String_Parse(args, szNotify, 1024) )
             {
                 Com_Printf(15, "SP sendMenuNotify parsed: '%s'\n", szNotify);
-                // Item161 cubalog247 LOGGING ONLY (NEVER GUESS): Cuba/New
-                // Game startlevel -> resetstate cause unproven; build 246
-                // watchdog fix was undone in 247. Record dvar state at
-                // startlevel/resetstate, change nothing, return nothing.
-                if (!I_stricmp(szNotify, "startlevel 0") || !I_stricmp(szNotify, "resetstate 0"))
-                    Com_Printf(15, "cubalog247 notify='%s' ui_load_level='%s' ui_mapname='%s' mapname='%s' "
-                                   "mis_01=%i newgame_difficulty=%i zombiemode=%i ui_zombiemode=%i spmode=%i "
-                                   "g_gametype='%s' loggingOnly=1\n",
-                               szNotify, Dvar_GetString("ui_load_level"),
-                               Dvar_GetString("ui_mapname"), Dvar_GetString("mapname"),
-                               Dvar_GetInt("mis_01"),
-                               Dvar_FindVar("newgame_difficulty") ? atoi(Dvar_GetVariantString("newgame_difficulty")) : -1,
-                               Dvar_GetBool("zombiemode") ? 1 : 0,
-                               Dvar_GetBool("ui_zombiemode") ? 1 : 0,
-                               Dvar_GetBool("spmode") ? 1 : 0,
-                               Dvar_GetString("g_gametype"));
+                // Item162 cuba248 (proven from frontend.gsc + 247 logs):
+                // DoStartLevelSequence endon("menu_resetstate"); Cuba runs
+                // do_first_interstitial() which CloseMainMenu()s, then
+                // waits. Build228 Com_UpdateMenu auto-reopens main on any
+                // empty frontend stack, main onOpen sends resetstate, and
+                // that kills the Cuba sequence before ChangeLevel. Suppress
+                // only that auto-reopen after a Cuba startlevel; explicit
+                // menu opens and every other level are untouched.
+                if (!I_stricmp(szNotify, "startlevel 0") && !I_stricmp(Dvar_GetString("ui_load_level"), "cuba"))
+                    UI_Cuba248ArmSuppress();
+                else if (!I_stricmp(szNotify, "resetstate 0"))
+                    UI_Cuba248ClearSuppress("resetstate");
                 if (Directory_StartZombieMapNotify(localClientNum, szNotify)) return;
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
                 if (UI_SplitScreenStartZombieMap(localClientNum, szNotify)) return;
@@ -2955,6 +2954,35 @@ uiMenuCommandSp_t __cdecl UI_SpMenuFromMpMenu(uiMenuCommand_t menu)
 bool mp216MenusLoaded = false;
 // Build 228 item125 mp228return: stack depth for Com_UpdateMenu.
 int UI_OpenMenuCount228(int localClientNum) { return UI_GetInfo(localClientNum)->uiDC.openMenuCount; }
+// Build 248 item162 cuba248: suppress Com_UpdateMenu auto-reopen only
+// while the Cuba first interstitial owns the empty frontend stack.
+static unsigned int s_cuba248SuppressUntilMs = 0;
+void UI_Cuba248ArmSuppress()
+{
+    s_cuba248SuppressUntilMs = Sys_Milliseconds() + 180000;
+    Com_Printf(14, "verdict: item=162 name=cuba248 result=ARMED evidence=startlevel=cuba suppressAutoReopenMs=180000 build=248\n");
+}
+void UI_Cuba248ClearSuppress(const char *why)
+{
+    if (s_cuba248SuppressUntilMs) {
+        s_cuba248SuppressUntilMs = 0;
+        Com_Printf(14, "cuba248: suppress cleared why=%s build=248\n", why ? why : "?");
+    }
+}
+bool UI_Cuba248SuppressReopen()
+{
+    if (!s_cuba248SuppressUntilMs)
+        return false;
+    if (!Com_IsMenuLevel(0)) {
+        UI_Cuba248ClearSuppress("map-changed");
+        return false;
+    }
+    if ((int)(Sys_Milliseconds() - s_cuba248SuppressUntilMs) > 0) {
+        UI_Cuba248ClearSuppress("timeout");
+        return false;
+    }
+    return true;
+}
 // MP-signature shim kept so every shared call site compiles and behaves unchanged.
 int __cdecl UI_SetActiveMenuMp(int localClientNum, uiMenuCommand_t menu);
 int __cdecl UI_SetActiveMenu(int localClientNum, uiMenuCommand_t menu)

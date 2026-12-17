@@ -153,6 +153,13 @@ unsigned s_nLoopStops;
 pthread_t s_thread;
 bool s_threadRunning;
 std::atomic<bool> s_quit{false};
+// Build 248 item163 snd248: while the AudioUnit is paused (resignActive /
+// interruption) the mixer must not keep mixing voices into a full ring,
+// and resume must not reset ring indices under the mixer/callback --
+// that race can replay stale ring audio (Moon repeating effect, logs
+// f0e58b53/e2450a4a: played frozen during pause, ring 8192/8192).
+std::atomic<bool> s_outputPaused248{false};
+unsigned s_nStreamStarveKept248;
 AudioUnit s_audioUnit = nullptr;
 uint64_t s_outputSubmitted;   // frames the mixer has written to the ring
 std::atomic<uint64_t> s_framesPlayed{0};  // frames the callback has consumed
@@ -203,20 +210,27 @@ extern "C" void IOS_SndDiag(int *audioUnitUp, uint64_t *played,
 extern "C" void IOS_SndResume(void) {
     if (!s_audioUnit)
         return;
+    const bool wasPaused = s_outputPaused248.load(std::memory_order_relaxed);
+    if (wasPaused) {
+        // Mixer is parked on s_outputPaused248 and the unit is stopped,
+        // so dropping stale ring audio by advancing read to write is
+        // race-free here. Never reset indices to 0 under live threads.
+        AudioOutputUnitStop(s_audioUnit);
+        s_ringRead.store(s_ringWrite.load(std::memory_order_relaxed),
+                         std::memory_order_relaxed);
+        s_outputPaused248.store(false, std::memory_order_relaxed);
+    }
     OSStatus err = AudioOutputUnitStart(s_audioUnit);
-    // Drop stale ring audio so the resumed unit does not play old frames.
-    s_ringRead.store(0, std::memory_order_relaxed);
-    s_ringWrite.store(0, std::memory_order_relaxed);
     int unitUp = 0;
     uint64_t played = 0, submitted = 0;
     size_t ringUsed = 0;
     unsigned starved = 0;
     IOS_SndDiag(&unitUp, &played, &submitted, &ringUsed, &starved);
-    IOS_DiagNote("lifecycle: audio resume unit=%d started=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u",
+    IOS_DiagNote("lifecycle: audio resume unit=%d started=%d played=%llu submitted=%llu ring=%zu/8192 starved=%u snd248=1 wasPaused=%d",
                  unitUp, (err == noErr) ? 1 : 0,
                  (unsigned long long)played, (unsigned long long)submitted,
-                 ringUsed, starved);
-    printf("[ios-snd] audio resume unit=%d started=%d played=%llu\n",
+                 ringUsed, starved, wasPaused ? 1 : 0);
+    printf("[ios-snd] audio resume unit=%d started=%d played=%llu snd248=1\n",
            unitUp, (err == noErr) ? 1 : 0, (unsigned long long)played);
     fflush(stdout);
 }
@@ -230,6 +244,7 @@ extern "C" void IOS_SndResume(void) {
 extern "C" void IOS_SndPause(void) {
     if (!s_audioUnit)
         return;
+    s_outputPaused248.store(true, std::memory_order_relaxed);
     OSStatus err = AudioOutputUnitStop(s_audioUnit);
     IOS_DiagNote("lifecycle: audio pause unit=1 stopped=%d", (err == noErr) ? 1 : 0);
     printf("[ios-snd] audio pause stopped=%d\n", (err == noErr) ? 1 : 0);
@@ -618,6 +633,10 @@ OSStatus renderCallback(void *, AudioUnitRenderActionFlags *, const AudioTimeSta
                         UInt32, UInt32 inNumberFrames, AudioBufferList *ioData)
 {
     int16_t *out = (int16_t *)ioData->mBuffers[0].mData;
+    if (s_outputPaused248.load(std::memory_order_relaxed)) {
+        memset(out, 0, inNumberFrames * 2 * sizeof(int16_t));
+        return noErr;
+    }
     const size_t got = ringRead(out, inNumberFrames);
     if (got < inNumberFrames)
         memset(out + got * 2, 0, (inNumberFrames - got) * 2 * sizeof(int16_t));
@@ -629,14 +648,21 @@ void *mixerThread(void *)
 {
     int16_t tmp[NX_MIX_FRAMES * 2];
     while (!s_quit.load(std::memory_order_relaxed)) {
+        if (s_outputPaused248.load(std::memory_order_relaxed)) {
+            usleep(2000);
+            continue;
+        }
         mixInto(tmp);
         size_t written = 0;
-        while (written < NX_MIX_FRAMES && !s_quit.load(std::memory_order_relaxed)) {
+        while (written < NX_MIX_FRAMES && !s_quit.load(std::memory_order_relaxed)
+               && !s_outputPaused248.load(std::memory_order_relaxed)) {
             written += ringWrite(tmp + written * 2, NX_MIX_FRAMES - written);
             if (written < NX_MIX_FRAMES)
                 usleep(1000);
         }
-        s_outputSubmitted += NX_MIX_FRAMES;
+        // If paused mid-buffer the remainder is stale by resume time and
+        // is dropped with the ring; count only what was written.
+        s_outputSubmitted += written;
     }
     return nullptr;
 }
@@ -808,7 +834,13 @@ bool createVoice(int voiceIndex, const snd_alias_t *alias, const snd_asset *snd,
 unsigned buffersQueued(const NxVoice &v)
 {
     if (v.stream)
-        return (unsigned)v.queueCount;
+        // Build 248 snd248: the stage/primed frames are still playing
+        // after their window was finished; XAudio2 BuffersQueued counts
+        // the playing buffer too. Returning 0 here made SD_UpdateVoice
+        // stop a live stream voice, which the engine then restarted --
+        // a repeating effect.
+        return (unsigned)v.queueCount
+             + ((v.stagePos < v.stageFrames || v.primed) ? 1u : 0u);
     return v.finished ? 0 : 1;
 }
 
@@ -977,6 +1009,9 @@ void report()
                s_nRefusedWma, s_nRefusedOther, s_nStarved,
                s_lastRefused[0] ? " (last '" : "", s_lastRefused, s_lastRefused[0] ? "')" : "");
     }
+    if (s_nStreamStarveKept248)
+        printf("[ios-snd] snd248 streamStarveKept=%u verdict=item163\n", s_nStreamStarveKept248);
+    s_nStreamStarveKept248 = 0;
     s_nStartPcm = s_nStartAdpcm = s_nStartWma = s_nRefusedWma = s_nRefusedOther = s_nStarved = 0;
     s_nEnded = s_nCut = 0;
     if (telemetry || s_nWmaErrors)
@@ -1130,7 +1165,14 @@ void __cdecl SD_UpdateVoice(unsigned int voiceIndex)
         v.running = true;
     if (queued)
         v.pitch = (float)SND_GetPitch(voice);
-    else
+    else if (SND_IsStream(voiceIndex)
+             && Snd_StreamStatus((int)voiceIndex) != SND_STREAM_EOF
+             && Snd_StreamStatus((int)voiceIndex) != SND_STREAM_ERROR) {
+        // Build 248 snd248: a starving stream is not finished. Stopping
+        // it here restarted the alias from the top (repeating effect);
+        // upstream only stops a stream voice on EOF with no buffers.
+        ++s_nStreamStarveKept248;
+    } else
         SND_StopVoice((int)voiceIndex);
 }
 

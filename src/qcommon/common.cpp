@@ -4270,8 +4270,10 @@ char Com_UpdateMenu()
     // the every-frame reopen loop of build213.
     {
         extern int UI_OpenMenuCount228(int);
+        extern bool UI_Cuba248SuppressReopen();
         extern int com_spMode;
-        if (com_spMode && Com_IsMenuLevel(0) && UI_OpenMenuCount228(0) <= 0)
+        if (com_spMode && Com_IsMenuLevel(0) && UI_OpenMenuCount228(0) <= 0
+            && !UI_Cuba248SuppressReopen())
             return UI_SetActiveMenu(0, UIMENU_MAIN);
     }
 #endif
