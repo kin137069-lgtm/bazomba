@@ -5125,8 +5125,18 @@ extern "C" int IOS_AppInBackground(void) {
     return s_appInBackground.load(std::memory_order_acquire);
 }
 
+static CFAbsoluteTime s_bg258EnterTime = 0;
 - (void)applicationDidEnterBackground:(UIApplication *)application {
-    (void)application;
+    s_bg258EnterTime = CFAbsoluteTimeGetCurrent();
+    // bg258: background-too-long restart. Suspended app keeps its full
+    // footprint; iOS jetsam-kills suspended high-footprint apps, so
+    // return shows BO1 logo (fresh launch), mid-game state lost. No
+    // code can run after that kill. Reduce suspended footprint NOW:
+    // release retained prior archives, evict fn cache, trim pipeline
+    // cache, malloc relief, under a background task so it completes.
+    __block UIBackgroundTaskIdentifier bgTask = [application beginBackgroundTaskWithName:@"bg258-cleanup" expirationHandler:^{
+        if (bgTask != UIBackgroundTaskInvalid) { [application endBackgroundTask:bgTask]; bgTask = UIBackgroundTaskInvalid; }
+    }];
     s_appInBackground.store(1, std::memory_order_release);
     void VID_AppActivate(unsigned int activeState, int minimize);
     VID_AppActivate(0, 1); // inactive + minimized: the frame loop pauses
@@ -5155,7 +5165,19 @@ extern "C" int IOS_AppInBackground(void) {
     // marker, so the next launch can tell a foreground kill apart from a
     // clean exit. Without this, every launch would look abnormal (the game
     // never exits cleanly on its own).
+    IOS_DiagMemoryNote("bg258-before-cleanup");
+#ifdef IOS_METAL
+    Metal_ReleasePriorArchives2300("background258");
+    Metal_EvictFunctionCache();
+    Metal_TrimPipelineCache();
+#endif
+    size_t bgReturned = malloc_zone_pressure_relief(NULL, 0);
+    IOS_DiagMemoryNote("bg258-after-cleanup");
+    IOS_Verdict(182, "bg258", "ARMED",
+                "event=background cleanup=release-priors+evict-fn+trim-pipe+relief returnedBytes=%zu fixClaimed=0 build=258",
+                bgReturned);
     IOS_DiagSessionEnd();
+    if (bgTask != UIBackgroundTaskInvalid) { [application endBackgroundTask:bgTask]; bgTask = UIBackgroundTaskInvalid; }
 }
 - (void)applicationWillResignActive:(UIApplication *)application {
     // Build Q (L3): Notification Center / Control Center pull-down triggers
@@ -5237,6 +5259,11 @@ extern "C" int IOS_AppInBackground(void) {
             IOS_DiagGeometry((__bridge void *)self.window, (__bridge void *)self.window.rootViewController.view,
                              (__bridge void *)s_gameView, (__bridge void *)lyr);
     }
+    double bgSecs = s_bg258EnterTime > 0 ? (double)(CFAbsoluteTimeGetCurrent() - s_bg258EnterTime) : -1.0;
+    IOS_DiagNote("bg258: foreground survived=1 bgSeconds=%.1f build=258", bgSecs);
+    IOS_Verdict(182, "bg258", "ARMED",
+                "event=foreground survived=1 bgSeconds=%.1f fixClaimed=0 build=258", bgSecs);
+    IOS_DiagMemoryNote("bg258-foreground");
     void VID_AppActivate(unsigned int activeState, int minimize);
     VID_AppActivate(1, 0); // active + not minimized: the frame loop resumes
     printf("bazomba diag: app foregrounded (frame loop resumed)\n");
