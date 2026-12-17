@@ -2584,6 +2584,22 @@ void __cdecl UI_Project_RunMenuScript(
             if ( String_Parse(args, szNotify, 1024) )
             {
                 Com_Printf(15, "SP sendMenuNotify parsed: '%s'\n", szNotify);
+                // Item161 cubalog247 LOGGING ONLY (NEVER GUESS): Cuba/New
+                // Game startlevel -> resetstate cause unproven; build 246
+                // watchdog fix was undone in 247. Record dvar state at
+                // startlevel/resetstate, change nothing, return nothing.
+                if (!I_stricmp(szNotify, "startlevel 0") || !I_stricmp(szNotify, "resetstate 0"))
+                    Com_Printf(15, "cubalog247 notify='%s' ui_load_level='%s' ui_mapname='%s' mapname='%s' "
+                                   "mis_01=%i newgame_difficulty=%i zombiemode=%i ui_zombiemode=%i spmode=%i "
+                                   "g_gametype='%s' loggingOnly=1\n",
+                               szNotify, Dvar_GetString("ui_load_level"),
+                               Dvar_GetString("ui_mapname"), Dvar_GetString("mapname"),
+                               Dvar_GetInt("mis_01"),
+                               Dvar_FindVar("newgame_difficulty") ? atoi(Dvar_GetVariantString("newgame_difficulty")) : -1,
+                               Dvar_GetBool("zombiemode") ? 1 : 0,
+                               Dvar_GetBool("ui_zombiemode") ? 1 : 0,
+                               Dvar_GetBool("spmode") ? 1 : 0,
+                               Dvar_GetString("g_gametype"));
                 if (Directory_StartZombieMapNotify(localClientNum, szNotify)) return;
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
                 if (UI_SplitScreenStartZombieMap(localClientNum, szNotify)) return;
