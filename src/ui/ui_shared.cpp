@@ -13,6 +13,7 @@
 #include <universal/assertive.h>
 #include <stringed/stringed_hooks.h>
 #include <qcommon/common.h>
+#include <universal/com_files.h> // zombie257 FS_FOpenFileRead/FS_Read
 #include <universal/com_shared.h>
 
 #include <string.h>
@@ -13557,6 +13558,7 @@ static itemDef_s *UI_NX_CloneItem(menuDef_t *menu, const itemDef_s *src, const c
     return item;
 }
 
+static bool s_zombie257SaveOnDisk; // zombie257, defined with the button injector below
 // Item_IsVisible (ui_utils.cpp): the AIM ASSIST row's highlight items show
 // only while its choice has the focus. The source row's highlight items test
 // that row's ui_highlight number in their expressions instead.
@@ -13568,7 +13570,7 @@ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item)
     if ( !strncmp(item->window.name, "pausedmenu_zombie", 17) )
         return !Dvar_GetBool("zombiemode");
     if ( !I_stricmp(item->window.name, "zombie_continue_btn") )
-        return !Dvar_GetBool("zombie_save_exists");
+        return !s_zombie257SaveOnDisk; // zombie257: disk truth, refreshed on menu open
     const char *choice = nullptr;
     if ( !I_stricmp(item->window.name, "options_gamepad_nx_aimassist_hl") )
         choice = "options_gamepad_nx_aimassist";
@@ -14388,33 +14390,69 @@ static void UI_NX_AddFrameRateOption(menuDef_t *menu)
 }
 #endif
 
+// Build257 zombie257: 256 undone exactly (Hamza: "still no save").
+// Proven cause of invisible CONTINUE in 256 logs: clones existed with
+// dynFlags visible bit set, visibleExp=0, show/hide/dvar gates clear, yet
+// Item_IsVisible=0 -- the only remaining gate is
+// UI_NX_IsHiddenAimAssistHighlight returning !zombie_save_exists, and that
+// dvar was only registered/set inside G_CheckpointInit_SP (map init), never
+// refreshed when the frontend Zombies menu opens. Another way: the disk
+// file itself is the source of truth, re-read on EVERY main_online /
+// pausedmenu open; the hidden gate reads this cache, not the stale dvar.
+// s_zombie257SaveOnDisk declared above the hidden gate
+static char s_zombie257SaveMap[64] = {};
+static int s_zombie257SaveBytes = 0;
+static void UI_NX_Zombie257RefreshDisk()
+{
+    s_zombie257SaveOnDisk = false; s_zombie257SaveMap[0] = 0; s_zombie257SaveBytes = 0;
+    int h = 0; const int len = FS_FOpenFileRead("saves/zombie_save.bin", &h);
+    if ( len > 16 && h )
+    {
+        char hdr[128] = {}; const int n = len < 127 ? len : 127;
+        FS_Read((unsigned char *)hdr, n, h); FS_FCloseFile(h);
+        if ( !strncmp(hdr, "BZOMBIE1 ", 9) )
+        {
+            char *nl = strchr(hdr + 9, '\n');
+            if ( nl && nl > hdr + 9 && nl - (hdr + 9) < 63 )
+            {
+                memcpy(s_zombie257SaveMap, hdr + 9, nl - (hdr + 9));
+                s_zombie257SaveMap[nl - (hdr + 9)] = 0;
+                s_zombie257SaveOnDisk = true; s_zombie257SaveBytes = len;
+            }
+        }
+    }
+    else if ( h ) FS_FCloseFile(h);
+    Dvar_SetBoolByName("zombie_save_exists", s_zombie257SaveOnDisk);
+}
 // Build 214 item109 zombiesave214 (Hamza spec): SAVE GAME / LOAD GAME
 // pause-menu buttons cloned from the official Resume row group, same
 // style/font/highlight as Resume/Restart/Quit, placed below the last
 // pause row. Hidden outside Zombies (above). In-memory probe phase.
 static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
 {
-    // Build256 zombie256: 255 UNDONE exactly (Hamza rule: not fixed
-    // = undo, do not leave it). 255 never injected: no button verdict in
-    // logs 8c0c12c2; label text search RESUMEGAME/MENU_SOLO_CAPS cannot
-    // match RESUME CARNAGE pause row / dynamic-text online_button2 SOLO
-    // (census text empty, rect 640x95 also failed rowStep h/w caps).
-    // Another way: select by item NAME/structure, verdict every attempt.
+    // Build257 zombie257: 256 undone exactly (Hamza rule: not
+    // fixed = undo). Clone geometry kept only where 256 logs proved it
+    // (SAVE AND QUIT visible=1 rect 50,75,285,30; CONTINUE clones at
+    // 0,245,640,95 under SOLO); visibility mechanism replaced (above).
     const bool pauseMenu214 = menu && menu->window.name && !I_stricmp(menu->window.name, "pausedmenu");
-    const bool zombieMenu256 = menu && menu->window.name && !I_stricmp(menu->window.name, "main_online");
-    if ( !pauseMenu214 && !zombieMenu256 )
+    const bool zombieMenu257 = menu && menu->window.name && !I_stricmp(menu->window.name, "main_online");
+    if ( !pauseMenu214 && !zombieMenu257 )
         return;
     if ( pauseMenu214 && !Dvar_GetBool("zombiemode") )
         return;
-    if ( UI_NX_FindItem(menu, "pausedmenu_zombiesavequit", nullptr)
-        || UI_NX_FindItem(menu, "zombie_continue_btn", nullptr) )
+    UI_NX_Zombie257RefreshDisk();
+    itemDef_s *existing257 = UI_NX_FindItem(menu, pauseMenu214 ? "pausedmenu_zombiesavequit" : "zombie_continue_btn", nullptr);
+    Com_Printf(14, "verdict: item=179 name=zombie257 result=ARMED evidence=stage=menuOpen menu=%s saveOnDisk=%d saveMap=%s saveBytes=%d alreadyInjected=%d zombiemode=%d build=257\n",
+        menu->window.name, s_zombie257SaveOnDisk?1:0, s_zombie257SaveMap, s_zombie257SaveBytes,
+        existing257?1:0, Dvar_GetBool("zombiemode")?1:0);
+    if ( existing257 )
         return;
     const itemDef_s *label = nullptr;
     for ( int i = 0; i < menu->itemCount && !label; ++i )
     {
         const itemDef_s *it = menu->items[i];
         if ( !it || !it->window.name ) continue;
-        if ( zombieMenu256 && !I_stricmp(it->window.name, "online_button2") )
+        if ( zombieMenu257 && !I_stricmp(it->window.name, "online_button2") )
             label = it;
         else if ( pauseMenu214 && (strstr(it->window.name, "resume") || strstr(it->window.name, "Resume")) )
             label = it;
@@ -14432,11 +14470,11 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     }
     if ( !label )
     {
-        Com_Printf(14, "zombie256: menu=%s items=%d FAIL no-label build=256\n", menu->window.name, menu->itemCount);
+        Com_Printf(14, "verdict: item=179 name=zombie257 result=FAIL evidence=stage=noLabel menu=%s items=%d build=257\n", menu->window.name, menu->itemCount);
         for ( int i = 0; i < menu->itemCount; ++i )
         {
             const itemDef_s *it = menu->items[i];
-            if ( it ) Com_Printf(14, "zombie256-item: menu=%s name=%s text=%s rect=(%.0f,%.0f,%.0f,%.0f) dyn=0x%x\n",
+            if ( it ) Com_Printf(14, "zombie257-item: menu=%s name=%s text=%s rect=(%.0f,%.0f,%.0f,%.0f) dyn=0x%x\n",
                 menu->window.name, it->window.name ? it->window.name : "",
                 (Item_IsTextDefType(it) && it->typeData.textDef && it->typeData.textDef->text) ? it->typeData.textDef->text : "",
                 it->window.rect.x, it->window.rect.y, it->window.rect.w, it->window.rect.h, it->window.dynamicFlags[0]);
@@ -14519,7 +14557,7 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     memcpy(&items[menu->itemCount], added, addedCount * sizeof(itemDef_s *));
     menu->items = items;
     menu->itemCount += addedCount;
-    Com_Printf(14, "verdict: item=176 name=zombie256 result=ARMED evidence=menu=%s button=%s label=%s added=%d rowStep=%.1f labelY=%.1f zombiemode=%d build=256\n", menu->window.name, texts[0], label->window.name ? label->window.name : "", addedCount, rowStep, label->window.rect.y, Dvar_GetBool("zombiemode")?1:0);
+    Com_Printf(14, "verdict: item=179 name=zombie257 result=ARMED evidence=stage=injected menu=%s button=%s label=%s added=%d rowStep=%.1f labelY=%.1f saveOnDisk=%d zombiemode=%d build=257\n", menu->window.name, texts[0], label->window.name ? label->window.name : "", addedCount, rowStep, label->window.rect.y, s_zombie257SaveOnDisk?1:0, Dvar_GetBool("zombiemode")?1:0);
 }
 
 void __cdecl UI_AddMenu(int localClientNum, UiContext *dc, menuDef_t *menu, int close)

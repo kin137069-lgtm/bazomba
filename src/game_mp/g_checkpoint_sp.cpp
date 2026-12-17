@@ -49,7 +49,7 @@ bool ZombieSaveAllowed214(){return !zombiemode->current.enabled||(zombieSaveProb
 // Build 214 final spec: ONE zombie save slot on disk (overwrite),
 // Save and Quit in pause, Continue under Solo in Zombies menu.
 bool zombieContinuePending=false; char zombieContinueMap[64]={};
-// Build256 zombie256: continue image must survive G_CheckpointInit_SP
+// Build257 zombie257 (256 undone): continue image must survive G_CheckpointInit_SP
 // (214 set committedImage then `map` cleared it); save-quit must not
 // disconnect before async encode+disk write finish (214 race).
 std::vector<std::uint8_t> zombieContinueImage; bool zombieSaveQuitPending=false; unsigned zombieSaveQuitDeadline=0;
@@ -63,7 +63,7 @@ void ZombieSaveWriteMain215(){
     char hdr[80]; int n=snprintf(hdr,sizeof(hdr),"BZOMBIE1 %s\n",zombiePendingMap);
     FS_Write(hdr,n,h); FS_Write((char*)zombiePendingImage.data(),(unsigned)zombiePendingImage.size(),h); FS_FCloseFile(h);
     Dvar_SetBoolByName("zombie_save_exists",true);
-    Com_Printf(15,"verdict: item=176 name=zombie256 result=ARMED evidence=diskWriteMainThread=1 bytes=%u map=%s saveQuit=%d build=256\n",(unsigned)zombiePendingImage.size(),zombiePendingMap,zombieSaveQuitPending?1:0);
+    Com_Printf(15,"verdict: item=179 name=zombie257 result=ARMED evidence=stage=diskWrite bytes=%u map=%s saveQuit=%d build=257\n",(unsigned)zombiePendingImage.size(),zombiePendingMap,zombieSaveQuitPending?1:0);
     zombiePendingImage.clear();
     if(zombieSaveQuitPending){zombieSaveQuitPending=false;Cbuf_AddText(0,"disconnect\n");}
 }
@@ -100,7 +100,7 @@ void CaptureCheckpointMain_SP();
 void RestoreCheckpointMain_SP();
 void VerifyCheckpointMain_SP();
 void ManualSaveCheckpoint_SP();
-void ZombieContinue214(); void ZombieSaveQuit256();
+void ZombieContinue214(); void ZombieSaveQuit257();
 void ManualLoadCheckpoint_SP();
 // Persists across a full map reload, but never across application launches.
 unsigned deathTestStage;
@@ -146,9 +146,9 @@ void G_CheckpointInit_SP(){
     if(encodeJob){if(encodeJob->thread){WaitForSingleObject(encodeJob->thread,INFINITE);CloseHandle(encodeJob->thread);}encodeJob.reset();}
     fallbackImage.clear();fallbackResources={};fallbackId=0;
     requestPending=false;requestedId=preparedId=committedId=0;lastSaveSuccessful=true;loadedWallTime=0;preparedImage.clear();committedImage.clear();preparedResources={};committedResources={};
-    if(zombieContinuePending&&!zombieContinueImage.empty()&&!I_stricmp(Dvar_GetString("mapname"),zombieContinueMap)){committedImage=zombieContinueImage;committedId=1;Com_Printf(15,"zombie256: continue image restored after map init map=%s bytes=%u\n",zombieContinueMap,(unsigned)committedImage.size());}
+    if(zombieContinuePending&&!zombieContinueImage.empty()&&!I_stricmp(Dvar_GetString("mapname"),zombieContinueMap)){committedImage=zombieContinueImage;committedId=1;Com_Printf(15,"verdict: item=179 name=zombie257 result=ARMED evidence=stage=imageRestoredAfterMapInit map=%s bytes=%u build=257\n",zombieContinueMap,(unsigned)committedImage.size());}
     ++mapGeneration;captureQueued=false;restoreQueued=false;restoredAt=0;verifyQueued=false;G_CheckpointClearLiveReferences_SP();
-    if(!commandsRegistered){Cmd_AddCommandInternal("checkpoint_capture_main",CaptureCheckpointMain_SP,&captureCommand);Cmd_AddCommandInternal("checkpoint_restore_main",RestoreCheckpointMain_SP,&restoreCommand);Cmd_AddCommandInternal("checkpoint_verify_main",VerifyCheckpointMain_SP,&verifyCommand);Cmd_AddCommandInternal("checkpoint_save",ManualSaveCheckpoint_SP,&manualSaveCommand);Cmd_AddCommandInternal("checkpoint_load",ManualLoadCheckpoint_SP,&manualLoadCommand); static cmd_function_s zombieContinueCommand; Cmd_AddCommandInternal("zombie_continue",ZombieContinue214,&zombieContinueCommand); static cmd_function_s zombieWriteCommand; Cmd_AddCommandInternal("zombie_save_write_main",ZombieSaveWriteMain215,&zombieWriteCommand); static cmd_function_s zombieSaveQuitCommand; Cmd_AddCommandInternal("zombie_save_quit",ZombieSaveQuit256,&zombieSaveQuitCommand);commandsRegistered=true;}
+    if(!commandsRegistered){Cmd_AddCommandInternal("checkpoint_capture_main",CaptureCheckpointMain_SP,&captureCommand);Cmd_AddCommandInternal("checkpoint_restore_main",RestoreCheckpointMain_SP,&restoreCommand);Cmd_AddCommandInternal("checkpoint_verify_main",VerifyCheckpointMain_SP,&verifyCommand);Cmd_AddCommandInternal("checkpoint_save",ManualSaveCheckpoint_SP,&manualSaveCommand);Cmd_AddCommandInternal("checkpoint_load",ManualLoadCheckpoint_SP,&manualLoadCommand); static cmd_function_s zombieContinueCommand; Cmd_AddCommandInternal("zombie_continue",ZombieContinue214,&zombieContinueCommand); static cmd_function_s zombieWriteCommand; Cmd_AddCommandInternal("zombie_save_write_main",ZombieSaveWriteMain215,&zombieWriteCommand); static cmd_function_s zombieSaveQuitCommand; Cmd_AddCommandInternal("zombie_save_quit",ZombieSaveQuit257,&zombieSaveQuitCommand);commandsRegistered=true;}
     probe=_Dvar_RegisterBool("checkpoint_probe",false,0,"Capture a diagnostic script snapshot at a safe server-frame boundary");
     automatic=_Dvar_RegisterBool("checkpoint_probe_auto",false,0,"Capture diagnostic checkpoints at ten-second gameplay intervals");
     exitAfterProbe=_Dvar_RegisterBool("checkpoint_probe_exit",false,0,"Exit after the opt-in automated checkpoint probe");
@@ -215,12 +215,12 @@ bool FinishEncodeJob_SP(){
 }
 }
 void G_CheckpointFrame_SP(){
-    if(zombieSaveQuitPending&&zombieSaveQuitDeadline&&static_cast<unsigned>(Sys_Milliseconds())>zombieSaveQuitDeadline){zombieSaveQuitPending=false;Com_Printf(15,"zombie256: save-quit TIMEOUT no disconnect (save not written)\n");}
+    if(zombieSaveQuitPending&&zombieSaveQuitDeadline&&static_cast<unsigned>(Sys_Milliseconds())>zombieSaveQuitDeadline){zombieSaveQuitPending=false;Com_Printf(15,"verdict: item=179 name=zombie257 result=FAIL evidence=stage=saveQuitTimeout noDisconnect=1 build=257\n");}
     if(!FinishEncodeJob_SP())return;
     if(zombieContinuePending&&com_sv_running->current.enabled&&!Com_IsMenuLevel(Dvar_GetString("mapname"))){
         for(int i=0;i<level.maxclients;++i){auto& e=g_entities[i];
             if(e.r.inuse&&e.client&&e.health>0&&e.client->sess.connected==CON_CONNECTED&&e.client->sess.sessionState==SESS_STATE_PLAYING){
-                zombieContinuePending=false; zombieContinueImage.clear(); G_CheckpointTryLoad_SP(); break;}}
+                zombieContinuePending=false; zombieContinueImage.clear(); Com_Printf(15,"verdict: item=179 name=zombie257 result=ARMED evidence=stage=restoreQueuedAtSpawn map=%s build=257\n",Dvar_GetString("mapname")); G_CheckpointTryLoad_SP(); break;}}
     }
     if(restoredAt){
         if(static_cast<unsigned>(level.time)-restoredAt>=5000u){
@@ -258,18 +258,20 @@ void ManualSaveCheckpoint_SP(){
 }
 void ZombieContinue214(){
     std::vector<std::uint8_t> img; char m[64];
-    if(!ZombieSaveReadDisk214(img,m,sizeof(m))){Com_Printf(15,"zombiesave214: no save slot\n");return;}
+    Com_Printf(15,"verdict: item=179 name=zombie257 result=ARMED evidence=stage=continueClick build=257\n");
+    if(!ZombieSaveReadDisk214(img,m,sizeof(m))){Com_Printf(15,"verdict: item=179 name=zombie257 result=FAIL evidence=stage=continueClick noSaveSlot=1 build=257\n");return;}
     zombieContinueImage=img; zombieContinuePending=true;
     strncpy(zombieContinueMap,m,sizeof(zombieContinueMap)-1);
     Dvar_SetBoolByName("zombiemode",true); Dvar_SetBoolByName("ui_zombiemode",true);
     Cbuf_AddText(0,va("set ui_gametype zom; set ui_mapname %s; set onlinegame 0; set systemlink 0; map %s\n",m,m));
-    Com_Printf(15,"verdict: item=176 name=zombie256 result=ARMED evidence=continue=1 map=%s bytes=%u loadingScreen=map build=256\n",m,(unsigned)img.size());
+    Com_Printf(15,"verdict: item=179 name=zombie257 result=ARMED evidence=stage=continueMapLoad map=%s bytes=%u loadingScreen=map build=257\n",m,(unsigned)img.size());
 }
-void ZombieSaveQuit256(){
-    Com_SyncThreads(); if(!com_sv_running->current.enabled||!zombiemode->current.enabled)return;
+void ZombieSaveQuit257(){
+    Com_Printf(15,"verdict: item=179 name=zombie257 result=ARMED evidence=stage=saveQuitClick map=%s build=257\n",Dvar_GetString("mapname"));
+    Com_SyncThreads(); if(!com_sv_running->current.enabled||!zombiemode->current.enabled){Com_Printf(15,"verdict: item=179 name=zombie257 result=FAIL evidence=stage=saveQuitClick notInZombieGame=1 build=257\n");return;}
     zombieSaveQuitPending=true; zombieSaveQuitDeadline=static_cast<unsigned>(Sys_Milliseconds())+20000u;
-    Com_Printf(15,"zombie256: save-quit requested map=%s (disconnect only after disk write)\n",Dvar_GetString("mapname"));
-    if(G_CheckpointRequest_SP("manual",true)<0){zombieSaveQuitPending=false;Com_Printf(15,"zombie256: save-quit unavailable, NOT quitting\n");}
+    Com_Printf(15,"verdict: item=179 name=zombie257 result=ARMED evidence=stage=saveQuitRequested map=%s disconnectAfterDiskWrite=1 build=257\n",Dvar_GetString("mapname"));
+    if(G_CheckpointRequest_SP("manual",true)<0){zombieSaveQuitPending=false;Com_Printf(15,"verdict: item=179 name=zombie257 result=FAIL evidence=stage=saveQuitUnavailable notQuitting=1 build=257\n");}
 }
 void ManualLoadCheckpoint_SP(){
     Com_SyncThreads();if(!com_sv_running->current.enabled)return;
