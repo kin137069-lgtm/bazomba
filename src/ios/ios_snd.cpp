@@ -168,15 +168,6 @@ unsigned s_nStartPcm, s_nStartAdpcm, s_nStartWma, s_nRefusedWma, s_nRefusedOther
 unsigned s_peakRunning;
 uint64_t s_mixTicks, s_reportTick;
 char s_lastRefused[64];
-// Build 249 item164 snd249: LOGGING ONLY (snd248 undone, repeating
-// unchanged). Counters only; no audio behaviour change.
-unsigned s_snd249Starts, s_snd249RepeatStarts, s_snd249StreamStarts, s_snd249LoopStarts;
-unsigned s_snd249QueuedZeroStops, s_snd249VoiceStops, s_snd249LoopVoiceStops;
-std::atomic<unsigned> s_snd249UnderrunEvents{0};
-std::atomic<uint64_t> s_snd249UnderrunFrames{0};
-unsigned s_snd249RingFullWaits;
-char s_snd249LastAlias[64]; uint64_t s_snd249LastAliasNs;
-char s_snd249RepeatAlias[64]; unsigned s_snd249RepeatAliasCount;
 
 // Diagnostics getter for the in-app diag tool (ios_diag.mm): reports
 // whether the AudioUnit is actually consuming frames (audible) vs merely
@@ -628,10 +619,6 @@ OSStatus renderCallback(void *, AudioUnitRenderActionFlags *, const AudioTimeSta
 {
     int16_t *out = (int16_t *)ioData->mBuffers[0].mData;
     const size_t got = ringRead(out, inNumberFrames);
-    if (got < inNumberFrames) {
-        s_snd249UnderrunEvents.fetch_add(1, std::memory_order_relaxed);
-        s_snd249UnderrunFrames.fetch_add(inNumberFrames - got, std::memory_order_relaxed);
-    }
     if (got < inNumberFrames)
         memset(out + got * 2, 0, (inNumberFrames - got) * 2 * sizeof(int16_t));
     s_framesPlayed.fetch_add(inNumberFrames, std::memory_order_relaxed);
@@ -646,10 +633,8 @@ void *mixerThread(void *)
         size_t written = 0;
         while (written < NX_MIX_FRAMES && !s_quit.load(std::memory_order_relaxed)) {
             written += ringWrite(tmp + written * 2, NX_MIX_FRAMES - written);
-            if (written < NX_MIX_FRAMES) {
-                ++s_snd249RingFullWaits; // snd249 logging only
+            if (written < NX_MIX_FRAMES)
                 usleep(1000);
-            }
         }
         s_outputSubmitted += NX_MIX_FRAMES;
     }
@@ -810,24 +795,6 @@ bool createVoice(int voiceIndex, const snd_alias_t *alias, const snd_asset *snd,
     if (!v.stream) {
         v.data = (const uint8_t *)snd->data;
         v.dataSize = snd->data_size;
-    }
-    { // snd249 logging only: same alias restarted quickly = repeat suspect
-        ++s_snd249Starts;
-        if (v.stream) ++s_snd249StreamStarts;
-        if (isLooping) ++s_snd249LoopStarts;
-        const char *an249 = (alias && alias->name) ? alias->name : "?";
-        uint64_t now249 = iosNowNs();
-        if (strcmp(an249, s_snd249LastAlias) == 0 && s_snd249LastAliasNs
-            && now249 - s_snd249LastAliasNs < 2000000000ull) {
-            ++s_snd249RepeatStarts;
-            if (strcmp(an249, s_snd249RepeatAlias) != 0) {
-                I_strncpyz(s_snd249RepeatAlias, an249, sizeof(s_snd249RepeatAlias));
-                s_snd249RepeatAliasCount = 0;
-            }
-            ++s_snd249RepeatAliasCount;
-        }
-        I_strncpyz(s_snd249LastAlias, an249, sizeof(s_snd249LastAlias));
-        s_snd249LastAliasNs = now249;
     }
     if (snd->format == SND_ASSET_FORMAT_MSADPCM)
         ++s_nStartAdpcm;
@@ -1010,25 +977,6 @@ void report()
                s_nRefusedWma, s_nRefusedOther, s_nStarved,
                s_lastRefused[0] ? " (last '" : "", s_lastRefused, s_lastRefused[0] ? "')" : "");
     }
-    { unsigned ue249 = s_snd249UnderrunEvents.exchange(0, std::memory_order_relaxed);
-      uint64_t uf249 = s_snd249UnderrunFrames.exchange(0, std::memory_order_relaxed);
-      if (s_snd249Starts || ue249 || s_snd249RingFullWaits || s_snd249QueuedZeroStops) {
-        IOS_DiagNote("snd249: starts=%u repeatStarts2s=%u repeatAlias=%s repeatAliasCount=%u streamStarts=%u loopStarts=%u queuedZeroStops=%u voiceStops=%u loopVoiceStops=%u underrunEvents=%u underrunFrames=%llu ringFullWaits=%u starved=%u loggingOnly=1 fix=0 build=249",
-            s_snd249Starts, s_snd249RepeatStarts,
-            s_snd249RepeatAlias[0] ? s_snd249RepeatAlias : "none", s_snd249RepeatAliasCount,
-            s_snd249StreamStarts, s_snd249LoopStarts, s_snd249QueuedZeroStops,
-            s_snd249VoiceStops, s_snd249LoopVoiceStops, ue249,
-            (unsigned long long)uf249, s_snd249RingFullWaits, s_nStarved);
-        printf("[ios-snd] snd249 starts=%u repeat2s=%u alias=%s queuedZeroStops=%u underrun=%u/%llu ringFullWaits=%u loggingOnly=1\n",
-            s_snd249Starts, s_snd249RepeatStarts,
-            s_snd249RepeatAlias[0] ? s_snd249RepeatAlias : "none",
-            s_snd249QueuedZeroStops, ue249, (unsigned long long)uf249, s_snd249RingFullWaits);
-        fflush(stdout);
-      }
-      s_snd249Starts = s_snd249RepeatStarts = s_snd249StreamStarts = s_snd249LoopStarts = 0;
-      s_snd249QueuedZeroStops = s_snd249VoiceStops = s_snd249LoopVoiceStops = 0;
-      s_snd249RingFullWaits = 0; s_snd249RepeatAlias[0] = 0; s_snd249RepeatAliasCount = 0;
-    }
     s_nStartPcm = s_nStartAdpcm = s_nStartWma = s_nRefusedWma = s_nRefusedOther = s_nStarved = 0;
     s_nEnded = s_nCut = 0;
     if (telemetry || s_nWmaErrors)
@@ -1134,7 +1082,6 @@ void __cdecl SD_StopVoice(int voiceIndex)
 {
     Lock lock;
     NxVoice &v = s_voice[voiceIndex];
-    if (v.active) { ++s_snd249VoiceStops; if (v.looping) ++s_snd249LoopVoiceStops; }
     if (v.active && v.looping) {
         ++s_nLoopStops;
     }
@@ -1183,10 +1130,8 @@ void __cdecl SD_UpdateVoice(unsigned int voiceIndex)
         v.running = true;
     if (queued)
         v.pitch = (float)SND_GetPitch(voice);
-    else {
-        ++s_snd249QueuedZeroStops; // snd249 logging only, stop unchanged
+    else
         SND_StopVoice((int)voiceIndex);
-    }
 }
 
 void __cdecl SD_PreUpdate()

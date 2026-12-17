@@ -1616,7 +1616,7 @@ void __cdecl SND_UpdateDebugAlias()
     }
 }
 
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
 extern bool g_nxLoopsRetiredThisSndFrame;   // snd_local.cpp, SNDL_UpdateLoopingSounds
 #endif
 
@@ -1625,7 +1625,7 @@ void __cdecl SNDL_Update()
     float fdt; // [esp+4Ch] [ebp-8h]
     int frametime; // [esp+50h] [ebp-4h]
 
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
     // The loop emitters are continued below; the next UPDATE_LOOPS may retire.
     g_nxLoopsRetiredThisSndFrame = false;
 #endif

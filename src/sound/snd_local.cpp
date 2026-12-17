@@ -568,7 +568,10 @@ void __cdecl SNDL_SetContext(unsigned int type, unsigned int value)
         g_snd.currentContexts[index] = value;
 }
 
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
+// Build 250 item166 snd250loop: same guard on iOS. Proven 249 logs:
+// Moon loopStarts=13 loopVoiceStops=13 in 10s, amb_alarm_airraid x4;
+// frontend loopStarts=493 loopVoiceStops=493, amb_electrical_motor.
 // SND_Frame pumps every queued command, then runs SNDL_Update, which continues
 // the loop emitters (SND_PlayLoopAt: ambient fires, chandeliers). When the
 // sound job runs late it pumps two client frames at once -- two UPDATE_LOOPS
@@ -577,6 +580,8 @@ void __cdecl SNDL_SetContext(unsigned int type, unsigned int value)
 // over at the Switch's frame rate. Only the first check after an emitter
 // update retires; later ones just advance looptime.
 bool g_nxLoopsRetiredThisSndFrame;
+unsigned int g_snd250SuppressedRetire;
+unsigned int g_snd250RetireChecks;
 #endif
 
 void __cdecl SNDL_UpdateLoopingSounds()
@@ -584,13 +589,17 @@ void __cdecl SNDL_UpdateLoopingSounds()
     snd_voice_t *voice; // [esp+4h] [ebp-8h]
     unsigned int i; // [esp+8h] [ebp-4h]
 
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
     if (!g_snd.paused && g_nxLoopsRetiredThisSndFrame)
     {
         ++g_snd.looptime;
+        ++g_snd250SuppressedRetire;
+        if (g_snd250SuppressedRetire == 1 || (g_snd250SuppressedRetire % 1000) == 0)
+            Com_Printf(14, "verdict: item=166 name=snd250loop result=ARMED evidence=suppressedRetire=%u retireChecks=%u looptime=%u build=250\n", g_snd250SuppressedRetire, g_snd250RetireChecks, g_snd.looptime);
         return;
     }
     g_nxLoopsRetiredThisSndFrame = true;
+    ++g_snd250RetireChecks;
 #endif
     if (!g_snd.paused)
     {

@@ -2969,15 +2969,6 @@ void UI_Cuba248ClearSuppress(const char *why)
         Com_Printf(14, "cuba248: suppress cleared why=%s build=248\n", why ? why : "?");
     }
 }
-// Build 249 item165 cutctl249: read-only view for touch controls.
-// Proven 248 logs: Cuba interstitial stack=[] open=0 connstate=10
-// draws>978 but menu=1 only from frontend-map force, so menu controls
-// showed and play/JUMP-skip controls never appeared.
-bool UI_Cuba249InterstitialActive()
-{
-    return s_cuba248SuppressUntilMs != 0
-        && (int)(Sys_Milliseconds() - s_cuba248SuppressUntilMs) <= 0;
-}
 bool UI_Cuba248SuppressReopen()
 {
     if (!s_cuba248SuppressUntilMs)
