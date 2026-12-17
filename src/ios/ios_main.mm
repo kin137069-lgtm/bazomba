@@ -4747,8 +4747,15 @@ static void BO1UpdateHideButton(void) {
         [splash addSubview:sub];
         [root addSubview:splash];
         IOS_Crumb200(30, 6); /*launch202 splashShown*/
+        // Build256 launch256: logs prove splash 273ms but first present
+        // 3536ms = ~3.3s black (first presented frames are black, splash
+        // was removed on first present). Hold splash past first present
+        // until menu scene can be up; cap so it can never stick.
+        __block NSDate *splashStart256 = [NSDate date];
         __block NSTimer *splashTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *tm) {
-            if (IOS_LaunchFirstPresented202() > 0) {
+            double held256 = -[splashStart256 timeIntervalSinceNow];
+            if ((IOS_LaunchFirstPresented202() > 0 && held256 > 4.0) || held256 > 12.0) {
+                printf("launch256: splashHeldSec=%.2f firstPresented=%.3f build=256\n", held256, IOS_LaunchFirstPresented202()); fflush(stdout);
                 [splash removeFromSuperview];
                 [tm invalidate];
                 splashTimer = nil;
