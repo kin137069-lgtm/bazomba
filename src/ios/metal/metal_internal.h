@@ -660,6 +660,9 @@ void Metal_EvictFunctionCache(void);
 // entries (memory warning). Sets an atomic flag; the render thread
 // performs the eviction in Metal_EnsurePipeline. Never blocks.
 void Metal_TrimPipelineCache(void);
+// RAMCAP2300: emergency-release retained prior binary archives on
+// memory warning; logs footprint before/after. Never blocks caller.
+void Metal_ReleasePriorArchives2300(const char *reason);
 // FPS243MEM building backpressure (metal_shader.mm)
 extern "C" unsigned Metal_SerializeQueueDepth243(void);
 extern "C" unsigned Metal_WaitSerializeDrain243(unsigned maxDepth, unsigned timeoutMs);

@@ -138,6 +138,7 @@ extern "C" void IOS_Crumb200(int,int);
 #include <cstdlib>
 #include <cstring>
 #include <list>
+#include <malloc/malloc.h> // RAMCAP2300 relief after prior-archive release
 #include <map>
 #include <mutex>
 #include <set>
@@ -1043,6 +1044,56 @@ std::atomic<unsigned> g_archiveDirtyAdds{0};
 // g_shaderMutex so a slow add/serialize never blocks shader compiles
 // or the progress ticker's stats reads.
 std::mutex g_archiveMutex;
+// RAMCAP2300 (outsider3, issue #2 logs): prior-archive loading is the
+// proven retained-RAM cause on A14 — 10-11 archives / 89MiB expanded
+// footprint 150->1497MB (compressed 171->1437), frontend ~1950MB,
+// theater peak 2086MB vs footprint+avail ceiling 2097MB. Same load on
+// A13 is ~free (57 archives, footprint 212MB). File-byte caps cannot
+// see this; budget MEASURED footprint expansion, checked BEFORE each
+// load, predicted from the previous load's delta. Budget 320MB leaves
+// frontend ~950MB / map peak ~1100MB projected; cap is 2300MB on all
+// phones, ceiling on 4GB phones is lower, so headroom is the point.
+// On devices where archives stay lazy cumDelta~0 and every prior
+// still loads: confirmed-working launch/FPS behaviour unchanged.
+static const unsigned long long kRamCap2300ArchiveBudgetMB = 320;
+static unsigned long long g_archiveExpansionMB = 0; // primary+split+priors, guarded by g_archiveMutex
+static void RamCap2300AccountArchiveLoad(unsigned long long fpBefore,
+                                         unsigned long long fpAfter,
+                                         const char *what, long long bytes) {
+    unsigned long long delta = fpAfter > fpBefore ? fpAfter - fpBefore : 0;
+    g_archiveExpansionMB += delta;
+    Metal_Log("ramcap2300: archive-load what=%s bytes=%lld footprintBeforeMB=%llu footprintAfterMB=%llu deltaMB=%llu cumExpansionMB=%llu budgetMB=%llu capMB=2300 build=258",
+              what, bytes, fpBefore, fpAfter, delta, g_archiveExpansionMB,
+              kRamCap2300ArchiveBudgetMB);
+}
+// Emergency cleaner that reaches the actual residency: retained prior
+// archives. Created pipelines do not need them (rotation already
+// drops priors live). Try-lock only: memory-warning caller never
+// blocks; in-flight creations hold their own refs via archiveSet.
+void Metal_ReleasePriorArchives2300(const char *reason) {
+    std::unique_lock<std::mutex> lock(g_archiveMutex, std::try_to_lock);
+    unsigned long long fpBefore = IOS_RamCapCleanNow("ramcap2300-release");
+    if (!lock.owns_lock()) {
+        Metal_Log("ramcap2300: release-priors reason=%s deferred=archive-mutex-busy footprintMB=%llu capMB=2300 build=258",
+                  reason ? reason : "?", fpBefore);
+        return;
+    }
+    size_t released = g_priorSessionArchives.size();
+    if (!released) {
+        Metal_Log("ramcap2300: release-priors reason=%s released=0 footprintMB=%llu capMB=2300 build=258",
+                  reason ? reason : "?", fpBefore);
+        return;
+    }
+    g_priorSessionArchives.clear();
+    g_priorSessionArchives.shrink_to_fit();
+    size_t returned = malloc_zone_pressure_relief(nullptr, 0);
+    unsigned long long fpAfter = IOS_RamCapCleanNow("ramcap2300-release");
+    Metal_Log("ramcap2300: release-priors reason=%s released=%zu footprintBeforeMB=%llu footprintAfterMB=%llu returnedBytes=%zu capMB=2300 build=258",
+              reason ? reason : "?", released, fpBefore, fpAfter, returned);
+    IOS_Verdict(181, "ramcap2300-cleaner", "ARMED",
+                "reason=%s,releasedPriors=%zu,footprintBeforeMB=%llu,footprintAfterMB=%llu,returnedBytes=%zu,capMB=2300,fixClaimed=0,build=258",
+                reason ? reason : "?", released, fpBefore, fpAfter, returned);
+}
 std::chrono::steady_clock::time_point g_lastArchiveSerialize =
     // ARCHIVEFIX: was time_point::min() — `now - min()` OVERFLOWS int64
     // nanoseconds and wraps negative, so the throttle never opened and
@@ -1320,6 +1371,7 @@ id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
         }
     }
     if (fileExists) desc.url = url;
+    unsigned long long fpBeforePrimary = IOS_RamCapCleanNow("archive-load");
     NSError *err = nil;
     id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
     if (!archive && fileExists) {
@@ -1336,6 +1388,8 @@ id<MTLBinaryArchive> Metal_GetArchive(id<MTLDevice> device) {
         g_archiveFailedDevice = device;
         return nil;
     }
+    if (fileExists) { struct stat pst; long long pbytes = (stat(path, &pst) == 0) ? (long long)pst.st_size : -1;
+        RamCap2300AccountArchiveLoad(fpBeforePrimary, IOS_RamCapCleanNow("archive-load"), "primary", pbytes); }
     g_archive = archive;
     g_archiveDevice = device;
     g_archiveLoadedFromDisk = fileExists; // fail-on-miss counting only against a loaded archive
@@ -1381,6 +1435,7 @@ id<MTLBinaryArchive> Metal_GetArchiveB(id<MTLDevice> device) {
     NSURL *url = [NSURL fileURLWithPath:pathStr];
     MTLBinaryArchiveDescriptor *desc = [[MTLBinaryArchiveDescriptor alloc] init];
     if (fileExists) desc.url = url;
+    unsigned long long fpBeforeSplit = IOS_RamCapCleanNow("archive-load");
     NSError *err = nil;
     id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
     if (!archive && fileExists) {
@@ -1395,6 +1450,8 @@ id<MTLBinaryArchive> Metal_GetArchiveB(id<MTLDevice> device) {
                   err ? [[err localizedDescription] UTF8String] : "unknown error");
         return nil;
     }
+    if (fileExists) { struct stat sst; long long sbytes = (stat(path, &sst) == 0) ? (long long)sst.st_size : -1;
+        RamCap2300AccountArchiveLoad(fpBeforeSplit, IOS_RamCapCleanNow("archive-load"), "split", sbytes); }
     g_archiveB = archive;
     g_archiveBLoadedFromDisk = fileExists;
     struct stat st;
@@ -1480,6 +1537,7 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
                 quarantinedName[0] = 0;
             fclose(qf);
         }
+        unsigned long long lastDeltaMB = 0; long long lastBytes = 0;
         for (size_t i = 0; i < ents.size(); ++i) {
             if (g_priorSessionArchives.size() >= kLoad && i < kKeep) continue;
             if (i >= kKeep) {
@@ -1519,9 +1577,22 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
                           ents[i].bytes, totalBytes, fpBefore);
                 continue;
             }
-            if (fpBefore >= 1400 || fpBefore + (unsigned long long)(ents[i].bytes>>20) >= 1800) {
-                Metal_Log("ramtricks3: prior archive load gated footprintMB=%llu loaded=%zu remaining=%zu build=RAMTRICKS3",
-                          fpBefore, g_priorSessionArchives.size(), ents.size() - i);
+            // RAMCAP2300: predict this load from the previous load's
+            // measured expansion rate; break BEFORE paying it when
+            // cumulative expansion would exceed budget. First load
+            // predicts file bytes (overshoot bounded by one archive).
+            unsigned long long predictedMB = (unsigned long long)(ents[i].bytes >> 20);
+            if (lastBytes > 0 && lastDeltaMB > 0) {
+                unsigned long long scaled = (unsigned long long)((long double)lastDeltaMB *
+                    (long double)ents[i].bytes / (long double)lastBytes);
+                if (scaled > predictedMB) predictedMB = scaled;
+            }
+            if (g_archiveExpansionMB + predictedMB > kRamCap2300ArchiveBudgetMB ||
+                fpBefore >= 1400) {
+                Metal_Log("ramcap2300: prior archive load gated footprintMB=%llu cumExpansionMB=%llu predictedMB=%llu budgetMB=%llu loaded=%zu remaining=%zu capMB=2300 build=258",
+                          fpBefore, g_archiveExpansionMB, predictedMB,
+                          kRamCap2300ArchiveBudgetMB,
+                          g_priorSessionArchives.size(), ents.size() - i);
                 break;
             }
             // BLACKARCHIVE quarantine marker (see above): if this
@@ -1540,8 +1611,14 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             id<MTLBinaryArchive> a =
                 [device newBinaryArchiveWithDescriptor:desc error:&err];
             remove(quarantinePath); // load returned: not poisoned
+            unsigned long long fpAfter = IOS_RamCapCleanNow("archive-load");
             Metal_Log("ramtricks3: prior archive load bytes=%lld footprintBeforeMB=%llu footprintAfterMB=%llu ok=%d build=RAMTRICKS3",
-                      ents[i].bytes, fpBefore, IOS_RamCapCleanNow("archive-load"), a ? 1 : 0);
+                      ents[i].bytes, fpBefore, fpAfter, a ? 1 : 0);
+            if (a) {
+                lastDeltaMB = fpAfter > fpBefore ? fpAfter - fpBefore : 0;
+                lastBytes = ents[i].bytes;
+                RamCap2300AccountArchiveLoad(fpBefore, fpAfter, "prior", ents[i].bytes);
+            }
             if (a) {
                 g_priorSessionArchives.push_back(a);
                 totalBytes += ents[i].bytes;
@@ -1559,6 +1636,11 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
                     g_priorSessionArchives.size(), totalBytes,
                     skippedPriors, skippedBytes,
                     quarantinedName[0] ? quarantinedName : "none",
+                    IOS_RamCapCleanNow("archive-load"));
+        IOS_Verdict(181, "ramcap2300", "ARMED",
+                    "capMB=2300,archiveExpansionBudgetMB=%llu,cumExpansionMB=%llu,loadedPriors=%zu,loadedBytes=%lld,footprintMB=%llu,fixClaimed=0,peakProof=pending-hamza-logs,build=258",
+                    kRamCap2300ArchiveBudgetMB, g_archiveExpansionMB,
+                    g_priorSessionArchives.size(), totalBytes,
                     IOS_RamCapCleanNow("archive-load"));
         { // FIXALL item8 prev-launch identity verdict
             char mp[1200]; snprintf(mp,sizeof(mp),"%s/session-archive-marker.txt",dir);
