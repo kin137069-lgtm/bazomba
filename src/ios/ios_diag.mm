@@ -650,7 +650,7 @@ void IOS_DeviceInfoLine(char *buf, size_t size) {
         IOS_DetectInstall(installMethod, sizeof(installMethod),
                           installSignals, sizeof(installSignals));
         snprintf(cached, sizeof(cached),
-                 "device: iphone=\"%s\" identifier=%s chip=\"%s\" ramGB=%.1f ramMB=%llu ios=%s installer=%s signals=%s build=DEVICELOG",
+                 "device: iphone=\"%s\" identifier=%s chip=\"%s\" ramGB=%.1f ramMB=%llu ios=%s installer=%s signals=%s build=254-outsider1",
                  model, identifier, chip,
                  (double)ramBytes / (1024.0 * 1024.0 * 1024.0),
                  ramBytes / (1024ULL * 1024ULL),
@@ -737,6 +737,11 @@ void IOS_DiagInit(const char *docsDir, const char *gameDir) {
         printf("%s\n", deviceLine);         // kisakblack.log
         fflush(stdout);
         IOS_Verdict(36, "device-log", "PASS", "%s", deviceLine);
+        // OUTSIDER254 (issue #1, diagnostic on released 254 base):
+        // cause unproven; zone-outcome + inventory either-or gate
+        // for patch_ui/ui only, no other behaviour change.
+        IOS_Verdict(254, "outsider254", "ARMED",
+                    "base=254 issue=1 diagnostic=1 fixClaimed=0 zoneOutcomeLog=1 inventoryGate=patch_ui+ui-either-or build=254-outsider1");
     }
     // Phase 2 session header: build label + caps + streak state.
     // (The streakskip 1/s line retired to this once-per-session note:

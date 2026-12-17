@@ -486,6 +486,24 @@ static void BO1InventoryDir(const char *gameDir, const char *rel,
     IOS_DiagNote("datainv: dir=%s exists=1 files=%u bytes=%lld", rel, files, bytes);
     *filesOut = files; *bytesOut = bytes;
 }
+// OUTSIDER254 (issue #1): case-insensitive relative-file check with a
+// size floor, for either-or menu-zone gates (kbz twin or zone .ff).
+static bool BO1RelFileOk(const char *gameDir, const char *rel, long long minBytes) {
+    char dir[1200], found[1200];
+    snprintf(dir, sizeof(dir), "%s", gameDir);
+    char relCopy[256]; snprintf(relCopy, sizeof(relCopy), "%s", rel);
+    char *slash = strrchr(relCopy, '/');
+    const char *leaf = slash ? slash + 1 : relCopy;
+    if (slash) {
+        *slash = 0;
+        for (char *tok = strtok(relCopy, "/"); tok; tok = strtok(NULL, "/")) {
+            if (!BO1FindCaseInsensitive(dir, tok, found, sizeof(found), NULL)) return false;
+            snprintf(dir, sizeof(dir), "%s", found);
+        }
+    }
+    long long sz = -1;
+    return BO1FindCaseInsensitive(dir, leaf, found, sizeof(found), &sz) && sz >= minBytes;
+}
 static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t missingSize) {
     missing[0] = 0;
     int missingCount = 0;
@@ -541,6 +559,31 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
             strncat(missing, keyFiles[i], missingSize - strlen(missing) - 1);
             if (sz > 0) strncat(missing, " (incomplete copy?)", missingSize - strlen(missing) - 1);
             strncat(missing, "\n", missingSize - strlen(missing) - 1);
+        }
+    }
+    // OUTSIDER254 (issue #1): patch_ui/ui are loaded menu zones but
+    // were not inventory-gated. Code proof (db_registry.cpp): both
+    // .ff and .kbz missing only warns and continues with menus
+    // absent, while .ff present + .kbz missing drops with an error.
+    // Gate the both-missing case into the existing missing-data
+    // popup; either file present behaves exactly as build 254.
+    static const char *menuZones[][4] = {
+        {"patch_ui", "kbz/patch_ui.kbz", "zone/English/patch_ui.ff", "zone/Common/patch_ui.ff"},
+        {"ui", "kbz/ui.kbz", "zone/English/ui.ff", "zone/Common/ui.ff"},
+    };
+    for (size_t i = 0; i < sizeof(menuZones) / sizeof(menuZones[0]); ++i) {
+        bool kbzOk = BO1RelFileOk(gameDir, menuZones[i][1], 1024);
+        bool ffOk = BO1RelFileOk(gameDir, menuZones[i][2], 1024)
+                 || BO1RelFileOk(gameDir, menuZones[i][3], 1024);
+        IOS_DiagNote("outsider254: menuZone=%s kbz=%d ff=%d gate=%s build=254-outsider1",
+                     menuZones[i][0], kbzOk ? 1 : 0, ffOk ? 1 : 0,
+                     (kbzOk || ffOk) ? "pass" : "missing-popup");
+        if (!kbzOk && !ffOk) {
+            ++missingCount;
+            char tmp[160];
+            snprintf(tmp, sizeof(tmp), "%s (kbz/%s.kbz or zone .ff)\n",
+                     menuZones[i][0], menuZones[i][0]);
+            strncat(missing, tmp, missingSize - strlen(missing) - 1);
         }
     }
     printf("[ios-diag] datainv: missing=%d\n", missingCount); fflush(stdout);
@@ -1559,10 +1602,12 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
         // data folder inside it is BO1.
         snprintf(text, sizeof(text),
                  "Game files missing — the game cannot start yet.\n\n"
+                 "Missing:\n%s\n"
                  "Put the BO1 folder here:\n"
                  "SideStore: ON MY IPHONE/BO1/BO1\n"
                  "LiveContainer: BO1 Documents/BO1\n\n"
-                 "Waiting — this screen clears by itself when the files arrive.");
+                 "Waiting — this screen clears by itself when the files arrive.",
+                 missing);
         IOS_ShaderProgress(text, -1.0f);
         IOS_DiagNote("errpop: waiting for missing data missing=%d waitedSec=%d", miss, waitedSec);
         IOS_Verdict(15, "missing-popup", "ARMED", "waiting=1 missing=%d waitedSec=%d gameDir=%s path=SideStore:ON-MY-IPHONE/BO1/BO1+LiveContainer:BO1-Documents/BO1 build=BLACKFIX", miss, waitedSec, gameDir);
