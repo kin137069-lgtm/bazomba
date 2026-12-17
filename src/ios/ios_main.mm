@@ -2839,19 +2839,19 @@ static void IOS_UpdateButtonVisibility(int force) {
                 IOS_TouchSensitivity(),
                 Dvar_FindVar("input_viewSensitivity") ? Dvar_GetFloat("input_viewSensitivity") : -1.0,
                 Dvar_FindVar("r_picmip") ? Dvar_GetInt("r_picmip") : -1, cuba251);
-            // Build 252 item170 diag252 LOGGING ONLY (NEVER GUESS):
-            // Campaign-start cutscene missing black screen + red
-            // strings quitting Campaign are unproven in 251 logs
-            // (interstitial blackout=0 draws~1300; frontend streak
-            // already skipped since 181 yet strings remain, and
-            // streak187 only reached the rotated kisakblack log).
-            // Record blackout + suppress state in the diag log so
-            // the next photo/video can be matched to exact state.
+            // Build 253 item171 black253 evidence (252 logging undone,
+            // Hamza: nothing fixed): after CloseMainMenu("main") the
+            // interstitial stack must keep blackout_3d_tv+dummy_menu
+            // (blackout=1) with cuba251=1 so JUMP-skip stays shown.
+            // shown/menu state untouched; arrows hide via cutctl251.
             if (strcmp(map, "frontend") == 0 || strcmp(map, "cuba") == 0)
-                IOS_DiagNote("diag252: black252 map=%s stack=[%s] open=%d blackout=%d blackoutTop=%d briefing=%d fullscreen=%d draws=%u cubaActive=%d cuba251=%d connstate=%d loggingOnly=1 fix=0 build=252",
+                IOS_DiagNote("black253: map=%s stack=[%s] open=%d blackout=%d blackoutTop=%d briefing=%d fullscreen=%d draws=%u cubaActive=%d cuba251=%d shown=%d menu=%d skipHidden=%d menuEnterHidden=%d connstate=%d build=253",
                     map, stack250, open250, blackout250, blackoutTop250,
                     briefing250, fullscreen250, Metal_GetLastFrameDraws(),
-                    cubaActive252, cuba251, connstate);
+                    cubaActive252, cuba251, shown, menu,
+                    s_skipButton ? (s_skipButton.hidden ? 1 : 0) : -1,
+                    s_menuEnterButton ? (s_menuEnterButton.hidden ? 1 : 0) : -1,
+                    connstate);
         }
     }
     static int s_lastCuba251 = -1;

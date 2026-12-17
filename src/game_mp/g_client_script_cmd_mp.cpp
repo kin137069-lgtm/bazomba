@@ -644,9 +644,22 @@ static void __cdecl PlayerCmd_CloseMainMenu_SP(scr_entref_t entref)
         return;
     }
 
+    // Build 253 item171 black253: proven off-by-one. OpenMainMenu reads
+    // param0 unconditionally; this handler required >1 param, so the
+    // difficulty script's 1-param CloseMainMenu("main") sent menuIndex=-1
+    // and CG_CloseMainMenu_SP UI_CloseAll wiped blackout_3d_tv+dummy_menu
+    // (diag stack [main,main_sp,blackout_3d_tv,levels] -> [], blackout=0,
+    // draws~1300: frontend scene exposed instead of black cutscene).
+    // >=1 closes only the named menu; 0 params still closes all (-1).
+    const int numParam253 = Scr_GetNumParam(SCRIPTINSTANCE_SERVER);
+    const char *arg253 = (numParam253 >= 1)
+        ? Scr_GetString(0, SCRIPTINSTANCE_SERVER) : "";
     int menuIndex = -1;
-    if (Scr_GetNumParam(SCRIPTINSTANCE_SERVER) > 1)
-        menuIndex = GScr_GetScriptMenuIndex(Scr_GetString(0, SCRIPTINSTANCE_SERVER));
+    if (numParam253 >= 1)
+        menuIndex = GScr_GetScriptMenuIndex(arg253);
+    Com_Printf(14, "verdict: item=171 name=black253 result=ARMED evidence=numParam=%d arg=%s menuIndex=%d closeAll=%d build=253\n",
+               numParam253, arg253 ? arg253 : "?", menuIndex,
+               menuIndex < 0 ? 1 : 0);
     SV_GameSendServerCommand(entref.entnum, SV_CMD_RELIABLE, va("%c %i", 'Z', menuIndex));
     Scr_AddInt(1, SCRIPTINSTANCE_SERVER);
 }

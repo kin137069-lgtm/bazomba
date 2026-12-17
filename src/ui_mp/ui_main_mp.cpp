@@ -2991,9 +2991,31 @@ bool UI_Cuba251InterstitialActive()
             return false;
         }
     }
-    return s_cuba248SuppressUntilMs != 0
-        && (int)(Sys_Milliseconds() - s_cuba248SuppressUntilMs) <= 0
-        && UI_OpenMenuCount228(0) == 0;
+    if (!s_cuba248SuppressUntilMs
+        || (int)(Sys_Milliseconds() - s_cuba248SuppressUntilMs) > 0)
+        return false;
+    // Build 253 item171 black253 guard for cutctl251: with the
+    // CloseMainMenu off-by-one fixed, blackout_3d_tv+dummy_menu (and
+    // main_sp under the opaque blackout) deliberately REMAIN open in
+    // the Cuba interstitial, so the old openMenuCount==0 gate would
+    // hide the JUMP-skip button fixed in 251. Allow exactly that
+    // stack (or the old empty stack); any other open menu (main,
+    // main_text, levels, paused, ...) means a real menu is up and
+    // JUMP must stay hidden. State/shown untouched (249 lesson).
+    // cuba248 suppress kept: Com_UpdateMenu auto-reopen only fires
+    // on an empty stack, now non-empty, so it cannot kill Cuba.
+    {
+        UiContext *dc253 = &UI_GetInfo(0)->uiDC;
+        for (int i253 = 0; i253 < dc253->openMenuCount && i253 < 16; ++i253) {
+            const menuDef_t *m253 = dc253->menuStack[i253].menu;
+            const char *n253 = (m253 && m253->window.name) ? m253->window.name : "";
+            if (I_stricmp(n253, "main_sp")
+                && I_stricmp(n253, "blackout_3d_tv")
+                && I_stricmp(n253, "dummy_menu"))
+                return false;
+        }
+    }
+    return true;
 }
 bool UI_Cuba248SuppressReopen()
 {

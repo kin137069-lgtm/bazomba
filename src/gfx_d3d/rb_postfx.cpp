@@ -1929,23 +1929,6 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
                        viewInfo->bloom.bloomCurveBreakpoint[1],
                        viewInfo->bloom.bloomCurveBreakpoint[2],
                        viewInfo->bloom.bloomCurveBreakpoint[3]); } }
-        /* Build 252 item170 diag252 LOGGING ONLY: red strings after
-           quitting Campaign remain although frontend streak is
-           skipped (181) and streak187 only reached the rotated
-           kisakblack log in 251, so the state at the photo is
-           unproven. Same state into the diag log, 5s, frontend
-           only, no renderer change. NEVER GUESS. */
-        { static int s_streak252Last = 0; int now252 = Sys_Milliseconds();
-          if (IOS_IsFrontendMap() && now252 - s_streak252Last >= 5000) { s_streak252Last = now252;
-            const char *mn252 = Dvar_GetString("mapname");
-            IOS_DiagNote("diag252: red252 streakSkipped=%d frontend=1 mapname=%s bp=(%.3f,%.3f,%.3f) cs=(%.3f,%.3f,%.3f) loggingOnly=1 fix=0 build=252",
-                       streakSkipped ? 1 : 0, mn252 ? mn252 : "?",
-                       viewInfo->bloom.bloomCurveBreakpoint[0],
-                       viewInfo->bloom.bloomCurveBreakpoint[1],
-                       viewInfo->bloom.bloomCurveBreakpoint[2],
-                       viewInfo->bloom.bloomColorScale[0],
-                       viewInfo->bloom.bloomColorScale[1],
-                       viewInfo->bloom.bloomColorScale[2]); } }
 #endif
 #ifdef KISAK_IOS
         static bool s_redStringsVerdictLogged = false;

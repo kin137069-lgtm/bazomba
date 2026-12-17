@@ -1,5 +1,6 @@
 #include "r_sprite.h"
 #include <math.h>
+#include <string.h> // red253 frontend sprite census strcmp
 #include <stdio.h>
 #include <xanim/xanim.h>
 #include "fxprimitives.h"
@@ -74,6 +75,35 @@ void __cdecl R_BuildQuadStampCodeMeshVerts(
         s_uv[0]=s0; s_uv[1]=t0; s_uv[2]=s1; s_uv[3]=t1;}
       if(uu>s_maxU)s_maxU=uu;
       if(ratio>s_maxRatio)s_maxRatio=ratio;
+      /* Build 253 item172 red253 LOGGING ONLY: frontend-only sprite
+         census at a lower threshold (60 vs 600) -- the stringsprobe
+         batch never filled in the frontend, so a stretched/red
+         sprite there was unproven. Same extremes, frontend only,
+         no renderer change. */
+      { const char *Dvar_GetString(const char *name);
+        unsigned int Sys_Milliseconds();
+        const char *mn253 = Dvar_GetString("mapname");
+        if (mn253 && !strcmp(mn253, "frontend")) {
+          static unsigned f_n=0,f_extreme=0,f_bad=0,f_red=0;
+          static float f_maxL=0,f_maxU=0,f_maxRatio=0;
+          static const char *f_mat="?"; static const char *f_redMat="?";
+          static float f_org[3]={0,0,0}; static unsigned f_rgba=0;
+          ++f_n;
+          if(!(ll>=0.0f)||!(uu>=0.0f)||lenL<=0.001f||lenU<=0.001f) ++f_bad;
+          if(ratio>8.0f) ++f_extreme;
+          unsigned rgba253 = rgbaColor?((unsigned)rgbaColor[0]|((unsigned)rgbaColor[1]<<8)|((unsigned)rgbaColor[2]<<16)|((unsigned)rgbaColor[3]<<24)):0;
+          if (rgbaColor && rgbaColor[0] > 128 && rgbaColor[0] > rgbaColor[1] + 64
+              && rgbaColor[0] > rgbaColor[2] + 64) {
+              ++f_red;
+              f_redMat=(material&&material->info.name)?material->info.name:"?";
+          }
+          if(ll>f_maxL){f_maxL=ll; f_mat=(material&&material->info.name)?material->info.name:"?";
+            f_org[0]=origin[0]; f_org[1]=origin[1]; f_org[2]=origin[2]; f_rgba=rgba253;}
+          if(uu>f_maxU)f_maxU=uu;
+          if(ratio>f_maxRatio)f_maxRatio=ratio;
+          static int f_lastMs=0; int f_nowMs=(int)Sys_Milliseconds();
+          if(f_n>=60 && f_nowMs-f_lastMs>=1000){ f_lastMs=f_nowMs; Com_Printf(14, "red253: spriteCensus frontend=1 sprites=%u maxLeft=%.1f maxUp=%.1f maxRatio=%.1f extremeAspect=%u badAxis=%u redSprites=%u widestMat=%s redMat=%s origin=(%.0f,%.0f,%.0f) rgba=0x%08x loggingOnly=1 fix=0 build=253\n",f_n,sqrtf(f_maxL),sqrtf(f_maxU),f_maxRatio,f_extreme,f_bad,f_red,f_mat,f_redMat,f_org[0],f_org[1],f_org[2],f_rgba); f_n=0;f_extreme=0;f_bad=0;f_red=0;f_maxL=0;f_maxU=0;f_maxRatio=0; }
+        } }
       if(s_n>=600){ Com_Printf(14, "stringsprobe: sprites=%u maxLeft=%.1f maxUp=%.1f maxRatio=%.1f extremeAspect=%u badAxis=%u widestMat=%s origin=(%.0f,%.0f,%.0f) rgba=0x%08x uv=(%d,%d,%d,%d) corona=stock streak=logged verdict=item73-whitestrings187 build=187 rendererFix=0\n",s_n,sqrtf(s_maxL),sqrtf(s_maxU),s_maxRatio,s_extreme,s_bad,s_mat,s_org[0],s_org[1],s_org[2],s_rgba,s_uv[0],s_uv[1],s_uv[2],s_uv[3]); s_n=0;s_extreme=0;s_bad=0;s_maxL=0;s_maxU=0;s_maxRatio=0; } }
 #endif
     if ( R_ReserveCodeMeshVerts(4, &baseVertex) && R_ReserveCodeMeshIndices(6, &indices) )

@@ -3825,11 +3825,13 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                                   float *lumaGrid = nullptr,
                                   bool centSweep = false, // GLOWSWEEP: centBBox[6..13]
                                   float *whiteFrac = nullptr, // FIXALL presented
-                                  float *seamCols = nullptr) // VIDFIX3 [seam512,seam1024,ctrl512,ctrl1024]
+                                  float *seamCols = nullptr, // VIDFIX3 [seam512,seam1024,ctrl512,ctrl1024]
+                                  float *redRows253 = nullptr) // red253 [16 mean red-excess bands, 16 hot-frac bands]
 {
     meanR = meanG = meanB = maxV = 0.0f;
     if (whiteFrac) *whiteFrac = 0.0f;
     if (seamCols) seamCols[0] = seamCols[1] = seamCols[2] = seamCols[3] = -1.0f;
+    if (redRows253) for (int i253 = 0; i253 < 32; ++i253) redRows253[i253] = 0.0f;
     if (alphaMean) *alphaMean = 0.0f;
     if (alphaMax) *alphaMax = 0.0f;
     if (quadMax) quadMax[0] = quadMax[1] = quadMax[2] = quadMax[3] = 0.0f;
@@ -3937,6 +3939,10 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     // VIDFIX3 seam bands: luma sums in 32px bands either side of
     // x=512 / x=1024 (seam) and x=384 / x=896 (controls).
     double seamSum[8] = {0,0,0,0,0,0,0,0}; unsigned seamN[8] = {0,0,0,0,0,0,0,0};
+    // red253: 16 horizontal bands, signed red excess r-max(g,b) mean
+    // + hot frac (excess>0.2). A thin red string raises its band's
+    // hot frac (~2/47 rows) even when the mean is diluted.
+    double redBandSum[16] = {}; double redBandN[16] = {}; double redBandHot[16] = {};
     if (lumaGrid) memset(lumaGrid, 0, 128 * 64 * sizeof(float));
     auto halfToFloat = [](unsigned short v) -> double {
         unsigned sign = (v >> 15) & 1, exp = (v >> 10) & 0x1F, frac = v & 0x3FF;
@@ -3972,6 +3978,14 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                 lumaGrid[gy * 128 + gx] += (float)(0.299 * r + 0.587 * g + 0.114 * b);
             }
             sumR += r; sumG += g; sumB += b; sumA += a;
+            if (redRows253) {
+                unsigned band253 = (unsigned)((uint64_t)y * 16 / h);
+                if (band253 > 15) band253 = 15;
+                double excess253 = r - (g > b ? g : b);
+                redBandSum[band253] += excess253;
+                redBandN[band253] += 1.0;
+                if (excess253 > 0.2) redBandHot[band253] += 1.0;
+            }
             if (seamCols) {
                 const double lumaS = 0.299 * r + 0.587 * g + 0.114 * b;
                 const int edges[4] = {512, 1024, 384, 896};
@@ -4014,6 +4028,10 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
         };
         seamCols[0] = bandDiff(0); seamCols[1] = bandDiff(1);
         seamCols[2] = bandDiff(2); seamCols[3] = bandDiff(3);
+    }
+    if (redRows253) for (int i253 = 0; i253 < 16; ++i253) {
+        redRows253[i253] = redBandN[i253] ? (float)(redBandSum[i253] / redBandN[i253]) : 0.0f;
+        redRows253[16 + i253] = redBandN[i253] ? (float)(redBandHot[i253] / redBandN[i253]) : 0.0f;
     }
     if (whiteFrac) *whiteFrac = (float)(*whiteFrac / count);
     meanR = (float)(sumR / count);
@@ -4533,6 +4551,79 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                               Metal_TexSumSubst(),
                               s_totalDraws);
                 }
+            }
+        }
+    }
+    // Build 253 item172 red253 LOGGING ONLY (NEVER GUESS, no renderer
+    // change; 252 logging undone): red strings quitting Campaign are
+    // unproven -- streakSkipped=1 frontend, cs/postfx constants
+    // identical pre/post, corona 0, bloom RTs cleared/rebuilt; only
+    // delta missile/TV view draws +300, tris double, and the 900-frame
+    // bloomsum missed post-quit entirely. Force a bounded red
+    // row-profile (16 bands: mean red-excess per-mille + hot-frac
+    // per-mille) of RESOLVED vs bloom output (PONG, the apply input)
+    // vs presented SCENE every ~60 frames for the first 10s after
+    // frontend (re)entry only. Strings in RESOLVED = scene/sprites;
+    // only in PONG = bloom chain; only in presented = apply/present.
+    {
+        static bool s_red253WasFrontend = false;
+        static unsigned s_red253EntryMs = 0;
+        static unsigned s_red253LastFrame = 0;
+        static bool s_red253VerdictDone = false;
+        const char *mn253 = Dvar_GetString("mapname");
+        bool fe253 = mn253 && strcmp(mn253, "frontend") == 0;
+        unsigned now253 = Sys_Milliseconds();
+        if (fe253 && !s_red253WasFrontend) {
+            s_red253EntryMs = now253;
+            s_red253LastFrame = 0;
+            s_red253VerdictDone = false;
+        }
+        s_red253WasFrontend = fe253;
+        if (fe253 && now253 - s_red253EntryMs <= 10000
+            && (s_red253LastFrame == 0
+                || s_frameIndex - s_red253LastFrame >= 60)) {
+            s_red253LastFrame = s_frameIndex;
+            struct Red253RT { int id; const char *name; };
+            const Red253RT rts253[3] = {
+                { R_RENDERTARGET_RESOLVED_SCENE, "RESOLVED" },
+                { R_RENDERTARGET_BLOOM_MIP3_PONG, "PONG" },
+                { R_RENDERTARGET_SCENE, "PRESENTED" },
+            };
+            for (int k253 = 0; k253 < 3; ++k253) {
+                float rr253 = 0, rg253 = 0, rb253 = 0, rmax253 = 0;
+                unsigned rw253 = 0, rh253 = 0;
+                const char *rwhy253 = "none";
+                float rows253[32] = {};
+                bool rok253 = Metal_BloomDiagReadRT(
+                    state, rts253[k253].id, rr253, rg253, rb253, rmax253,
+                    rw253, rh253, &rwhy253, nullptr, nullptr, nullptr,
+                    nullptr, nullptr, nullptr, false, nullptr, nullptr,
+                    rows253);
+                char bands253[256] = {}; int off253 = 0;
+                char hot253[256] = {}; int hoff253 = 0;
+                int maxBand253 = 0; float maxHot253 = 0.0f;
+                for (int b253 = 0; b253 < 16; ++b253) {
+                    off253 += snprintf(bands253 + off253,
+                        sizeof(bands253) - off253, "%s%d", b253 ? "," : "",
+                        (int)(rows253[b253] * 1000.0f));
+                    hoff253 += snprintf(hot253 + hoff253,
+                        sizeof(hot253) - hoff253, "%s%d", b253 ? "," : "",
+                        (int)(rows253[16 + b253] * 1000.0f));
+                    if (rows253[16 + b253] > maxHot253) {
+                        maxHot253 = rows253[16 + b253]; maxBand253 = b253;
+                    }
+                    if (off253 > 220 || hoff253 > 220) break;
+                }
+                IOS_DiagNote("red253: rt=%s ok=%d why=%s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f ageMs=%u frame=%u draws=%u maxHotBand=%d maxHotPermille=%d excessPermille=[%s] hotPermille=[%s] loggingOnly=1 fix=0 build=253",
+                    rts253[k253].name, rok253 ? 1 : 0, rwhy253, rw253, rh253,
+                    rr253, rg253, rb253, rmax253, now253 - s_red253EntryMs,
+                    s_frameIndex, s_frameDraws, maxBand253,
+                    (int)(maxHot253 * 1000.0f), bands253, hot253);
+            }
+            if (!s_red253VerdictDone) {
+                s_red253VerdictDone = true;
+                IOS_Verdict(172, "red253", "ARMED",
+                    "rowProfile=RESOLVED/PONG/PRESENTED bands=16 cadenceFrames=60 windowMs=10000 frontendEntry=1 spriteCensus=frontend missileMatCensus=frontend loggingOnly=1 fix=0 build=253");
             }
         }
     }
