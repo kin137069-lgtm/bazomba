@@ -14519,8 +14519,7 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     memcpy(&items[menu->itemCount], added, addedCount * sizeof(itemDef_s *));
     menu->items = items;
     menu->itemCount += addedCount;
-    Com_Printf(14, "verdict: item=176 name=zombie256 result=ARMED evidence=menu=%s button=%s label=%s added=%d rowStep=%.1f labelY=%.1f zombiemode=%d build=256
-", menu->window.name, texts[0], label->window.name ? label->window.name : "", addedCount, rowStep, label->window.rect.y, Dvar_GetBool("zombiemode")?1:0);
+    Com_Printf(14, "verdict: item=176 name=zombie256 result=ARMED evidence=menu=%s button=%s label=%s added=%d rowStep=%.1f labelY=%.1f zombiemode=%d build=256\n", menu->window.name, texts[0], label->window.name ? label->window.name : "", addedCount, rowStep, label->window.rect.y, Dvar_GetBool("zombiemode")?1:0);
 }
 
 void __cdecl UI_AddMenu(int localClientNum, UiContext *dc, menuDef_t *menu, int close)
