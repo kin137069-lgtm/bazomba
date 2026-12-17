@@ -2801,6 +2801,32 @@ static void IOS_UpdateButtonVisibility(int force) {
     int driving = (!loading && gameplay) ? CG_IsDrivingVehicle(0) : 0;
     IOS_SetCarMode(driving);
     int shown = loading ? 2 : (driving ? 3 : gameplay);
+    { // Build 249 item165 cutctl249: LOGGING ONLY. Cuba cutscene showed
+      // menu controls, no play/skip controls (Hamza photo). Record the
+      // exact gate inputs 1/s during frontend/cuba/movie/scene-with-menu
+      // so next fix is proven, not guessed. No behaviour change.
+        static double s_cut249Last = 0;
+        double cut249Now = CFAbsoluteTimeGetCurrent();
+        int cut249Scene = Metal_GetLastFrameDraws() >= 500;
+        if (cut249Now - s_cut249Last >= 1.0
+            && (movie || strcmp(map, "frontend") == 0 || strcmp(map, "cuba") == 0
+                || (shown == 0 && cut249Scene))) {
+            s_cut249Last = cut249Now;
+            char stack249[161]; int open249=0, blackout249=0, blackoutTop249=0;
+            int briefing249=0, showLoad249=0, fullscreen249=0;
+            unsigned int snapSeq249=0, snapAge249=0;
+            IOS_BlackTransMenuSnapshot(stack249, (int)sizeof(stack249), &open249,
+                &blackout249, &blackoutTop249, &briefing249, &showLoad249,
+                &fullscreen249, &snapSeq249, &snapAge249);
+            IOS_DiagNote("cutctl249: shown=%d menu=%d paused=%d loading=%d gameplay=%d movie=%d map=%s connstate=%d draws=%u sceneReady=%d stack=[%s] open=%d briefing=%d showLoad=%d fullscreen=%d snapAgeMs=%u skipHidden=%d fireHidden=%d menuEnterHidden=%d loggingOnly=1 fix=0 build=249",
+                shown, menu, paused, loading, gameplay, movie, map, connstate,
+                Metal_GetLastFrameDraws(), s_sceneReady, stack249, open249,
+                briefing249, showLoad249, fullscreen249, snapAge249,
+                s_skipButton ? (s_skipButton.hidden ? 1 : 0) : -1,
+                s_fireButton ? (s_fireButton.hidden ? 1 : 0) : -1,
+                s_menuEnterButton ? (s_menuEnterButton.hidden ? 1 : 0) : -1);
+        }
+    }
     if (!force && shown == s_lastShown) return;
     // Build Q (car mode): relabel FIRE->GAS and AIM->BRAKE on entering the
     // car, restore on exit. The relabel is gated on the carctl: diagnostic
