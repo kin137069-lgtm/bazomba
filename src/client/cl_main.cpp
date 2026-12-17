@@ -229,6 +229,28 @@ void __cdecl CL_LoadGameContinue_SP()
 
 void CL_UpdateCampaignResume_SP()
 {
+    // Item160 save247restore (Hamza private build 247 only, remove before
+    // any release): build 246 test pressed NEW GAME, which reset campaign
+    // progress mis_01 2 -> 0 (log d615f2ad "NEW GAME: campaign progress
+    // mis_01 2 reset to 0") and then Cuba never started, so his old save
+    // (RESUME -> vorkuta, progress 2) was gone. Restore that exact value
+    // once: archived marker dvar makes it one-time, so a later legitimate
+    // new game at progress 0 is never overridden again.
+    static const dvar_s *restored247 = _Dvar_RegisterBool("bazomba_save247_restored", false, 1u, "One-time build247 campaign save restore done");
+    if (!Dvar_GetBool("bazomba_save247_restored") && Dvar_FindVar("mis_01")
+        && CL_CampaignProgress_SP() == 0)
+    {
+        Dvar_SetIntByName("mis_01", 2);
+        Dvar_SetBool(const_cast<dvar_s *>(restored247), true);
+        Com_Printf(14, "save247restore: mis_01 0 -> 2 (vorkuta) oneTime=1 verdict=item160\n");
+        Cbuf_AddText(0, "updategamerprofile\n");
+    }
+    else if (!Dvar_GetBool("bazomba_save247_restored"))
+    {
+        Dvar_SetBool(const_cast<dvar_s *>(restored247), true);
+        Com_Printf(14, "save247restore: progress=%i already present, marker set, nothing changed\n",
+                   CL_CampaignProgress_SP());
+    }
     static const dvar_s *available = _Dvar_RegisterBool("sv_saveGameAvailable", false, 0, "Campaign RESUME GAME is available");
     static const dvar_s *unreadable = _Dvar_RegisterBool("sv_saveGameNotReadable", false, 0, "Campaign save cannot be read");
     Dvar_SetBool(const_cast<dvar_s *>(available), CL_CampaignProgress_SP() > 0);

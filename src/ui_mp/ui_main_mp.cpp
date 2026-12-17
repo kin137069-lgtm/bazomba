@@ -2584,53 +2584,6 @@ void __cdecl UI_Project_RunMenuScript(
             if ( String_Parse(args, szNotify, 1024) )
             {
                 Com_Printf(15, "SP sendMenuNotify parsed: '%s'\n", szNotify);
-                // Item158 mission246: New Game and Mission Select Operation 40
-                // (ui_load_level=cuba) reach startlevel, then the frontend
-                // script immediately sends resetstate and reopens the TV menu
-                // (logs 2c9056bd/38ade783, three repeats; Vorkuta narrative
-                // and Resume vorkuta ChangeLevel fine in the same sessions).
-                // Stock path first: forward startlevel unchanged and arm a
-                // watchdog. Only if the script aborts with resetstate inside
-                // 5 s do we start cuba directly. Every other level, zombies
-                // and resume are untouched.
-                {
-                    static int s_mission246ArmMs = 0;
-                    const char *loadLevel = Dvar_GetString("ui_load_level");
-                    if (!I_stricmp(szNotify, "startlevel 0"))
-                    {
-                        Com_Printf(15, "mission246 startlevel ui_load_level='%s' ui_mapname='%s' "
-                                   "zombiemode=%i ui_zombiemode=%i spmode=%i newgame_difficulty=%i "
-                                   "mis_01='%s' g_gametype='%s' mapname='%s'\n",
-                                   loadLevel, Dvar_GetString("ui_mapname"),
-                                   Dvar_GetBool("zombiemode") ? 1 : 0,
-                                   Dvar_GetBool("ui_zombiemode") ? 1 : 0,
-                                   Dvar_GetBool("spmode") ? 1 : 0,
-                                   Dvar_GetBool("newgame_difficulty") ? 1 : 0,
-                                   Dvar_GetString("mis_01"), Dvar_GetString("g_gametype"),
-                                   Dvar_GetString("mapname"));
-                        s_mission246ArmMs = !I_stricmp(loadLevel, "cuba")
-                            ? static_cast<int>(Sys_Milliseconds()) : 0;
-                        if (s_mission246ArmMs)
-                            Com_Printf(15, "mission246 ARMED cuba watchdog=5000ms stockScriptFirst=1\n");
-                    }
-                    else if (!I_stricmp(szNotify, "resetstate 0") && s_mission246ArmMs)
-                    {
-                        const int ageMs = static_cast<int>(Sys_Milliseconds()) - s_mission246ArmMs;
-                        s_mission246ArmMs = 0;
-                        if (ageMs >= 0 && ageMs <= 5000 && !I_stricmp(loadLevel, "cuba"))
-                        {
-                            Com_Printf(15, "mission246 FAIL scriptResetstate ageMs=%i ui_load_level='%s' "
-                                       "action=spmap-cuba verdict=ARMED\n", ageMs, loadLevel);
-                            Dvar_SetBoolByName("zombiemode", 0);
-                            Dvar_SetBoolByName("ui_zombiemode", 0);
-                            Dvar_SetBoolByName("spmode", 1);
-                            Cbuf_AddText(localClientNum, "spmap cuba\n");
-                            return;
-                        }
-                        Com_Printf(15, "mission246 watchdogExpired ageMs=%i ui_load_level='%s'\n",
-                                   ageMs, loadLevel);
-                    }
-                }
                 if (Directory_StartZombieMapNotify(localClientNum, szNotify)) return;
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
                 if (UI_SplitScreenStartZombieMap(localClientNum, szNotify)) return;
