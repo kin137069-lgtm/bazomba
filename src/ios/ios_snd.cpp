@@ -165,6 +165,14 @@ float s_mix[NX_MIX_FRAMES * 2];
 
 // For the periodic report.
 unsigned s_nStartPcm, s_nStartAdpcm, s_nStartWma, s_nRefusedWma, s_nRefusedOther, s_nStarved;
+// Item159 snd246 LOGGING ONLY: zombie sound repeating/crashing cause is
+// unproven (Moon log 38ade783: starved=1 warnings, ring full 8192/8192
+// during a present stall, no crash stack). Count underruns, ring-full
+// mixer waits and peak ring level; change no audio behaviour.
+std::atomic<unsigned> s_snd246UnderrunEvents{0};
+std::atomic<uint64_t> s_snd246UnderrunFrames{0};
+std::atomic<unsigned> s_snd246RingFullWaits{0};
+std::atomic<unsigned> s_snd246PeakRing{0};
 unsigned s_peakRunning;
 uint64_t s_mixTicks, s_reportTick;
 char s_lastRefused[64];
@@ -619,8 +627,11 @@ OSStatus renderCallback(void *, AudioUnitRenderActionFlags *, const AudioTimeSta
 {
     int16_t *out = (int16_t *)ioData->mBuffers[0].mData;
     const size_t got = ringRead(out, inNumberFrames);
-    if (got < inNumberFrames)
+    if (got < inNumberFrames) {
+        s_snd246UnderrunEvents.fetch_add(1, std::memory_order_relaxed);
+        s_snd246UnderrunFrames.fetch_add(inNumberFrames - got, std::memory_order_relaxed);
         memset(out + got * 2, 0, (inNumberFrames - got) * 2 * sizeof(int16_t));
+    }
     s_framesPlayed.fetch_add(inNumberFrames, std::memory_order_relaxed);
     return noErr;
 }
@@ -633,8 +644,17 @@ void *mixerThread(void *)
         size_t written = 0;
         while (written < NX_MIX_FRAMES && !s_quit.load(std::memory_order_relaxed)) {
             written += ringWrite(tmp + written * 2, NX_MIX_FRAMES - written);
-            if (written < NX_MIX_FRAMES)
+            {
+                const size_t used = s_ringWrite.load(std::memory_order_relaxed)
+                                  - s_ringRead.load(std::memory_order_acquire);
+                unsigned peak = s_snd246PeakRing.load(std::memory_order_relaxed);
+                if (used > peak)
+                    s_snd246PeakRing.store((unsigned)used, std::memory_order_relaxed);
+            }
+            if (written < NX_MIX_FRAMES) {
+                s_snd246RingFullWaits.fetch_add(1, std::memory_order_relaxed);
                 usleep(1000);
+            }
         }
         s_outputSubmitted += NX_MIX_FRAMES;
     }
@@ -976,6 +996,17 @@ void report()
         printf("[ios-snd] warning: refused %u wma, %u other; %u starved%s%s%s\n",
                s_nRefusedWma, s_nRefusedOther, s_nStarved,
                s_lastRefused[0] ? " (last '" : "", s_lastRefused, s_lastRefused[0] ? "')" : "");
+    }
+    {
+        const unsigned underEvents = s_snd246UnderrunEvents.exchange(0, std::memory_order_relaxed);
+        const uint64_t underFrames = s_snd246UnderrunFrames.exchange(0, std::memory_order_relaxed);
+        const unsigned ringWaits = s_snd246RingFullWaits.exchange(0, std::memory_order_relaxed);
+        const unsigned peakRing = s_snd246PeakRing.exchange(0, std::memory_order_relaxed);
+        if (underEvents || ringWaits || s_nStarved)
+            printf("[ios-snd] snd246 loggingOnly=1 underrunEvents=%u underrunFrames=%llu "
+                   "ringFullWaits=%u peakRing=%zu/%zu starved=%u peakVoices=%u\n",
+                   underEvents, (unsigned long long)underFrames, ringWaits,
+                   (size_t)peakRing, kRingFrames, s_nStarved, s_peakRunning);
     }
     s_nStartPcm = s_nStartAdpcm = s_nStartWma = s_nRefusedWma = s_nRefusedOther = s_nStarved = 0;
     s_nEnded = s_nCut = 0;
