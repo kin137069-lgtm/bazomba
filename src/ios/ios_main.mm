@@ -578,7 +578,7 @@ static int BO1DataInventoryCheck(const char *gameDir, char *missing, size_t miss
         bool kbzOk = BO1RelFileOk(gameDir, menuZones[i][1], 1024);
         bool ffOk = BO1RelFileOk(gameDir, menuZones[i][2], 1024)
                  || BO1RelFileOk(gameDir, menuZones[i][3], 1024);
-        IOS_DiagNote("outsider254: menuZone=%s kbz=%d ff=%d gate=none-log-only build=254-outsider2",
+        IOS_DiagNote("outsider254: menuZone=%s kbz=%d ff=%d gate=none-log-only build=254-outsider3",
                      menuZones[i][0], kbzOk ? 1 : 0, ffOk ? 1 : 0);
     }
     printf("[ios-diag] datainv: missing=%d\n", missingCount); fflush(stdout);
@@ -5315,6 +5315,7 @@ extern "C" int IOS_AppInBackground(void) {
     // PIPECACHE: trim the pipeline cache back to 300 on memory
     // warning (flag consumed on the render thread; never blocks).
     Metal_TrimPipelineCache();
+    Metal_ReleasePriorArchives2300("memwarn"); // RAMCAP2300: cleaner reaches archive residency
     {   // LOGSYS: cache state at the warning (trim result logs on
         // the render thread as pipecache: memwarn trim).
         unsigned hit = 0, miss = 0, evict = 0, distinct = 0, size = 0, cap = 0;

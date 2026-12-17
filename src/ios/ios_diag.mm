@@ -364,7 +364,7 @@ extern "C" void IOS_RamCapStart(void) {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
     }).detach();
-    IOS_DiagNote("ramtricks: peak sampler started sampleMs=250 cleans=0 capMB=2500 build=LOGTAG");
+    IOS_DiagNote("ramtricks: peak sampler started sampleMs=250 cleans=0 capMB=2300 build=LOGTAG");
 }
 // FIXALL verdict hub + shared counters.
 static unsigned s_bgCounters[5] = {0,0,0,0,0};
@@ -650,7 +650,7 @@ void IOS_DeviceInfoLine(char *buf, size_t size) {
         IOS_DetectInstall(installMethod, sizeof(installMethod),
                           installSignals, sizeof(installSignals));
         snprintf(cached, sizeof(cached),
-                 "device: iphone=\"%s\" identifier=%s chip=\"%s\" ramGB=%.1f ramMB=%llu ios=%s installer=%s signals=%s build=254-outsider2",
+                 "device: iphone=\"%s\" identifier=%s chip=\"%s\" ramGB=%.1f ramMB=%llu ios=%s installer=%s signals=%s build=254-outsider3",
                  model, identifier, chip,
                  (double)ramBytes / (1024.0 * 1024.0 * 1024.0),
                  ramBytes / (1024ULL * 1024ULL),
@@ -743,7 +743,9 @@ void IOS_DiagInit(const char *docsDir, const char *gameDir) {
         // on his install, popup trapped behind splash) and is undone
         // exactly; zone-outcome + menuZone presence logs only.
         IOS_Verdict(254, "outsider254", "ARMED",
-                    "base=254 issue=1 diagnostic=1 fixClaimed=0 loggingOnly=1 zoneOutcomeLog=1 menuZoneLog=1 inventoryGate=none-log-only gateUndone=outsider1 build=254-outsider2");
+                    "base=254 issue=1 diagnostic=1 fixClaimed=0 zoneOutcomeLog=1 menuZoneLog=1 inventoryGate=none-log-only gateUndone=outsider1 ramcap2300=archive-delta-budget build=254-outsider3");
+        IOS_Verdict(254, "ramcap2300", "ARMED",
+                    "capMB=2300 archiveExpansionBudgetMB=320 fixClaimed=0 peakProof=pending-hamza-logs build=254-outsider3");
     }
     // Phase 2 session header: build label + caps + streak state.
     // (The streakskip 1/s line retired to this once-per-session note:
@@ -1428,21 +1430,21 @@ void IOS_DiagTick(void) {
             { static CFAbsoluteTime s_lastRelief=0; // RAMTRICKS bounded relief 1/10s over 1800MB, not watchdog
               if (footprintMB>=1800 && nowT-s_lastRelief>=10.0){ s_lastRelief=nowT;
                 size_t ret=malloc_zone_pressure_relief(nullptr,(size_t)(footprintMB-1800)*1024*1024);
-                IOS_DiagNote("ramtricks: relief footprintMB=%llu returnedBytes=%zu build=LOGTAG",(unsigned long long)footprintMB,ret); } }
+                IOS_DiagNote("ramcap2300: relief beforeMB=%llu compressedMB=%llu returnedBytes=%zu capMB=2300 build=254-outsider3",(unsigned long long)footprintMB,(unsigned long long)internalCompressedMB,ret); } }
             unsigned lazyD=0,lazyU=0,lazyE=0; Metal_LazyShaderStats(&lazyD,&lazyU,&lazyE);
             unsigned drawsNow = Metal_GetLastFrameDraws();
             unsigned long long peakMB = s_ramCapPeakMB.load(std::memory_order_relaxed);
-            IOS_DiagNote("ramtricks: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 build=LOGTAG",
+            IOS_DiagNote("ramtricks: phase=tick footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2300 build=LOGTAG",
                          (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
             {
-                const char *ramResult = peakMB >= 2500 ? "FAIL" : (drawsNow > 0 ? "PASS" : "ARMED");
+                const char *ramResult = peakMB >= 2300 ? "FAIL" : (drawsNow > 0 ? "PASS" : "ARMED");
                 static char s_lastRamResult[8] = "";
                 static CFAbsoluteTime s_lastRamVerdict = 0;
                 if (strcmp(s_lastRamResult, ramResult) != 0 || nowT - s_lastRamVerdict >= 30.0) {
                     snprintf(s_lastRamResult, sizeof(s_lastRamResult), "%s", ramResult);
                     s_lastRamVerdict = nowT;
                     IOS_Verdict(27, "ram-cap", ramResult,
-                                "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2500 phase=tick build=LOGTAG",
+                                "footprintMB=%llu peakMB=%llu draws=%u lazyDeferred=%u compiledOnUse=%u eager=%u capMB=2300 phase=tick build=LOGTAG",
                                 (unsigned long long)footprintMB, peakMB, drawsNow, lazyD, lazyU, lazyE);
                 }
             }
