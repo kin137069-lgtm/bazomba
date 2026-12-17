@@ -70,11 +70,20 @@ std::unique_ptr<Stage> BuildStage(const checkpoint::Image& image,const checkpoin
         auto worldRecords=ParseNativeRecords(SectionId::World,FindSection(image,SectionId::World).bytes);
         std::vector<ResourceDescriptor> catalog;Resources metadata;
         for(const auto& record:worldRecords)if(record.group==8){FieldReader reader(record.bytes,metadata);ResourceCatalogFields(reader,catalog);reader.Finish();}
-        if(catalog.size()!=source.entries.size())throw std::runtime_error("checkpoint resource catalog/source count mismatch");
+        // zombie259: a disk-loaded zombie save has no in-memory capture
+        // Resources (258 log: preflight catalog/source count mismatch ->
+        // fast_restart double loading, fresh start). The image catalog is
+        // the source of truth; synthesize entries from it (pointers are
+        // session-local and unused for staging) and a placeholder script
+        // binder for staged records (discarded; apply re-reads with the
+        // real Scr_ReadSaveId binder). Campaign source is never empty.
+        const bool diskImage259 = source.entries.empty();
+        if(!diskImage259 && catalog.size()!=source.entries.size())throw std::runtime_error("checkpoint resource catalog/source count mismatch");
         unsigned nodes=0;for(const auto& desc:catalog)if(desc.owner==ResourceOwner::PathNode)nodes=(std::max)(nodes,desc.slot+1);
         auto stage=std::make_unique<Stage>();stage->world=std::make_unique<CheckpointWorldStage_SP>(nodes);
         std::vector<ResourceKind> kinds;for(const auto& desc:catalog)kinds.push_back(desc.kind);stage->refs.Declare(kinds);
         stage->refs.stringName=source.stringName;stage->refs.findString=CheckpointTemporaryStrings_SP(SCRIPTINSTANCE_SERVER);stage->refs.scriptReferences=source.scriptReferences;
+        if(diskImage259)stage->refs.scriptBinder=[](const char*,std::uint16_t id){return id;};
         for(unsigned i=0;i<catalog.size();++i){const auto& desc=catalog[i];void* pointer=nullptr;
             switch(desc.owner){
             case ResourceOwner::Entity:pointer=&stage->entities[desc.slot];break;
@@ -89,7 +98,7 @@ std::unique_ptr<Stage> BuildStage(const checkpoint::Image& image,const checkpoin
             case ResourceOwner::PhysicsEntity:case ResourceOwner::NitrousVehicle:stage->opaque.push_back(std::make_unique<unsigned>());pointer=stage->opaque.back().get();break;
             default:pointer=stage->world->Pool(desc.owner,desc.slot);break;
             }
-            if(pointer==source.entries[i].pointer)throw std::runtime_error("checkpoint staging reused a live owner address");stage->refs.Bind(i+1,desc.kind,pointer);++relocated;
+            if(!diskImage259 && pointer==source.entries[i].pointer)throw std::runtime_error("checkpoint staging reused a live owner address");stage->refs.Bind(i+1,desc.kind,pointer);++relocated;
         }
         auto& nativeLevel=stage->world->Level();nativeLevel.gentities=stage->entities.get();nativeLevel.clients=stage->clients.get();nativeLevel.actors=stage->actors.get();nativeLevel.sentients=stage->sentients.get();
         stage->world->Read(worldRecords,stage->refs);

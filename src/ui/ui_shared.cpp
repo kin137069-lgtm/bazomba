@@ -13566,6 +13566,22 @@ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item)
 {
     if ( !item->window.name || !item->parent )
         return false;
+    // Build259 zombie259: highlight layers show only while the cloned
+    // primary row itself has focus (258 cleared every visibleExp, so the
+    // white backing + black/alt text painted always: doubled CONTINUE,
+    // SAVE white bar under RESUME in Hamza photos).
+    if ( !I_stricmp(item->window.name, "pausedmenu_zombiesavequit_hl")
+        || !I_stricmp(item->window.name, "zombie_continue_btn_hl") )
+    {
+        if ( !Dvar_GetBool("zombiemode") && !s_zombie258SaveOnDisk )
+            return true;
+        const char *primary = item->window.name[0] == 'p' ? "pausedmenu_zombiesavequit" : "zombie_continue_btn";
+        const menuDef_t *menu = item->parent;
+        for ( int i = 0; i < menu->itemCount; ++i )
+            if ( UI_NX_ItemNamed(menu->items[i], primary) )
+                return !Window_HasFocus(contextIndex, &menu->items[i]->window);
+        return true;
+    }
     // Build 214 item109 zombiesave214: Save/Load pause buttons only in Zombies.
     if ( !strncmp(item->window.name, "pausedmenu_zombie", 17) )
         return !Dvar_GetBool("zombiemode");
@@ -14506,7 +14522,9 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     }
     itemDef_s *added[32] = {};
     int addedCount = 0;
+    int deduped259 = 0, skippedAlt259 = 0, insertAt259 = menu->itemCount;
     const char *names[1] = { pauseMenu214 ? "pausedmenu_zombiesavequit" : "zombie_continue_btn" };
+    const char *hlNames[1] = { pauseMenu214 ? "pausedmenu_zombiesavequit_hl" : "zombie_continue_btn_hl" };
     const char *texts[1] = { pauseMenu214 ? "SAVE AND QUIT" : "CONTINUE" };
     const char *scripts[1] = { pauseMenu214
         ? "play \"uin_navigation_click\" ; close pausedmenu ; exec zombie_save_quit ;"
@@ -14514,6 +14532,20 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     for ( int row = 0; row < 1; ++row )
     {
         const float dy = rowStep;
+        // zombie259: insert clones right after the source row group, not
+        // appended at menu end (258: SAVE painted 2nd row but D-pad focus
+        // reached it only after QUIT -- Hamza "click the unvisible down").
+        for ( int i = 0; i < menu->itemCount; ++i )
+        {
+            const itemDef_s *src = menu->items[i];
+            if ( src && src->window.rect.x == label->window.rect.x
+                && src->window.rect.y == label->window.rect.y
+                && src->window.rect.w == label->window.rect.w
+                && src->window.rect.h == label->window.rect.h )
+                insertAt259 = i + 1;
+        }
+        const itemDef_s *seen259[32] = {};
+        int seenCount259 = 0;
         for ( int i = 0; i < menu->itemCount && addedCount < 32; ++i )
         {
             const itemDef_s *src = menu->items[i];
@@ -14522,9 +14554,39 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
                 || src->window.rect.w != label->window.rect.w
                 || src->window.rect.h != label->window.rect.h )
                 continue;
-            itemDef_s *copy = UI_NX_CloneItem(menu, src, names[row], dy, true);
+            // zombie259: pause row group is duplicated in the menu def
+            // (258 added=8, two identical layer sets); keep one set.
+            bool dup259 = false;
+            for ( int k = 0; k < seenCount259; ++k )
+            {
+                const itemDef_s *o = seen259[k];
+                if ( o->type == src->type && o->window.style == src->window.style
+                    && o->window.foreColor[0] == src->window.foreColor[0]
+                    && o->window.foreColor[1] == src->window.foreColor[1]
+                    && o->window.foreColor[2] == src->window.foreColor[2]
+                    && o->window.foreColor[3] == src->window.foreColor[3]
+                    && o->visibleExp.numRpn == src->visibleExp.numRpn
+                    && (!Item_IsTextDefType(src) || !src->typeData.textDef || !o->typeData.textDef
+                        || (o->typeData.textDef->fontEnum == src->typeData.textDef->fontEnum
+                            && o->typeData.textDef->textscale == src->typeData.textDef->textscale)) )
+                    dup259 = true;
+            }
+            if ( dup259 ) { ++deduped259; continue; }
+            seen259[seenCount259++] = src;
+            // zombie259: alt-font text variant (CONTINUE font2/scale1.5 vs
+            // label font1/1.75 in 258 census) painted over the primary text
+            // = doubled CONTINUE. Drop it; same-font highlight text stays.
+            if ( src != label && Item_IsTextDefType(src) && src->typeData.textDef
+                && label->typeData.textDef
+                && src->typeData.textDef->fontEnum != label->typeData.textDef->fontEnum )
+            { ++skippedAlt259; continue; }
+            const bool primary259 = src == label;
+            const bool highlight259 = !primary259 && src->visibleExp.numRpn != label->visibleExp.numRpn;
+            itemDef_s *copy = UI_NX_CloneItem(menu, src, highlight259 ? hlNames[row] : names[row], dy, primary259);
             if ( !copy )
                 continue;
+            if ( !primary259 )
+                copy->window.dynamicFlags[0] &= ~2; // only primary is a focus stop
             copy->visibleExp = {};
             copy->forecolorAExp = {};
             copy->showBits = 0;
@@ -14538,7 +14600,12 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
                 copy->typeData.textDef->text = texts[row];
                 copy->typeData.textDef->textExpData = nullptr;
             }
-            // action handler on every cloned layer; only focusable fires
+            // zombie259: action handler on the primary clone only
+            if ( !primary259 )
+            {
+                added[addedCount++] = copy;
+                continue;
+            }
             GenericEventHandler *handler = (GenericEventHandler *)UI_NX_MenuAlloc(menu, sizeof(GenericEventHandler));
             GenericEventScript *script = (GenericEventScript *)UI_NX_MenuAlloc(menu, sizeof(GenericEventScript));
             if ( handler && script )
@@ -14558,11 +14625,13 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     itemDef_s **items = (itemDef_s **)UI_NX_MenuAlloc(menu, (menu->itemCount + addedCount) * sizeof(itemDef_s *));
     if ( !items )
         return;
-    memcpy(items, menu->items, menu->itemCount * sizeof(itemDef_s *));
-    memcpy(&items[menu->itemCount], added, addedCount * sizeof(itemDef_s *));
+    memcpy(items, menu->items, insertAt259 * sizeof(itemDef_s *));
+    memcpy(&items[insertAt259], added, addedCount * sizeof(itemDef_s *));
+    memcpy(&items[insertAt259 + addedCount], &menu->items[insertAt259],
+           (menu->itemCount - insertAt259) * sizeof(itemDef_s *));
     menu->items = items;
     menu->itemCount += addedCount;
-    Com_Printf(14, "verdict: item=180 name=zombie258 result=ARMED evidence=stage=injected menu=%s button=%s label=%s added=%d rowStep=%.1f labelY=%.1f saveOnDisk=%d zombiemode=%d build=258\n", menu->window.name, texts[0], label->window.name ? label->window.name : "", addedCount, rowStep, label->window.rect.y, s_zombie258SaveOnDisk?1:0, Dvar_GetBool("zombiemode")?1:0);
+    Com_Printf(14, "verdict: item=183 name=zombie259 result=ARMED evidence=stage=injected menu=%s button=%s label=%s added=%d deduped=%d skippedAlt=%d insertAt=%d rowStep=%.1f labelY=%.1f saveOnDisk=%d zombiemode=%d build=259\n", menu->window.name, texts[0], label->window.name ? label->window.name : "", addedCount, deduped259, skippedAlt259, insertAt259, rowStep, label->window.rect.y, s_zombie258SaveOnDisk?1:0, Dvar_GetBool("zombiemode")?1:0);
 }
 
 void __cdecl UI_AddMenu(int localClientNum, UiContext *dc, menuDef_t *menu, int close)

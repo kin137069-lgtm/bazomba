@@ -49,6 +49,7 @@ bool ZombieSaveAllowed214(){return !zombiemode->current.enabled||(zombieSaveProb
 // Build 214 final spec: ONE zombie save slot on disk (overwrite),
 // Save and Quit in pause, Continue under Solo in Zombies menu.
 bool zombieContinuePending=false; char zombieContinueMap[64]={};
+bool zombieRestore259=false; // zombie259: restore attempt from Continue
 // Build257 zombie258 (256 undone): continue image must survive G_CheckpointInit_SP
 // (214 set committedImage then `map` cleared it); save-quit must not
 // disconnect before async encode+disk write finish (214 race).
@@ -224,7 +225,7 @@ void G_CheckpointFrame_SP(){
     if(zombieContinuePending&&com_sv_running->current.enabled&&!Com_IsMenuLevel(Dvar_GetString("mapname"))){
         for(int i=0;i<level.maxclients;++i){auto& e=g_entities[i];
             if(e.r.inuse&&e.client&&e.health>0&&e.client->sess.connected==CON_CONNECTED&&e.client->sess.sessionState==SESS_STATE_PLAYING){
-                zombieContinuePending=false; zombieContinueImage.clear(); Com_Printf(15,"verdict: item=180 name=zombie258 result=ARMED evidence=stage=restoreQueuedAtSpawn map=%s build=258\n",Dvar_GetString("mapname")); G_CheckpointTryLoad_SP(); break;}}
+                zombieContinuePending=false; zombieContinueImage.clear(); zombieRestore259=true; Com_Printf(15,"verdict: item=183 name=zombie259 result=ARMED evidence=stage=restoreQueuedAtSpawn map=%s build=259\n",Dvar_GetString("mapname")); G_CheckpointTryLoad_SP(); break;}}
     }
     if(restoredAt){
         if(static_cast<unsigned>(level.time)-restoredAt>=5000u){
@@ -330,7 +331,12 @@ void RestoreCheckpointMain_SP(){
         fallbackImage.clear();fallbackResources={};fallbackId=0;
         valid=preflight();
     }
-    if(!valid){Com_Printf(15,"CHECKPOINT_RESTORE_ERROR preflight: %s\n",error.c_str());Cbuf_AddText(0,test?"quit\n":"fast_restart\n");return;}
+    if(!valid){Com_Printf(15,"CHECKPOINT_RESTORE_ERROR preflight: %s\n",error.c_str());
+        // zombie259: Continue already loaded the map once; fast_restart was
+        // the double loading Hamza saw. Stay in the loaded map, log FAIL.
+        if(zombieRestore259){zombieRestore259=false;Com_Printf(15,"verdict: item=183 name=zombie259 result=FAIL evidence=stage=restorePreflight error=%s stayFreshNoReload=1 build=259\n",error.c_str());return;}
+        Cbuf_AddText(0,test?"quit\n":"fast_restart\n");return;}
+    if(zombieRestore259)Com_Printf(15,"verdict: item=183 name=zombie259 result=ARMED evidence=stage=restorePreflightOk map=%s build=259\n",Dvar_GetString("mapname"));
     restoreGeneration=mapGeneration;Com_Printf(15,"CHECKPOINT_RESTORE_PHASE client_retire\n");
     // Discard packets and reliable commands from the abandoned timeline while
     // preserving monotonically increasing transport sequence numbers.
@@ -349,7 +355,10 @@ void RestoreCheckpointMain_SP(){
     const bool applied=G_CheckpointApplyServer_SP(image,savedRefs,error)&&G_CheckpointApplyClient_SP(client->bytes,error);
     float originError=0;for(int i=0;i<3;++i)originError+=std::fabs(level.clients[0].ps.origin[i]-(snapshotTest?testOrigin[i]:committedOrigin[i]));
     Com_Printf(15,"CHECKPOINT_RESTORE {\"stage\":\"applied\",\"ok\":%s,\"time\":%i,\"health\":%i,\"generation\":%u,\"origin_error\":%.4f,\"checkpoint_id\":%i}\n",applied?"true":"false",level.time,g_entities[0].health,mapGeneration,originError,snapshotTest?0:committedId);
-    if(!applied){Com_Printf(15,"CHECKPOINT_RESTORE_ERROR apply: %s\n",error.c_str());Cbuf_AddText(0,"quit\n");return;}loadedWallTime=static_cast<unsigned>(Sys_Milliseconds());if(test)restoredAt=static_cast<unsigned>(level.time);
+    if(!applied){Com_Printf(15,"CHECKPOINT_RESTORE_ERROR apply: %s\n",error.c_str());
+        if(zombieRestore259){zombieRestore259=false;Com_Printf(15,"verdict: item=183 name=zombie259 result=FAIL evidence=stage=restoreApply error=%s noQuit=1 build=259\n",error.c_str());return;}
+        Cbuf_AddText(0,"quit\n");return;}
+    if(zombieRestore259){zombieRestore259=false;Com_Printf(15,"verdict: item=183 name=zombie259 result=ARMED evidence=stage=restoreApplied map=%s health=%i time=%i build=259\n",Dvar_GetString("mapname"),g_entities[0].health,level.time);}loadedWallTime=static_cast<unsigned>(Sys_Milliseconds());if(test)restoredAt=static_cast<unsigned>(level.time);
     // Retail SP 0x0046BE71: the level's save-restored callbacks run on the world entity once
     // the game is back, so missions can re-apply what the save does not hold (client dvars,
     // extra cameras, vision sets).
