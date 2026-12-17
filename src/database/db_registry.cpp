@@ -4810,13 +4810,13 @@ int __cdecl DB_TryLoadXFileInternal(const char *zoneName, int zoneFlags)
                     I_strnicmp(filename, LanguageNameAbbr, 3)) )
         {
             Com_PrintWarning(10, "WARNING: Could not find zone '%s'\n", filename);
-            Com_Printf(0, "outsider254: zone=%s flags=0x%x outcome=missing-warning-continue kbzExists=%d file=%s build=254-outsider1\n",
+            Com_Printf(0, "outsider254: zone=%s flags=0x%x outcome=missing-warning-continue kbzExists=%d file=%s build=254-outsider2\n",
                        zoneName, zoneFlags, DB_KbzExists(zoneName) ? 1 : 0, filename);
             return 0;
         }
         else
         {
-            Com_Printf(0, "outsider254: zone=%s flags=0x%x outcome=missing-error-drop kbzExists=%d file=%s build=254-outsider1\n",
+            Com_Printf(0, "outsider254: zone=%s flags=0x%x outcome=missing-error-drop kbzExists=%d file=%s build=254-outsider2\n",
                        zoneName, zoneFlags, DB_KbzExists(zoneName) ? 1 : 0, filename);
             Sys_DatabaseCompleted();
             Com_Error(ERR_DROP, "ERROR: Could not find zone '%s'\n", filename);
@@ -4954,7 +4954,7 @@ int __cdecl DB_TryLoadXFileInternal(const char *zoneName, int zoneFlags)
             Com_PrintWarning(10, "nx: no .kbz for zone '%s'; skipping raw .ff load\n",
                              g_zoneNames[g_zoneIndex].name);
         succeeded = (nxKbz != -1); // 1=loaded, 0=skipped-empty both count as ok
-        Com_Printf(0, "outsider254: zone=%s flags=0x%x outcome=%s kbzResult=%d build=254-outsider1\n",
+        Com_Printf(0, "outsider254: zone=%s flags=0x%x outcome=%s kbzResult=%d build=254-outsider2\n",
                    g_zoneNames[g_zoneIndex].name, zoneFlags,
                    nxKbz == 1 ? "loaded-kbz" : (nxKbz == 0 ? "ff-present-kbz-missing" : "kbz-damaged"),
                    nxKbz);

@@ -650,7 +650,7 @@ void IOS_DeviceInfoLine(char *buf, size_t size) {
         IOS_DetectInstall(installMethod, sizeof(installMethod),
                           installSignals, sizeof(installSignals));
         snprintf(cached, sizeof(cached),
-                 "device: iphone=\"%s\" identifier=%s chip=\"%s\" ramGB=%.1f ramMB=%llu ios=%s installer=%s signals=%s build=254-outsider1",
+                 "device: iphone=\"%s\" identifier=%s chip=\"%s\" ramGB=%.1f ramMB=%llu ios=%s installer=%s signals=%s build=254-outsider2",
                  model, identifier, chip,
                  (double)ramBytes / (1024.0 * 1024.0 * 1024.0),
                  ramBytes / (1024ULL * 1024ULL),
@@ -737,11 +737,13 @@ void IOS_DiagInit(const char *docsDir, const char *gameDir) {
         printf("%s\n", deviceLine);         // kisakblack.log
         fflush(stdout);
         IOS_Verdict(36, "device-log", "PASS", "%s", deviceLine);
-        // OUTSIDER254 (issue #1, diagnostic on released 254 base):
-        // cause unproven; zone-outcome + inventory either-or gate
-        // for patch_ui/ui only, no other behaviour change.
+        // OUTSIDER254 (issue #1, outsider2 diagnostic on released 254
+        // base): cause unproven; LOGGING ONLY. Outsider1's patch_ui/ui
+        // inventory gate broke Hamza's working launch (no ui.kbz/ui.ff
+        // on his install, popup trapped behind splash) and is undone
+        // exactly; zone-outcome + menuZone presence logs only.
         IOS_Verdict(254, "outsider254", "ARMED",
-                    "base=254 issue=1 diagnostic=1 fixClaimed=0 zoneOutcomeLog=1 inventoryGate=patch_ui+ui-either-or build=254-outsider1");
+                    "base=254 issue=1 diagnostic=1 fixClaimed=0 loggingOnly=1 zoneOutcomeLog=1 menuZoneLog=1 inventoryGate=none-log-only gateUndone=outsider1 build=254-outsider2");
     }
     // Phase 2 session header: build label + caps + streak state.
     // (The streakskip 1/s line retired to this once-per-session note:
