@@ -1070,7 +1070,7 @@ static void RamCap2300AccountArchiveLoad(unsigned long long fpBefore,
 // archives. Created pipelines do not need them (rotation already
 // drops priors live). Try-lock only: memory-warning caller never
 // blocks; in-flight creations hold their own refs via archiveSet.
-void Metal_ReleasePriorArchives2300(const char *reason) {
+void ReleasePriorArchives2300Impl(const char *reason) {
     std::unique_lock<std::mutex> lock(g_archiveMutex, std::try_to_lock);
     unsigned long long fpBefore = IOS_RamCapCleanNow("ramcap2300-release");
     if (!lock.owns_lock()) {
@@ -2128,6 +2128,8 @@ void Metal_FnCacheInsertLocked(uint64_t hash, uint64_t hash2,
 }
 
 } // namespace
+
+void Metal_ReleasePriorArchives2300(const char *reason) { ReleasePriorArchives2300Impl(reason); }
 
 unsigned Metal_ShaderTokenCount(const DWORD *tok) { return Metal_ShaderTokenCountInner239(tok); } // fps239
 
