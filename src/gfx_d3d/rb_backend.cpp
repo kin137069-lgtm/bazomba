@@ -53,59 +53,59 @@ extern "C" void Metal_Stage194(int);
 #include <ui/ui_main_pc.h>
 extern "C" void IOS_MetalHWViewport(unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
-const char *Dvar_GetString(const char *dvarName); // red253 census gate
-// Build 253 item172 red253 LOGGING ONLY: missile/TV-view material
+const char *Dvar_GetString(const char *dvarName); // red254 census gate
+// Build 253 item173 red254 LOGGING ONLY: missile/TV-view material
 // census, frontend only. Only proven delta post-quit is missile
 // view draws +300 / tris double; name the materials that view draws
 // in the frontend. Pointer-identity table (no strcmp per batch),
 // bounded: 48 entries, flush every 60 missile frames, max 10
 // flushes per frontend entry, reset on leaving frontend.
-struct Red253Mat { const Material *mat; const char *name; unsigned batches; unsigned surfs; };
-static Red253Mat s_red253Mats[48];
-static unsigned s_red253MatCount = 0, s_red253MatOverflow = 0;
-static int s_red253MissileView = 0, s_red253Frontend = 0;
-static unsigned s_red253MissileFrames = 0, s_red253Flushes = 0;
-static void RB_Red253NoteMaterial(const Material *mat, unsigned surfs)
+struct Red254Mat { const Material *mat; const char *name; unsigned batches; unsigned surfs; };
+static Red254Mat s_red254Mats[48];
+static unsigned s_red254MatCount = 0, s_red254MatOverflow = 0;
+static int s_red254MissileView = 0, s_red254Frontend = 0;
+static unsigned s_red254MissileFrames = 0, s_red254Flushes = 0;
+static void RB_Red254NoteMaterial(const Material *mat, unsigned surfs)
 {
-    if (!s_red253MissileView || !s_red253Frontend || !mat)
+    if (!s_red254MissileView || !s_red254Frontend || !mat)
         return;
-    for (unsigned i = 0; i < s_red253MatCount; ++i) {
-        if (s_red253Mats[i].mat == mat) {
-            ++s_red253Mats[i].batches;
-            s_red253Mats[i].surfs += surfs;
+    for (unsigned i = 0; i < s_red254MatCount; ++i) {
+        if (s_red254Mats[i].mat == mat) {
+            ++s_red254Mats[i].batches;
+            s_red254Mats[i].surfs += surfs;
             return;
         }
     }
-    if (s_red253MatCount >= 48) { ++s_red253MatOverflow; return; }
-    Red253Mat &e = s_red253Mats[s_red253MatCount++];
+    if (s_red254MatCount >= 48) { ++s_red254MatOverflow; return; }
+    Red254Mat &e = s_red254Mats[s_red254MatCount++];
     e.mat = mat;
     e.name = mat->info.name ? mat->info.name : "?";
     e.batches = 1;
     e.surfs = surfs;
 }
-static void RB_Red253FlushMissileCensus()
+static void RB_Red254FlushMissileCensus()
 {
-    if (!s_red253Frontend || s_red253Flushes >= 10)
+    if (!s_red254Frontend || s_red254Flushes >= 10)
         return;
-    if (++s_red253MissileFrames < 60)
+    if (++s_red254MissileFrames < 60)
         return;
-    s_red253MissileFrames = 0;
-    ++s_red253Flushes;
+    s_red254MissileFrames = 0;
+    ++s_red254Flushes;
     char buf253[1024] = {}; int off253 = 0; unsigned shown253 = 0;
-    for (unsigned i = 0; i < s_red253MatCount; ++i) {
+    for (unsigned i = 0; i < s_red254MatCount; ++i) {
         int n253 = snprintf(buf253 + off253, sizeof(buf253) - off253,
-            "%s%s:%u/%u", i ? "," : "", s_red253Mats[i].name,
-            s_red253Mats[i].batches, s_red253Mats[i].surfs);
+            "%s%s:%u/%u", i ? "," : "", s_red254Mats[i].name,
+            s_red254Mats[i].batches, s_red254Mats[i].surfs);
         if (n253 < 0 || off253 + n253 >= (int)sizeof(buf253) - 1)
             break;
         off253 += n253;
         ++shown253;
     }
-    IOS_DiagNote("red253: missileMatCensus frontend=1 flush=%u mats=%u shown=%u overflow=%u batches/surfs=[%s] loggingOnly=1 fix=0 build=253",
-        s_red253Flushes, s_red253MatCount, shown253,
-        s_red253MatOverflow, buf253);
-    s_red253MatCount = 0;
-    s_red253MatOverflow = 0;
+    IOS_DiagNote("red254: missileMatCensus frontend=1 flush=%u mats=%u shown=%u overflow=%u batches/surfs=[%s] loggingOnly=1 fix=0 build=254",
+        s_red254Flushes, s_red254MatCount, shown253,
+        s_red254MatOverflow, buf253);
+    s_red254MatCount = 0;
+    s_red254MatOverflow = 0;
 }
 
 int g_msgTime;
@@ -2056,7 +2056,7 @@ unsigned int __cdecl R_RenderDrawSurfListMaterial(const GfxDrawSurfListArgs *lis
         R_EndPixMaterial(listArgs->context.state);
         if ( prepassContext.state )
             R_EndPixMaterial(prepassContext.state);
-        RB_Red253NoteMaterial(listArgs->context.state->material, subListCount);
+        RB_Red254NoteMaterial(listArgs->context.state->material, subListCount);
         return subListCount;
     }
     else
@@ -5699,16 +5699,16 @@ static int s_vsHadMain = 0, s_vsHadMissile = 0;
 static void RB_ProbeNoteView(const GfxViewInfo *viewInfo)
 {
     const float *o = viewInfo->cullViewInfo.viewParms.origin;
-    // red253 census gates (logging only)
-    s_red253MissileView = viewInfo->isMissileCamera ? 1 : 0;
+    // red254 census gates (logging only)
+    s_red254MissileView = viewInfo->isMissileCamera ? 1 : 0;
     {
         const char *mn253 = Dvar_GetString("mapname");
         int fe253 = (mn253 && !strcmp(mn253, "frontend")) ? 1 : 0;
-        if (fe253 && !s_red253Frontend) {
-            s_red253MatCount = 0; s_red253MatOverflow = 0;
-            s_red253MissileFrames = 0; s_red253Flushes = 0;
+        if (fe253 && !s_red254Frontend) {
+            s_red254MatCount = 0; s_red254MatOverflow = 0;
+            s_red254MissileFrames = 0; s_red254Flushes = 0;
         }
-        s_red253Frontend = fe253;
+        s_red254Frontend = fe253;
     }
     if (viewInfo->isMissileCamera) {
         s_vsMissileCam[0] = o[0]; s_vsMissileCam[1] = o[1]; s_vsMissileCam[2] = o[2];
@@ -5798,7 +5798,7 @@ void __cdecl RB_Draw3D()
             ms.postfxDraws, ms.missileTexProxyDraws, ms.bb, ms.off);
     }
     if (s_vsHadMissile)
-        RB_Red253FlushMissileCensus();
+        RB_Red254FlushMissileCensus();
     s_vsHadMain = 0;
     s_vsHadMissile = 0;
 }
