@@ -14395,6 +14395,9 @@ static void UI_NX_AddFrameRateOption(menuDef_t *menu)
 static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
 {
     const bool pauseMenu214 = menu && menu->window.name && !I_stricmp(menu->window.name, "pausedmenu");
+    const bool zombieMenu255 = menu && menu->window.name && !I_stricmp(menu->window.name, "main_online");
+    if ( !pauseMenu214 && !zombieMenu255 )
+        return;
     if ( UI_NX_FindItem(menu, "pausedmenu_zombiesavequit", nullptr)
         || UI_NX_FindItem(menu, "zombie_continue_btn", nullptr) )
         return;
@@ -14423,8 +14426,20 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     }
     if ( rowStep <= 0.0f )
         return;
-    if ( !pauseMenu214 )
-        for ( int i = 0; i < menu->itemCount; ++i )
+    int group255 = 0;
+    for ( int i = 0; i < menu->itemCount; ++i )
+    {
+        const itemDef_s *it = menu->items[i];
+        if ( it && it->window.rect.x == label->window.rect.x && it->window.rect.y == label->window.rect.y
+            && it->window.rect.w == label->window.rect.w && it->window.rect.h == label->window.rect.h )
+            ++group255;
+    }
+    if ( !group255 )
+    {
+        Com_Printf(14, "zombie255: menu=%s label=%s group=0 FAIL no-clone build=255\n", menu->window.name, label->typeData.textDef->text);
+        return;
+    }
+    for ( int i = 0; i < menu->itemCount; ++i )
         {
             itemDef_s *it = menu->items[i];
             if ( it && it->window.rect.h < 60.0f && it->window.rect.y > label->window.rect.y + 1.0f )
@@ -14435,11 +14450,11 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     const char *names[1] = { pauseMenu214 ? "pausedmenu_zombiesavequit" : "zombie_continue_btn" };
     const char *texts[1] = { pauseMenu214 ? "SAVE AND QUIT" : "CONTINUE" };
     const char *scripts[1] = { pauseMenu214
-        ? "play \"uin_navigation_click\" ; close pausedmenu ; exec checkpoint_save ; exec disconnect ;"
+        ? "play \"uin_navigation_click\" ; close pausedmenu ; exec zombie_save_quit ;"
         : "play \"uin_navigation_click\" ; exec zombie_continue ;" };
     for ( int row = 0; row < 1; ++row )
     {
-        const float dy = pauseMenu214 ? lastY + rowStep - label->window.rect.y : rowStep;
+        const float dy = rowStep; (void)lastY;
         for ( int i = 0; i < menu->itemCount && addedCount < 32; ++i )
         {
             const itemDef_s *src = menu->items[i];
@@ -14452,8 +14467,13 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
             if ( !copy )
                 continue;
             copy->visibleExp = {};
+            copy->forecolorAExp = {};
             copy->showBits = 0;
             copy->hideBits = ~0ULL;
+            copy->dvarFlags = 0;
+            copy->dvarTest = nullptr;
+            copy->enableDvar = nullptr;
+            copy->window.dynamicFlags[0] = 4; // zombie255: 214 clones inherited hidden variant, never painted
             if ( Item_IsTextDefType(copy) && copy->typeData.textDef )
             {
                 copy->typeData.textDef->text = texts[row];
@@ -14483,7 +14503,7 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     memcpy(&items[menu->itemCount], added, addedCount * sizeof(itemDef_s *));
     menu->items = items;
     menu->itemCount += addedCount;
-    Com_Printf(14, "verdict: item=109 name=zombiesave214 result=ARMED evidence=pauseButtons=save+load officialStyle=resumeClone added=%d build=214\n", addedCount);
+    Com_Printf(14, "verdict: item=174 name=zombie255 result=ARMED evidence=menu=%s button=%s officialClone=1 added=%d group=%d rowStep=%.1f labelY=%.1f zombiemode=%d saveExists=%d build=255\n", menu->window.name, texts[0], addedCount, group255, rowStep, label->window.rect.y, Dvar_GetBool("zombiemode")?1:0, Dvar_GetBool("zombie_save_exists")?1:0);
 }
 
 void __cdecl UI_AddMenu(int localClientNum, UiContext *dc, menuDef_t *menu, int close)

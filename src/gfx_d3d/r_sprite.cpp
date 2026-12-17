@@ -104,6 +104,10 @@ void __cdecl R_BuildQuadStampCodeMeshVerts(
           static int f_lastMs=0; int f_nowMs=(int)Sys_Milliseconds();
           if(f_n>=10 && f_nowMs-f_lastMs>=1000){ f_lastMs=f_nowMs; Com_Printf(14, "red254: spriteCensus frontend=1 sprites=%u maxLeft=%.1f maxUp=%.1f maxRatio=%.1f extremeAspect=%u badAxis=%u redSprites=%u widestMat=%s redMat=%s origin=(%.0f,%.0f,%.0f) rgba=0x%08x loggingOnly=1 fix=0 build=254\n",f_n,sqrtf(f_maxL),sqrtf(f_maxU),f_maxRatio,f_extreme,f_bad,f_red,f_mat,f_redMat,f_org[0],f_org[1],f_org[2],f_rgba); f_n=0;f_extreme=0;f_bad=0;f_red=0;f_maxL=0;f_maxU=0;f_maxRatio=0; }
         } }
+      { const char *Dvar_GetString(const char*); unsigned int Sys_Milliseconds(); static int w_last=0; int w_now=(int)Sys_Milliseconds(); const char *w_map=Dvar_GetString("mapname");
+        if(w_map&&strcmp(w_map,"frontend")&&s_n>=50&&w_now-w_last>=5000){ w_last=w_now;
+          Com_Printf(14,"white255: map=%s sprites=%u extremeAspect=%u badAxis=%u maxRatio=%.1f widestMat=%s origin=(%.0f,%.0f,%.0f) rgba=0x%08x loggingOnly=1 rendererFix=0 build=255\n",w_map,s_n,s_extreme,s_bad,s_maxRatio,s_mat,s_org[0],s_org[1],s_org[2],s_rgba);
+          s_n=0;s_extreme=0;s_bad=0;s_maxL=0;s_maxU=0;s_maxRatio=0; } }
       if(s_n>=600){ Com_Printf(14, "stringsprobe: sprites=%u maxLeft=%.1f maxUp=%.1f maxRatio=%.1f extremeAspect=%u badAxis=%u widestMat=%s origin=(%.0f,%.0f,%.0f) rgba=0x%08x uv=(%d,%d,%d,%d) corona=stock streak=logged verdict=item73-whitestrings187 build=187 rendererFix=0\n",s_n,sqrtf(s_maxL),sqrtf(s_maxU),s_maxRatio,s_extreme,s_bad,s_mat,s_org[0],s_org[1],s_org[2],s_rgba,s_uv[0],s_uv[1],s_uv[2],s_uv[3]); s_n=0;s_extreme=0;s_bad=0;s_maxL=0;s_maxU=0;s_maxRatio=0; } }
 #endif
     if ( R_ReserveCodeMeshVerts(4, &baseVertex) && R_ReserveCodeMeshIndices(6, &indices) )
