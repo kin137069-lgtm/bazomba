@@ -5124,6 +5124,17 @@ static std::atomic<int> s_appInBackground{0};
 extern "C" int IOS_AppInBackground(void) {
     return s_appInBackground.load(std::memory_order_acquire);
 }
+// nc262: Notification Center / overlay inactive gate. Logs
+// kisakblack-b47f7f61: resignActive presents occluded the layer,
+// drawable pool poisoned, nextDrawable blocked 1017-1042ms every
+// frame after return (presentFps~1, stage194=4). Background gate
+// (BGRETURN) already proved never acquire/present occluded; extend
+// that exact gate to resignActive until becomeActive.
+static std::atomic<int> s_appInactive262{0};
+extern "C" int IOS_AppInactive262(void) {
+    return s_appInactive262.load(std::memory_order_acquire);
+}
+extern "C" unsigned Metal_Nc262Gated(void);
 
 static CFAbsoluteTime s_bg258EnterTime = 0;
 - (void)applicationDidEnterBackground:(UIApplication *)application {
@@ -5138,6 +5149,7 @@ static CFAbsoluteTime s_bg258EnterTime = 0;
         if (bgTask != UIBackgroundTaskInvalid) { [application endBackgroundTask:bgTask]; bgTask = UIBackgroundTaskInvalid; }
     }];
     s_appInBackground.store(1, std::memory_order_release);
+    s_appInactive262.store(1, std::memory_order_release); // nc262
     void VID_AppActivate(unsigned int activeState, int minimize);
     VID_AppActivate(0, 1); // inactive + minimized: the frame loop pauses
     // ARCHIVEFIX: flush the shader binary archive to disk now, so the
@@ -5198,10 +5210,15 @@ static CFAbsoluteTime s_bg258EnterTime = 0;
     // paused (Notification Center is transient; pausing would pop the
     // pause menu on every pull-down).
     IOS_SndPause();
-    IOS_DiagNote("lifecycle: resignActive (notif-center/overlay?) isMinimized=0");
+    s_appInactive262.store(1, std::memory_order_release); // nc262 gate presents
+    IOS_DiagNote("lifecycle: resignActive (notif-center/overlay?) isMinimized=0 nc262=gate-on");
 }
 - (void)applicationDidBecomeActive:(UIApplication *)application {
     s_appInBackground.store(0, std::memory_order_release);
+    s_appInactive262.store(0, std::memory_order_release); // nc262 gate off
+    IOS_Verdict(186, "nc262", "ARMED",
+                "event=becomeActive gatedFrames=%u fixClaimed=0 build=262",
+                Metal_Nc262Gated());
     // Build Q (L3): run the same re-pin sequence as
     // applicationWillEnterForeground — layoutIfNeeded, drop any stale
     // drawable, resume audio — plus the lifecycle log lines.

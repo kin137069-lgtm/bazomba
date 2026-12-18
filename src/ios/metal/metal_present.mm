@@ -49,6 +49,7 @@ extern "C" void Metal_NotePresentSkip194(void);
 extern "C" unsigned Metal_PresentSkip194(void);
 extern "C" double Metal_PresentStale195(void);
 extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
+extern "C" int IOS_AppInactive262(void); // nc262
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
 // Build Q: screen size in points (ios_main.mm) — the contentsScale is
 // backBufferWidth / screenPointsWidth.
@@ -227,7 +228,7 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
     // stalls the drawable pool ~1 s/frame = 1 fps on return). Commit
     // without present; the completion handler still signals the
     // frame slot, so pacing stays balanced.
-    if (IOS_AppInBackground()) {
+    if (IOS_AppInBackground() || IOS_AppInactive262()) { // nc262 never present occluded
         { IOS_BgCounterInc(3); }
         static bool s_bgPresentLogged = false;
         if (!s_bgPresentLogged) {

@@ -884,6 +884,8 @@ unsigned s_phase190Recoveries = 0, s_phase190Consumed = 0;
 // flushed after resign/becomeActive. Presents were queueing far ahead
 // of the compositor until the engine blocked unbounded. Cap the lag.
 std::atomic<unsigned> s_presentCommits191{0};
+std::atomic<unsigned> s_nc262Gated{0}; // nc262
+extern "C" unsigned Metal_Nc262Gated(void){ return s_nc262Gated.load(std::memory_order_acquire); }
 std::atomic<unsigned> s_freeze191Recoveries{0};
 // scopelog (M): last halfPixel uniform written by
 // Metal_BindShaderUniforms (expect 0,0 after the half-pixel fix).
@@ -3445,7 +3447,14 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     // semaphore signalled). Logged once per background episode.
     {
         static bool s_bgGateLogged = false;
-        if (IOS_AppInBackground()) {
+        if (IOS_AppInBackground() || IOS_AppInactive262()) { // nc262
+            if (IOS_AppInactive262() && !IOS_AppInBackground()) {
+                s_nc262Gated.fetch_add(1, std::memory_order_acq_rel);
+                // nc262: pace dropped frames ~60/s instead of the
+                // 250/s uncapped render seen foreground-inactive.
+                struct timespec ts262{0, 16000000};
+                nanosleep(&ts262, nullptr);
+            }
             IOS_BgCounterInc(2);
             if (!s_bgGateLogged) {
                 s_bgGateLogged = true;
