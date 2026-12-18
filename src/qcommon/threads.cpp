@@ -356,7 +356,18 @@ void __cdecl Sys_InitServerEvents()
     Sys_ResetEvent(&serverCompletedEvent);
     Sys_SetEvent(&allowServerNetworkEvent);
     Sys_SetEvent(&serverNetworkCompletedEvent);
-    g_networkOverrideThread = 0;
+    // crash263: Hamza Campaign crash 2026-12-18, Vorkuta checkpoint load
+    // id=17 -> server_ready -> SIGTRAP assert in
+    // Sys_SetServerNetworkCompletedEvent on the server thread. Checkpoint
+    // restore (main thread) calls SV_InitSnapshot -> Sys_InitServerEvents
+    // while the server thread is between Reset (owner = server thread)
+    // and Set in SV_RunEventLoop; clearing the owner here made Set trap.
+    // A nonzero owner only exists inside that Reset/Set pair, so preserve
+    // it and let the owning Set clear it. Serialized with Reset/Set.
+    Sys_EnterCriticalSection(CRITSECT_NETTHREAD_OVERRIDE);
+    if ( g_networkOverrideThread )
+        Com_Printf(15, "verdict: item=187 name=crash263 result=ARMED evidence=stage=ownerPreserved owner=%u build=263\n", g_networkOverrideThread);
+    Sys_LeaveCriticalSection(CRITSECT_NETTHREAD_OVERRIDE);
 }
 
 void __cdecl Sys_ResetEvent(void **event)
