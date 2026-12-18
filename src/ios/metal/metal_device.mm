@@ -476,6 +476,33 @@ IDirect3DSurface9 *s_pendingClearDS = nullptr;
 std::atomic<unsigned> s_boundReplace{0};
 std::atomic<unsigned> s_boundSame{0};
 std::atomic<unsigned> s_danglingTex{0};
+// TEX268 (build 268, log-system, LOGGING ONLY): texture-glitch
+// recorder. Every fallback bind in Metal_TextureForBinding was
+// previously logged first-8/once only, with no totals and no
+// map/window tie, so a white/black texture glitch in Hamza's photo
+// could not be matched to its reason or rate. These counters count
+// EVERY fallback by reason (relaxed atomics, no IO/alloc/lock on
+// the bind path; the resolved-binding cache means this runs only on
+// cache misses). The diag tick emits one tex268 line per 5 s window
+// in which any counter moved, with map/context + deltas + totals.
+// Fallback behaviour itself is byte-identical: same texture bound
+// in every branch as before.
+std::atomic<unsigned> s_tex268NullWhite{0}, s_tex268NeverUploaded{0},
+    s_tex268NoGPU{0}, s_tex268DepthNoCopy{0}, s_tex268Feedback{0};
+std::atomic<unsigned> s_tex268LastFmt{0}, s_tex268LastW{0},
+    s_tex268LastH{0};
+extern "C" void Metal_Tex268Counts(unsigned out[8]) {
+    if (!out) return;
+    out[0] = s_danglingTex.load(std::memory_order_relaxed);
+    out[1] = s_tex268NullWhite.load(std::memory_order_relaxed);
+    out[2] = s_tex268NeverUploaded.load(std::memory_order_relaxed);
+    out[3] = s_tex268NoGPU.load(std::memory_order_relaxed);
+    out[4] = s_tex268DepthNoCopy.load(std::memory_order_relaxed);
+    out[5] = s_tex268Feedback.load(std::memory_order_relaxed);
+    out[6] = s_tex268LastFmt.load(std::memory_order_relaxed);
+    out[7] = (s_tex268LastW.load(std::memory_order_relaxed) << 16) |
+             (s_tex268LastH.load(std::memory_order_relaxed) & 0xFFFFu);
+}
 
 template <typename T>
 void Metal_BindSlot(T *&slot, T *next)
@@ -2556,6 +2583,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
     }
     MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
     if (!mt) {
+        s_tex268NullWhite.fetch_add(1, std::memory_order_relaxed); // TEX268
         // White-flash diagnostic (6h round): a NULL handle binds the
         // white fallback SILENTLY. Log the first 8 occurrences, then
         // return the fallback exactly as today. Do NOT change the
@@ -2568,6 +2596,10 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
         return fallback;
     }
     if (!mt->tex) {
+        s_tex268NeverUploaded.fetch_add(1, std::memory_order_relaxed); // TEX268
+        s_tex268LastFmt.store(unsigned(mt->format), std::memory_order_relaxed);
+        s_tex268LastW.store(mt->width, std::memory_order_relaxed);
+        s_tex268LastH.store(mt->height, std::memory_order_relaxed);
         // C-probe (black-screen diagnostic): a texture bound before its
         // first upload gets an EMPTY texture from EnsureGPU and samples
         // black, silently. Log the first 8 such binds (format/size/
@@ -2581,6 +2613,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
                       unsigned(mt->format), mt->width, mt->height, mt->levels, (int)mt->isRenderTarget);
         }
         if (!Metal_TextureEnsureGPU(mt) || !mt->tex) {
+            s_tex268NoGPU.fetch_add(1, std::memory_order_relaxed); // TEX268
             static bool logged = false;
             if (!logged) {
                 logged = true;
@@ -2597,12 +2630,14 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
             id<MTLTexture> copy = Metal_DepthCopyTexture(state);
             if (copy)
                 return copy;
+            s_tex268DepthNoCopy.fetch_add(1, std::memory_order_relaxed); // TEX268
             return fallback; // no copy yet (very first frame)
         }
     }
     if (state->renderTarget) {
         MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
         if (rt && rt->tex && mt->tex == rt->tex) {
+            s_tex268Feedback.fetch_add(1, std::memory_order_relaxed); // TEX268
             static bool logged = false;
             if (!logged) {
                 logged = true;

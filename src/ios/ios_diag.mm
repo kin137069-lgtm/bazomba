@@ -29,6 +29,7 @@
 #include <sys/sysctl.h>
 #include "ios_diag.h"
 #include "ios_texmem.h"
+#include "logmeter268.h" // build 268 log-volume meter, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -51,6 +52,7 @@ extern "C" void Metal_Dips202Counts(unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Dips203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Drop203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Flight267Counts(unsigned*,unsigned*,unsigned*);
+extern "C" void Metal_Tex268Counts(unsigned out[8]);
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
@@ -216,8 +218,12 @@ static std::mutex s_diagWriteMutex;
 // (render) thread. Keep the file open + fflush per line: crash
 // loss window stays one line, open/close syscalls are gone.
 static FILE *s_diagFile = nullptr;
+// LOGMETER268: counted under s_diagWriteMutex in diagWrite (no new
+// lock, no alloc); snapshot copied under the same mutex by the tick.
+static LogMeter268 s_logMeter268;
 static void diagWrite(const char *line) {
     std::lock_guard<std::mutex> writeLock(s_diagWriteMutex);
+    s_logMeter268.Note(line, line ? (unsigned)strlen(line) : 0);
     diagRotateIfNeeded();
     if (!s_diagFile) {
         s_diagFile = fopen(s_diagLog, "a");
@@ -1092,6 +1098,65 @@ extern "C" void IOS_FpsLogTick(void) {
         (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
         lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191(),
         dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201, maxFps, Dvar_GetInt("com_maxfps"), cadisable201, jumpPress201, jumpExec201, jumpBlocked201, pipeQ202, pipeReady202, pipeSkip202, pipePend202, maxConc203, maxPend203, dropTotal203, dropCoal203, dDc245[0], dDc245[1], dDc245[2], dDc245[3], dDc245[4], dDc245[5], dcTotal245, dcWorst245);
+    // TEX268 + LOGMETER268 (build 268, log-system, LOGGING ONLY):
+    // one window line each per 5 s. tex268 only when a fallback
+    // counter moved (white/black glitch reason + rate, tied to
+    // map/context); logmeter268 always (lines/bytes/top tag, proves
+    // whether logging itself is flooding — camp266's 9000 lines).
+    {
+        static CFAbsoluteTime s_last268 = 0;
+        static unsigned s_prevTex268[6] = {0,0,0,0,0,0};
+        static unsigned long long s_prevLines268 = 0, s_prevBytes268 = 0;
+        static unsigned s_prevTagLines268[LogMeter268::kTags] = {};
+        static unsigned s_prevUsed268 = 0;
+        if (now - s_last268 >= 5.0) {
+            double win268 = s_last268 ? (now - s_last268) : 5.0;
+            s_last268 = now;
+            unsigned tex268[8] = {0,0,0,0,0,0,0,0};
+            Metal_Tex268Counts(tex268);
+            unsigned dTex268[6]; unsigned dTexSum268 = 0;
+            for (int i = 0; i < 6; ++i) {
+                dTex268[i] = tex268[i] - s_prevTex268[i];
+                dTexSum268 += dTex268[i];
+                s_prevTex268[i] = tex268[i];
+            }
+            if (dTexSum268 > 0)
+                IOS_DiagNote("tex268: map=%s context=%s windowSec=%.0f "
+                    "dDangling=%u dNullWhite=%u dNeverUploaded=%u dNoGPU=%u "
+                    "dDepthNoCopy=%u dFeedback=%u totalDangling=%u "
+                    "totalNullWhite=%u totalNeverUploaded=%u totalNoGPU=%u "
+                    "totalDepthNoCopy=%u totalFeedback=%u lastFmt=%u "
+                    "lastSize=%ux%u loggingOnly=1 fix=0 build=268",
+                    mb, cx, win268, dTex268[0], dTex268[1], dTex268[2],
+                    dTex268[3], dTex268[4], dTex268[5], tex268[0],
+                    tex268[1], tex268[2], tex268[3], tex268[4], tex268[5],
+                    tex268[6], tex268[7] >> 16, tex268[7] & 0xFFFFu);
+            LogMeter268 snap268;
+            { std::lock_guard<std::mutex> lk268(s_diagWriteMutex);
+              snap268 = s_logMeter268; }
+            unsigned topDelta268 = 0;
+            int top268 = snap268.TopSince(s_prevTagLines268,
+                                          s_prevUsed268, &topDelta268);
+            unsigned long long dLines268 =
+                snap268.totalLines - s_prevLines268;
+            unsigned long long dBytes268 =
+                snap268.totalBytes - s_prevBytes268;
+            IOS_DiagNote("logmeter268: windowSec=%.0f lines=%llu "
+                "linesPerSec=%.1f bytes=%llu topTag=%s topLines=%u "
+                "totalLines=%llu totalBytes=%llu tags=%u overflow=%u "
+                "selfIncluded=1 loggingOnly=1 fix=0 build=268",
+                win268, dLines268,
+                win268 > 0 ? (double)dLines268 / win268 : 0.0, dBytes268,
+                top268 >= 0 ? snap268.tags[top268] : "none", topDelta268,
+                snap268.totalLines, snap268.totalBytes, snap268.used,
+                snap268.overflowLines);
+            s_prevLines268 = snap268.totalLines;
+            s_prevBytes268 = snap268.totalBytes;
+            s_prevUsed268 = snap268.used;
+            for (unsigned i = 0; i < LogMeter268::kTags; ++i)
+                s_prevTagLines268[i] = snap268.tagLines[i];
+        }
+    }
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
@@ -1130,6 +1195,8 @@ extern "C" void IOS_FpsLogTick(void) {
         { unsigned fSp267=0,fDu267=0,fSu267=0;
           Metal_Flight267Counts(&fSp267,&fDu267,&fSu267);
           IOS_Verdict(191, "flight267", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 ring240=1 priorWindow=1 shapeDescriptiveNotCause=1 dumpMax1Per10s=1 spikes=%u dumps=%u suppressed=%u build=267", fSp267, fDu267, fSu267); }
+        IOS_Verdict(192, "tex268", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 fallbackReasonCounters=6 window5sOnlyWhenMoved=1 mapContext=1 lastFmtSize=1 build=268");
+        IOS_Verdict(193, "logmeter268", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 linesBytesByTag=1 window5s=1 topTag=1 selfIncluded=1 build=268");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
