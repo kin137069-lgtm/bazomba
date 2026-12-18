@@ -2589,7 +2589,7 @@ static void SampleDevApp286(void){
    [d isProximityMonitoringEnabled]?1:0,
    [d isMultitaskingSupported]?1:0,
    [d isBatteryMonitoringEnabled]?1:0,
-   [d generatesDeviceOrientationNotifications]?1:0);
+   [d isGeneratingDeviceOrientationNotifications]?1:0);
  }@catch(id e){}
  @try{
   UIApplication *app=[UIApplication sharedApplication];
