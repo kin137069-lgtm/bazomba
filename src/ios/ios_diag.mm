@@ -66,6 +66,9 @@
 #include <signal.h> // build 292 sig292 queries only, logging only
 #include "runloopexc293.h" // build 293 runloop/exc windows, logging only
 #include "capprot294.h" // build 294 cap/prot windows, logging only
+#include "keymotion295.h" // build 295 key/motion windows, logging only
+#import <Security/Security.h> // build 295 key295 counts only, auth UI fail
+#import <CoreMotion/CoreMotion.h> // build 295 motion295 reads only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1305,6 +1308,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(243, "exc293", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 crashHandlerCensus10s=1 nsExceptionTerminatePresenceHashFlipsNoAddresses=1 queriesOnly=1 build=293");
         IOS_Verdict(244, "cap294", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 screenCaptureMirrorCensus10s=1 capturedMirroredScreensHashFlips=1 readsOnly=1 build=294");
         IOS_Verdict(245, "prot294", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 dataProtectionCensus10s=1 protectedDataUbiquityTokenHashFlipsNoToken=1 readsOnly=1 build=294");
+        IOS_Verdict(246, "key295", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 keychainCensus10s=1 countsByClassLockedErrorHashFlipsNoData=1 readsOnlyAuthUIFail=1 build=295");
+        IOS_Verdict(247, "motion295", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 motionSensorCensus10s=1 availActiveMaskIntervalHashFlips=1 readsOnlyNoStart=1 build=295");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3308,6 +3313,93 @@ static void DiagCapProt294(void){
  s_prot294=Prot294Window();
 }
 
+// KEY295+MOTION295 (build 295, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Keychain item counts
+// by class (attribute-only query, authentication UI forced to
+// fail so no prompt can appear, no data/attributes logged) and
+// motion-sensor availability/active masks (reads only, no sensor
+// is ever started); nothing is changed.
+static Key295Window s_key295;
+static Motion295Window s_motion295;
+static void SampleKeyMotion295(void){
+ CFTypeRef classes[5]={kSecClassGenericPassword,
+  kSecClassInternetPassword,kSecClassCertificate,
+  kSecClassKey,kSecClassIdentity};
+ int counts[5]={0,0,0,0,0};int total=0,errors=0,locked=0;
+ int status=0;
+ uint64_t hash=1469598103934665603ULL;
+ for(int i=0;i<5;++i){
+  NSDictionary*q=@{
+   (__bridge id)kSecClass:(__bridge id)classes[i],
+   (__bridge id)kSecMatchLimit:(__bridge id)kSecMatchLimitAll,
+   (__bridge id)kSecReturnAttributes:@YES,
+   (__bridge id)kSecAttrSynchronizable:
+    (__bridge id)kSecAttrSynchronizableAny,
+   (__bridge id)kSecUseAuthenticationUI:
+    (__bridge id)kSecUseAuthenticationUIFail};
+  CFTypeRef result=NULL;
+  OSStatus st=SecItemCopyMatching(
+   (__bridge CFDictionaryRef)q,&result);
+  if(st==errSecSuccess&&result)
+   counts[i]=(int)CFArrayGetCount((CFArrayRef)result);
+  else if(st!=errSecItemNotFound){
+   ++errors;status=(int)st;
+   if(st==errSecInteractionNotAllowed)++locked;}
+  if(result)CFRelease(result);
+  total+=counts[i];
+  hash^=(uint64_t)(counts[i]+1);hash*=1099511628211ULL;
+  hash^=(uint64_t)(int)st;hash*=1099511628211ULL;}
+ Key295Add(s_key295,total,counts[0],counts[1],counts[2],
+  counts[3],counts[4],errors,locked,status,hash);
+ static CMMotionManager*s_mm295=nil;
+ if(!s_mm295)s_mm295=[[CMMotionManager alloc] init];
+ int avail=(s_mm295.deviceMotionAvailable?1:0)
+  |(s_mm295.gyroAvailable?2:0)
+  |(s_mm295.accelerometerAvailable?4:0)
+  |(s_mm295.magnetometerAvailable?8:0);
+ int active=(s_mm295.deviceMotionActive?1:0)
+  |(s_mm295.gyroActive?2:0)
+  |(s_mm295.accelerometerActive?4:0)
+  |(s_mm295.magnetometerActive?8:0);
+ int intervalMs=(int)(s_mm295.deviceMotionUpdateInterval
+  *1000.0+0.5);
+ uint64_t mhash=1469598103934665603ULL;
+ mhash^=(uint64_t)avail;mhash*=1099511628211ULL;
+ mhash^=(uint64_t)active;mhash*=1099511628211ULL;
+ mhash^=(uint64_t)intervalMs;mhash*=1099511628211ULL;
+ mhash^=(uint64_t)[CMMotionManager
+  availableAttitudeReferenceFrames];
+ mhash*=1099511628211ULL;
+ Motion295Add(s_motion295,avail,active,intervalMs,mhash);
+}
+static void DiagKeyMotion295(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Key295Summary a=Key295Summarize(s_key295);
+ IOS_DiagNote("key295: map=%s context=%s samples=%llu total=%d totalMin=%d totalMax=%d generic=%d internet=%d cert=%d key=%d identity=%d errorSamples=%llu lockedSamples=%llu emptySamples=%llu status=%d hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=295",
+  mb,cx,(unsigned long long)s_key295.samples,
+  s_key295.totalLast,s_key295.totalMin,s_key295.totalMax,
+  s_key295.genericLast,s_key295.internetLast,
+  s_key295.certLast,s_key295.keyLast,s_key295.identityLast,
+  (unsigned long long)s_key295.errorSamples,
+  (unsigned long long)s_key295.lockedSamples,
+  (unsigned long long)s_key295.emptySamples,
+  s_key295.statusLast,
+  (unsigned long long)s_key295.hashFlips,a.shape);
+ s_key295=Key295Window();
+ Motion295Summary q=Motion295Summarize(s_motion295);
+ IOS_DiagNote("motion295: map=%s context=%s samples=%llu availMask=%d activeMask=%d intervalMs=%d fullAvailSamples=%llu noGyroSamples=%llu noneAvailSamples=%llu anyActiveSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=295",
+  mb,cx,(unsigned long long)s_motion295.samples,
+  s_motion295.availMaskLast,s_motion295.activeMaskLast,
+  s_motion295.intervalMsLast,
+  (unsigned long long)s_motion295.fullAvailSamples,
+  (unsigned long long)s_motion295.noGyroSamples,
+  (unsigned long long)s_motion295.noneAvailSamples,
+  (unsigned long long)s_motion295.anyActiveSamples,
+  (unsigned long long)s_motion295.hashFlips,q.shape);
+ s_motion295=Motion295Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3598,6 +3690,7 @@ void IOS_DiagTick(void) {
     SampleSigRlim292(); // build 292 log tools, 2s sample
     SampleRunloopExc293(); // build 293 log tools, 2s sample
     SampleCapProt294(); // build 294 log tools, 2s sample
+    SampleKeyMotion295(); // build 295 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3695,6 +3788,7 @@ void IOS_DiagTick(void) {
         DiagSigRlim292(); // build 292 log tools
         DiagRunloopExc293(); // build 293 log tools
         DiagCapProt294(); // build 294 log tools
+        DiagKeyMotion295(); // build 295 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
