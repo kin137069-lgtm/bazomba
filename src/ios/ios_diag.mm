@@ -35,6 +35,7 @@
 #include "inputlife271.h" // build 271 input/lifecycle, logging only
 #include "filetex272.h" // build 272 file/texfp, logging only
 #include "drawpres273.h" // build 273 draw/present, logging only
+#include "entpow274.h" // build 274 ent/power windows, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -1227,6 +1228,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(201, "texfp272", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 fallbackFingerprint64=1 topShareDistinct=1 build=272");
         IOS_Verdict(202, "draw273", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 frameDrawShapeCensus10s=1 bucketsZeroSkipOff=1 build=273");
         IOS_Verdict(203, "pres273", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 drawableAcquireCensus10s=1 waitBucketsNilGated=1 build=273");
+        IOS_Verdict(204, "ent274", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 entityActorWindow10s=1 maxAvgOver24Cap=1 build=274");
+        IOS_Verdict(205, "pow274", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 powerThermalWindow10s=1 batteryLowPowerFlips=1 build=274");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -1737,6 +1740,54 @@ static void DiagDrawPres273(void){
   (unsigned long long)v.dOver50,(unsigned long long)v.dOver250,v.shape);
  s_prevP273=pc; s_haveP273=1;
 }
+// ENT274+POW274 (build 274, LOGGING ONLY): sampled on the 2s diag
+// tick, one line each per 10s window.
+static Ent274Window s_ent274; static Pow274Window s_pow274;
+static void SampleEntPow274(void){
+ int total=0,actors=0; IOS_DiagEntityCounts(&total,&actors);
+ Ent274Add(s_ent274,total,actors);
+ static int s_battMon274=0;
+ if(!s_battMon274){s_battMon274=1;
+  [UIDevice currentDevice].batteryMonitoringEnabled=YES;}
+ float lvl=[UIDevice currentDevice].batteryLevel;
+ int lvlPct=lvl<0?-1:(int)(lvl*100.0f+0.5f);
+ Pow274Add(s_pow274,(int)[NSProcessInfo processInfo].thermalState,
+  [NSProcessInfo processInfo].lowPowerModeEnabled?1:0,
+  (int)[UIDevice currentDevice].batteryState,lvlPct);
+}
+static void DiagEntPow274(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Ent274Summary e=Ent274Summarize(s_ent274);
+ static int s_prevTotal274=0,s_prevActors274=0,s_havePrev274=0;
+ IOS_DiagNote("ent274: map=%s context=%s havePrev=%d samples=%llu total=%d dTotal=%d maxTotal=%d actors=%d dActors=%d maxActors=%d avgActors=%.1f over24Samples=%llu zeroSamples=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=274",
+  mb,cx,s_havePrev274,(unsigned long long)s_ent274.samples,
+  s_ent274.lastTotal,s_havePrev274?s_ent274.lastTotal-s_prevTotal274:0,
+  s_ent274.maxTotal,s_ent274.lastActors,
+  s_havePrev274?s_ent274.lastActors-s_prevActors274:0,
+  s_ent274.maxActors,e.avgActors,
+  (unsigned long long)s_ent274.over24,
+  (unsigned long long)s_ent274.zero,e.shape);
+ s_prevTotal274=s_ent274.lastTotal;
+ s_prevActors274=s_ent274.lastActors; s_havePrev274=1;
+ s_ent274=Ent274Window();
+ Pow274Summary v=Pow274Summarize(s_pow274);
+ IOS_DiagNote("pow274: map=%s context=%s samples=%llu batteryPct=%d batteryMinPct=%d drainPctWindow=%d battUnknown=%llu battUnplugged=%llu battCharging=%llu battFull=%llu lowPowerNow=%d lowPowerSamples=%llu lowPowerFlips=%llu thermalNominal=%llu thermalFair=%llu thermalSerious=%llu thermalCritical=%llu thermalMax=%d shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=274",
+  mb,cx,(unsigned long long)s_pow274.samples,s_pow274.levelLast,
+  s_pow274.levelMin,v.drainPct,
+  (unsigned long long)s_pow274.battState[0],
+  (unsigned long long)s_pow274.battState[1],
+  (unsigned long long)s_pow274.battState[2],
+  (unsigned long long)s_pow274.battState[3],s_pow274.lowPowerNow,
+  (unsigned long long)s_pow274.lowPower,
+  (unsigned long long)s_pow274.lowPowerFlips,
+  (unsigned long long)s_pow274.thermal[0],
+  (unsigned long long)s_pow274.thermal[1],
+  (unsigned long long)s_pow274.thermal[2],
+  (unsigned long long)s_pow274.thermal[3],s_pow274.thermalMax,v.shape);
+ int keepLow=s_pow274.lastLowPower;
+ s_pow274=Pow274Window(); s_pow274.lastLowPower=keepLow;
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2007,6 +2058,7 @@ void IOS_DiagTick(void) {
     // the hogs. Both calls are no-ops until the renderer is registered.
     static int texTick = 0;
     ++texTick;
+    SampleEntPow274(); // build 274 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2083,6 +2135,7 @@ void IOS_DiagTick(void) {
         DiagInputLife271(); // build 271 log tools
         DiagFileTex272(); // build 272 log tools
         DiagDrawPres273(); // build 273 log tools
+        DiagEntPow274(); // build 274 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
