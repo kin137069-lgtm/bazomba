@@ -81,6 +81,9 @@
 #import <Photos/Photos.h> // build 297 auth297 status only
 #include "a11ygk298.h" // build 298 a11y/gk windows, logging only
 #import <GameKit/GameKit.h> // build 298 gk298 queries only
+#include "qosfont299.h" // build 299 qos/font windows, logging only
+#include <dispatch/dispatch.h> // build 299 qos299 queue label query only
+#include <sched.h> // build 299 qos299 sched query only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1328,6 +1331,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(251, "voice297", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 speechVoiceCensus10s=1 voiceCountSpeakingPausedDefaultHashFlipsNoText=1 readsOnlyNoSpeak=1 build=297");
         IOS_Verdict(252, "a11y298", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 accessibilityCensus10s=1 voiceOverSwitchAssistiveReduceColourTextAudioMaskHashFlips=1 queriesOnly=1 build=298");
         IOS_Verdict(253, "gk298", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 gameCenterCensus10s=1 authenticatedUnderageRestrictedIdPresenceHashFlipsNoIds=1 queriesOnlyNoAuth=1 build=298");
+        IOS_Verdict(254, "qos299", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mainThreadQosCensus10s=1 qosRelPolicyPrioQueueHashFlips=1 queriesOnly=1 build=299");
+        IOS_Verdict(255, "font299", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 installedFontCensus10s=1 familyFontCountsSetHashFlipsNoNames=1 queriesOnly=1 build=299");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3623,6 +3628,66 @@ static void DiagA11yGk298(void){
  s_gk298=Gk298Window();
 }
 
+// QOS299+FONT299 (build 299, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Main-thread QoS/
+// scheduling queries only (nothing set) and installed-font
+// counts only (no names logged).
+static Qos299Window s_qos299;
+static Font299Window s_font299;
+static void SampleQosFont299(void){
+ int rel=0;
+ qos_class_t qos=qos_class_self();
+ pthread_get_qos_class_np(pthread_self(),&qos,&rel);
+ int policy=0; struct sched_param sp{}; int prio=0;
+ if(pthread_getschedparam(pthread_self(),&policy,&sp)==0)
+  prio=sp.sched_priority;
+ const char*ql=dispatch_queue_get_label(
+  dispatch_get_current_queue());
+ uint64_t qh=0;
+ if(ql&&*ql){qh=1469598103934665603ull;
+  while(*ql){qh^=(unsigned char)*ql++;
+   qh*=1099511628211ull;}}
+ Qos299Add(s_qos299,(int)qos,rel,policy,prio,
+  [NSThread isMainThread]?1:0,qh);
+ NSArray<NSString*>*fams=[UIFont familyNames];
+ uint64_t fonts=0; int capped=0;
+ uint64_t setHash=1469598103934665603ull;
+ for(NSString*f in fams){
+  const char*fc=[f UTF8String];
+  if(fc)while(*fc){setHash^=(unsigned char)*fc++;
+   setHash*=1099511628211ull;}
+  fonts+=(uint64_t)[UIFont fontNamesForFamilyName:f].count;
+  if(fonts>5000){capped=1;break;}}
+ Font299Add(s_font299,(uint64_t)fams.count,fonts,capped,setHash);
+}
+static void DiagQosFont299(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Qos299Summary a=Qos299Summarize(s_qos299);
+ IOS_DiagNote("qos299: map=%s context=%s samples=%llu qos=%d qosMin=%d qosMax=%d rel=%d policy=%d prio=%d prioMin=%d prioMax=%d mainSamples=%llu lowSamples=%llu backgroundSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=299",
+  mb,cx,(unsigned long long)s_qos299.samples,
+  s_qos299.qosLast,s_qos299.qosMin,s_qos299.qosMax,
+  s_qos299.relLast,s_qos299.policyLast,s_qos299.prioLast,
+  s_qos299.prioMin,s_qos299.prioMax,
+  (unsigned long long)s_qos299.mainSamples,
+  (unsigned long long)s_qos299.lowSamples,
+  (unsigned long long)s_qos299.backgroundSamples,
+  (unsigned long long)s_qos299.hashFlips,a.shape);
+ s_qos299=Qos299Window();
+ Font299Summary q=Font299Summarize(s_font299);
+ IOS_DiagNote("font299: map=%s context=%s samples=%llu families=%llu familiesMin=%llu familiesMax=%llu fonts=%llu fontsMax=%llu emptySamples=%llu cappedSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=299",
+  mb,cx,(unsigned long long)s_font299.samples,
+  (unsigned long long)s_font299.familiesLast,
+  (unsigned long long)s_font299.familiesMin,
+  (unsigned long long)s_font299.familiesMax,
+  (unsigned long long)s_font299.fontsLast,
+  (unsigned long long)s_font299.fontsMax,
+  (unsigned long long)s_font299.emptySamples,
+  (unsigned long long)s_font299.cappedSamples,
+  (unsigned long long)s_font299.hashFlips,q.shape);
+ s_font299=Font299Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3917,6 +3982,7 @@ void IOS_DiagTick(void) {
     SampleIoReach296(); // build 296 log tools, 2s sample
     SampleAuthVoice297(); // build 297 log tools, 2s sample
     SampleA11yGk298(); // build 298 log tools, 2s sample
+    SampleQosFont299(); // build 299 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -4018,6 +4084,7 @@ void IOS_DiagTick(void) {
         DiagIoReach296(); // build 296 log tools
         DiagAuthVoice297(); // build 297 log tools
         DiagA11yGk298(); // build 298 log tools
+        DiagQosFont299(); // build 299 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
