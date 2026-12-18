@@ -30,6 +30,7 @@
 #include "ios_diag.h"
 #include "ios_texmem.h"
 #include "logmeter268.h" // build 268 log-volume meter, logging only
+#include "memthread269.h" // build 269 mem/thread census, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -1197,6 +1198,8 @@ extern "C" void IOS_FpsLogTick(void) {
           IOS_Verdict(191, "flight267", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 ring240=1 priorWindow=1 shapeDescriptiveNotCause=1 dumpMax1Per10s=1 spikes=%u dumps=%u suppressed=%u build=267", fSp267, fDu267, fSu267); }
         IOS_Verdict(192, "tex268", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 fallbackReasonCounters=6 window5sOnlyWhenMoved=1 mapContext=1 lastFmtSize=1 build=268");
         IOS_Verdict(193, "logmeter268", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 linesBytesByTag=1 window5s=1 topTag=1 selfIncluded=1 build=268");
+        IOS_Verdict(194, "mem269", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 fullMemoryDeltas10s=1 mallocZone=1 metalCountedResid=1 growthPerMin=1 largestDeltaDescriptive=1 build=269");
+        IOS_Verdict(195, "thread269", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 threadCensus10s=1 runStates=1 top4CpuNameStateCum=1 build=269");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -1297,6 +1300,148 @@ extern "C" void IOS_FpsLogTick(void) {
     s_lastEvict = evict; s_lastDistinct = distinct;
     s_lastBuildUs = buildUs; s_lastSerUs = serUs; s_lastWaitUs = waitUs;
     s_lastT = now;
+}
+// MEM269+THREAD269 (build 269, log-system, LOGGING ONLY): one line
+// each per 10 s diag window. mem269 = full-memory levels AND deltas
+// since the previous window (malloc-zone in-use/allocated, Metal
+// counted/resid, growth MB/min, largest moving category — categories
+// overlap, descriptive only). thread269 = thread census (counts by
+// run state, total CPU, top-4 threads by cpu_usage with name/state/
+// cumulative seconds) so ordinary lag names the spinning thread
+// without waiting for a freeze stack. No behaviour change.
+static void DiagMemThread269(uint64_t footprintMB, uint64_t availMB,
+                             uint64_t internalMB, uint64_t externalMB,
+                             uint64_t compressedMB, uint64_t purgeableMB,
+                             uint64_t residentMB, uint64_t virtualMB,
+                             int regionCount) {
+    char mb[64] = "?"; const char *cx = "menu";
+    Metal_CurrentMapAndContext(mb, sizeof(mb), &cx);
+    malloc_statistics_t mst;
+    memset(&mst, 0, sizeof(mst));
+    malloc_zone_statistics(NULL, &mst);
+    MetalMemStats ms;
+    Metal_GetMemStats(&ms);
+    Mem269Sample cur;
+    cur.footprintMB = (long long)footprintMB;
+    cur.availMB = (long long)availMB;
+    cur.internalMB = (long long)internalMB;
+    cur.externalMB = (long long)externalMB;
+    cur.compressedMB = (long long)compressedMB;
+    cur.purgeableMB = (long long)purgeableMB;
+    cur.residentMB = (long long)residentMB;
+    cur.virtualMB = (long long)virtualMB;
+    cur.regions = regionCount;
+    cur.mallocInUseMB = (long long)(mst.size_in_use >> 20);
+    cur.mallocAllocMB = (long long)(mst.size_allocated >> 20);
+    cur.mallocMaxInUseMB = (long long)(mst.max_size_in_use >> 20);
+    cur.metalMB = s_metalDevice
+        ? (long long)([s_metalDevice currentAllocatedSize] >> 20) : 0;
+    cur.countedMetalMB = (long long)((ms.texBytes + ms.rtBytes +
+                                      ms.bufBytes + ms.constBytes) >> 20);
+    cur.cpuShaderMB = (long long)(ms.cpuShaderBytes >> 20);
+    cur.stagingMB = (long long)(ms.stagingBytes >> 20);
+    static Mem269Sample s_prev269;
+    static double s_prevT269 = 0;
+    double now269 = CFAbsoluteTimeGetCurrent();
+    double dt269 = s_prevT269 ? now269 - s_prevT269 : 0;
+    Mem269Delta d = Mem269Compute(s_prevT269 ? &s_prev269 : nullptr,
+                                  cur, dt269);
+    IOS_DiagNote("mem269: map=%s context=%s windowSec=%.0f havePrev=%d "
+        "footprintMB=%lld dFootprintMB=%+lld footprintMBPerMin=%+.1f "
+        "availMB=%lld dAvailMB=%+lld internalMB=%lld dInternalMB=%+lld "
+        "externalMB=%lld dExternalMB=%+lld compressedMB=%lld "
+        "dCompressedMB=%+lld compressedMBPerMin=%+.1f purgeableMB=%lld "
+        "dPurgeableMB=%+lld residentMB=%lld dResidentMB=%+lld "
+        "virtualMB=%lld dVirtualMB=%+lld regions=%lld dRegions=%+lld "
+        "mallocInUseMB=%lld dMallocInUseMB=%+lld "
+        "mallocInUseMBPerMin=%+.1f mallocAllocMB=%lld "
+        "dMallocAllocMB=%+lld mallocMaxInUseMB=%lld metalMB=%lld "
+        "dMetalMB=%+lld metalMBPerMin=%+.1f countedMetalMB=%lld "
+        "dCountedMetalMB=%+lld metalResidMB=%lld cpuShaderMB=%lld "
+        "dCpuShaderMB=%+lld stagingMB=%lld dStagingMB=%+lld "
+        "fpMinusInternalExternalMB=%lld largestDeltaCategory=%s "
+        "largestDeltaMB=%+lld overlappingCategories=1 "
+        "descriptiveNotCause=1 loggingOnly=1 fix=0 build=269",
+        mb, cx, dt269, d.havePrev,
+        cur.footprintMB, d.dFootprint, d.footprintMBPerMin,
+        cur.availMB, d.dAvail, cur.internalMB, d.dInternal,
+        cur.externalMB, d.dExternal, cur.compressedMB, d.dCompressed,
+        d.compressedMBPerMin, cur.purgeableMB, d.dPurgeable,
+        cur.residentMB, d.dResident, cur.virtualMB, d.dVirtual,
+        cur.regions, d.dRegions, cur.mallocInUseMB, d.dMallocInUse,
+        d.mallocInUseMBPerMin, cur.mallocAllocMB, d.dMallocAlloc,
+        cur.mallocMaxInUseMB, cur.metalMB, d.dMetal, d.metalMBPerMin,
+        cur.countedMetalMB, d.dCountedMetal, d.metalResidMB,
+        cur.cpuShaderMB, d.dCpuShader, cur.stagingMB, d.dStaging,
+        d.fpMinusInternalExternalMB, d.largestDeltaCategory,
+        d.largestDeltaMB);
+    s_prev269 = cur;
+    s_prevT269 = now269;
+    // thread269 census.
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t threadCount = 0;
+    if (task_threads(mach_task_self(), &threads, &threadCount) !=
+            KERN_SUCCESS || !threads) {
+        IOS_DiagNote("thread269: map=%s context=%s ok=0 "
+                     "loggingOnly=1 fix=0 build=269", mb, cx);
+        return;
+    }
+    Thread269Info infos[128];
+    unsigned n269 = 0;
+    for (mach_msg_type_number_t i = 0; i < threadCount; ++i) {
+        if (n269 < 128) {
+            thread_basic_info_data_t bi;
+            mach_msg_type_number_t bic = THREAD_BASIC_INFO_COUNT;
+            if (thread_info(threads[i], THREAD_BASIC_INFO,
+                            (thread_info_t)&bi, &bic) == KERN_SUCCESS) {
+                Thread269Info &t = infos[n269++];
+                t.tid = (unsigned)threads[i];
+                t.cpuPermille = (int)bi.cpu_usage;
+                t.state = (int)bi.run_state;
+                t.idle = (bi.flags & TH_FLAGS_IDLE) ? 1 : 0;
+                t.cumSec = (double)bi.user_time.seconds +
+                           (double)bi.user_time.microseconds / 1e6 +
+                           (double)bi.system_time.seconds +
+                           (double)bi.system_time.microseconds / 1e6;
+                t.name[0] = 0;
+                pthread_t pt = pthread_from_mach_thread_np(threads[i]);
+                if (pt) {
+                    char nm[64] = "";
+                    if (pthread_getname_np(pt, nm, sizeof(nm)) == 0 &&
+                        nm[0]) {
+                        snprintf(t.name, sizeof(t.name), "%s", nm);
+                        for (char *p = t.name; *p; ++p)
+                            if (*p == ' ' || *p == '=') *p = '_';
+                    }
+                }
+                if (!t.name[0]) snprintf(t.name, sizeof(t.name), "-");
+            }
+        }
+        mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)threads,
+                  threadCount * sizeof(thread_t));
+    Thread269Summary s = Thread269Summarize(infos, n269);
+    char top269[512] = "";
+    size_t off269 = 0;
+    for (unsigned k = 0; k < s.topCount; ++k) {
+        const Thread269Info &t = infos[s.topIdx[k]];
+        int w = snprintf(top269 + off269, sizeof(top269) - off269,
+                         "%s%u:%s:cpu%.1f%%:%s:cum%.1fs",
+                         k ? "," : "", t.tid, t.name,
+                         t.cpuPermille / 10.0,
+                         Thread269StateName(t.state), t.cumSec);
+        if (w < 0 || (size_t)w >= sizeof(top269) - off269) break;
+        off269 += (size_t)w;
+    }
+    IOS_DiagNote("thread269: map=%s context=%s ok=1 threads=%u "
+        "sampled=%u running=%u waiting=%u stopped=%u "
+        "uninterruptible=%u halted=%u other=%u idle=%u "
+        "totalCpuPct=%.1f top=[%s] cpuUsageScale=1000eq100pct "
+        "loggingOnly=1 fix=0 build=269",
+        mb, cx, (unsigned)threadCount, s.total, s.running, s.waiting,
+        s.stopped, s.uninterruptible, s.halted, s.other, s.idle,
+        s.totalCpuPermille / 10.0, top269);
 }
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
@@ -1637,6 +1782,9 @@ void IOS_DiagTick(void) {
             (unsigned long long)internalCompressedMB, cmprGrewMB,
             texMB, (unsigned long long)metalMB, (unsigned long long)availMB);
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
+        DiagMemThread269(footprintMB, availMB, internalMB, externalMB,
+                         internalCompressedMB, purgeableMB, residentMB,
+                         virtualMB, regionCount); // build 269 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
