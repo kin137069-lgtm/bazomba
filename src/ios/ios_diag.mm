@@ -65,6 +65,7 @@
 #include "sigrlim292.h" // build 292 sig/rlim windows, logging only
 #include <signal.h> // build 292 sig292 queries only, logging only
 #include "runloopexc293.h" // build 293 runloop/exc windows, logging only
+#include "capprot294.h" // build 294 cap/prot windows, logging only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1302,6 +1303,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(241, "rlim292", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 resourceLimitCensus10s=1 nofileStackCoreCpuFsizePriorityHashFlips=1 readsOnly=1 build=292");
         IOS_Verdict(242, "runloop293", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mainRunloopCensus10s=1 modeClassNextTimerMsHashFlipsNoModeString=1 readsOnly=1 build=293");
         IOS_Verdict(243, "exc293", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 crashHandlerCensus10s=1 nsExceptionTerminatePresenceHashFlipsNoAddresses=1 queriesOnly=1 build=293");
+        IOS_Verdict(244, "cap294", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 screenCaptureMirrorCensus10s=1 capturedMirroredScreensHashFlips=1 readsOnly=1 build=294");
+        IOS_Verdict(245, "prot294", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 dataProtectionCensus10s=1 protectedDataUbiquityTokenHashFlipsNoToken=1 readsOnly=1 build=294");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3247,6 +3250,64 @@ static void DiagRunloopExc293(void){
  s_exc293=Exc293Window();
 }
 
+// CAP294+PROT294 (build 294, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. UIScreen capture/
+// mirror state and protected-data/iCloud-token presence are read
+// only; nothing is recorded, opened or changed.
+static Cap294Window s_cap294;
+static Prot294Window s_prot294;
+static void SampleCapProt294(void){
+ NSArray<UIScreen*>*screens=[UIScreen screens];
+ UIScreen*main=[UIScreen mainScreen];
+ int captured=(main&&main.isCaptured)?1:0;
+ int anyCaptured=0;
+ uint64_t hash=1469598103934665603ULL;
+ for(UIScreen*sc in screens){
+  if(sc.isCaptured)anyCaptured=1;
+  hash^=(uint64_t)(int)sc.bounds.size.width;
+  hash*=1099511628211ULL;
+  hash^=(uint64_t)(int)sc.bounds.size.height;
+  hash*=1099511628211ULL;
+  hash^=sc.isCaptured?1:0; hash*=1099511628211ULL;}
+ int mirrored=(main&&main.mirroredScreen)?1:0;
+ hash^=(uint64_t)[screens count]; hash*=1099511628211ULL;
+ hash^=mirrored?1:0; hash*=1099511628211ULL;
+ Cap294Add(s_cap294,(int)[screens count],captured,
+  anyCaptured,mirrored,hash);
+ int prot=[UIApplication sharedApplication]
+  .isProtectedDataAvailable?1:0;
+ id token=[[NSFileManager defaultManager]
+  ubiquityIdentityToken];
+ uint64_t phash=1469598103934665603ULL;
+ phash^=prot?1:0; phash*=1099511628211ULL;
+ phash^=token?(uint64_t)[(NSObject*)token hash]:0;
+ phash*=1099511628211ULL;
+ Prot294Add(s_prot294,prot,token?1:0,phash);
+}
+static void DiagCapProt294(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Cap294Summary a=Cap294Summarize(s_cap294);
+ IOS_DiagNote("cap294: map=%s context=%s samples=%llu screens=%d screensMin=%d screensMax=%d capturedSamples=%llu anyCapturedSamples=%llu mirroredSamples=%llu multipleSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=294",
+  mb,cx,(unsigned long long)s_cap294.samples,
+  s_cap294.screensLast,s_cap294.screensMin,s_cap294.screensMax,
+  (unsigned long long)s_cap294.capturedSamples,
+  (unsigned long long)s_cap294.anyCapturedSamples,
+  (unsigned long long)s_cap294.mirroredSamples,
+  (unsigned long long)s_cap294.multipleSamples,
+  (unsigned long long)s_cap294.hashFlips,a.shape);
+ s_cap294=Cap294Window();
+ Prot294Summary q=Prot294Summarize(s_prot294);
+ IOS_DiagNote("prot294: map=%s context=%s samples=%llu protectedSamples=%llu unprotectedSamples=%llu ubiquitySamples=%llu noUbiquitySamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=294",
+  mb,cx,(unsigned long long)s_prot294.samples,
+  (unsigned long long)s_prot294.protectedSamples,
+  (unsigned long long)s_prot294.unprotectedSamples,
+  (unsigned long long)s_prot294.ubiquitySamples,
+  (unsigned long long)s_prot294.noUbiquitySamples,
+  (unsigned long long)s_prot294.hashFlips,q.shape);
+ s_prot294=Prot294Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3536,6 +3597,7 @@ void IOS_DiagTick(void) {
     SamplePermHapt291(); // build 291 log tools, 2s sample
     SampleSigRlim292(); // build 292 log tools, 2s sample
     SampleRunloopExc293(); // build 293 log tools, 2s sample
+    SampleCapProt294(); // build 294 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3632,6 +3694,7 @@ void IOS_DiagTick(void) {
         DiagPermHapt291(); // build 291 log tools
         DiagSigRlim292(); // build 292 log tools
         DiagRunloopExc293(); // build 293 log tools
+        DiagCapProt294(); // build 294 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
