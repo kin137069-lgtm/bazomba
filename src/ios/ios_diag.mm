@@ -90,6 +90,8 @@
 #include "callwired301.h" // build 301 call/wired windows, logging only
 #import <CallKit/CallKit.h> // build 301 call301 query only
 #import <ExternalAccessory/ExternalAccessory.h> // build 301 wired301 query only
+#include "siriwallet302.h" // build 302 siri/wallet windows, logging only
+#import <PassKit/PassKit.h> // build 302 wallet302 query only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1343,6 +1345,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(257, "store300", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 storeKitQueueCensus10s=1 canPayTxByStateStorefrontHashFlipsNoIds=1 queriesOnlyNoObserver=1 build=300");
         IOS_Verdict(258, "call301", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 callKitCensus10s=1 callsConnectedEndedOutgoingOnHoldHashFlipsNoIds=1 queriesOnlyNoDelegate=1 build=301");
         IOS_Verdict(259, "wired301", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 externalAccessoryCensus10s=1 countConnectedIdentityHashFlipsNoNames=1 queriesOnlyNoNotifications=1 build=301");
+        IOS_Verdict(260, "siri302", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 siriAuthCensus10s=1 statusHashFlipsNoRequest=1 queriesOnly=1 build=302");
+        IOS_Verdict(261, "wallet302", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 passKitLibraryCensus10s=1 availablePassCountCanAddHashFlipsNoIds=1 queriesOnly=1 build=302");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3823,6 +3827,44 @@ static void DiagCallWired301(void){
  s_wired301=Wired301Window();
 }
 
+// SIRI302+WALLET302 (build 302, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Siri authorization
+// status and PassKit library queried only (never requested, no
+// pass IDs/names logged, nothing added or presented).
+static Siri302Window s_siri302;
+static Wallet302Window s_wallet302;
+static void SampleSiriWallet302(void){
+ Siri302Add(s_siri302,(int)[INPreferences siriAuthorizationStatus]);
+ int available=[PKPassLibrary isPassLibraryAvailable]?1:0;
+ uint64_t passes=0;
+ if(available)passes=(uint64_t)[[[PKPassLibrary alloc] init] passes].count;
+ int canAdd=[PKAddPassesViewController canAddPasses]?1:0;
+ Wallet302Add(s_wallet302,available,passes,canAdd);
+}
+static void DiagSiriWallet302(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Siri302Summary a=Siri302Summarize(s_siri302);
+ IOS_DiagNote("siri302: map=%s context=%s samples=%llu status=%d authorizedSamples=%llu deniedSamples=%llu restrictedSamples=%llu notDeterminedSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=302",
+  mb,cx,(unsigned long long)s_siri302.samples,s_siri302.statusLast,
+  (unsigned long long)s_siri302.authorizedSamples,
+  (unsigned long long)s_siri302.deniedSamples,
+  (unsigned long long)s_siri302.restrictedSamples,
+  (unsigned long long)s_siri302.notDeterminedSamples,
+  (unsigned long long)s_siri302.hashFlips,a.shape);
+ s_siri302=Siri302Window();
+ Wallet302Summary q=Wallet302Summarize(s_wallet302);
+ IOS_DiagNote("wallet302: map=%s context=%s samples=%llu passCount=%llu passMax=%llu availableSamples=%llu canAddSamples=%llu anyPassSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=302",
+  mb,cx,(unsigned long long)s_wallet302.samples,
+  (unsigned long long)s_wallet302.passLast,
+  (unsigned long long)s_wallet302.passMax,
+  (unsigned long long)s_wallet302.availableSamples,
+  (unsigned long long)s_wallet302.canAddSamples,
+  (unsigned long long)s_wallet302.anyPassSamples,
+  (unsigned long long)s_wallet302.hashFlips,q.shape);
+ s_wallet302=Wallet302Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -4120,6 +4162,7 @@ void IOS_DiagTick(void) {
     SampleQosFont299(); // build 299 log tools, 2s sample
     SampleFocusStore300(); // build 300 log tools, 2s sample
     SampleCallWired301(); // build 301 log tools, 2s sample
+    SampleSiriWallet302(); // build 302 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -4224,6 +4267,7 @@ void IOS_DiagTick(void) {
         DiagQosFont299(); // build 299 log tools
         DiagFocusStore300(); // build 300 log tools
         DiagCallWired301(); // build 301 log tools
+        DiagSiriWallet302(); // build 302 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
