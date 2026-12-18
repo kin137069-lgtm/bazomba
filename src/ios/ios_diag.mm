@@ -1244,6 +1244,98 @@ extern "C" void IOS_FpsLogTick(void) {
                 s_prevTagLines268[i] = snap268.tagLines[i];
         }
     }
+    // gfx308/perf308 (build 308, LOGGING ONLY): D_Founder (base
+    // iPhone 12, previously 60 FPS) reported graphical issues +
+    // performance drops on build 263 with no map/photo/logs, so
+    // no guessed graphics fix (red lines). One compact line per
+    // 10 s window folding existing counters only: worst spike
+    // cause counts (dropcause245 measured phases), texture
+    // fallback deltas by reason (tex268), thermal/lowPower,
+    // footprint/peak, map/context, presentFps min/median.
+    // Next Hamza/D_Founder logs + photo prove the cause in one
+    // place. No quality/resolution cut, no behaviour change.
+    {
+        static CFAbsoluteTime s_win308 = 0;
+        static double s_fps308[16]; static int s_n308 = 0;
+        static double s_worst308 = 0;
+        static unsigned s_dc308[6] = {0,0,0,0,0,0};
+        static unsigned s_prevTex308[6] = {0,0,0,0,0,0};
+        static unsigned s_tex308[6] = {0,0,0,0,0,0};
+        static int s_thermalMax308 = 0, s_low308 = 0;
+        static unsigned long long s_footMax308 = 0;
+        if (s_win308 == 0) s_win308 = now;
+        if (presentFps > 0 && s_n308 < 16) s_fps308[s_n308++] = presentFps;
+        if (worstFrameMs201 > s_worst308) s_worst308 = worstFrameMs201;
+        for (int i = 0; i < 6; ++i) s_dc308[i] += dDc245[i];
+        { unsigned t308[8] = {0,0,0,0,0,0,0,0};
+          Metal_Tex268Counts(t308);
+          for (int i = 0; i < 6; ++i) {
+              s_tex308[i] += t308[i] - s_prevTex308[i];
+              s_prevTex308[i] = t308[i];
+          } }
+        if (thermal > s_thermalMax308) s_thermalMax308 = thermal;
+        if (lowPower) s_low308 = 1;
+        if ((unsigned long long)s_lastFootprintMB > s_footMax308)
+            s_footMax308 = (unsigned long long)s_lastFootprintMB;
+        if (now - s_win308 >= 10.0) {
+            double sorted308[16]; int n308 = s_n308;
+            for (int i = 0; i < n308; ++i) sorted308[i] = s_fps308[i];
+            for (int i = 0; i < n308; ++i)
+                for (int j = i + 1; j < n308; ++j)
+                    if (sorted308[j] < sorted308[i]) {
+                        double tmp308 = sorted308[i];
+                        sorted308[i] = sorted308[j]; sorted308[j] = tmp308;
+                    }
+            double min308 = n308 ? sorted308[0] : 0;
+            double med308 = n308 ? sorted308[n308 / 2] : 0;
+            static const char *kDc308[6] = {"frame-slot-wait",
+                "drawable-wait", "pipeline-build-sync",
+                "shader-compile-on-use", "archive-serialize",
+                "unexplained-cpu-or-gpu"};
+            int worstDc308 = 5; unsigned worstDcN308 = 0;
+            for (int i = 0; i < 6; ++i)
+                if (s_dc308[i] > worstDcN308) {
+                    worstDcN308 = s_dc308[i]; worstDc308 = i;
+                }
+            static const char *kTex308[6] = {"dangling", "nullWhite",
+                "neverUploaded", "noGPU", "depthNoCopy", "feedback"};
+            int worstTex308 = -1; unsigned worstTexN308 = 0, texSum308 = 0;
+            for (int i = 0; i < 6; ++i) {
+                texSum308 += s_tex308[i];
+                if (s_tex308[i] > worstTexN308) {
+                    worstTexN308 = s_tex308[i]; worstTex308 = i;
+                }
+            }
+            IOS_DiagNote("gfx308: perf308 map=%s context=%s windowSec=%.0f "
+                "presentFpsMin=%.1f presentFpsMedian=%.1f samples=%d "
+                "worstFrameMs=%.1f worstSpikeCause=%s worstSpikeCount=%u "
+                "dcSlot=%u dcDrawable=%u dcPipe=%u dcShader=%u "
+                "dcSerialize=%u dcUnexplained=%u dcWorstUnexplainedMs=%.1f "
+                "texFallbackTotal=%u texFallbackTopReason=%s "
+                "texFallbackTopCount=%u texDangling=%u texNullWhite=%u "
+                "texNeverUploaded=%u texNoGPU=%u texDepthNoCopy=%u "
+                "texFeedback=%u thermal=%d thermalMax=%d lowPower=%d "
+                "footprintMB=%llu footprintMaxMB=%llu peakMB=%llu "
+                "availMB=%llu draws=%u res=%d maxFps=%d "
+                "descriptiveNotCause=1 loggingOnly=1 fix=0 build=308",
+                mb, cx, now - s_win308, min308, med308, n308,
+                s_worst308, worstDcN308 ? kDc308[worstDc308] : "none",
+                worstDcN308, s_dc308[0], s_dc308[1], s_dc308[2],
+                s_dc308[3], s_dc308[4], s_dc308[5], dcWorst245,
+                texSum308,
+                worstTex308 >= 0 ? kTex308[worstTex308] : "none",
+                worstTexN308, s_tex308[0], s_tex308[1], s_tex308[2],
+                s_tex308[3], s_tex308[4], s_tex308[5],
+                thermal, s_thermalMax308, s_low308,
+                (unsigned long long)s_lastFootprintMB, s_footMax308,
+                s_ramCapPeakMB.load(std::memory_order_relaxed),
+                (unsigned long long)s_lastAvailMB, draws, resChoice,
+                maxFps);
+            s_win308 = now; s_n308 = 0; s_worst308 = 0;
+            s_thermalMax308 = 0; s_low308 = 0; s_footMax308 = 0;
+            for (int i = 0; i < 6; ++i) { s_dc308[i] = 0; s_tex308[i] = 0; }
+        }
+    }
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
@@ -1357,6 +1449,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(264, "crash305", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 startupCrumbsSplitSyscpuAudsess282=1 syscpuAudsessSamplingDisabled=1 sixCensusesReenabled=1 causeUnproven=1 build=305");
         IOS_Verdict(265, "crash306", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 censusChainDelayed10s=1 syscpuAudsessReenabled=1 crumbsFirst3CensusRuns=1 causeUnproven=1 build=306");
         IOS_Verdict(267, "crash307", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 censusChainDelayed10s=1 zonereg281SamplingDisabled=1 mzoneVmregCrumbsSplit=1 crumbsFirst3CensusRuns=1 causeUnproven=1 build=307");
+        IOS_Verdict(268, "gfx308", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 perf308Summary10s=1 worstSpikeCause245=1 texFallbackReason308=1 thermalLowPowerFootprintPeak=1 presentFpsMinMedian=1 mapContext=1 qualityCut=0 causeUnprovenNoLogsPhoto=1 build=308");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
