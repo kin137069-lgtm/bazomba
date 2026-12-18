@@ -1352,6 +1352,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(261, "wallet302", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 passKitLibraryCensus10s=1 availablePassCountCanAddHashFlipsNoIds=1 queriesOnly=1 build=302");
         IOS_Verdict(262, "music303", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mediaLibraryAuthCensus10s=1 statusHashFlipsNoRequestNoItems=1 queriesOnly=1 build=303");
         IOS_Verdict(263, "nfc303", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 nfcAvailabilityCensus10s=1 tagNdefHashFlipsNoSession=1 queriesOnly=1 build=303");
+        IOS_Verdict(264, "crash305", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 startupCrumbsSplitSyscpuAudsess282=1 syscpuAudsessSamplingDisabled=1 sixCensusesReenabled=1 causeUnproven=1 build=305");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2348,7 +2349,14 @@ static uint32_t Hash282Str(NSString *str){
  if(c)for(const unsigned char *q=(const unsigned char*)c;*q;++q){
   h^=*q;h*=16777619u;}
  return h;}
-static void SampleSysAud282(void){
+// crash305 (build 305): build 304 last crumb was sysaud282, so
+// syscpu282 and audsess282 sampling are both disabled for this
+// test and crumbed separately in the chain below. Which of the
+// two (if either) crashes is UNPROVEN: host_statistics/
+// getloadavg/NSProcessInfo and AVAudioSession reads show no
+// proven unsafe call in code. Markers/summaries kept.
+static void SampleSysCpu282(void){
+ if(0){ // crash305 syscpu282 sampling disabled
  int savedErrno=errno;
  host_cpu_load_info_data_t cpu;
  mach_msg_type_number_t cnt=HOST_CPU_LOAD_INFO_COUNT;
@@ -2364,6 +2372,12 @@ static void SampleSysAud282(void){
    loads[0],loads[1],
    (int)[pi activeProcessorCount],(int)[pi processorCount]);
  }
+ errno=savedErrno;
+ } // crash305 syscpu282 disabled
+}
+static void SampleAudSess282(void){
+ if(0){ // crash305 audsess282 sampling disabled
+ int savedErrno=errno;
  AVAudioSession *as=[AVAudioSession sharedInstance];
  if(as){
   NSArray *outs=[[as currentRoute] outputs];
@@ -2379,6 +2393,7 @@ static void SampleSysAud282(void){
    (int)[outs count],routeHash,Hash282Str([as category]));
  }
  errno=savedErrno;
+ } // crash305 audsess282 disabled
 }
 static void DiagSysAud282(void){
  char mb[64]="?"; const char*cx="menu";
@@ -3364,10 +3379,6 @@ static void DiagCapProt294(void){
 static Key295Window s_key295;
 static Motion295Window s_motion295;
 static void SampleKeyMotion295(void){
- // crash304: key295 SecItemCopyMatching (synchronizable-any, no
- // keychain-sharing entitlement in BO1.entitlements) disabled at
- // startup-crash investigation; motion295 kept. Cause unproven.
- if(0){
  CFTypeRef classes[5]={kSecClassGenericPassword,
   kSecClassInternetPassword,kSecClassCertificate,
   kSecClassKey,kSecClassIdentity};
@@ -3397,7 +3408,6 @@ static void SampleKeyMotion295(void){
   hash^=(uint64_t)(int)st;hash*=1099511628211ULL;}
  Key295Add(s_key295,total,counts[0],counts[1],counts[2],
   counts[3],counts[4],errors,locked,status,hash);
- } // crash304 key295 disabled
  static CMMotionManager*s_mm295=nil;
  if(!s_mm295)s_mm295=[[CMMotionManager alloc] init];
  int avail=(s_mm295.deviceMotionAvailable?1:0)
@@ -3607,9 +3617,6 @@ static void SampleA11yGk298(void){
  if(cc)while(*cc){sizeHash^=(unsigned char)*cc++;
   sizeHash*=1099511628211ull;}
  A11y298Add(s_a11y298,mask,sizeHash);
- // crash304: gk298 GKLocalPlayer (no GameCenter entitlement)
- // disabled; a11y298 kept. Cause unproven.
- if(0){
  GKLocalPlayer*lp=[GKLocalPlayer localPlayer];
  uint64_t idHash=0;
  if(lp.isAuthenticated){
@@ -3620,7 +3627,6 @@ static void SampleA11yGk298(void){
     idHash*=1099511628211ull;}}}
  Gk298Add(s_gk298,lp.isAuthenticated?1:0,
   lp.isUnderage?1:0,lp.isMultiplayerGamingRestricted?1:0,idHash);
- } // crash304 gk298 disabled
 }
 static void DiagA11yGk298(void){
  char mb[64]="?"; const char*cx="menu";
@@ -3724,10 +3730,7 @@ static Focus300Window s_focus300;
 static Store300Window s_store300;
 static void SampleFocusStore300(void){
  int auth=0,focused=0;
- // crash304: focus300 INFocusStatusCenter (no focus-status
- // entitlement/NSFocusStatusUsageDescription) disabled;
- // store300 kept. Cause unproven.
- if(0&&@available(iOS 15.0,*)){
+ if(@available(iOS 15.0,*)){
   INFocusStatusCenter*fc=[INFocusStatusCenter defaultCenter];
   auth=(int)fc.authorizationStatus;
   focused=fc.focusStatus.isFocused?1:0;}
@@ -3851,17 +3854,12 @@ static void DiagCallWired301(void){
 static Siri302Window s_siri302;
 static Wallet302Window s_wallet302;
 static void SampleSiriWallet302(void){
- // crash304: siri302 INPreferences (no NSSiriUsageDescription)
- // and wallet302 PKPassLibrary passes (no wallet entitlement)
- // disabled. Cause unproven.
- if(0){
  Siri302Add(s_siri302,(int)[INPreferences siriAuthorizationStatus]);
  int available=[PKPassLibrary isPassLibraryAvailable]?1:0;
  uint64_t passes=0;
  if(available)passes=(uint64_t)[[[PKPassLibrary alloc] init] passes].count;
  int canAdd=[PKAddPassesViewController canAddPasses]?1:0;
  Wallet302Add(s_wallet302,available,passes,canAdd);
- } // crash304 siri302+wallet302 disabled
 }
 static void DiagSiriWallet302(void){
  char mb[64]="?"; const char*cx="menu";
@@ -3894,10 +3892,7 @@ static void DiagSiriWallet302(void){
 static Music303Window s_music303;
 static Nfc303Window s_nfc303;
 static void SampleMusicNfc303(void){
- // crash304: music303 MPMediaLibrary (no
- // NSAppleMusicUsageDescription) disabled; nfc303 kept.
- // Cause unproven.
- if(0)Music303Add(s_music303,(int)[MPMediaLibrary authorizationStatus]);
+ Music303Add(s_music303,(int)[MPMediaLibrary authorizationStatus]);
  int tag=[NFCTagReaderSession readingAvailable]?1:0;
  int ndef=[NFCNDEFReaderSession readingAvailable]?1:0;
  Nfc303Add(s_nfc303,tag,ndef);
@@ -4201,15 +4196,17 @@ void IOS_DiagTick(void) {
     // concurrent with this first-tick sample chain; backtrace
     // was empty, cause UNPROVEN. Each step is named BEFORE it
     // runs (DiagNote opens/closes per line, so the last crumb
-    // survives a crash) for the first 3 ticks. Entitlement/
-    // usage-description-risk censuses (key295 gk298 focus300
-    // siri302 wallet302 music303) are disabled above; every
+    // survives a crash) for the first 3 ticks. Build 304 still
+    // crashed with last crumb sysaud282, so crash305 undoes the
+    // useless six-census disable exactly (key295 gk298 focus300
+    // siri302 wallet302 music303 re-enabled) and disables only
+    // syscpu282+audsess282 sampling, crumbed separately; every
     // guarded system and other log tool is untouched.
     const int crash304Crumbs = (texTick <= 3);
     if (crash304Crumbs)
-        IOS_DiagNote("crash304: tick=%d step=sample-chain-begin disabled=key295,gk298,focus300,siri302,wallet302,music303 loggingOnly=1 fix=0 build=304", texTick);
+        IOS_DiagNote("crash305: tick=%d step=sample-chain-begin disabled=syscpu282,audsess282 reenabled=key295,gk298,focus300,siri302,wallet302,music303 loggingOnly=1 fix=0 build=305", texTick);
 #define CRASH304_SAMPLE(name, fn) do { \
-    if (crash304Crumbs) IOS_DiagNote("crash304: tick=%d step=%s build=304", texTick, name); \
+    if (crash304Crumbs) IOS_DiagNote("crash305: tick=%d step=%s build=305", texTick, name); \
     fn(); } while (0)
     CRASH304_SAMPLE("entpow274", SampleEntPow274);
     CRASH304_SAMPLE("diskdisp276", SampleDiskDisp276);
@@ -4218,7 +4215,8 @@ void IOS_DiagTick(void) {
     CRASH304_SAMPLE("fdstall279", SampleFdStall279);
     CRASH304_SAMPLE("archport280", SampleArchPort280);
     CRASH304_SAMPLE("zonereg281", SampleZoneReg281);
-    CRASH304_SAMPLE("sysaud282", SampleSysAud282);
+    CRASH304_SAMPLE("syscpu282", SampleSysCpu282);
+    CRASH304_SAMPLE("audsess282", SampleAudSess282);
     CRASH304_SAMPLE("ctrlwin283", SampleCtrlWin283);
     CRASH304_SAMPLE("dyldaccess284", SampleDyldAccess284);
     CRASH304_SAMPLE("locinput285", SampleLocInput285);
@@ -4241,10 +4239,10 @@ void IOS_DiagTick(void) {
     CRASH304_SAMPLE("siriwallet302", SampleSiriWallet302);
     CRASH304_SAMPLE("musicnfc303", SampleMusicNfc303);
     if (crash304Crumbs)
-        IOS_DiagNote("crash304: tick=%d step=texmem-summary build=304", texTick);
+        IOS_DiagNote("crash305: tick=%d step=texmem-summary build=305", texTick);
     IOS_TexMemSummary();
     if (crash304Crumbs)
-        IOS_DiagNote("crash304: tick=%d step=sample-chain-complete build=304", texTick);
+        IOS_DiagNote("crash305: tick=%d step=sample-chain-complete build=305", texTick);
 #undef CRASH304_SAMPLE
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
