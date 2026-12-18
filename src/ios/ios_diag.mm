@@ -79,6 +79,8 @@
 #import <EventKit/EventKit.h> // build 297 auth297 status only
 #import <Contacts/Contacts.h> // build 297 auth297 status only
 #import <Photos/Photos.h> // build 297 auth297 status only
+#include "a11ygk298.h" // build 298 a11y/gk windows, logging only
+#import <GameKit/GameKit.h> // build 298 gk298 queries only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1324,6 +1326,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(249, "reach296", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 networkReachabilityCensus10s=1 reachableRequiredInterventionWwanFlagFlips=1 readsOnlyNoConnection=1 build=296");
         IOS_Verdict(250, "auth297", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 systemAuthorizationCensus10s=1 locBtCalRemContactsPhotosStatusFlipsNoRequest=1 readsOnly=1 build=297");
         IOS_Verdict(251, "voice297", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 speechVoiceCensus10s=1 voiceCountSpeakingPausedDefaultHashFlipsNoText=1 readsOnlyNoSpeak=1 build=297");
+        IOS_Verdict(252, "a11y298", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 accessibilityCensus10s=1 voiceOverSwitchAssistiveReduceColourTextAudioMaskHashFlips=1 queriesOnly=1 build=298");
+        IOS_Verdict(253, "gk298", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 gameCenterCensus10s=1 authenticatedUnderageRestrictedIdPresenceHashFlipsNoIds=1 queriesOnlyNoAuth=1 build=298");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3544,6 +3548,79 @@ static void DiagAuthVoice297(void){
  s_voice297=Voice297Window();
 }
 
+// A11Y298+GK298 (build 298, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Accessibility feature
+// mask (queries only, nothing changed) and Game Center local
+// player state (queried only, authentication never started).
+static A11y298Window s_a11y298;
+static Gk298Window s_gk298;
+static void SampleA11yGk298(void){
+ uint64_t mask=0;
+ if(UIAccessibilityIsVoiceOverRunning())mask|=1ull<<0;
+ if(UIAccessibilityIsSwitchControlRunning())mask|=1ull<<1;
+ if(UIAccessibilityIsAssistiveTouchRunning())mask|=1ull<<2;
+ if(UIAccessibilityIsReduceMotionEnabled())mask|=1ull<<3;
+ if(UIAccessibilityIsReduceTransparencyEnabled())mask|=1ull<<4;
+ if(UIAccessibilityIsInvertColorsEnabled())mask|=1ull<<5;
+ if(UIAccessibilityIsGrayscaleEnabled())mask|=1ull<<6;
+ if(UIAccessibilityShouldDifferentiateWithoutColor())mask|=1ull<<7;
+ if(UIAccessibilityIsBoldTextEnabled())mask|=1ull<<8;
+ if(UIAccessibilityIsLargerTextEnabled())mask|=1ull<<9;
+ if(UIAccessibilityIsMonoAudioEnabled())mask|=1ull<<10;
+ if(UIAccessibilityIsClosedCaptioningEnabled())mask|=1ull<<11;
+ if(UIAccessibilityIsShakeToUndoEnabled())mask|=1ull<<12;
+ NSString*cat=[UIApplication sharedApplication]
+  .preferredContentSizeCategory?:@"";
+ uint64_t sizeHash=1469598103934665603ull;
+ const char*cc=[cat UTF8String];
+ if(cc)while(*cc){sizeHash^=(unsigned char)*cc++;
+  sizeHash*=1099511628211ull;}
+ A11y298Add(s_a11y298,mask,sizeHash);
+ GKLocalPlayer*lp=[GKLocalPlayer localPlayer];
+ uint64_t idHash=0;
+ if(lp.isAuthenticated){
+  NSString*gid=lp.gamePlayerID?:@"";
+  const char*ic=[gid UTF8String];
+  if(ic&&*ic){idHash=1469598103934665603ull;
+   while(*ic){idHash^=(unsigned char)*ic++;
+    idHash*=1099511628211ull;}}}
+ Gk298Add(s_gk298,lp.isAuthenticated?1:0,
+  lp.isUnderage?1:0,lp.isMultiplayerGamingRestricted?1:0,idHash);
+}
+static void DiagA11yGk298(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ A11y298Summary a=A11y298Summarize(s_a11y298);
+ IOS_DiagNote("a11y298: map=%s context=%s samples=%llu mask=%llu voiceOverSamples=%llu switchControlSamples=%llu assistiveTouchSamples=%llu reduceMotionSamples=%llu reduceTransparencySamples=%llu invertColorsSamples=%llu grayscaleSamples=%llu differentiateSamples=%llu boldTextSamples=%llu largerTextSamples=%llu monoAudioSamples=%llu closedCaptionSamples=%llu shakeUndoSamples=%llu anyOnSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=298",
+  mb,cx,(unsigned long long)s_a11y298.samples,
+  (unsigned long long)s_a11y298.maskLast,
+  (unsigned long long)s_a11y298.voiceOverSamples,
+  (unsigned long long)s_a11y298.switchControlSamples,
+  (unsigned long long)s_a11y298.assistiveTouchSamples,
+  (unsigned long long)s_a11y298.reduceMotionSamples,
+  (unsigned long long)s_a11y298.reduceTransparencySamples,
+  (unsigned long long)s_a11y298.invertColorsSamples,
+  (unsigned long long)s_a11y298.grayscaleSamples,
+  (unsigned long long)s_a11y298.differentiateSamples,
+  (unsigned long long)s_a11y298.boldTextSamples,
+  (unsigned long long)s_a11y298.largerTextSamples,
+  (unsigned long long)s_a11y298.monoAudioSamples,
+  (unsigned long long)s_a11y298.closedCaptionSamples,
+  (unsigned long long)s_a11y298.shakeUndoSamples,
+  (unsigned long long)s_a11y298.anyOnSamples,
+  (unsigned long long)s_a11y298.hashFlips,a.shape);
+ s_a11y298=A11y298Window();
+ Gk298Summary q=Gk298Summarize(s_gk298);
+ IOS_DiagNote("gk298: map=%s context=%s samples=%llu authenticatedSamples=%llu underageSamples=%llu restrictedSamples=%llu idPresentSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=298",
+  mb,cx,(unsigned long long)s_gk298.samples,
+  (unsigned long long)s_gk298.authenticatedSamples,
+  (unsigned long long)s_gk298.underageSamples,
+  (unsigned long long)s_gk298.restrictedSamples,
+  (unsigned long long)s_gk298.idPresentSamples,
+  (unsigned long long)s_gk298.hashFlips,q.shape);
+ s_gk298=Gk298Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3837,6 +3914,7 @@ void IOS_DiagTick(void) {
     SampleKeyMotion295(); // build 295 log tools, 2s sample
     SampleIoReach296(); // build 296 log tools, 2s sample
     SampleAuthVoice297(); // build 297 log tools, 2s sample
+    SampleA11yGk298(); // build 298 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3937,6 +4015,7 @@ void IOS_DiagTick(void) {
         DiagKeyMotion295(); // build 295 log tools
         DiagIoReach296(); // build 296 log tools
         DiagAuthVoice297(); // build 297 log tools
+        DiagA11yGk298(); // build 298 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >

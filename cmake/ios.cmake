@@ -291,6 +291,7 @@ target_link_libraries(${BIN_NAME} PRIVATE
     "-framework EventKit" # build 297 auth297 status only
     "-framework Contacts" # build 297 auth297 status only
     "-framework Photos" # build 297 auth297 status only
+    "-framework GameKit" # build 298 gk298 queries only
     # MoltenVK's MVKImage::useIOSurface calls IOSurfaceCreate /
     # IOSurfaceGetWidth / kIOSurface* — the framework must be linked.
     "-framework IOSurface"
