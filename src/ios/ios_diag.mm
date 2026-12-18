@@ -256,6 +256,13 @@ static FILE *s_diagFile = nullptr;
 // lines/s -- the logging shit was hurting the game. Only a cheap
 // atomic line counter remains for the stable310 volume verdict.
 static std::atomic<unsigned long long> s_stable310Lines{0};
+// stable310: census event hooks are no-ops now; callers in Metal/
+// input/lifecycle keep linking, nothing is sampled or counted.
+extern "C" void IOS_Input271Touch(int) {}
+extern "C" void IOS_Input271Presented(void) {}
+extern "C" void IOS_Life271Event(int) {}
+extern "C" void Zone275NoteLoad(unsigned, int, uint64_t, const char *) {}
+extern "C" void Gpu275Note(double, double, int) {}
 static void diagWrite(const char *line) {
     std::lock_guard<std::mutex> writeLock(s_diagWriteMutex);
     s_stable310Lines.fetch_add(1, std::memory_order_relaxed);
