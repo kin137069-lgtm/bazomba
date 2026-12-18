@@ -1,6 +1,6 @@
 // ioreach296.h - build 296 log-system tools, LOGGING ONLY.
 // io296: process disk-IO census per 10s (cumulative disk bytes
-// read/written, logical writes, pageins from proc_pid_rusage;
+// read/written, phys footprint, pageins from proc_pid_rusage;
 // window deltas and worst 2s step; reads only). Actual bytes moved
 // behind loading lag, texture streaming stalls and save hitches
 // were invisible: file272 counts opens, disk276 sees free space,
@@ -20,16 +20,16 @@ struct Io296Window{uint64_t samples=0,errorSamples=0;
  int haveFirst=0;
  uint64_t readFirst=0,readLast=0,readPrev=0,readStepMax=0;
  uint64_t writeFirst=0,writeLast=0,writePrev=0,writeStepMax=0;
- uint64_t logicalFirst=0,logicalLast=0;
+ uint64_t footprintLast=0;
  uint64_t pageinFirst=0,pageinLast=0;};
 static inline void Io296Add(Io296Window&w,int ok,
  uint64_t readBytes,uint64_t writeBytes,
- uint64_t logicalWrites,uint64_t pageins){
+ uint64_t footprintBytes,uint64_t pageins){
  ++w.samples;
  if(!ok){++w.errorSamples;return;}
  if(!w.haveFirst){w.haveFirst=1;
   w.readFirst=readBytes;w.writeFirst=writeBytes;
-  w.logicalFirst=logicalWrites;w.pageinFirst=pageins;
+  w.pageinFirst=pageins;
   w.readPrev=readBytes;w.writePrev=writeBytes;}
  if(readBytes>=w.readPrev&&
     readBytes-w.readPrev>w.readStepMax)
@@ -39,7 +39,7 @@ static inline void Io296Add(Io296Window&w,int ok,
   w.writeStepMax=writeBytes-w.writePrev;
  w.readPrev=readBytes;w.writePrev=writeBytes;
  w.readLast=readBytes;w.writeLast=writeBytes;
- w.logicalLast=logicalWrites;w.pageinLast=pageins;}
+ w.footprintLast=footprintBytes;w.pageinLast=pageins;}
 struct Io296Summary{const char*shape="no-samples";};
 static inline Io296Summary Io296Summarize(
  const Io296Window&w){
