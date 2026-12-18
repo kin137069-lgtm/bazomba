@@ -62,6 +62,8 @@
 #include "direnv289.h" // build 289 dirs/env windows, logging only
 #include "metallayer290.h" // build 290 metal/layer windows, logging only
 #include "permhapt291.h" // build 291 perm/hapt windows, logging only
+#include "sigrlim292.h" // build 292 sig/rlim windows, logging only
+#include <signal.h> // build 292 sig292 queries only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
@@ -1294,6 +1296,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(237, "layer290", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 metalLayerCensus10s=1 drawablePoolSyncSizeHiddenConfigFlips=1 readsOnlyCappedWalk=1 build=290");
         IOS_Verdict(238, "perm291", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 permCensus10s=1 cameraMicAuthFlipsDevicePresenceNoRequest=1 readsOnly=1 build=291");
         IOS_Verdict(239, "hapt291", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 hapticsCapabilityCensus10s=1 supportsHapticsAudioMaskFlipsNoEngine=1 readsOnly=1 build=291");
+        IOS_Verdict(240, "sig292", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 signalCensus10s=1 customDefaultIgnoreCrashBlockedPendingHashFlipsNoAddresses=1 queriesOnly=1 build=292");
+        IOS_Verdict(241, "rlim292", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 resourceLimitCensus10s=1 nofileStackCoreCpuFsizePriorityHashFlips=1 readsOnly=1 build=292");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3102,6 +3106,83 @@ static void DiagPermHapt291(void){
  s_hapt291=Hapt291Window();
 }
 
+// SIG292+RLIM292 (build 292, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Signal dispositions
+// and resource limits are queried only; nothing is installed,
+// masked, raised or lowered.
+static Sig292Window s_sig292;
+static Rlim292Window s_rlim292;
+static void SampleSigRlim292(void){
+ int savedErrno=errno;
+ static const int kSigs[12]={SIGSEGV,SIGBUS,SIGABRT,SIGILL,
+  SIGFPE,SIGPIPE,SIGTERM,SIGINT,SIGUSR1,SIGUSR2,SIGXCPU,SIGXFSZ};
+ int custom=0,def=0,ign=0,crashCustom=0,siginfo=0;
+ uint64_t hash=1469598103934665603ULL;
+ for(int i=0;i<12;++i){
+  struct sigaction old; memset(&old,0,sizeof(old));
+  if(sigaction(kSigs[i],NULL,&old)!=0)continue;
+  void *h=(old.sa_flags&SA_SIGINFO)
+   ?(void*)old.sa_sigaction:(void*)old.sa_handler;
+  if(h==(void*)SIG_DFL)++def;
+  else if(h==(void*)SIG_IGN)++ign;
+  else{++custom;if(i<5)++crashCustom;}
+  if(old.sa_flags&SA_SIGINFO)++siginfo;
+  hash^=(uint64_t)(uintptr_t)h+(uint64_t)kSigs[i];
+  hash*=1099511628211ULL;
+ }
+ sigset_t blockedSet; memset(&blockedSet,0,sizeof(blockedSet));
+ int blocked=0;
+ if(pthread_sigmask(SIG_BLOCK,NULL,&blockedSet)==0)
+  for(int i=0;i<12;++i)
+   if(sigismember(&blockedSet,kSigs[i])==1)++blocked;
+ sigset_t pendingSet; memset(&pendingSet,0,sizeof(pendingSet));
+ int pending=0;
+ if(sigpending(&pendingSet)==0)
+  for(int i=0;i<12;++i)
+   if(sigismember(&pendingSet,kSigs[i])==1)pending=1;
+ Sig292Add(s_sig292,custom,def,ign,crashCustom,siginfo,
+  blocked,pending,hash);
+ long long vals[5]; int prio=0; uint64_t rhash=hash;
+ static const int kRes[5]={RLIMIT_NOFILE,RLIMIT_STACK,
+  RLIMIT_CORE,RLIMIT_CPU,RLIMIT_FSIZE};
+ for(int i=0;i<5;++i){
+  struct rlimit rl; vals[i]=-1;
+  if(getrlimit(kRes[i],&rl)==0&&rl.rlim_cur!=RLIM_INFINITY)
+   vals[i]=(i==0||i==3)?(long long)rl.rlim_cur
+    :(long long)(rl.rlim_cur/(1024*1024));
+  rhash^=(uint64_t)(vals[i]+2); rhash*=1099511628211ULL;
+ }
+ errno=0; int pr=getpriority(PRIO_PROCESS,0);
+ if(!(pr==-1&&errno!=0))prio=pr;
+ Rlim292Add(s_rlim292,vals[0],vals[1],vals[2],vals[3],
+  vals[4],prio,rhash);
+ errno=savedErrno;
+}
+static void DiagSigRlim292(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Sig292Summary a=Sig292Summarize(s_sig292);
+ IOS_DiagNote("sig292: map=%s context=%s samples=%llu custom=%d customMin=%d customMax=%d default=%d ignore=%d crashCustom=%d siginfo=%d blocked=%d blockedMax=%d pendingSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=292",
+  mb,cx,(unsigned long long)s_sig292.samples,
+  s_sig292.customLast,s_sig292.customMin,s_sig292.customMax,
+  s_sig292.defaultLast,s_sig292.ignoreLast,
+  s_sig292.crashCustomLast,s_sig292.siginfoLast,
+  s_sig292.blockedLast,s_sig292.blockedMax,
+  (unsigned long long)s_sig292.pendingSamples,
+  (unsigned long long)s_sig292.hashFlips,a.shape);
+ s_sig292=Sig292Window();
+ Rlim292Summary q=Rlim292Summarize(s_rlim292);
+ IOS_DiagNote("rlim292: map=%s context=%s samples=%llu nofile=%lld nofileMin=%lld stackMB=%lld coreMB=%lld cpuSec=%lld fsizeMB=%lld priority=%d priorityMin=%d priorityMax=%d hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=292",
+  mb,cx,(unsigned long long)s_rlim292.samples,
+  s_rlim292.nofileLast,s_rlim292.nofileMin,
+  s_rlim292.stackMBLast,s_rlim292.coreMBLast,
+  s_rlim292.cpuSecLast,s_rlim292.fsizeMBLast,
+  s_rlim292.priorityLast,s_rlim292.priorityMin,
+  s_rlim292.priorityMax,
+  (unsigned long long)s_rlim292.hashFlips,q.shape);
+ s_rlim292=Rlim292Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3389,6 +3470,7 @@ void IOS_DiagTick(void) {
     SampleDirsEnv289(); // build 289 log tools, 2s sample
     SampleMetalLayer290(); // build 290 log tools, 2s sample
     SamplePermHapt291(); // build 291 log tools, 2s sample
+    SampleSigRlim292(); // build 292 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3483,6 +3565,7 @@ void IOS_DiagTick(void) {
         DiagDirsEnv289(); // build 289 log tools
         DiagMetalLayer290(); // build 290 log tools
         DiagPermHapt291(); // build 291 log tools
+        DiagSigRlim292(); // build 292 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
