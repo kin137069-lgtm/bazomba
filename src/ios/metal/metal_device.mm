@@ -158,7 +158,7 @@ namespace {
 // NOTE: this must live in the unnamed namespace, NOT at global scope —
 // a global-scope declaration creates a second overload and makes the
 // calls in Metal_BindTexturesAndSamplers ambiguous (CI 48471968667).
-id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTexture9 *handle);
+id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTexture9 *handle, int slot313 = -1);
 
 // ---------------------------------------------------------------------------
 // Constants (see the file header for the binding contract)
@@ -491,6 +491,8 @@ std::atomic<unsigned> s_danglingTex{0};
 // in every branch as before.
 std::atomic<unsigned> s_tex268NullWhite{0}, s_tex268NeverUploaded{0},
     s_tex268NoGPU{0}, s_tex268DepthNoCopy{0}, s_tex268Feedback{0};
+std::atomic<unsigned> s_nullSlot313[16]; // fix313 null-slot histogram
+extern "C" void Metal_NullSlot313Counts(unsigned out[16]) { if(!out) return; for(int i=0;i<16;++i) out[i]=s_nullSlot313[i].load(std::memory_order_relaxed); }
 std::atomic<unsigned> s_tex268LastFmt{0}, s_tex268LastW{0},
     s_tex268LastH{0};
 // TEXFP272 (build 272, log-system, LOGGING ONLY): fallback fingerprint
@@ -893,7 +895,7 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
     // per frame; the snapshot is logged in EndFrameBookkeeping.
     else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP2].surface.color) {
         for (unsigned i = 0; i < 16; ++i)
-            s_mip2DrawBoundTex[i] = Metal_TextureForBinding(state, state->boundTexture[i]);
+            s_mip2DrawBoundTex[i] = Metal_TextureForBinding(state, state->boundTexture[i], (int)i);
         s_mip2DrawSeen = true;
         // bloomdraw (P5): capture the bound state of this draw. The
         // effective viewport mirrors Metal_SetupDrawState (viewportSet
@@ -960,7 +962,7 @@ static bool Metal_FillDrawSnapshot(IOSMetalDrawSnapshot *out)
     memcpy(out->psConst, state->psConst, sizeof(out->psConst));
     static const unsigned kSampIdx[6] = {1, 2, 3, 5, 6, 7}; // ADDRESSU/V/W, MAG/MIN/MIP
     for (unsigned i = 0; i < 5; ++i) {
-        id<MTLTexture> tex = Metal_TextureForBinding(state, state->boundTexture[i]);
+        id<MTLTexture> tex = Metal_TextureForBinding(state, state->boundTexture[i], (int)i);
         if (tex) {
             out->tex[i].w = (unsigned)tex.width;
             out->tex[i].h = (unsigned)tex.height;
@@ -2675,7 +2677,7 @@ id<MTLTexture> Metal_FallbackNeutralS13(MetalDeviceState *state)
 //     tex differs from the current depth attachment.
 //   - A texture whose tex IS the current colour target is a feedback
 //     loop (the engine normally unbinds it first): bind the fallback.
-id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTexture9 *handle)
+id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTexture9 *handle, int slot313)
 {
     id<MTLTexture> fallback = Metal_FallbackTexture(state);
     // VDESCFIX/DANGLING: SetTexture stores the raw facade pointer with no
@@ -2711,7 +2713,8 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
     }
     MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
     if (!mt) {
-        s_tex268NullWhite.fetch_add(1, std::memory_order_relaxed); // TEX268
+        s_tex268NullWhite.fetch_add(1, std::memory_order_relaxed); // TEX268 null SLOT (fix313: ~2/frame at 60fps in 312 logs = unused sampler slots, not vanishing)
+        if (slot313 >= 0 && slot313 < 16) s_nullSlot313[slot313].fetch_add(1, std::memory_order_relaxed);
         TexFp272Note(2,0,0,0,0,0,0,0,0); // TEXFP272
         // White-flash diagnostic (6h round): a NULL handle binds the
         // white fallback SILENTLY. Log the first 8 occurrences, then
@@ -2873,7 +2876,7 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
             }
         }
         if (!tex) {
-            tex = Metal_TextureForBinding(state, handle);
+            tex = Metal_TextureForBinding(state, handle, (int)i);
             // Cache identity resolutions only. A non-fallback result
             // proves the handle was live; depth-copy/feedback results
             // (tex != mt->tex) stay uncached and re-resolve every draw.
@@ -7324,7 +7327,7 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
     s_flash.lastSeen = now; s_flash.lastUpdate = now; ++s_flash.frames;
     // ENCODE192: was an unthrottled diag file write every frame of
     // a flash/cinematic episode on the render thread.
-    if ((s_frameIndex % 15) == 0)
+    if ((s_frameIndex % 120) == 0) // fix313 flashenv throttle
         IOS_DiagNote("flashenv: frame=%u cine=%d target=%.3f presented=%.3f coverage=%.3f phase=%d spent=%d fullWhiteMs=%.0f",
                      s_frameIndex, isCine ? 1 : 0, target, s_flash.presented, coverage, s_flash.phase,
                      s_flash.spent ? 1 : 0, s_flash.fullWhiteMs);
@@ -7755,7 +7758,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
         double hvNow = CFAbsoluteTimeGetCurrent();
         if (hvNow - s_hitveil2LastEmit >= 1.0) {
             s_hitveil2LastEmit = hvNow;
-            id<MTLTexture> s0 = Metal_TextureForBinding(state, state->boundTexture[0]);
+            id<MTLTexture> s0 = Metal_TextureForBinding(state, state->boundTexture[0], 0);
             MetalSurface *rt = state->renderTarget
                 ? Metal_Unwrap<MetalSurface>(state->renderTarget) : nullptr;
             // HITVEIL3: decl colour element + shader colour plumbing.

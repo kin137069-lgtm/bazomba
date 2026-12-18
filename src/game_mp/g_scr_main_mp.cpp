@@ -24068,7 +24068,7 @@ void __cdecl GScr_StartScriptedAnim_SP(
             else
                 animName = "BAD-INDEX";
         }
-        IOS_DiagNote("scriptedanim: start ent=%d class=%s target=%s notify=%s anim=%s animIndex=%u animCount=%u",
+        IOS_DiagSummary("scriptedanim", "scriptedanim: start ent=%d class=%s target=%s notify=%s anim=%s animIndex=%u animCount=%u",
             ent ? ent->s.number : -1, classname, targetname, notify,
             animName, params.anim.index, animCount);
     }
@@ -24132,7 +24132,7 @@ void __cdecl GScr_StartScriptedAnim_SP(
     // shows "start" without this "done", the crash is inside this
     // function (anim setup / tag calc); if it shows "done", the crash
     // is after the scripted anim returns.
-    IOS_DiagNote("scriptedanim: done ent=%d", ent ? ent->s.number : -1);
+    IOS_DiagSummary("scriptedanim", "scriptedanim: done ent=%d", ent ? ent->s.number : -1);
 }
 
 void __cdecl GScr_AnimScripted_SP(scr_entref_t entref)

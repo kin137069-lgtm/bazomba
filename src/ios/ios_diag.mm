@@ -134,7 +134,7 @@ static const char *CrumbName200(int code) {
 static void DiagFlush200(void);
 static void DumpCrumbs200(const char *why) {
     unsigned head = s_crumbHead200.load(std::memory_order_relaxed);
-    unsigned n = head < 128 ? head : 128;
+    unsigned n = head < 32 ? head : 32; // fix313 cap crumb dump (390 freezelog lines in 312 tail)
     IOS_DiagNote("freezelog200: crumbs why=%s count=%u build=201", why, n);
     for (unsigned k = 0; k < n; ++k) {
         const Crumb200 &c = s_crumbs200[(head - n + k) % 128];
@@ -201,6 +201,7 @@ static double s_t0;
 // metal_device.mm, non-static so rb_fog.cpp's washlog can use it too).
 const char *Metal_TexSumSubst(void);
 extern "C" void Metal_Tex268Counts(unsigned out[8]);
+void Metal_NullSlot313Counts(unsigned out[16]);
 extern "C" void Metal_TexFp272Counts(uint64_t out[9]);
 // Phase 2: session shader totals, defined in metal_device.mm (the
 // counters live there); emitted by IOS_DiagSessionEnd.
@@ -500,7 +501,7 @@ void IOS_DiagSummary(const char *category, const char *fmt, ...) {
     // hitcensus: ~9000 synchronous fflush lines in Hamza Vorkuta
     // session) throttled 1s -> 5s in gameplay; verdicts/fps1s
     // (DiagNote) untouched, evidence still emitted with suppressed.
-    const double interval = (strcmp(category, "black") == 0) ? 10.0 : 5.0; // camp266
+    const double interval = (strcmp(category, "black") == 0) ? 30.0 : 15.0; // fix313 log volume 21-26 lines/s in 312 logs
     if (slot->lastEmit > 0 && now - slot->lastEmit < interval) {
         ++slot->suppressed;
         return;
@@ -1184,6 +1185,7 @@ extern "C" void IOS_FpsLogTick(void) {
           IOS_Verdict(191, "flight267", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 ring240=1 priorWindow=1 shapeDescriptiveNotCause=1 dumpMax1Per10s=1 spikes=%u dumps=%u suppressed=%u build=267", fSp267, fDu267, fSu267); }
         IOS_Verdict(271, "tex311", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 tex311Line10s=1 fallbackReasonDeltas=1 dangling=1 texmemDelta=1 logThrottle=1 compareprobe300=1 texMemTop30s=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 causeUnproven=1 build=311");
         IOS_Verdict(272, "fx312", "ARMED", "fix=1 emptyTagAndEffectSkip=1 badFxIdDefSkip=1 validFxUntouched=1 delay312NoSyncGameCompile=1 noCachedSourceBgBytecodeCompile=1 tex311Kept=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 build=312");
+        IOS_Verdict(273, "fix313", "ARMED", "logVolumeThrottle=1 summary15s=1 crumbDump32=1 flashenv120=1 scriptedanimSummary=1 nullSlotHistogram=1 whiteAuthoredHoldLogged=1 censusRemovedKept=1 motor306Kept=1 fx312Delay312Kept=1 qualityCut=0 build=313");
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
@@ -1585,13 +1587,19 @@ void IOS_DiagTick(void) {
         Metal_Tex268Counts(tc311); Metal_TexFp272Counts(fp311);
         char mb311[64] = "?"; const char *cx311 = "menu";
         Metal_CurrentMapAndContext(mb311, sizeof(mb311), &cx311);
-        IOS_DiagNote("tex311: fps311 map=%s context=%s presentFps=%.1f "
-            "danglingDelta=%u nullWhiteDelta=%u neverUploadedDelta=%u "
+        { unsigned ns313[16]={0}; static unsigned pns313[16]={0};
+          Metal_NullSlot313Counts(ns313);
+          IOS_DiagNote("tex313: tex311 fps311 map=%s context=%s presentFps=%.1f "
+            "danglingDelta=%u nullSlotDelta=%u nullSlots=%u,%u,%u,%u,%u,%u,%u,%u nullWhiteDelta=%u "
+            "neverUploadedDelta=%u ",
             "noGPUDelta=%u depthNoCopyDelta=%u feedbackDelta=%u "
             "fpTotal=%llu fpTopReason=%llu fpTopFmt=%llu fpTopSize=%llux%llu "
-            "texMB=%lld footprintMB=%llu availMB=%llu loggingOnly=1 fix=0 build=311",
+            "texMB=%lld footprintMB=%llu availMB=%llu loggingOnly=1 fix=0 build=313",
             mb311, cx311, presentFps,
             tc311[0]-s_prevTex311[0], tc311[1]-s_prevTex311[1],
+            ns313[0]-pns313[0],ns313[1]-pns313[1],ns313[2]-pns313[2],ns313[3]-pns313[3],
+            ns313[4]-pns313[4],ns313[5]-pns313[5],ns313[6]-pns313[6],ns313[7]-pns313[7],
+            tc311[1]-s_prevTex311[1],
             tc311[2]-s_prevTex311[2], tc311[3]-s_prevTex311[3],
             tc311[4]-s_prevTex311[4], tc311[5]-s_prevTex311[5],
             (unsigned long long)fp311[0], (unsigned long long)fp311[4],
@@ -1599,6 +1607,7 @@ void IOS_DiagTick(void) {
             (unsigned long long)fp311[7], IOS_TexMemTotalMB(),
             (unsigned long long)footprintMB, (unsigned long long)availMB);
         for (int i311 = 0; i311 < 6; ++i311) s_prevTex311[i311] = tc311[i311];
+        for (int i313 = 0; i313 < 16; ++i313) pns313[i313] = ns313[i313]; }
     }
     if ((texTick % 15) == 0)
         IOS_TexMemTop();
