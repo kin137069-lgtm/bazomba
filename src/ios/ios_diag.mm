@@ -59,6 +59,7 @@
 #include "devapp286.h" // build 286 device/app windows, logging only
 #include "pastenotif287.h" // build 287 paste/notif windows, logging only
 #include "bundledefaults288.h" // build 288 bundle/defaults windows, logging only
+#include "direnv289.h" // build 289 dirs/env windows, logging only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
@@ -1284,6 +1285,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(231, "notif287", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 notifSettingsCensus10s=1 authStatusSettingValuesFlips=1 readsOnlyNoRequest=1 build=287");
         IOS_Verdict(232, "bundle288", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 bundleCensus10s=1 infoKeysIdentityHashFlipsCountsNoStrings=1 readsOnly=1 build=288");
         IOS_Verdict(233, "defaults288", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 defaultsCensus10s=1 keyCountKeySetHashFlipsValueClassesNoContent=1 readsOnly=1 build=288");
+        IOS_Verdict(234, "dirs289", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 containerDirCensus10s=1 topLevelCountsBo1PresenceNameSetHashNoNames=1 readsOnlyCapped=1 build=289");
+        IOS_Verdict(235, "env289", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 processEnvCensus10s=1 envKeySetHashDyldCountArgsCpuMemNoKeysValues=1 readsOnly=1 build=289");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2816,6 +2819,103 @@ static void DiagBundleDefaults288(void){
  s_defaults288=Defaults288Window();
 }
 
+// DIRS289+ENV289 (build 289, LOGGING ONLY): sampled on the 2s diag
+// tick, one line each per 10s window. Reads only, top-level and
+// capped; no names, paths, env keys or values are logged.
+static Dirs289Window s_dirs289;
+static Env289Window s_env289;
+static uint32_t Hash289(NSString *v){
+ if(!v)return 0; uint32_t h=2166136261u;
+ const char *c=[v UTF8String]; if(!c)return 0;
+ for(;*c;++c){h^=(uint8_t)*c;h*=16777619u;} return h?h:1;}
+static int CountDir289(NSFileManager *fm,NSString *path,
+ uint32_t *hash,int *dirs,int *files,int *capped){
+ if(!path)return -1;
+ NSArray *items=[fm contentsOfDirectoryAtPath:path error:nil];
+ if(!items)return -1;
+ int n=(int)[items count]; int seen=0;
+ for(NSString *name in items){
+  if(seen>=512){*capped=1;break;}
+  ++seen; *hash^=Hash289(name); *hash*=16777619u;
+  if(dirs&&seen<=256){
+   BOOL isDir=NO;
+   [fm fileExistsAtPath:[path stringByAppendingPathComponent:name]
+    isDirectory:&isDir];
+   if(isDir)++*dirs; else if(files)++*files;}}
+ return n;}
+static void SampleDirsEnv289(void){
+ int savedErrno=errno;
+ @try{
+  NSFileManager *fm=[NSFileManager defaultManager];
+  uint32_t hash=2166136261u; int capped=0,dirs=0,files=0;
+  NSString *docs=[NSSearchPathForDirectoriesInDomains(
+   NSDocumentDirectory,NSUserDomainMask,YES) firstObject];
+  NSString *lib=[NSSearchPathForDirectoriesInDomains(
+   NSLibraryDirectory,NSUserDomainMask,YES) firstObject];
+  NSString *cache=[NSSearchPathForDirectoriesInDomains(
+   NSCachesDirectory,NSUserDomainMask,YES) firstObject];
+  int docsN=CountDir289(fm,docs,&hash,&dirs,&files,&capped);
+  int libN=CountDir289(fm,lib,&hash,nil,nil,&capped);
+  int cacheN=CountDir289(fm,cache,&hash,nil,nil,&capped);
+  int tmpN=CountDir289(fm,NSTemporaryDirectory(),&hash,nil,nil,
+   &capped);
+  int bo1N=docs?CountDir289(fm,
+   [docs stringByAppendingPathComponent:@"BO1"],&hash,nil,nil,
+   &capped):-1;
+  Dirs289Add(s_dirs289,docsN,dirs,files,libN,cacheN,tmpN,bo1N,
+   hash,capped);
+ }@catch(id e){}
+ @try{
+  NSProcessInfo *pi=[NSProcessInfo processInfo];
+  NSDictionary *env=[pi environment];
+  uint32_t kh=2166136261u; int dyld=0,seen=0;
+  for(NSString *k in env){
+   if(seen>=1024)break;
+   ++seen; kh^=Hash289(k); kh*=16777619u;
+   if([k hasPrefix:@"DYLD_"])++dyld;}
+  NSOperatingSystemVersion v=[pi operatingSystemVersion];
+  uint32_t osHash=(uint32_t)(v.majorVersion*1000000+
+   v.minorVersion*1000+v.patchVersion);
+  Env289Add(s_env289,(int)[env count],kh,dyld,
+   (int)[[pi arguments] count],Hash289([pi processName]),osHash,
+   (int)[pi activeProcessorCount],(int)[pi processorCount],
+   (uint64_t)([pi physicalMemory]/(1024*1024)),
+   (uint64_t)[pi systemUptime],
+   [pi isMacCatalystApp]?1:0,[pi isIOSAppOnMac]?1:0);
+ }@catch(id e){}
+ errno=savedErrno;
+}
+static void DiagDirsEnv289(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Dirs289Summary a=Dirs289Summarize(s_dirs289);
+ IOS_DiagNote("dirs289: map=%s context=%s samples=%llu docs=%d docsMax=%d docsDirs=%d docsFiles=%d lib=%d cache=%d tmp=%d tmpMax=%d bo1=%d bo1Max=%d bo1PresentSamples=%llu bo1MissingSamples=%llu nameSetFlips=%llu capped=%d cappedSamples=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=289",
+  mb,cx,(unsigned long long)s_dirs289.samples,
+  s_dirs289.docsLast,s_dirs289.docsMax,s_dirs289.docsDirsLast,
+  s_dirs289.docsFilesLast,s_dirs289.libLast,s_dirs289.cacheLast,
+  s_dirs289.tmpLast,s_dirs289.tmpMax,s_dirs289.bo1Last,
+  s_dirs289.bo1Max,
+  (unsigned long long)s_dirs289.bo1PresentSamples,
+  (unsigned long long)s_dirs289.bo1MissingSamples,
+  (unsigned long long)s_dirs289.nameSetFlips,s_dirs289.cappedLast,
+  (unsigned long long)s_dirs289.cappedSamples,a.shape);
+ s_dirs289=Dirs289Window();
+ Env289Summary q=Env289Summarize(s_env289);
+ IOS_DiagNote("env289: map=%s context=%s samples=%llu env=%d envMin=%d envMax=%d keySetFlips=%llu dyld=%d dyldMax=%d args=%d nameFlips=%llu osFlips=%llu activeCpus=%d totalCpus=%d physMemMB=%llu uptimeSec=%llu catalystSamples=%llu macSamples=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=289",
+  mb,cx,(unsigned long long)s_env289.samples,
+  s_env289.envLast,s_env289.envMin,s_env289.envMax,
+  (unsigned long long)s_env289.keySetFlips,
+  s_env289.dyldLast,s_env289.dyldMax,s_env289.argsLast,
+  (unsigned long long)s_env289.nameFlips,
+  (unsigned long long)s_env289.osFlips,
+  s_env289.activeCpusLast,s_env289.totalCpusLast,
+  (unsigned long long)s_env289.physMemMBLast,
+  (unsigned long long)s_env289.uptimeSecLast,
+  (unsigned long long)s_env289.catalystSamples,
+  (unsigned long long)s_env289.macSamples,q.shape);
+ s_env289=Env289Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3100,6 +3200,7 @@ void IOS_DiagTick(void) {
     SampleDevApp286(); // build 286 log tools, 2s sample
     SamplePasteNotif287(); // build 287 log tools, 2s sample
     SampleBundleDefaults288(); // build 288 log tools, 2s sample
+    SampleDirsEnv289(); // build 289 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3191,6 +3292,7 @@ void IOS_DiagTick(void) {
         DiagDevApp286(); // build 286 log tools
         DiagPasteNotif287(); // build 287 log tools
         DiagBundleDefaults288(); // build 288 log tools
+        DiagDirsEnv289(); // build 289 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
