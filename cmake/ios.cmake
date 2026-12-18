@@ -294,6 +294,8 @@ target_link_libraries(${BIN_NAME} PRIVATE
     "-framework GameKit" # build 298 gk298 queries only
     "-framework Intents" # build 300 focus300 status only
     "-framework StoreKit" # build 300 store300 queue query only
+    "-framework CallKit" # build 301 call301 query only
+    "-framework ExternalAccessory" # build 301 wired301 query only
     # MoltenVK's MVKImage::useIOSurface calls IOSurfaceCreate /
     # IOSurfaceGetWidth / kIOSurface* — the framework must be linked.
     "-framework IOSurface"

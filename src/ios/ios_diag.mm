@@ -87,6 +87,9 @@
 #include "focusstore300.h" // build 300 focus/store windows, logging only
 #import <Intents/Intents.h> // build 300 focus300 status only
 #import <StoreKit/StoreKit.h> // build 300 store300 queue query only
+#include "callwired301.h" // build 301 call/wired windows, logging only
+#import <CallKit/CallKit.h> // build 301 call301 query only
+#import <ExternalAccessory/ExternalAccessory.h> // build 301 wired301 query only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1338,6 +1341,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(255, "font299", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 installedFontCensus10s=1 familyFontCountsSetHashFlipsNoNames=1 queriesOnly=1 build=299");
         IOS_Verdict(256, "focus300", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 focusCensus10s=1 authStatusFocusedHashFlipsNoRequest=1 queriesOnly=1 build=300");
         IOS_Verdict(257, "store300", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 storeKitQueueCensus10s=1 canPayTxByStateStorefrontHashFlipsNoIds=1 queriesOnlyNoObserver=1 build=300");
+        IOS_Verdict(258, "call301", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 callKitCensus10s=1 callsConnectedEndedOutgoingOnHoldHashFlipsNoIds=1 queriesOnlyNoDelegate=1 build=301");
+        IOS_Verdict(259, "wired301", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 externalAccessoryCensus10s=1 countConnectedIdentityHashFlipsNoNames=1 queriesOnlyNoNotifications=1 build=301");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3757,6 +3762,67 @@ static void DiagFocusStore300(void){
  s_store300=Store300Window();
 }
 
+// CALL301+WIRED301 (build 301, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. CallKit observer and
+// ExternalAccessory manager queried only (no delegate, no
+// notifications registered, no IDs/names/serials logged).
+static Call301Window s_call301;
+static Wired301Window s_wired301;
+static void SampleCallWired301(void){
+ static CXCallObserver*obs=nil;
+ if(!obs)obs=[[CXCallObserver alloc] init];
+ int connected=0,ended=0,outgoing=0,onHold=0;
+ NSArray<CXCall*>*calls=obs.calls;
+ for(CXCall*call in calls){
+  if(call.hasConnected)connected=1;
+  if(call.hasEnded)ended=1;
+  if(call.isOutgoing)outgoing=1;
+  if(call.isOnHold)onHold=1;}
+ Call301Add(s_call301,(uint64_t)calls.count,connected,ended,
+  outgoing,onHold);
+ NSArray<EAAccessory*>*accs=
+  [EAAccessoryManager sharedAccessoryManager].connectedAccessories;
+ uint64_t connectedCount=0,identityHash=0;
+ for(EAAccessory*acc in accs){
+  if(acc.isConnected)++connectedCount;
+  if(!identityHash)identityHash=1469598103934665603ull;
+  const char*parts[2]={[acc.name UTF8String],
+   [acc.manufacturer UTF8String]};
+  for(int i=0;i<2;++i){const char*t=parts[i];
+   if(t)while(*t){identityHash^=(unsigned char)*t++;
+    identityHash*=1099511628211ull;}}
+  identityHash^=(uint64_t)acc.protocolStrings.count+100;
+  identityHash*=1099511628211ull;}
+ Wired301Add(s_wired301,(uint64_t)accs.count,connectedCount,
+  identityHash);
+}
+static void DiagCallWired301(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Call301Summary a=Call301Summarize(s_call301);
+ IOS_DiagNote("call301: map=%s context=%s samples=%llu calls=%llu callsMax=%llu anyCallSamples=%llu connectedSamples=%llu endedSamples=%llu outgoingSamples=%llu onHoldSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=301",
+  mb,cx,(unsigned long long)s_call301.samples,
+  (unsigned long long)s_call301.callsLast,
+  (unsigned long long)s_call301.callsMax,
+  (unsigned long long)s_call301.anyCallSamples,
+  (unsigned long long)s_call301.connectedSamples,
+  (unsigned long long)s_call301.endedSamples,
+  (unsigned long long)s_call301.outgoingSamples,
+  (unsigned long long)s_call301.onHoldSamples,
+  (unsigned long long)s_call301.hashFlips,a.shape);
+ s_call301=Call301Window();
+ Wired301Summary q=Wired301Summarize(s_wired301);
+ IOS_DiagNote("wired301: map=%s context=%s samples=%llu count=%llu countMax=%llu connected=%llu anySamples=%llu connectedSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=301",
+  mb,cx,(unsigned long long)s_wired301.samples,
+  (unsigned long long)s_wired301.countLast,
+  (unsigned long long)s_wired301.countMax,
+  (unsigned long long)s_wired301.connectedLast,
+  (unsigned long long)s_wired301.anySamples,
+  (unsigned long long)s_wired301.connectedSamples,
+  (unsigned long long)s_wired301.hashFlips,q.shape);
+ s_wired301=Wired301Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -4053,6 +4119,7 @@ void IOS_DiagTick(void) {
     SampleA11yGk298(); // build 298 log tools, 2s sample
     SampleQosFont299(); // build 299 log tools, 2s sample
     SampleFocusStore300(); // build 300 log tools, 2s sample
+    SampleCallWired301(); // build 301 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -4156,6 +4223,7 @@ void IOS_DiagTick(void) {
         DiagA11yGk298(); // build 298 log tools
         DiagQosFont299(); // build 299 log tools
         DiagFocusStore300(); // build 300 log tools
+        DiagCallWired301(); // build 301 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
