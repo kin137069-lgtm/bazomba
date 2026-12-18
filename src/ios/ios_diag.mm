@@ -69,6 +69,10 @@
 #include "keymotion295.h" // build 295 key/motion windows, logging only
 #import <Security/Security.h> // build 295 key295 counts only, auth UI fail
 #import <CoreMotion/CoreMotion.h> // build 295 motion295 reads only
+#include "ioreach296.h" // build 296 io/reach windows, logging only
+#include <libproc.h> // build 296 io296 proc_pid_rusage reads only
+#import <SystemConfiguration/SystemConfiguration.h> // build 296 reach296 flags reads only
+#include <netinet/in.h> // build 296 reach296 zero address, logging only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1310,6 +1314,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(245, "prot294", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 dataProtectionCensus10s=1 protectedDataUbiquityTokenHashFlipsNoToken=1 readsOnly=1 build=294");
         IOS_Verdict(246, "key295", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 keychainCensus10s=1 countsByClassLockedErrorHashFlipsNoData=1 readsOnlyAuthUIFail=1 build=295");
         IOS_Verdict(247, "motion295", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 motionSensorCensus10s=1 availActiveMaskIntervalHashFlips=1 readsOnlyNoStart=1 build=295");
+        IOS_Verdict(248, "io296", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 processDiskIoCensus10s=1 readWriteLogicalPageinDeltasStepMax=1 readsOnly=1 build=296");
+        IOS_Verdict(249, "reach296", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 networkReachabilityCensus10s=1 reachableRequiredInterventionWwanFlagFlips=1 readsOnlyNoConnection=1 build=296");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3400,6 +3406,70 @@ static void DiagKeyMotion295(void){
  s_motion295=Motion295Window();
 }
 
+// IO296+REACH296 (build 296, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Process disk bytes
+// read/written, logical writes and pageins (proc_pid_rusage
+// reads only) and network reachability flags (GetFlags reads
+// only, no connection made, no host contacted); nothing changed.
+static Io296Window s_io296;
+static Reach296Window s_reach296;
+static void SampleIoReach296(void){
+ struct rusage_info_v2 ri; memset(&ri,0,sizeof(ri));
+ int rc=proc_pid_rusage(getpid(),RUSAGE_INFO_V2,
+  (rusage_info_t*)&ri);
+ Io296Add(s_io296,rc==0,ri.ri_diskio_bytesread,
+  ri.ri_diskio_byteswritten,ri.ri_logical_writes,
+  ri.ri_pageins);
+ static SCNetworkReachabilityRef s_reach296Ref=NULL;
+ if(!s_reach296Ref){
+  struct sockaddr_in zero; memset(&zero,0,sizeof(zero));
+  zero.sin_len=sizeof(zero); zero.sin_family=AF_INET;
+  s_reach296Ref=SCNetworkReachabilityCreateWithAddress(
+   NULL,(const struct sockaddr*)&zero);}
+ SCNetworkReachabilityFlags flags=0;
+ Boolean ok=s_reach296Ref&&
+  SCNetworkReachabilityGetFlags(s_reach296Ref,&flags);
+ Reach296Add(s_reach296,ok?1:0,(int)flags);
+}
+static void DiagIoReach296(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Io296Summary a=Io296Summarize(s_io296);
+ unsigned long long rd=s_io296.readLast>=s_io296.readFirst?
+  (unsigned long long)(s_io296.readLast-s_io296.readFirst):0;
+ unsigned long long wd=s_io296.writeLast>=s_io296.writeFirst?
+  (unsigned long long)(s_io296.writeLast-s_io296.writeFirst):0;
+ unsigned long long ld=s_io296.logicalLast>=s_io296.logicalFirst?
+  (unsigned long long)(s_io296.logicalLast-s_io296.logicalFirst):0;
+ unsigned long long pd=s_io296.pageinLast>=s_io296.pageinFirst?
+  (unsigned long long)(s_io296.pageinLast-s_io296.pageinFirst):0;
+ IOS_DiagNote("io296: map=%s context=%s samples=%llu errorSamples=%llu readDeltaMB=%llu writeDeltaMB=%llu readTotalMB=%llu writeTotalMB=%llu readStepMaxMB=%llu writeStepMaxMB=%llu logicalWriteDelta=%llu pageinDelta=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=296",
+  mb,cx,(unsigned long long)s_io296.samples,
+  (unsigned long long)s_io296.errorSamples,
+  rd/(1024*1024),wd/(1024*1024),
+  (unsigned long long)s_io296.readLast/(1024*1024),
+  (unsigned long long)s_io296.writeLast/(1024*1024),
+  (unsigned long long)s_io296.readStepMax/(1024*1024),
+  (unsigned long long)s_io296.writeStepMax/(1024*1024),
+  ld,pd,a.shape);
+ s_io296=Io296Window();
+ Reach296Summary q=Reach296Summarize(s_reach296);
+ IOS_DiagNote("reach296: map=%s context=%s samples=%llu errorSamples=%llu flags=%d reachableSamples=%llu requiredSamples=%llu interventionSamples=%llu wwanSamples=%llu localSamples=%llu directSamples=%llu onDemandSamples=%llu transientSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=296",
+  mb,cx,(unsigned long long)s_reach296.samples,
+  (unsigned long long)s_reach296.errorSamples,
+  s_reach296.flagsLast,
+  (unsigned long long)s_reach296.reachableSamples,
+  (unsigned long long)s_reach296.requiredSamples,
+  (unsigned long long)s_reach296.interventionSamples,
+  (unsigned long long)s_reach296.wwanSamples,
+  (unsigned long long)s_reach296.localSamples,
+  (unsigned long long)s_reach296.directSamples,
+  (unsigned long long)s_reach296.onDemandSamples,
+  (unsigned long long)s_reach296.transientSamples,
+  (unsigned long long)s_reach296.hashFlips,q.shape);
+ s_reach296=Reach296Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3691,6 +3761,7 @@ void IOS_DiagTick(void) {
     SampleRunloopExc293(); // build 293 log tools, 2s sample
     SampleCapProt294(); // build 294 log tools, 2s sample
     SampleKeyMotion295(); // build 295 log tools, 2s sample
+    SampleIoReach296(); // build 296 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3789,6 +3860,7 @@ void IOS_DiagTick(void) {
         DiagRunloopExc293(); // build 293 log tools
         DiagCapProt294(); // build 294 log tools
         DiagKeyMotion295(); // build 295 log tools
+        DiagIoReach296(); // build 296 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >

@@ -285,6 +285,7 @@ target_link_libraries(${BIN_NAME} PRIVATE
     "-framework CoreHaptics"
     "-framework Security" # build 295 key295 counts only
     "-framework CoreMotion" # build 295 motion295 reads only
+    "-framework SystemConfiguration" # build 296 reach296 reads only
     # MoltenVK's MVKImage::useIOSurface calls IOSurfaceCreate /
     # IOSurfaceGetWidth / kIOSurface* — the framework must be linked.
     "-framework IOSurface"
