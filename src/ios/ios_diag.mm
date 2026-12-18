@@ -47,6 +47,7 @@
 #include "clockvm278.h" // build 278 clock/vm windows, logging only
 #include <mach/mach_time.h> // build 278 clock278 continuous, logging only
 #include "fdstall279.h" // build 279 fd/stall windows, logging only
+#include "archport280.h" // build 280 arch/port windows, logging only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
 #include "ios_geomem.h"
@@ -1253,6 +1254,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(213, "vm278", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 systemVmWindow10s=1 compressionPagingSwapDeltas=1 build=278");
         IOS_Verdict(214, "fd279", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 openFdCensus10s=1 byTypeGrowthLimit=1 build=279");
         IOS_Verdict(215, "stall279", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mainTickGap10s=1 avgMaxOver25Over3Over5Over10=1 build=279");
+        IOS_Verdict(216, "arch280", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 archiveWindow10s=1 hitMissAddAddFailDeltas=1 build=280");
+        IOS_Verdict(217, "port280", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 machPortCensus10s=1 byTypeGrowthDeadNames=1 build=280");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2094,6 +2097,52 @@ static void DiagFdStall279(void){
   (unsigned long long)s_stall279.over10,t.shape);
  s_stall279=Stall279Window();
 }
+// ARCH280+PORT280 (build 280, LOGGING ONLY): sampled on the 2s diag
+// tick, one line each per 10s window. Reads only; no behaviour change.
+static Arch280Window s_arch280; static Port280Window s_port280;
+static void SampleArchPort280(void){
+ unsigned hit=0,miss=0,add=0,addFail=0;
+ Metal_GetArchiveCounts(&hit,&miss,&add,&addFail);
+ Arch280Add(s_arch280,hit,miss,add,addFail);
+ int savedErrno=errno;
+ mach_port_name_array_t names=NULL; mach_msg_type_number_t namesCnt=0;
+ mach_port_type_array_t types=NULL; mach_msg_type_number_t typesCnt=0;
+ if(mach_port_names(mach_task_self(),&names,&namesCnt,
+                    &types,&typesCnt)==KERN_SUCCESS){
+  int total=0,recv=0,send=0,sendOnce=0,dead=0,other=0;
+  mach_msg_type_number_t n=namesCnt<typesCnt?namesCnt:typesCnt;
+  for(mach_msg_type_number_t i=0;i<n;++i){
+   ++total; mach_port_type_t t=types[i];
+   if(t&MACH_PORT_TYPE_DEAD_NAME)++dead;
+   else if(t&MACH_PORT_TYPE_RECEIVE)++recv;
+   else if(t&MACH_PORT_TYPE_SEND_ONCE)++sendOnce;
+   else if(t&MACH_PORT_TYPE_SEND)++send;
+   else ++other;}
+  Port280Add(s_port280,total,recv,send,sendOnce,dead,other);
+  if(names)vm_deallocate(mach_task_self(),(vm_address_t)names,
+                         namesCnt*sizeof(mach_port_name_t));
+  if(types)vm_deallocate(mach_task_self(),(vm_address_t)types,
+                         typesCnt*sizeof(mach_port_type_t));
+ }
+ errno=savedErrno;
+}
+static void DiagArchPort280(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Arch280Summary a=Arch280Summarize(s_arch280);
+ IOS_DiagNote("arch280: map=%s context=%s samples=%llu dHit=%u dMiss=%u dAdd=%u dAddFail=%u hitPct=%.1f totalHit=%u totalMiss=%u totalAdd=%u totalAddFail=%u shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=280",
+  mb,cx,(unsigned long long)s_arch280.samples,a.dHit,a.dMiss,a.dAdd,
+  a.dAddFail,a.hitPct,s_arch280.lastHit,s_arch280.lastMiss,
+  s_arch280.lastAdd,s_arch280.lastAddFail,a.shape);
+ s_arch280=Arch280Window();
+ Port280Summary q=Port280Summarize(s_port280);
+ IOS_DiagNote("port280: map=%s context=%s samples=%llu ports=%d portsMax=%d delta=%d recv=%d send=%d sendOnce=%d dead=%d other=%d shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=280",
+  mb,cx,(unsigned long long)s_port280.samples,s_port280.lastTotal,
+  s_port280.maxTotal,q.delta,s_port280.recvLast,s_port280.sendLast,
+  s_port280.sendOnceLast,s_port280.deadLast,s_port280.otherLast,
+  q.shape);
+ s_port280=Port280Window();
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2369,6 +2418,7 @@ void IOS_DiagTick(void) {
     SampleProcNet277(); // build 277 log tools, 2s sample
     SampleClockVm278(); // build 278 log tools, 2s sample
     SampleFdStall279(); // build 279 log tools, 2s sample
+    SampleArchPort280(); // build 280 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2451,6 +2501,7 @@ void IOS_DiagTick(void) {
         DiagProcNet277(); // build 277 log tools
         DiagClockVm278(); // build 278 log tools
         DiagFdStall279(); // build 279 log tools
+        DiagArchPort280(); // build 280 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
