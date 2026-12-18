@@ -2445,12 +2445,12 @@ static void SampleDyldAccess284(void){
    f|=kAccess284ReduceMotion;
   if(UIAccessibilityIsReduceTransparencyEnabled())
    f|=kAccess284ReduceTransparency;
-  if(UIAccessibilityIsDarkerSystemColorsEnabled())
+  if(UIAccessibilityDarkerSystemColorsEnabled())
    f|=kAccess284DarkerColors;
   if(UIAccessibilityIsInvertColorsEnabled())
    f|=kAccess284InvertColors;
   if(UIAccessibilityIsGrayscaleEnabled())f|=kAccess284Grayscale;
-  if(UIAccessibilityIsButtonShapesEnabled())
+  if(UIAccessibilityButtonShapesEnabled())
    f|=kAccess284ButtonShapes;
   if(UIAccessibilityIsOnOffSwitchLabelsEnabled())
    f|=kAccess284OnOffLabels;
