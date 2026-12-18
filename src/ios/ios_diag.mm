@@ -48,6 +48,7 @@
 #include <mach/mach_time.h> // build 278 clock278 continuous, logging only
 #include "fdstall279.h" // build 279 fd/stall windows, logging only
 #include "archport280.h" // build 280 arch/port windows, logging only
+#include "zonereg281.h" // build 281 mzone/vmreg windows, logging only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
 #include "ios_geomem.h"
@@ -1256,6 +1257,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(215, "stall279", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mainTickGap10s=1 avgMaxOver25Over3Over5Over10=1 build=279");
         IOS_Verdict(216, "arch280", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 archiveWindow10s=1 hitMissAddAddFailDeltas=1 build=280");
         IOS_Verdict(217, "port280", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 machPortCensus10s=1 byTypeGrowthDeadNames=1 build=280");
+        IOS_Verdict(218, "mzone281", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mallocZoneCensus10s=1 perZoneInUseLargestFrag=1 build=281");
+        IOS_Verdict(219, "vmreg281", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 vmRegionCensus10s=1 shareModeResidentDirtiedSwapped=1 build=281");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2143,6 +2146,104 @@ static void DiagArchPort280(void){
   q.shape);
  s_port280=Port280Window();
 }
+// MZONE281+VMREG281 (build 281, LOGGING ONLY): sampled on the 2s diag
+// tick, one line each per 10s window. Reads only; no behaviour change.
+static Mzone281Window s_mzone281; static Vmreg281Window s_vmreg281;
+static void SampleZoneReg281(void){
+ int savedErrno=errno;
+ vm_address_t *zones=NULL; unsigned zoneCnt=0;
+ if(malloc_get_all_zones(mach_task_self(),NULL,&zones,&zoneCnt)
+    ==KERN_SUCCESS&&zones){
+  uint64_t inUse=0,alloc=0,sizeAlloc=0,largest=0; int largestIdx=-1;
+  for(unsigned i=0;i<zoneCnt;++i){
+   malloc_zone_t *z=(malloc_zone_t*)zones[i]; if(!z)continue;
+   malloc_statistics_t mst; memset(&mst,0,sizeof(mst));
+   malloc_zone_statistics(z,&mst);
+   inUse+=(uint64_t)mst.size_in_use;
+   alloc+=(uint64_t)mst.blocks_in_use;
+   sizeAlloc+=(uint64_t)mst.size_allocated;
+   if((uint64_t)mst.size_in_use>largest){
+    largest=(uint64_t)mst.size_in_use;largestIdx=(int)i;}}
+  Mzone281Add(s_mzone281,(int)zoneCnt,inUse,alloc,sizeAlloc,
+              largest,largestIdx);
+  vm_deallocate(mach_task_self(),(vm_address_t)zones,
+                zoneCnt*sizeof(vm_address_t));
+ }
+ // VM region walk, capped; vm_region_64 finds the next region at or
+ // after the address, failure means end of the address space.
+ {
+  vm_address_t addr=0; int regions=0,truncated=0;
+  uint64_t mapped=0,resident=0,dirtied=0,swapped=0,reusable=0;
+  uint64_t largestRegion=0;
+  int cow=0,priv=0,shared=0,empty=0,otherShare=0,extPager=0;
+  const uint64_t page=(uint64_t)vm_page_size;
+  while(regions<50000){
+   vm_size_t size=0;
+   vm_region_extended_info_data_64_t info;
+   mach_msg_type_number_t cnt=VM_REGION_EXTENDED_INFO_COUNT_64;
+   mach_port_t objectName=MACH_PORT_NULL;
+   kern_return_t kr=vm_region_64(mach_task_self(),&addr,&size,
+    VM_REGION_EXTENDED_INFO_64,(vm_region_info_64_t)&info,&cnt,
+    &objectName);
+   if(objectName!=MACH_PORT_NULL)
+    mach_port_deallocate(mach_task_self(),objectName);
+   if(kr!=KERN_SUCCESS||!size)break;
+   ++regions; mapped+=(uint64_t)size;
+   resident+=(uint64_t)info.pages_resident*page;
+   dirtied+=(uint64_t)info.pages_dirtied*page;
+   swapped+=(uint64_t)info.pages_swapped_out*page;
+   reusable+=(uint64_t)info.pages_reusable*page;
+   if((uint64_t)size>largestRegion)largestRegion=(uint64_t)size;
+   if(info.external_pager)++extPager;
+   switch(info.share_mode){
+    case SM_COW:++cow;break;
+    case SM_PRIVATE:case SM_PRIVATE_ALIASED:++priv;break;
+    case SM_SHARED:case SM_TRUESHARED:case SM_SHARED_ALIASED:
+     ++shared;break;
+    case SM_EMPTY:++empty;break;
+    default:++otherShare;break;}
+   addr+=(vm_address_t)size;
+  }
+  if(regions>=50000)truncated=1;
+  if(regions>0)Vmreg281Add(s_vmreg281,regions,truncated,mapped,
+   resident,dirtied,swapped,reusable,cow,priv,shared,empty,
+   otherShare,extPager,largestRegion);
+ }
+ errno=savedErrno;
+}
+static void DiagZoneReg281(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Mzone281Summary a=Mzone281Summarize(s_mzone281);
+ IOS_DiagNote("mzone281: map=%s context=%s samples=%llu zones=%d zonesMax=%d inUseMB=%.1f inUseMaxMB=%.1f deltaInUseMB=%.1f blocksInUse=%llu sizeAllocMB=%.1f largestZoneIdx=%d largestInUseMB=%.1f largestSharePct=%.1f fragPct=%.1f shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=281",
+  mb,cx,(unsigned long long)s_mzone281.samples,s_mzone281.zonesLast,
+  s_mzone281.zonesMax,(double)s_mzone281.lastInUse/1048576.0,
+  (double)s_mzone281.maxInUse/1048576.0,
+  (double)a.deltaInUse/1048576.0,
+  (unsigned long long)s_mzone281.allocLast,
+  (double)s_mzone281.sizeAllocLast/1048576.0,
+  s_mzone281.largestIdxLast,
+  (double)s_mzone281.largestInUseLast/1048576.0,
+  a.largestSharePct,a.fragPct,a.shape);
+ s_mzone281=Mzone281Window();
+ Vmreg281Summary q=Vmreg281Summarize(s_vmreg281);
+ IOS_DiagNote("vmreg281: map=%s context=%s samples=%llu regions=%d regionsMax=%d truncated=%d mappedMB=%.1f residentMB=%.1f residentMaxMB=%.1f deltaResidentMB=%.1f dirtiedMB=%.1f dirtiedPct=%.1f swappedMB=%.1f reusableMB=%.1f cow=%d private=%d shared=%d empty=%d otherShare=%d externalPager=%d largestRegionMB=%.1f shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=281",
+  mb,cx,(unsigned long long)s_vmreg281.samples,
+  s_vmreg281.regionsLast,s_vmreg281.regionsMax,
+  s_vmreg281.truncatedLast,
+  (double)s_vmreg281.mappedLast/1048576.0,
+  (double)s_vmreg281.lastResident/1048576.0,
+  (double)s_vmreg281.maxResident/1048576.0,
+  (double)q.deltaResident/1048576.0,
+  (double)s_vmreg281.dirtiedLast/1048576.0,q.dirtiedPct,
+  (double)s_vmreg281.swappedLast/1048576.0,
+  (double)s_vmreg281.reusableLast/1048576.0,
+  s_vmreg281.cowLast,s_vmreg281.privateLast,s_vmreg281.sharedLast,
+  s_vmreg281.emptyLast,s_vmreg281.otherShareLast,
+  s_vmreg281.externalPagerLast,
+  (double)s_vmreg281.largestRegionLast/1048576.0,q.shape);
+ s_vmreg281=Vmreg281Window();
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2419,6 +2520,7 @@ void IOS_DiagTick(void) {
     SampleClockVm278(); // build 278 log tools, 2s sample
     SampleFdStall279(); // build 279 log tools, 2s sample
     SampleArchPort280(); // build 280 log tools, 2s sample
+    SampleZoneReg281(); // build 281 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2502,6 +2604,7 @@ void IOS_DiagTick(void) {
         DiagClockVm278(); // build 278 log tools
         DiagFdStall279(); // build 279 log tools
         DiagArchPort280(); // build 280 log tools
+        DiagZoneReg281(); // build 281 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
