@@ -1449,6 +1449,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(264, "crash305", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 startupCrumbsSplitSyscpuAudsess282=1 syscpuAudsessSamplingDisabled=1 sixCensusesReenabled=1 causeUnproven=1 build=305");
         IOS_Verdict(265, "crash306", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 censusChainDelayed10s=1 syscpuAudsessReenabled=1 crumbsFirst3CensusRuns=1 causeUnproven=1 build=306");
         IOS_Verdict(267, "crash307", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 censusChainDelayed10s=1 zonereg281SamplingDisabled=1 mzoneVmregCrumbsSplit=1 crumbsFirst3CensusRuns=1 causeUnproven=1 build=307");
+        IOS_Verdict(269, "crash309", "ARMED", "loggingOnly=1 fix=1 behaviorChange=0 siri302IntentsSamplingDisabled=1 wallet302KeptSeparateCrumbs=1 censusDelay10sKept=1 zonereg281OffKept=1 motor306Gfx308Kept=1 provenINPreferencesEntitlementCrash307=1 build=309");
         IOS_Verdict(268, "gfx308", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 perf308Summary10s=1 worstSpikeCause245=1 texFallbackReason308=1 thermalLowPowerFootprintPeak=1 presentFpsMinMedian=1 mapContext=1 qualityCut=0 causeUnprovenNoLogsPhoto=1 build=308");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
@@ -3952,8 +3953,15 @@ static void DiagCallWired301(void){
 // pass IDs/names logged, nothing added or presented).
 static Siri302Window s_siri302;
 static Wallet302Window s_wallet302;
-static void SampleSiriWallet302(void){
- Siri302Add(s_siri302,(int)[INPreferences siriAuthorizationStatus]);
+// crash309 (build 309): Hamza 307 logs PROVED siri302 crash:
+// uncaught NSInternalInconsistencyException, INPreferences use
+// requires com.apple.developer.siri entitlement, backtrace
+// SampleSiriWallet302+40 -> Intents -> objc_exception_throw,
+// last crumb siriwallet302. Remove Intents call only; wallet302
+// PassKit sampling kept, crumbed separately. siri302 summary
+// kept (no samples). focus300 INFocusStatusCenter passed
+// earlier in same chain, untouched.
+static void SampleWallet302(void){
  int available=[PKPassLibrary isPassLibraryAvailable]?1:0;
  uint64_t passes=0;
  if(available)passes=(uint64_t)[[[PKPassLibrary alloc] init] passes].count;
@@ -4314,14 +4322,14 @@ void IOS_DiagTick(void) {
     double censusElapsed = censusNow - s_censusLaunch;
     const int censusReady = (censusElapsed >= 10.0);
     if (!censusReady)
-        IOS_DiagNote("crash307: tick=%d step=census-deferred elapsed=%.1fs delayUntil=10s loggingOnly=1 fix=0 build=307", texTick, censusElapsed);
+        IOS_DiagNote("crash309: tick=%d step=census-deferred elapsed=%.1fs delayUntil=10s loggingOnly=1 fix=0 build=309", texTick, censusElapsed);
     const int crash304Crumbs = censusReady && (s_censusRuns < 3);
     if (censusReady) ++s_censusRuns;
     if (crash304Crumbs)
-        IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=sample-chain-begin disabled=mzone281,vmreg281 loggingOnly=1 fix=0 build=307", texTick, s_censusRuns, censusElapsed);
+        IOS_DiagNote("crash309: tick=%d run=%d elapsed=%.1fs step=sample-chain-begin disabled=mzone281,vmreg281,siri302 loggingOnly=1 fix=0 build=309", texTick, s_censusRuns, censusElapsed);
 #define CRASH304_SAMPLE(name, fn) do { \
     if (censusReady) { \
-      if (crash304Crumbs) IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=%s build=307", texTick, s_censusRuns, censusElapsed, name); \
+      if (crash304Crumbs) IOS_DiagNote("crash309: tick=%d run=%d elapsed=%.1fs step=%s build=309", texTick, s_censusRuns, censusElapsed, name); \
       fn(); } } while (0)
     CRASH304_SAMPLE("entpow274", SampleEntPow274);
     CRASH304_SAMPLE("diskdisp276", SampleDiskDisp276);
@@ -4331,8 +4339,8 @@ void IOS_DiagTick(void) {
     CRASH304_SAMPLE("archport280", SampleArchPort280);
     // crash307: zonereg281 sampling disabled (see above); crumbs
     // split so mzone281/vmreg281 order stays visible in logs.
-    if (censusReady && crash304Crumbs) IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=mzone281-disabled build=307", texTick, s_censusRuns, censusElapsed);
-    if (censusReady && crash304Crumbs) IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=vmreg281-disabled build=307", texTick, s_censusRuns, censusElapsed);
+    if (censusReady && crash304Crumbs) IOS_DiagNote("crash309: tick=%d run=%d elapsed=%.1fs step=mzone281-disabled build=309", texTick, s_censusRuns, censusElapsed);
+    if (censusReady && crash304Crumbs) IOS_DiagNote("crash309: tick=%d run=%d elapsed=%.1fs step=vmreg281-disabled build=309", texTick, s_censusRuns, censusElapsed);
     CRASH304_SAMPLE("syscpu282", SampleSysCpu282);
     CRASH304_SAMPLE("audsess282", SampleAudSess282);
     CRASH304_SAMPLE("ctrlwin283", SampleCtrlWin283);
@@ -4354,13 +4362,14 @@ void IOS_DiagTick(void) {
     CRASH304_SAMPLE("qosfont299", SampleQosFont299);
     CRASH304_SAMPLE("focusstore300", SampleFocusStore300);
     CRASH304_SAMPLE("callwired301", SampleCallWired301);
-    CRASH304_SAMPLE("siriwallet302", SampleSiriWallet302);
+    if (censusReady && crash304Crumbs) IOS_DiagNote("crash309: tick=%d run=%d elapsed=%.1fs step=siri302-disabled build=309", texTick, s_censusRuns, censusElapsed);
+    CRASH304_SAMPLE("wallet302", SampleWallet302);
     CRASH304_SAMPLE("musicnfc303", SampleMusicNfc303);
     if (crash304Crumbs)
-        IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=texmem-summary build=307", texTick, s_censusRuns, censusElapsed);
+        IOS_DiagNote("crash309: tick=%d run=%d elapsed=%.1fs step=texmem-summary build=309", texTick, s_censusRuns, censusElapsed);
     IOS_TexMemSummary();
     if (crash304Crumbs)
-        IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=sample-chain-complete build=307", texTick, s_censusRuns, censusElapsed);
+        IOS_DiagNote("crash309: tick=%d run=%d elapsed=%.1fs step=sample-chain-complete build=309", texTick, s_censusRuns, censusElapsed);
 #undef CRASH304_SAMPLE
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
