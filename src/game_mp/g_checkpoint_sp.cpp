@@ -93,6 +93,39 @@ bool ZombieSaveReadDisk214(std::vector<std::uint8_t>& image,char* mapOut,int map
     image.assign(all.begin()+(nl-(const char*)all.data())+1,all.end());
     return !image.empty();
 }
+// crash263: Campaign checkpoints were in-memory only, so the Vorkuta
+// crash (checkpoint id=17 time=750250 health=80) lost the exact resume
+// point with the process. Persist every committed Campaign checkpoint
+// to disk (main-thread write, commit can run on server thread) and
+// reload it on map init, so a crash/restart resumes the exact part.
+std::vector<std::uint8_t> campaignPendingImage; char campaignPendingMap[64]={}; int campaignPendingId=0; int campaignPendingTime=0;
+void CampaignCheckpointWriteMain263(){
+    if(campaignPendingImage.empty())return;
+    int h=FS_FOpenFileWrite((char*)"saves/campaign_checkpoint.bin"); if(!h){campaignPendingImage.clear();return;}
+    char hdr[96]; int n=snprintf(hdr,sizeof(hdr),"BCHECK1 %s %i %i\n",campaignPendingMap,campaignPendingId,campaignPendingTime);
+    FS_Write(hdr,n,h); FS_Write((char*)campaignPendingImage.data(),(unsigned)campaignPendingImage.size(),h); FS_FCloseFile(h);
+    Com_Printf(15,"verdict: item=187 name=crash263 result=ARMED evidence=stage=campaignCheckpointDiskWrite map=%s id=%i time=%i bytes=%u build=263\n",campaignPendingMap,campaignPendingId,campaignPendingTime,(unsigned)campaignPendingImage.size());
+    campaignPendingImage.clear();
+}
+void CampaignCheckpointWriteDisk263(const std::vector<std::uint8_t>& image,int id){
+    campaignPendingImage=image; snprintf(campaignPendingMap,sizeof(campaignPendingMap),"%s",Dvar_GetString("mapname")); campaignPendingId=id; campaignPendingTime=level.time;
+    Cbuf_AddText(0,"campaign_checkpoint_write_main\n");
+}
+bool CampaignCheckpointReadDisk263(std::vector<std::uint8_t>& image,char* mapOut,int mapCap,int& idOut,int& timeOut){
+    char ospath[512]; snprintf(ospath,sizeof(ospath),"%s/%s/saves/campaign_checkpoint.bin",fs_homepath->current.string,fs_gamedir);
+    FILE* fp=fopen(ospath,"rb"); if(!fp)return false;
+    fseek(fp,0,SEEK_END); long len=ftell(fp); fseek(fp,0,SEEK_SET);
+    if(len<=0){fclose(fp);return false;}
+    std::vector<std::uint8_t> all((size_t)len); size_t got=fread(all.data(),1,all.size(),fp); fclose(fp);
+    if(got!=all.size())return false;
+    const char* nl=(const char*)memchr(all.data(),'\n',all.size()<128?all.size():128);
+    if(!nl)return false;
+    char hdr[128]; int hdrLen=(int)(nl-(const char*)all.data()); if(hdrLen<=0||hdrLen>=127)return false;
+    memcpy(hdr,all.data(),hdrLen); hdr[hdrLen]=0;
+    if(sscanf(hdr,"BCHECK1 %63s %i %i",mapOut,&idOut,&timeOut)!=3)return false;
+    image.assign(all.begin()+hdrLen+1,all.end());
+    return !image.empty();
+}
 unsigned int started;
 unsigned int captures;
 bool gameplayReady;
@@ -153,8 +186,9 @@ void G_CheckpointInit_SP(){
     fallbackImage.clear();fallbackResources={};fallbackId=0;
     requestPending=false;requestedId=preparedId=committedId=0;lastSaveSuccessful=true;loadedWallTime=0;preparedImage.clear();committedImage.clear();preparedResources={};committedResources={};
     if(zombieContinuePending&&!zombieContinueImage.empty()&&!I_stricmp(Dvar_GetString("mapname"),zombieContinueMap)){committedImage=zombieContinueImage;committedId=1;Com_Printf(15,"verdict: item=180 name=zombie258 result=ARMED evidence=stage=imageRestoredAfterMapInit map=%s bytes=%u build=258\n",zombieContinueMap,(unsigned)committedImage.size());}
+    if(committedImage.empty()&&!zombiemode->current.enabled&&!Com_IsMenuLevel(Dvar_GetString("mapname"))){std::vector<std::uint8_t> img;char m[64]={};int cid=0,ctime=0;if(CampaignCheckpointReadDisk263(img,m,sizeof(m),cid,ctime)&&!I_stricmp(m,Dvar_GetString("mapname"))){committedImage=std::move(img);committedId=cid;if(cid>=nextSaveId)nextSaveId=cid+1;Com_Printf(15,"verdict: item=187 name=crash263 result=ARMED evidence=stage=campaignCheckpointRestoredFromDisk map=%s id=%i time=%i bytes=%u build=263\n",m,cid,ctime,(unsigned)committedImage.size());}}
     ++mapGeneration;captureQueued=false;restoreQueued=false;restoredAt=0;verifyQueued=false;G_CheckpointClearLiveReferences_SP();
-    if(!commandsRegistered){Cmd_AddCommandInternal("checkpoint_capture_main",CaptureCheckpointMain_SP,&captureCommand);Cmd_AddCommandInternal("checkpoint_restore_main",RestoreCheckpointMain_SP,&restoreCommand);Cmd_AddCommandInternal("checkpoint_verify_main",VerifyCheckpointMain_SP,&verifyCommand);Cmd_AddCommandInternal("checkpoint_save",ManualSaveCheckpoint_SP,&manualSaveCommand);Cmd_AddCommandInternal("checkpoint_load",ManualLoadCheckpoint_SP,&manualLoadCommand); static cmd_function_s zombieContinueCommand; Cmd_AddCommandInternal("zombie_continue",ZombieContinue214,&zombieContinueCommand); static cmd_function_s zombieWriteCommand; Cmd_AddCommandInternal("zombie_save_write_main",ZombieSaveWriteMain215,&zombieWriteCommand); static cmd_function_s zombieSaveQuitCommand; Cmd_AddCommandInternal("zombie_save_quit",ZombieSaveQuit258,&zombieSaveQuitCommand);commandsRegistered=true;}
+    if(!commandsRegistered){Cmd_AddCommandInternal("checkpoint_capture_main",CaptureCheckpointMain_SP,&captureCommand);Cmd_AddCommandInternal("checkpoint_restore_main",RestoreCheckpointMain_SP,&restoreCommand);Cmd_AddCommandInternal("checkpoint_verify_main",VerifyCheckpointMain_SP,&verifyCommand);Cmd_AddCommandInternal("checkpoint_save",ManualSaveCheckpoint_SP,&manualSaveCommand);Cmd_AddCommandInternal("checkpoint_load",ManualLoadCheckpoint_SP,&manualLoadCommand); static cmd_function_s zombieContinueCommand; Cmd_AddCommandInternal("zombie_continue",ZombieContinue214,&zombieContinueCommand); static cmd_function_s zombieWriteCommand; Cmd_AddCommandInternal("zombie_save_write_main",ZombieSaveWriteMain215,&zombieWriteCommand); static cmd_function_s zombieSaveQuitCommand; Cmd_AddCommandInternal("zombie_save_quit",ZombieSaveQuit258,&zombieSaveQuitCommand); static cmd_function_s campaignWriteCommand; Cmd_AddCommandInternal("campaign_checkpoint_write_main",CampaignCheckpointWriteMain263,&campaignWriteCommand);commandsRegistered=true;}
     probe=_Dvar_RegisterBool("checkpoint_probe",false,0,"Capture a diagnostic script snapshot at a safe server-frame boundary");
     automatic=_Dvar_RegisterBool("checkpoint_probe_auto",false,0,"Capture diagnostic checkpoints at ten-second gameplay intervals");
     exitAfterProbe=_Dvar_RegisterBool("checkpoint_probe_exit",false,0,"Exit after the opt-in automated checkpoint probe");
@@ -186,7 +220,7 @@ bool G_CheckpointCommit_SP(int id){
     std::string error;if(!store.Commit(error,checkpoint::verifyRoundTrip))return false;
     if(!committedImage.empty()&&committedId!=id){fallbackImage=std::move(committedImage);fallbackResources=std::move(committedResources);fallbackId=committedId;std::memcpy(fallbackOrigin,committedOrigin,sizeof(fallbackOrigin));}
     committedImage=preparedImage;committedResources=preparedResources;committedId=id;std::memcpy(committedOrigin,preparedOrigin,sizeof(committedOrigin));
-    Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"committed\",\"id\":%i,\"time\":%i}\n",id,level.time); if(zombiemode->current.enabled)ZombieSaveWriteDisk214(committedImage);
+    Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"committed\",\"id\":%i,\"time\":%i}\n",id,level.time); if(zombiemode->current.enabled)ZombieSaveWriteDisk214(committedImage); else CampaignCheckpointWriteDisk263(committedImage,id);
     if(requestedName=="manual")SV_GameSendServerCommand(-1,SV_CMD_RELIABLE,va("g \"%cCheckpoint saved\"",21));return true;
 }
 bool G_CheckpointSaveSuccessful_SP(){return enabled&&enabled->current.enabled&&lastSaveSuccessful&&!requestPending;}
