@@ -57,6 +57,8 @@
 #include <mach-o/dyld.h> // build 284 dyld284 image census, logging only
 #include "locinput285.h" // build 285 locale/kbmouse windows, logging only
 #include "devapp286.h" // build 286 device/app windows, logging only
+#include "pastenotif287.h" // build 287 paste/notif windows, logging only
+#import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
 #include "ios_geomem.h"
@@ -1277,6 +1279,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(227, "kbmouse285", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 kbMouseCensus10s=1 presenceFlipsSigHashNoNames=1 readsOnly=1 build=285");
         IOS_Verdict(228, "device286", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 deviceCensus10s=1 idiomModelSystemIdfvHashFlipsNoNames=1 readsOnly=1 build=286");
         IOS_Verdict(229, "app286", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 appStateCensus10s=1 bgRefreshIdleTimerAltIcon=1 readsOnly=1 build=286");
+        IOS_Verdict(230, "paste287", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 pasteboardCensus10s=1 changeCountDeltaHasKindsNoContent=1 readsOnly=1 build=287");
+        IOS_Verdict(231, "notif287", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 notifSettingsCensus10s=1 authStatusSettingValuesFlips=1 readsOnlyNoRequest=1 build=287");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2636,6 +2640,93 @@ static void DiagDevApp286(void){
  s_app286=App286Window();
 }
 
+// PASTE287+NOTIF287 (build 287, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Reads only; pasteboard
+// content is never read and notification authorization is never
+// requested here.
+static Paste287Window s_paste287;
+static Notif287Window s_notif287;
+static volatile int s_notif287Valid=0;
+static volatile int s_notif287InFlight=0;
+static volatile int s_notif287Vals[12]={0,0,0,0,0,0,0,0,0,0,0,0};
+static void SamplePasteNotif287(void){
+ int savedErrno=errno;
+ @try{
+  UIPasteboard *pb=[UIPasteboard generalPasteboard];
+  Paste287Add(s_paste287,(int64_t)[pb changeCount],
+   [pb hasStrings]?1:0,[pb hasImages]?1:0,
+   [pb hasURLs]?1:0,[pb hasColors]?1:0,
+   (int)[[pb pasteboardTypes] count],
+   (int)[pb numberOfItems]);
+ }@catch(id e){}
+ @try{
+  if(s_notif287Valid){
+   Notif287Add(s_notif287,s_notif287Vals[0],s_notif287Vals[1],
+    s_notif287Vals[2],s_notif287Vals[3],s_notif287Vals[4],
+    s_notif287Vals[5],s_notif287Vals[6],s_notif287Vals[7],
+    s_notif287Vals[8],s_notif287Vals[9],s_notif287Vals[10],
+    s_notif287Vals[11]);}
+  if(!s_notif287InFlight){
+   s_notif287InFlight=1;
+   [[UNUserNotificationCenter currentNotificationCenter]
+    getNotificationSettingsWithCompletionHandler:
+    ^(UNNotificationSettings *st){
+     if(st){
+      s_notif287Vals[0]=(int)[st authorizationStatus];
+      s_notif287Vals[1]=(int)[st alertSetting];
+      s_notif287Vals[2]=(int)[st soundSetting];
+      s_notif287Vals[3]=(int)[st badgeSetting];
+      s_notif287Vals[4]=(int)[st lockScreenSetting];
+      s_notif287Vals[5]=(int)[st notificationCenterSetting];
+      s_notif287Vals[6]=(int)[st carPlaySetting];
+      s_notif287Vals[7]=(int)[st criticalAlertSetting];
+      s_notif287Vals[8]=(int)[st announcementSetting];
+      s_notif287Vals[9]=(int)[st timeSensitiveSetting];
+      s_notif287Vals[10]=(int)[st alertStyle];
+      s_notif287Vals[11]=(int)[st showPreviewsSetting];
+      s_notif287Valid=1;}
+     s_notif287InFlight=0;}];}
+ }@catch(id e){s_notif287InFlight=0;}
+ errno=savedErrno;
+}
+static void DiagPasteNotif287(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Paste287Summary a=Paste287Summarize(s_paste287);
+ IOS_DiagNote("paste287: map=%s context=%s samples=%llu change=%lld changeMin=%lld changeMax=%lld changeDelta=%lld changeFlips=%llu hasStringsSamples=%llu hasImagesSamples=%llu hasURLsSamples=%llu hasColorsSamples=%llu types=%d typesMax=%d items=%d itemsMax=%d shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=287",
+  mb,cx,(unsigned long long)s_paste287.samples,
+  (long long)s_paste287.changeLast,
+  (long long)s_paste287.changeMin,
+  (long long)s_paste287.changeMax,
+  (long long)s_paste287.changeDeltaTotal,
+  (unsigned long long)s_paste287.changeFlips,
+  (unsigned long long)s_paste287.hasStringsSamples,
+  (unsigned long long)s_paste287.hasImagesSamples,
+  (unsigned long long)s_paste287.hasURLsSamples,
+  (unsigned long long)s_paste287.hasColorsSamples,
+  s_paste287.typesLast,s_paste287.typesMax,
+  s_paste287.itemsLast,s_paste287.itemsMax,a.shape);
+ s_paste287=Paste287Window();
+ Notif287Summary q=Notif287Summarize(s_notif287);
+ IOS_DiagNote("notif287: map=%s context=%s samples=%llu auth=%d authMin=%d authMax=%d authFlips=%llu notDeterminedSamples=%llu deniedSamples=%llu authorizedSamples=%llu provisionalSamples=%llu ephemeralSamples=%llu alert=%d sound=%d badge=%d lockScreen=%d notifCenter=%d carPlay=%d critical=%d announcement=%d timeSensitive=%d alertStyle=%d showPreviews=%d someDisabledSamples=%llu settingsFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=287",
+  mb,cx,(unsigned long long)s_notif287.samples,
+  s_notif287.authLast,s_notif287.authMin,s_notif287.authMax,
+  (unsigned long long)s_notif287.authFlips,
+  (unsigned long long)s_notif287.notDeterminedSamples,
+  (unsigned long long)s_notif287.deniedSamples,
+  (unsigned long long)s_notif287.authorizedSamples,
+  (unsigned long long)s_notif287.provisionalSamples,
+  (unsigned long long)s_notif287.ephemeralSamples,
+  s_notif287.alertLast,s_notif287.soundLast,s_notif287.badgeLast,
+  s_notif287.lockScreenLast,s_notif287.notifCenterLast,
+  s_notif287.carPlayLast,s_notif287.criticalLast,
+  s_notif287.announcementLast,s_notif287.timeSensitiveLast,
+  s_notif287.alertStyleLast,s_notif287.showPreviewsLast,
+  (unsigned long long)s_notif287.someDisabledSamples,
+  (unsigned long long)s_notif287.settingsFlips,q.shape);
+ s_notif287=Notif287Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2918,6 +3009,7 @@ void IOS_DiagTick(void) {
     SampleDyldAccess284(); // build 284 log tools, 2s sample
     SampleLocInput285(); // build 285 log tools, 2s sample
     SampleDevApp286(); // build 286 log tools, 2s sample
+    SamplePasteNotif287(); // build 287 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3007,6 +3099,7 @@ void IOS_DiagTick(void) {
         DiagDyldAccess284(); // build 284 log tools
         DiagLocInput285(); // build 285 log tools
         DiagDevApp286(); // build 286 log tools
+        DiagPasteNotif287(); // build 287 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
