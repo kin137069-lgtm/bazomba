@@ -280,6 +280,7 @@ target_link_libraries(${BIN_NAME} PRIVATE
     "-framework AudioToolbox"
     "-framework AVFoundation"
     "-framework GameController"
+    "-framework UserNotifications" # build 287 notif287 reads only
     "-framework CoreGraphics"
     "-framework CoreHaptics"
     # MoltenVK's MVKImage::useIOSurface calls IOSurfaceCreate /
