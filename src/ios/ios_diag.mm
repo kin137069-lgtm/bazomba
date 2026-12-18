@@ -92,6 +92,9 @@
 #import <ExternalAccessory/ExternalAccessory.h> // build 301 wired301 query only
 #include "siriwallet302.h" // build 302 siri/wallet windows, logging only
 #import <PassKit/PassKit.h> // build 302 wallet302 query only
+#include "musicnfc303.h" // build 303 music/nfc windows, logging only
+#import <MediaPlayer/MediaPlayer.h> // build 303 music303 status only
+#import <CoreNFC/CoreNFC.h> // build 303 nfc303 availability only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1347,6 +1350,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(259, "wired301", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 externalAccessoryCensus10s=1 countConnectedIdentityHashFlipsNoNames=1 queriesOnlyNoNotifications=1 build=301");
         IOS_Verdict(260, "siri302", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 siriAuthCensus10s=1 statusHashFlipsNoRequest=1 queriesOnly=1 build=302");
         IOS_Verdict(261, "wallet302", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 passKitLibraryCensus10s=1 availablePassCountCanAddHashFlipsNoIds=1 queriesOnly=1 build=302");
+        IOS_Verdict(262, "music303", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mediaLibraryAuthCensus10s=1 statusHashFlipsNoRequestNoItems=1 queriesOnly=1 build=303");
+        IOS_Verdict(263, "nfc303", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 nfcAvailabilityCensus10s=1 tagNdefHashFlipsNoSession=1 queriesOnly=1 build=303");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3865,6 +3870,41 @@ static void DiagSiriWallet302(void){
  s_wallet302=Wallet302Window();
 }
 
+// MUSIC303+NFC303 (build 303, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Media-library status
+// and NFC availability queried only (never requested, no media
+// items read, no NFC session ever started).
+static Music303Window s_music303;
+static Nfc303Window s_nfc303;
+static void SampleMusicNfc303(void){
+ Music303Add(s_music303,(int)[MPMediaLibrary authorizationStatus]);
+ int tag=[NFCTagReaderSession readingAvailable]?1:0;
+ int ndef=[NFCNDEFReaderSession readingAvailable]?1:0;
+ Nfc303Add(s_nfc303,tag,ndef);
+}
+static void DiagMusicNfc303(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Music303Summary a=Music303Summarize(s_music303);
+ IOS_DiagNote("music303: map=%s context=%s samples=%llu status=%d authorizedSamples=%llu deniedSamples=%llu restrictedSamples=%llu notDeterminedSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=303",
+  mb,cx,(unsigned long long)s_music303.samples,s_music303.statusLast,
+  (unsigned long long)s_music303.authorizedSamples,
+  (unsigned long long)s_music303.deniedSamples,
+  (unsigned long long)s_music303.restrictedSamples,
+  (unsigned long long)s_music303.notDeterminedSamples,
+  (unsigned long long)s_music303.hashFlips,a.shape);
+ s_music303=Music303Window();
+ Nfc303Summary q=Nfc303Summarize(s_nfc303);
+ IOS_DiagNote("nfc303: map=%s context=%s samples=%llu tagSamples=%llu ndefSamples=%llu bothSamples=%llu noneSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=303",
+  mb,cx,(unsigned long long)s_nfc303.samples,
+  (unsigned long long)s_nfc303.tagSamples,
+  (unsigned long long)s_nfc303.ndefSamples,
+  (unsigned long long)s_nfc303.bothSamples,
+  (unsigned long long)s_nfc303.noneSamples,
+  (unsigned long long)s_nfc303.hashFlips,q.shape);
+ s_nfc303=Nfc303Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -4163,6 +4203,7 @@ void IOS_DiagTick(void) {
     SampleFocusStore300(); // build 300 log tools, 2s sample
     SampleCallWired301(); // build 301 log tools, 2s sample
     SampleSiriWallet302(); // build 302 log tools, 2s sample
+    SampleMusicNfc303(); // build 303 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -4268,6 +4309,7 @@ void IOS_DiagTick(void) {
         DiagFocusStore300(); // build 300 log tools
         DiagCallWired301(); // build 301 log tools
         DiagSiriWallet302(); // build 302 log tools
+        DiagMusicNfc303(); // build 303 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >

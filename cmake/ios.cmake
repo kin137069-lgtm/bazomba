@@ -297,6 +297,8 @@ target_link_libraries(${BIN_NAME} PRIVATE
     "-framework CallKit" # build 301 call301 query only
     "-framework ExternalAccessory" # build 301 wired301 query only
     "-framework PassKit" # build 302 wallet302 query only
+    "-framework MediaPlayer" # build 303 music303 status only
+    "-framework CoreNFC" # build 303 nfc303 availability only
     # MoltenVK's MVKImage::useIOSurface calls IOSurfaceCreate /
     # IOSurfaceGetWidth / kIOSurface* — the framework must be linked.
     "-framework IOSurface"
