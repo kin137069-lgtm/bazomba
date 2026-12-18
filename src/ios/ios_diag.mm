@@ -783,6 +783,7 @@ void IOS_DiagInit(const char *docsDir, const char *gameDir) {
         printf("%s\n", deviceLine);         // kisakblack.log
         fflush(stdout);
         IOS_Verdict(36, "device-log", "PASS", "%s", deviceLine);
+        IOS_Verdict(266, "motor306", "ARMED",
                     "base=v1.2.0-build263 analogForwardGas=leftTrigger threshold=0.25 motorOnly=1 carGasBrakeUntouched=1 fireAimNames=1 fixClaimed=0 build=306");
         IOS_Verdict(181, "ramcap2300", "ARMED",
                     "capMB=2300 archiveExpansionBudgetMB=320 fixClaimed=0 peakProof=pending-hamza-logs build=258");
