@@ -1353,6 +1353,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(262, "music303", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mediaLibraryAuthCensus10s=1 statusHashFlipsNoRequestNoItems=1 queriesOnly=1 build=303");
         IOS_Verdict(263, "nfc303", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 nfcAvailabilityCensus10s=1 tagNdefHashFlipsNoSession=1 queriesOnly=1 build=303");
         IOS_Verdict(264, "crash305", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 startupCrumbsSplitSyscpuAudsess282=1 syscpuAudsessSamplingDisabled=1 sixCensusesReenabled=1 causeUnproven=1 build=305");
+        IOS_Verdict(265, "crash306", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 censusChainDelayed10s=1 syscpuAudsessReenabled=1 crumbsFirst3CensusRuns=1 causeUnproven=1 build=306");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2349,14 +2350,11 @@ static uint32_t Hash282Str(NSString *str){
  if(c)for(const unsigned char *q=(const unsigned char*)c;*q;++q){
   h^=*q;h*=16777619u;}
  return h;}
-// crash305 (build 305): build 304 last crumb was sysaud282, so
-// syscpu282 and audsess282 sampling are both disabled for this
-// test and crumbed separately in the chain below. Which of the
-// two (if either) crashes is UNPROVEN: host_statistics/
-// getloadavg/NSProcessInfo and AVAudioSession reads show no
-// proven unsafe call in code. Markers/summaries kept.
+// crash306 (build 306): crash305 disabling syscpu282+audsess282
+// did NOT fix startup crash (305 last crumb zonereg281, earlier
+// than 304 sysaud282), so that useless disabling is undone
+// exactly here; both sample again, delayed with whole chain.
 static void SampleSysCpu282(void){
- if(0){ // crash305 syscpu282 sampling disabled
  int savedErrno=errno;
  host_cpu_load_info_data_t cpu;
  mach_msg_type_number_t cnt=HOST_CPU_LOAD_INFO_COUNT;
@@ -2373,10 +2371,8 @@ static void SampleSysCpu282(void){
    (int)[pi activeProcessorCount],(int)[pi processorCount]);
  }
  errno=savedErrno;
- } // crash305 syscpu282 disabled
 }
 static void SampleAudSess282(void){
- if(0){ // crash305 audsess282 sampling disabled
  int savedErrno=errno;
  AVAudioSession *as=[AVAudioSession sharedInstance];
  if(as){
@@ -2393,7 +2389,6 @@ static void SampleAudSess282(void){
    (int)[outs count],routeHash,Hash282Str([as category]));
  }
  errno=savedErrno;
- } // crash305 audsess282 disabled
 }
 static void DiagSysAud282(void){
  char mb[64]="?"; const char*cx="menu";
@@ -4202,12 +4197,28 @@ void IOS_DiagTick(void) {
     // siri302 wallet302 music303 re-enabled) and disables only
     // syscpu282+audsess282 sampling, crumbed separately; every
     // guarded system and other log tool is untouched.
-    const int crash304Crumbs = (texTick <= 3);
+    // crash306 (build 306): 305 still crashed at startup, last
+    // crumb zonereg281 (earlier than 304 sysaud282), so no single
+    // step is proven culprit; concurrent first-tick chain is the
+    // window. Delay whole Sample* census chain until >=10s after
+    // first diag tick (launch), normal cadence after; syscpu282+
+    // audsess282 re-enabled above. Crumbs first 3 actual runs.
+    static CFAbsoluteTime s_censusLaunch = 0;
+    static int s_censusRuns = 0;
+    CFAbsoluteTime censusNow = CFAbsoluteTimeGetCurrent();
+    if (s_censusLaunch == 0) s_censusLaunch = censusNow;
+    double censusElapsed = censusNow - s_censusLaunch;
+    const int censusReady = (censusElapsed >= 10.0);
+    if (!censusReady)
+        IOS_DiagNote("crash306: tick=%d step=census-deferred elapsed=%.1fs delayUntil=10s loggingOnly=1 fix=0 build=306", texTick, censusElapsed);
+    const int crash304Crumbs = censusReady && (s_censusRuns < 3);
+    if (censusReady) ++s_censusRuns;
     if (crash304Crumbs)
-        IOS_DiagNote("crash305: tick=%d step=sample-chain-begin disabled=syscpu282,audsess282 reenabled=key295,gk298,focus300,siri302,wallet302,music303 loggingOnly=1 fix=0 build=305", texTick);
+        IOS_DiagNote("crash306: tick=%d run=%d elapsed=%.1fs step=sample-chain-begin reenabled=syscpu282,audsess282 loggingOnly=1 fix=0 build=306", texTick, s_censusRuns, censusElapsed);
 #define CRASH304_SAMPLE(name, fn) do { \
-    if (crash304Crumbs) IOS_DiagNote("crash305: tick=%d step=%s build=305", texTick, name); \
-    fn(); } while (0)
+    if (censusReady) { \
+      if (crash304Crumbs) IOS_DiagNote("crash306: tick=%d run=%d elapsed=%.1fs step=%s build=306", texTick, s_censusRuns, censusElapsed, name); \
+      fn(); } } while (0)
     CRASH304_SAMPLE("entpow274", SampleEntPow274);
     CRASH304_SAMPLE("diskdisp276", SampleDiskDisp276);
     CRASH304_SAMPLE("procnet277", SampleProcNet277);
@@ -4239,10 +4250,10 @@ void IOS_DiagTick(void) {
     CRASH304_SAMPLE("siriwallet302", SampleSiriWallet302);
     CRASH304_SAMPLE("musicnfc303", SampleMusicNfc303);
     if (crash304Crumbs)
-        IOS_DiagNote("crash305: tick=%d step=texmem-summary build=305", texTick);
+        IOS_DiagNote("crash306: tick=%d run=%d elapsed=%.1fs step=texmem-summary build=306", texTick, s_censusRuns, censusElapsed);
     IOS_TexMemSummary();
     if (crash304Crumbs)
-        IOS_DiagNote("crash305: tick=%d step=sample-chain-complete build=305", texTick);
+        IOS_DiagNote("crash306: tick=%d run=%d elapsed=%.1fs step=sample-chain-complete build=306", texTick, s_censusRuns, censusElapsed);
 #undef CRASH304_SAMPLE
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -4312,6 +4323,7 @@ void IOS_DiagTick(void) {
             (unsigned long long)internalCompressedMB, cmprGrewMB,
             texMB, (unsigned long long)metalMB, (unsigned long long)availMB);
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
+        if (censusReady) { // crash306 summaries delayed with census chain
         DiagMemThread269(footprintMB, availMB, internalMB, externalMB,
                          internalCompressedMB, purgeableMB, residentMB,
                          virtualMB, regionCount); // build 269 log tools
@@ -4349,6 +4361,7 @@ void IOS_DiagTick(void) {
         DiagCallWired301(); // build 301 log tools
         DiagSiriWallet302(); // build 302 log tools
         DiagMusicNfc303(); // build 303 log tools
+        } // crash306 census summaries gate
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
