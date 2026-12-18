@@ -2524,7 +2524,7 @@ static void SampleLocInput285(void){
  }@catch(id e){}
  @try{
   GCKeyboard *kb=[GCKeyboard coalescedKeyboard];
-  GCMouse *ms=[GCMouse coalescedMouse];
+  GCMouse *ms=[GCMouse current];
   uint32_t sig=2166136261u;
   sig^=Hash283Str(kb?kb.vendorName:nil);sig*=16777619u;
   sig^=Hash283Str(kb?kb.productCategory:nil);sig*=16777619u;
