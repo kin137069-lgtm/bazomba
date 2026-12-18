@@ -250,6 +250,18 @@ void __cdecl CG_PlayFxOnTag(int localClientNum, centity_s *cent, int eventParm)
 
     csIndex = eventParm + 2276;
     tagAndEffect = CL_GetConfigString(eventParm + 2276);
+    // fx312 (build 312): Hamza Kino load crash proved empty
+    // tagAndEffect ('' server '019tag_origin') hit the assert below
+    // and SIGTRAP'd the game. An empty/short configstring names no
+    // effect: skip the fx, never crash, valid fx untouched.
+    if ( !tagAndEffect || !tagAndEffect[0] || !tagAndEffect[1] || !tagAndEffect[2] )
+    {
+        static unsigned s_fx312Skipped;
+        ++s_fx312Skipped;
+        if ( s_fx312Skipped == 1 || (s_fx312Skipped % 100) == 0 )
+            Com_PrintWarning(14, "fx312: skipped empty/short tagAndEffect csIndex=%d count=%u build=312\n", csIndex, s_fx312Skipped);
+        return;
+    }
     if ( !Demo_IsPlaying() || I_strcmp(tagAndEffect, "") && I_strcmp(tagAndEffect + 1, "") )
     {
         if ( !*tagAndEffect )
@@ -287,20 +299,19 @@ void __cdecl CG_PlayFxOnTag(int localClientNum, centity_s *cent, int eventParm)
         }
         else
         {
-            if ( (fxId <= 0 || fxId >= 196)
-                && !Assert_MyHandler(
-                            "C:\\projects_pc\\cod\\codsrc\\src\\cgame\\cg_event.cpp",
-                            617,
-                            0,
-                            "%s",
-                            "fxId > 0 && fxId < MAX_EFFECT_NAMES") )
+            // fx312: same guard shape -- bad id/def skips, never traps.
+            if ( fxId <= 0 || fxId >= 196 )
             {
-                __debugbreak();
+                Com_PrintWarning(14, "fx312: skipped fxId=%d out of range tagAndEffect=%s build=312\n", fxId, tagAndEffect);
+                return;
             }
             cgs = CG_GetLocalClientStaticGlobals(localClientNum);
             fxDef = cgs->fxs[fxId];
-            if ( !fxDef && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\cgame\\cg_event.cpp", 622, 0, "%s", "fxDef") )
-                __debugbreak();
+            if ( !fxDef )
+            {
+                Com_PrintWarning(14, "fx312: skipped fxId=%d no fxDef tagAndEffect=%s build=312\n", fxId, tagAndEffect);
+                return;
+            }
             dobjHandle = cent->nextState.number;
             tagName = SL_GetString((char *)tagAndEffect + 3, 0, SCRIPTINSTANCE_SERVER);
             CG_PlayBoltedEffect(localClientNum, fxDef, dobjHandle, tagName);

@@ -2237,10 +2237,63 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
                         return false;
                     }
                     if (failed239) {
-                        static std::atomic<unsigned> s_noSrc239{0};
-                        const unsigned n239 = s_noSrc239.fetch_add(1, std::memory_order_relaxed) + 1;
-                        if (n239 == 1 || (n239 % 100) == 0)
-                            IOS_DiagNote("fps239: shaderNoCachedSource=%u map=%s oneSyncCompile=1 build=243", n239, map234);
+                        // delay312 (build 312): Hamza Kino logs proved
+                        // shaderNoCachedSource=100 in game -- each fell
+                        // through to a SYNCHRONOUS compile on the frame
+                        // thread (fps=7, frameMs=199). Never sync-compile
+                        // in game: copy the bytecode now (small memcpy),
+                        // compile the copy on the bounded lane (inserts
+                        // fn-cache + writes source cache), skip this
+                        // draw; next use is a fn-cache hit. If that bg
+                        // compile truly fails the same compile would
+                        // fail sync too, so the draw stays skipped.
+                        static std::atomic<unsigned> s_noSrc312{0};
+                        static std::unordered_set<uint64_t> s_delay312Tried;
+                        bool queue312 = false;
+                        {
+                            std::lock_guard<std::mutex> lock(s_shaderBgMutex239);
+                            if (!s_delay312Tried.count(h239) &&
+                                !s_shaderBgPending239.count(h239)) {
+                                s_delay312Tried.insert(h239);
+                                s_shaderBgFailed239.erase(h239);
+                                s_shaderBgPending239.insert(h239);
+                                queue312 = true;
+                            }
+                        }
+                        if (queue312) {
+                            DWORD *copy312 = (DWORD *)malloc(tc239 * sizeof(DWORD));
+                            if (copy312) {
+                                memcpy(copy312, sh->bytecode, tc239 * sizeof(DWORD));
+                                id<MTLDevice> dev312 = state->device;
+                                const bool pix312 = sh->isPixel;
+                                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                                    @autoreleasepool {
+                                        dispatch_semaphore_wait(Metal_CompileLane239(), DISPATCH_TIME_FOREVER);
+                                        MetalShader *tmp312 = new MetalShader();
+                                        tmp312->isPixel = pix312;
+                                        tmp312->bytecode = copy312;
+                                        tmp312->bytecodeSize = tc239;
+                                        const bool ok312 = Metal_CompileShader(tmp312, dev312);
+                                        Metal_FreeShader(tmp312);
+                                        delete tmp312;
+                                        dispatch_semaphore_signal(Metal_CompileLane239());
+                                        std::lock_guard<std::mutex> lock(s_shaderBgMutex239);
+                                        s_shaderBgPending239.erase(h239);
+                                        if (ok312) s_shaderBgDone239.insert(h239);
+                                        else s_shaderBgFailed239.insert(h239);
+                                    }
+                                });
+                                const unsigned n312 = s_noSrc312.fetch_add(1, std::memory_order_relaxed) + 1;
+                                if (n312 == 1 || (n312 % 100) == 0)
+                                    IOS_DiagNote("delay312: shaderNoCachedSourceBgQueued=%u map=%s syncGameCompiles=0 build=312", n312, map234);
+                            } else {
+                                std::lock_guard<std::mutex> lock(s_shaderBgMutex239);
+                                s_shaderBgPending239.erase(h239);
+                                s_shaderBgFailed239.insert(h239);
+                            }
+                        }
+                        s_shaderBgSkip239.fetch_add(1, std::memory_order_relaxed);
+                        return false;
                     }
                 }
                 double t203 = CFAbsoluteTimeGetCurrent();

@@ -1183,6 +1183,7 @@ extern "C" void IOS_FpsLogTick(void) {
           Metal_Flight267Counts(&fSp267,&fDu267,&fSu267);
           IOS_Verdict(191, "flight267", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 ring240=1 priorWindow=1 shapeDescriptiveNotCause=1 dumpMax1Per10s=1 spikes=%u dumps=%u suppressed=%u build=267", fSp267, fDu267, fSu267); }
         IOS_Verdict(271, "tex311", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 tex311Line10s=1 fallbackReasonDeltas=1 dangling=1 texmemDelta=1 logThrottle=1 compareprobe300=1 texMemTop30s=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 causeUnproven=1 build=311");
+        IOS_Verdict(272, "fx312", "ARMED", "fix=1 emptyTagAndEffectSkip=1 badFxIdDefSkip=1 validFxUntouched=1 delay312NoSyncGameCompile=1 noCachedSourceBgBytecodeCompile=1 tex311Kept=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 build=312");
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
