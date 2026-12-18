@@ -43,6 +43,61 @@
 #include <chrono>
 
 namespace {
+// save270 (build 270, LOGGING ONLY): save-write timeline counters.
+// Relaxed atomics + steady_clock reads around existing work only;
+// write order, paths, bytes and disconnect behaviour unchanged.
+std::atomic<uint64_t> s_save270CampQueued{0}, s_save270CampDone{0},
+    s_save270CampFail{0}, s_save270CampBytes{0},
+    s_save270CampQueueCopyUs{0}, s_save270CampWriteUs{0},
+    s_save270CampWriteMaxUs{0}, s_save270CampQueueCopyMaxUs{0},
+    s_save270ZombieWrites{0}, s_save270ZombieBytes{0},
+    s_save270ZombieWriteUs{0}, s_save270ZombieWriteMaxUs{0},
+    s_save270Reads{0}, s_save270ReadBytes{0}, s_save270ReadUs{0},
+    s_save270LastWriteMs{0};
+std::atomic<int> s_save270CampInFlight{0};
+inline uint64_t Save270NowMs() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+inline void Save270Max(std::atomic<uint64_t> &slot, uint64_t v) {
+    uint64_t prev = slot.load(std::memory_order_relaxed);
+    while (v > prev && !slot.compare_exchange_weak(
+               prev, v, std::memory_order_relaxed)) {}
+}
+inline uint64_t Save270UsSince(std::chrono::steady_clock::time_point t0) {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+}
+// save270 getter for ios_diag.mm (logging only, relaxed loads).
+extern "C" void IOS_SaveDiag270(
+    uint64_t *campQueued, uint64_t *campDone, uint64_t *campFail,
+    uint64_t *campBytes, uint64_t *campQueueCopyUs, uint64_t *campWriteUs,
+    uint64_t *campWriteMaxUs, uint64_t *campQueueCopyMaxUs,
+    uint64_t *zombieWrites, uint64_t *zombieBytes, uint64_t *zombieWriteUs,
+    uint64_t *zombieWriteMaxUs, uint64_t *reads, uint64_t *readBytes,
+    uint64_t *readUs, int64_t *lastWriteAgeSec, int *campInFlight) {
+    auto put = [](uint64_t *d, const std::atomic<uint64_t> &v) {
+        if (d) *d = v.load(std::memory_order_relaxed); };
+    put(campQueued, s_save270CampQueued); put(campDone, s_save270CampDone);
+    put(campFail, s_save270CampFail); put(campBytes, s_save270CampBytes);
+    put(campQueueCopyUs, s_save270CampQueueCopyUs);
+    put(campWriteUs, s_save270CampWriteUs);
+    put(campWriteMaxUs, s_save270CampWriteMaxUs);
+    put(campQueueCopyMaxUs, s_save270CampQueueCopyMaxUs);
+    put(zombieWrites, s_save270ZombieWrites);
+    put(zombieBytes, s_save270ZombieBytes);
+    put(zombieWriteUs, s_save270ZombieWriteUs);
+    put(zombieWriteMaxUs, s_save270ZombieWriteMaxUs);
+    put(reads, s_save270Reads); put(readBytes, s_save270ReadBytes);
+    put(readUs, s_save270ReadUs);
+    if (lastWriteAgeSec) {
+        uint64_t last = s_save270LastWriteMs.load(std::memory_order_relaxed);
+        *lastWriteAgeSec = last ? (int64_t)((Save270NowMs() - last) / 1000)
+                                : -1;
+    }
+    if (campInFlight)
+        *campInFlight = s_save270CampInFlight.load(std::memory_order_relaxed);
+}
 const dvar_s *probe,*automatic,*exitAfterProbe,*probeCount,*deathTest,*restoreTest,*enabled,*saveCycle,*restoreCount,*zombieSaveProbe;
 // Build 214 item109 zombiesave214 probe: lift the upstream zombiemode
 // checkpoint block behind a dvar (default on, private build). Campaign
@@ -63,11 +118,18 @@ std::vector<std::uint8_t> zombieContinueImage; bool zombieSaveQuitPending=false;
 std::vector<std::uint8_t> zombiePendingImage; char zombiePendingMap[64]={};
 void ZombieSaveWriteMain215(){
     if(zombiePendingImage.empty())return;
+    auto save270T0=std::chrono::steady_clock::now(); // save270 timing only
     int h=FS_FOpenFileWrite((char*)"saves/zombie_save.bin"); if(!h){zombiePendingImage.clear();return;}
     char hdr[80]; int n=snprintf(hdr,sizeof(hdr),"BZOMBIE1 %s\n",zombiePendingMap);
     FS_Write(hdr,n,h); FS_Write((char*)zombiePendingImage.data(),(unsigned)zombiePendingImage.size(),h); FS_FCloseFile(h);
     Dvar_SetBoolByName("zombie_save_exists",true);
     Com_Printf(15,"verdict: item=180 name=zombie258 result=ARMED evidence=stage=diskWrite bytes=%u map=%s saveQuit=%d build=258\n",(unsigned)zombiePendingImage.size(),zombiePendingMap,zombieSaveQuitPending?1:0);
+    { uint64_t us=Save270UsSince(save270T0); // save270 counters only
+      s_save270ZombieWrites.fetch_add(1,std::memory_order_relaxed);
+      s_save270ZombieBytes.fetch_add(zombiePendingImage.size(),std::memory_order_relaxed);
+      s_save270ZombieWriteUs.fetch_add(us,std::memory_order_relaxed);
+      Save270Max(s_save270ZombieWriteMaxUs,us);
+      s_save270LastWriteMs.store(Save270NowMs(),std::memory_order_relaxed); }
     zombiePendingImage.clear();
     if(zombieSaveQuitPending){zombieSaveQuitPending=false;Cbuf_AddText(0,"disconnect\n");}
 }
@@ -81,6 +143,7 @@ void ZombieSaveWriteDisk214(const std::vector<std::uint8_t>& image){
     Com_Printf(15,"verdict: item=109 name=zombiesave214 result=ARMED evidence=diskWrite=1 bytes=%u map=%s build=214\n",(unsigned)image.size(),Dvar_GetString("mapname"));
 }
 bool ZombieSaveReadDisk214(std::vector<std::uint8_t>& image,char* mapOut,int mapCap){
+    auto save270T0=std::chrono::steady_clock::now(); // save270 timing only
     // zombie258: direct OS read, FS search rejects loose main/ files (257 log)
     char ospath[512]; snprintf(ospath,sizeof(ospath),"%s/%s/saves/zombie_save.bin",fs_homepath->current.string,fs_gamedir);
     FILE* fp=fopen(ospath,"rb"); if(!fp)return false;
@@ -93,6 +156,10 @@ bool ZombieSaveReadDisk214(std::vector<std::uint8_t>& image,char* mapOut,int map
     int mapLen=(int)(nl-(const char*)all.data())-9; if(mapLen<=0||mapLen>=mapCap)return false;
     memcpy(mapOut,all.data()+9,mapLen); mapOut[mapLen]=0;
     image.assign(all.begin()+(nl-(const char*)all.data())+1,all.end());
+    if(!image.empty()){ // save270 counters only
+      s_save270Reads.fetch_add(1,std::memory_order_relaxed);
+      s_save270ReadBytes.fetch_add(image.size(),std::memory_order_relaxed);
+      s_save270ReadUs.fetch_add(Save270UsSince(save270T0),std::memory_order_relaxed); }
     return !image.empty();
 }
 // crash263: Campaign checkpoints were in-memory only, so the Vorkuta
@@ -116,19 +183,34 @@ void CampaignCheckpointWriteMain263(){
         auto t0=std::chrono::steady_clock::now();
         std::string tmp=dir+"/campaign_checkpoint.bin.tmp266";
         std::string dst=dir+"/campaign_checkpoint.bin";
-        FILE* fp=fopen(tmp.c_str(),"wb"); if(!fp)return;
+        s_save270CampInFlight.fetch_add(1,std::memory_order_relaxed); // save270
+        FILE* fp=fopen(tmp.c_str(),"wb"); if(!fp){s_save270CampFail.fetch_add(1,std::memory_order_relaxed);s_save270CampInFlight.fetch_sub(1,std::memory_order_relaxed);return;}
         char hdr[96]; int n=snprintf(hdr,sizeof(hdr),"BCHECK1 %s %i %i\n",map.c_str(),cid,ctime);
         fwrite(hdr,1,(size_t)n,fp); fwrite(img.data(),1,img.size(),fp); fflush(fp); fclose(fp);
-        rename(tmp.c_str(),dst.c_str());
+        int save270Rename=rename(tmp.c_str(),dst.c_str());
         double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+        { uint64_t us=(uint64_t)(ms*1000.0); // save270 counters only
+          if(save270Rename==0){s_save270CampDone.fetch_add(1,std::memory_order_relaxed);
+            s_save270CampBytes.fetch_add(img.size(),std::memory_order_relaxed);
+            s_save270LastWriteMs.store(Save270NowMs(),std::memory_order_relaxed);}
+          else s_save270CampFail.fetch_add(1,std::memory_order_relaxed);
+          s_save270CampWriteUs.fetch_add(us,std::memory_order_relaxed);
+          Save270Max(s_save270CampWriteMaxUs,us);
+          s_save270CampInFlight.fetch_sub(1,std::memory_order_relaxed); }
         printf("verdict: item=189 name=camp266 result=ARMED evidence=stage=campaignCheckpointDiskWriteBg map=%s id=%i time=%i bytes=%u writeMs=%.1f mainThreadWrite=0 build=266\n",map.c_str(),cid,ctime,(unsigned)img.size(),ms); fflush(stdout);
     }).detach();
 }
 void CampaignCheckpointWriteDisk263(const std::vector<std::uint8_t>& image,int id){
+    auto save270T0=std::chrono::steady_clock::now(); // save270 timing only
     campaignPendingImage=image; snprintf(campaignPendingMap,sizeof(campaignPendingMap),"%s",Dvar_GetString("mapname")); campaignPendingId=id; campaignPendingTime=level.time;
+    { uint64_t us=Save270UsSince(save270T0);
+      s_save270CampQueued.fetch_add(1,std::memory_order_relaxed);
+      s_save270CampQueueCopyUs.fetch_add(us,std::memory_order_relaxed);
+      Save270Max(s_save270CampQueueCopyMaxUs,us); }
     Cbuf_AddText(0,"campaign_checkpoint_write_main\n");
 }
 bool CampaignCheckpointReadDisk263(std::vector<std::uint8_t>& image,char* mapOut,int mapCap,int& idOut,int& timeOut){
+    auto save270T0=std::chrono::steady_clock::now(); // save270 timing only
     char ospath[512]; snprintf(ospath,sizeof(ospath),"%s/%s/saves/campaign_checkpoint.bin",fs_homepath->current.string,fs_gamedir);
     FILE* fp=fopen(ospath,"rb"); if(!fp)return false;
     fseek(fp,0,SEEK_END); long len=ftell(fp); fseek(fp,0,SEEK_SET);
@@ -141,6 +223,10 @@ bool CampaignCheckpointReadDisk263(std::vector<std::uint8_t>& image,char* mapOut
     memcpy(hdr,all.data(),hdrLen); hdr[hdrLen]=0;
     if(sscanf(hdr,"BCHECK1 %63s %i %i",mapOut,&idOut,&timeOut)!=3)return false;
     image.assign(all.begin()+hdrLen+1,all.end());
+    if(!image.empty()){ // save270 counters only
+      s_save270Reads.fetch_add(1,std::memory_order_relaxed);
+      s_save270ReadBytes.fetch_add(image.size(),std::memory_order_relaxed);
+      s_save270ReadUs.fetch_add(Save270UsSince(save270T0),std::memory_order_relaxed); }
     return !image.empty();
 }
 unsigned int started;

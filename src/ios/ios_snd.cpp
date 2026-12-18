@@ -161,6 +161,12 @@ constexpr size_t kRingFrames = 8192;      // ~170 ms at 48 kHz
 int16_t s_ring[kRingFrames * 2];
 std::atomic<size_t> s_ringRead{0};
 std::atomic<size_t> s_ringWrite{0};
+// aud270 (build 270, LOGGING ONLY): true output accounting. Relaxed
+// atomic adds only; render callback does no IO/alloc/lock. The old
+// s_framesPlayed adds requested frames even for emitted silence.
+std::atomic<uint64_t> s_aud270Callbacks{0}, s_aud270Requested{0},
+    s_aud270Got{0}, s_aud270Silence{0}, s_aud270Underruns{0},
+    s_aud270MaxShortfall{0}, s_aud270MixerWaits{0};
 float s_mix[NX_MIX_FRAMES * 2];
 
 // For the periodic report.
@@ -188,6 +194,20 @@ extern "C" void IOS_SndDiag(int *audioUnitUp, uint64_t *played,
         *ringUsed = used;
     }
     if (starved) *starved = s_nStarved;
+}
+// aud270 getter for ios_diag.mm (logging only).
+extern "C" void IOS_SndDiag270(uint64_t *callbacks, uint64_t *requested,
+                               uint64_t *got, uint64_t *silence,
+                               uint64_t *underruns, uint64_t *maxShortfall,
+                               uint64_t *mixerWaits) {
+    auto put = [](uint64_t *dst, const std::atomic<uint64_t> &src) {
+        if (dst) *dst = src.load(std::memory_order_relaxed);
+    };
+    put(callbacks, s_aud270Callbacks); put(requested, s_aud270Requested);
+    put(got, s_aud270Got); put(silence, s_aud270Silence);
+    put(underruns, s_aud270Underruns);
+    put(maxShortfall, s_aud270MaxShortfall);
+    put(mixerWaits, s_aud270MixerWaits);
 }
 
 // Build Q (L4): resume audio after background/foreground or an interruption.
@@ -621,6 +641,19 @@ OSStatus renderCallback(void *, AudioUnitRenderActionFlags *, const AudioTimeSta
     const size_t got = ringRead(out, inNumberFrames);
     if (got < inNumberFrames)
         memset(out + got * 2, 0, (inNumberFrames - got) * 2 * sizeof(int16_t));
+    // aud270: count what was really audible vs silence (atomics only).
+    s_aud270Callbacks.fetch_add(1, std::memory_order_relaxed);
+    s_aud270Requested.fetch_add(inNumberFrames, std::memory_order_relaxed);
+    s_aud270Got.fetch_add(got, std::memory_order_relaxed);
+    if (got < inNumberFrames) {
+        uint64_t shortfall = inNumberFrames - got;
+        s_aud270Silence.fetch_add(shortfall, std::memory_order_relaxed);
+        s_aud270Underruns.fetch_add(1, std::memory_order_relaxed);
+        uint64_t prevMax = s_aud270MaxShortfall.load(std::memory_order_relaxed);
+        while (shortfall > prevMax &&
+               !s_aud270MaxShortfall.compare_exchange_weak(
+                   prevMax, shortfall, std::memory_order_relaxed)) {}
+    }
     s_framesPlayed.fetch_add(inNumberFrames, std::memory_order_relaxed);
     return noErr;
 }
@@ -633,8 +666,10 @@ void *mixerThread(void *)
         size_t written = 0;
         while (written < NX_MIX_FRAMES && !s_quit.load(std::memory_order_relaxed)) {
             written += ringWrite(tmp + written * 2, NX_MIX_FRAMES - written);
-            if (written < NX_MIX_FRAMES)
+            if (written < NX_MIX_FRAMES) {
+                s_aud270MixerWaits.fetch_add(1, std::memory_order_relaxed);
                 usleep(1000);
+            }
         }
         s_outputSubmitted += NX_MIX_FRAMES;
     }

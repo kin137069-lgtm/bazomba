@@ -31,6 +31,7 @@
 #include "ios_texmem.h"
 #include "logmeter268.h" // build 268 log-volume meter, logging only
 #include "memthread269.h" // build 269 mem/thread census, logging only
+#include "audsave270.h" // build 270 aud/save windows, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -155,6 +156,17 @@ void Dvar_SetFloatByName(const char *dvarName, float value);
 extern "C" void IOS_SndDiag(int *audioUnitUp, uint64_t *played,
                             uint64_t *submitted, size_t *ringUsed,
                             unsigned *starved);
+extern "C" void IOS_SndDiag270(uint64_t *callbacks, uint64_t *requested,
+                               uint64_t *got, uint64_t *silence,
+                               uint64_t *underruns, uint64_t *maxShortfall,
+                               uint64_t *mixerWaits);
+extern "C" void IOS_SaveDiag270(
+    uint64_t *campQueued, uint64_t *campDone, uint64_t *campFail,
+    uint64_t *campBytes, uint64_t *campQueueCopyUs, uint64_t *campWriteUs,
+    uint64_t *campWriteMaxUs, uint64_t *campQueueCopyMaxUs,
+    uint64_t *zombieWrites, uint64_t *zombieBytes, uint64_t *zombieWriteUs,
+    uint64_t *zombieWriteMaxUs, uint64_t *reads, uint64_t *readBytes,
+    uint64_t *readUs, int64_t *lastWriteAgeSec, int *campInFlight);
 // fix-11: entity counts from the game (src/game_mp/g_cmds_mp.cpp).
 // total = level.num_entities, actors = live ET_ACTOR entities (zombies
 // in Zombies mode). 0/0 when no level is running.
@@ -1200,6 +1212,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(193, "logmeter268", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 linesBytesByTag=1 window5s=1 topTag=1 selfIncluded=1 build=268");
         IOS_Verdict(194, "mem269", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 fullMemoryDeltas10s=1 mallocZone=1 metalCountedResid=1 growthPerMin=1 largestDeltaDescriptive=1 build=269");
         IOS_Verdict(195, "thread269", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 threadCensus10s=1 runStates=1 top4CpuNameStateCum=1 build=269");
+        IOS_Verdict(196, "aud270", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 trueGotVsSilence10s=1 underruns=1 maxShortfall=1 mixerWaits=1 playedVsExpected48k=1 build=270");
+        IOS_Verdict(197, "save270", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 campQueueCopyWriteTimeline10s=1 zombieWriteMainMs=1 reads=1 lastWriteAgeSec=1 inFlight=1 build=270");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -1442,6 +1456,94 @@ static void DiagMemThread269(uint64_t footprintMB, uint64_t availMB,
         mb, cx, (unsigned)threadCount, s.total, s.running, s.waiting,
         s.stopped, s.uninterruptible, s.halted, s.other, s.idle,
         s.totalCpuPermille / 10.0, top269);
+}
+// AUD270+SAVE270 (build 270, log-system, LOGGING ONLY): one line
+// each per 10 s diag window. aud270 = frames really taken from the
+// ring vs silence emitted on underrun (old played counts silence),
+// underrun callbacks, worst shortfall, mixer ring-full waits, and
+// played vs the 48 kHz expectation. save270 = Campaign checkpoint
+// queue-copy + background write and Zombies main-thread write
+// counts/bytes/durations in the same window plus age of the last
+// write, so a spike window is correlated with or cleared of saves.
+static void DiagAudSave270(void) {
+    char mb[64] = "?"; const char *cx = "menu";
+    Metal_CurrentMapAndContext(mb, sizeof(mb), &cx);
+    double now270 = CFAbsoluteTimeGetCurrent();
+    Aud270Sample cur;
+    int unitUp = 0; uint64_t played = 0, submitted = 0;
+    size_t ringUsed = 0; unsigned starved = 0;
+    IOS_SndDiag(&unitUp, &played, &submitted, &ringUsed, &starved);
+    cur.unitUp = unitUp; cur.played = played; cur.submitted = submitted;
+    cur.ringUsed = ringUsed;
+    IOS_SndDiag270(&cur.callbacks, &cur.requested, &cur.got, &cur.silence,
+                   &cur.underruns, &cur.maxShortfall, &cur.mixerWaits);
+    static Aud270Sample s_prevAud270; static double s_prevAudT270 = 0;
+    double dt270 = s_prevAudT270 ? now270 - s_prevAudT270 : 0;
+    Aud270Delta a = Aud270Compute(s_prevAudT270 ? &s_prevAud270 : nullptr,
+                                  cur, dt270);
+    IOS_DiagNote("aud270: map=%s context=%s windowSec=%.0f havePrev=%d "
+        "reset=%d unitUp=%d callbacks=%llu dCallbacks=%llu "
+        "requested=%llu dRequested=%llu got=%llu dGot=%llu gotPct=%.2f "
+        "silence=%llu dSilence=%llu silencePct=%.2f underruns=%llu "
+        "dUnderruns=%llu underrunPct=%.2f maxShortfall=%llu "
+        "mixerWaits=%llu dMixerWaits=%llu submitted=%llu dSubmitted=%llu "
+        "playedInclSilence=%llu dPlayed=%llu expected48k=%.0f "
+        "playedVsExpectedPct=%.1f ringUsed=%llu ringMs=%.1f "
+        "starvedLegacy=%u shape=%s descriptiveNotCause=1 "
+        "loggingOnly=1 fix=0 build=270",
+        mb, cx, dt270, a.havePrev, a.reset, cur.unitUp,
+        (unsigned long long)cur.callbacks, (unsigned long long)a.dCallbacks,
+        (unsigned long long)cur.requested, (unsigned long long)a.dRequested,
+        (unsigned long long)cur.got, (unsigned long long)a.dGot, a.gotPct,
+        (unsigned long long)cur.silence, (unsigned long long)a.dSilence,
+        a.silencePct, (unsigned long long)cur.underruns,
+        (unsigned long long)a.dUnderruns, a.underrunPct,
+        (unsigned long long)cur.maxShortfall,
+        (unsigned long long)cur.mixerWaits,
+        (unsigned long long)a.dMixerWaits,
+        (unsigned long long)cur.submitted,
+        (unsigned long long)a.dSubmitted,
+        (unsigned long long)cur.played, (unsigned long long)a.dPlayed,
+        a.expectedFrames, a.playedVsExpectedPct,
+        (unsigned long long)cur.ringUsed, a.ringMs, starved, a.shape);
+    s_prevAud270 = cur; s_prevAudT270 = now270;
+
+    Save270Sample sc;
+    IOS_SaveDiag270(&sc.campQueued, &sc.campDone, &sc.campFail,
+                    &sc.campBytes, &sc.campQueueCopyUs, &sc.campWriteUs,
+                    &sc.campWriteMaxUs, &sc.campQueueCopyMaxUs,
+                    &sc.zombieWrites, &sc.zombieBytes, &sc.zombieWriteUs,
+                    &sc.zombieWriteMaxUs, &sc.reads, &sc.readBytes,
+                    &sc.readUs, &sc.lastWriteAgeSec, &sc.campInFlight);
+    static Save270Sample s_prevSave270; static int s_haveSave270 = 0;
+    Save270Delta v = Save270Compute(s_haveSave270 ? &s_prevSave270 : nullptr,
+                                    sc);
+    IOS_DiagNote("save270: map=%s context=%s windowSec=%.0f havePrev=%d "
+        "reset=%d campQueued=%llu dCampQueued=%llu campDone=%llu "
+        "dCampDone=%llu campFail=%llu dCampFail=%llu campBytes=%llu "
+        "dCampBytes=%llu campQueueCopyAvgMs=%.2f campQueueCopyMaxMs=%.2f "
+        "campWriteAvgMs=%.2f campWriteMaxMs=%.2f campInFlight=%d "
+        "zombieWrites=%llu dZombieWrites=%llu zombieBytes=%llu "
+        "dZombieBytes=%llu zombieWriteAvgMs=%.2f zombieWriteMaxMs=%.2f "
+        "reads=%llu dReads=%llu readBytes=%llu dReadBytes=%llu "
+        "readAvgMs=%.2f lastWriteAgeSec=%lld shape=%s "
+        "descriptiveNotCause=1 loggingOnly=1 fix=0 build=270",
+        mb, cx, dt270, v.havePrev, v.reset,
+        (unsigned long long)sc.campQueued, (unsigned long long)v.dCampQueued,
+        (unsigned long long)sc.campDone, (unsigned long long)v.dCampDone,
+        (unsigned long long)sc.campFail, (unsigned long long)v.dCampFail,
+        (unsigned long long)sc.campBytes, (unsigned long long)v.dCampBytes,
+        v.campQueueCopyAvgMs, sc.campQueueCopyMaxUs / 1000.0,
+        v.campWriteAvgMs, sc.campWriteMaxUs / 1000.0, sc.campInFlight,
+        (unsigned long long)sc.zombieWrites,
+        (unsigned long long)v.dZombieWrites,
+        (unsigned long long)sc.zombieBytes,
+        (unsigned long long)v.dZombieBytes, v.zombieWriteAvgMs,
+        sc.zombieWriteMaxUs / 1000.0,
+        (unsigned long long)sc.reads, (unsigned long long)v.dReads,
+        (unsigned long long)sc.readBytes, (unsigned long long)v.dReadBytes,
+        v.readAvgMs, (long long)sc.lastWriteAgeSec, v.shape);
+    s_prevSave270 = sc; s_haveSave270 = 1;
 }
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
@@ -1785,6 +1887,7 @@ void IOS_DiagTick(void) {
         DiagMemThread269(footprintMB, availMB, internalMB, externalMB,
                          internalCompressedMB, purgeableMB, residentMB,
                          virtualMB, regionCount); // build 269 log tools
+        DiagAudSave270(); // build 270 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
