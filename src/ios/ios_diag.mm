@@ -3565,7 +3565,9 @@ static void SampleA11yGk298(void){
  if(UIAccessibilityIsGrayscaleEnabled())mask|=1ull<<6;
  if(UIAccessibilityShouldDifferentiateWithoutColor())mask|=1ull<<7;
  if(UIAccessibilityIsBoldTextEnabled())mask|=1ull<<8;
- if(UIAccessibilityIsLargerTextEnabled())mask|=1ull<<9;
+ if(UIContentSizeCategoryIsAccessibilityCategory(
+  [UIApplication sharedApplication]
+  .preferredContentSizeCategory))mask|=1ull<<9;
  if(UIAccessibilityIsMonoAudioEnabled())mask|=1ull<<10;
  if(UIAccessibilityIsClosedCaptioningEnabled())mask|=1ull<<11;
  if(UIAccessibilityIsShakeToUndoEnabled())mask|=1ull<<12;
