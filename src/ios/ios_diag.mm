@@ -3364,6 +3364,10 @@ static void DiagCapProt294(void){
 static Key295Window s_key295;
 static Motion295Window s_motion295;
 static void SampleKeyMotion295(void){
+ // crash304: key295 SecItemCopyMatching (synchronizable-any, no
+ // keychain-sharing entitlement in BO1.entitlements) disabled at
+ // startup-crash investigation; motion295 kept. Cause unproven.
+ if(0){
  CFTypeRef classes[5]={kSecClassGenericPassword,
   kSecClassInternetPassword,kSecClassCertificate,
   kSecClassKey,kSecClassIdentity};
@@ -3393,6 +3397,7 @@ static void SampleKeyMotion295(void){
   hash^=(uint64_t)(int)st;hash*=1099511628211ULL;}
  Key295Add(s_key295,total,counts[0],counts[1],counts[2],
   counts[3],counts[4],errors,locked,status,hash);
+ } // crash304 key295 disabled
  static CMMotionManager*s_mm295=nil;
  if(!s_mm295)s_mm295=[[CMMotionManager alloc] init];
  int avail=(s_mm295.deviceMotionAvailable?1:0)
@@ -3602,6 +3607,9 @@ static void SampleA11yGk298(void){
  if(cc)while(*cc){sizeHash^=(unsigned char)*cc++;
   sizeHash*=1099511628211ull;}
  A11y298Add(s_a11y298,mask,sizeHash);
+ // crash304: gk298 GKLocalPlayer (no GameCenter entitlement)
+ // disabled; a11y298 kept. Cause unproven.
+ if(0){
  GKLocalPlayer*lp=[GKLocalPlayer localPlayer];
  uint64_t idHash=0;
  if(lp.isAuthenticated){
@@ -3612,6 +3620,7 @@ static void SampleA11yGk298(void){
     idHash*=1099511628211ull;}}}
  Gk298Add(s_gk298,lp.isAuthenticated?1:0,
   lp.isUnderage?1:0,lp.isMultiplayerGamingRestricted?1:0,idHash);
+ } // crash304 gk298 disabled
 }
 static void DiagA11yGk298(void){
  char mb[64]="?"; const char*cx="menu";
@@ -3715,7 +3724,10 @@ static Focus300Window s_focus300;
 static Store300Window s_store300;
 static void SampleFocusStore300(void){
  int auth=0,focused=0;
- if(@available(iOS 15.0,*)){
+ // crash304: focus300 INFocusStatusCenter (no focus-status
+ // entitlement/NSFocusStatusUsageDescription) disabled;
+ // store300 kept. Cause unproven.
+ if(0&&@available(iOS 15.0,*)){
   INFocusStatusCenter*fc=[INFocusStatusCenter defaultCenter];
   auth=(int)fc.authorizationStatus;
   focused=fc.focusStatus.isFocused?1:0;}
@@ -3839,12 +3851,17 @@ static void DiagCallWired301(void){
 static Siri302Window s_siri302;
 static Wallet302Window s_wallet302;
 static void SampleSiriWallet302(void){
+ // crash304: siri302 INPreferences (no NSSiriUsageDescription)
+ // and wallet302 PKPassLibrary passes (no wallet entitlement)
+ // disabled. Cause unproven.
+ if(0){
  Siri302Add(s_siri302,(int)[INPreferences siriAuthorizationStatus]);
  int available=[PKPassLibrary isPassLibraryAvailable]?1:0;
  uint64_t passes=0;
  if(available)passes=(uint64_t)[[[PKPassLibrary alloc] init] passes].count;
  int canAdd=[PKAddPassesViewController canAddPasses]?1:0;
  Wallet302Add(s_wallet302,available,passes,canAdd);
+ } // crash304 siri302+wallet302 disabled
 }
 static void DiagSiriWallet302(void){
  char mb[64]="?"; const char*cx="menu";
@@ -3877,7 +3894,10 @@ static void DiagSiriWallet302(void){
 static Music303Window s_music303;
 static Nfc303Window s_nfc303;
 static void SampleMusicNfc303(void){
- Music303Add(s_music303,(int)[MPMediaLibrary authorizationStatus]);
+ // crash304: music303 MPMediaLibrary (no
+ // NSAppleMusicUsageDescription) disabled; nfc303 kept.
+ // Cause unproven.
+ if(0)Music303Add(s_music303,(int)[MPMediaLibrary authorizationStatus]);
  int tag=[NFCTagReaderSession readingAvailable]?1:0;
  int ndef=[NFCNDEFReaderSession readingAvailable]?1:0;
  Nfc303Add(s_nfc303,tag,ndef);
@@ -4175,36 +4195,57 @@ void IOS_DiagTick(void) {
     // the hogs. Both calls are no-ops until the renderer is registered.
     static int texTick = 0;
     ++texTick;
-    SampleEntPow274(); // build 274 log tools, 2s sample
-    SampleDiskDisp276(); // build 276 log tools, 2s sample
-    SampleProcNet277(); // build 277 log tools, 2s sample
-    SampleClockVm278(); // build 278 log tools, 2s sample
-    SampleFdStall279(); // build 279 log tools, 2s sample
-    SampleArchPort280(); // build 280 log tools, 2s sample
-    SampleZoneReg281(); // build 281 log tools, 2s sample
-    SampleSysAud282(); // build 282 log tools, 2s sample
-    SampleCtrlWin283(); // build 283 log tools, 2s sample
-    SampleDyldAccess284(); // build 284 log tools, 2s sample
-    SampleLocInput285(); // build 285 log tools, 2s sample
-    SampleDevApp286(); // build 286 log tools, 2s sample
-    SamplePasteNotif287(); // build 287 log tools, 2s sample
-    SampleBundleDefaults288(); // build 288 log tools, 2s sample
-    SampleDirsEnv289(); // build 289 log tools, 2s sample
-    SampleMetalLayer290(); // build 290 log tools, 2s sample
-    SamplePermHapt291(); // build 291 log tools, 2s sample
-    SampleSigRlim292(); // build 292 log tools, 2s sample
-    SampleRunloopExc293(); // build 293 log tools, 2s sample
-    SampleCapProt294(); // build 294 log tools, 2s sample
-    SampleKeyMotion295(); // build 295 log tools, 2s sample
-    SampleIoReach296(); // build 296 log tools, 2s sample
-    SampleAuthVoice297(); // build 297 log tools, 2s sample
-    SampleA11yGk298(); // build 298 log tools, 2s sample
-    SampleQosFont299(); // build 299 log tools, 2s sample
-    SampleFocusStore300(); // build 300 log tools, 2s sample
-    SampleCallWired301(); // build 301 log tools, 2s sample
-    SampleSiriWallet302(); // build 302 log tools, 2s sample
-    SampleMusicNfc303(); // build 303 log tools, 2s sample
+    // crash304 (build 304, LOGGING ONLY): startup breadcrumbs.
+    // Build 303 crashed ~1s after launch (SIGSEGV 0x108c30000,
+    // footprint 64MB) after the pipecache line, i.e. inside or
+    // concurrent with this first-tick sample chain; backtrace
+    // was empty, cause UNPROVEN. Each step is named BEFORE it
+    // runs (DiagNote opens/closes per line, so the last crumb
+    // survives a crash) for the first 3 ticks. Entitlement/
+    // usage-description-risk censuses (key295 gk298 focus300
+    // siri302 wallet302 music303) are disabled above; every
+    // guarded system and other log tool is untouched.
+    const int crash304Crumbs = (texTick <= 3);
+    if (crash304Crumbs)
+        IOS_DiagNote("crash304: tick=%d step=sample-chain-begin disabled=key295,gk298,focus300,siri302,wallet302,music303 loggingOnly=1 fix=0 build=304", texTick);
+#define CRASH304_SAMPLE(name, fn) do { \
+    if (crash304Crumbs) IOS_DiagNote("crash304: tick=%d step=%s build=304", texTick, name); \
+    fn(); } while (0)
+    CRASH304_SAMPLE("entpow274", SampleEntPow274);
+    CRASH304_SAMPLE("diskdisp276", SampleDiskDisp276);
+    CRASH304_SAMPLE("procnet277", SampleProcNet277);
+    CRASH304_SAMPLE("clockvm278", SampleClockVm278);
+    CRASH304_SAMPLE("fdstall279", SampleFdStall279);
+    CRASH304_SAMPLE("archport280", SampleArchPort280);
+    CRASH304_SAMPLE("zonereg281", SampleZoneReg281);
+    CRASH304_SAMPLE("sysaud282", SampleSysAud282);
+    CRASH304_SAMPLE("ctrlwin283", SampleCtrlWin283);
+    CRASH304_SAMPLE("dyldaccess284", SampleDyldAccess284);
+    CRASH304_SAMPLE("locinput285", SampleLocInput285);
+    CRASH304_SAMPLE("devapp286", SampleDevApp286);
+    CRASH304_SAMPLE("pastenotif287", SamplePasteNotif287);
+    CRASH304_SAMPLE("bundledefaults288", SampleBundleDefaults288);
+    CRASH304_SAMPLE("dirsenv289", SampleDirsEnv289);
+    CRASH304_SAMPLE("metallayer290", SampleMetalLayer290);
+    CRASH304_SAMPLE("permhapt291", SamplePermHapt291);
+    CRASH304_SAMPLE("sigrlim292", SampleSigRlim292);
+    CRASH304_SAMPLE("runloopexc293", SampleRunloopExc293);
+    CRASH304_SAMPLE("capprot294", SampleCapProt294);
+    CRASH304_SAMPLE("keymotion295", SampleKeyMotion295);
+    CRASH304_SAMPLE("ioreach296", SampleIoReach296);
+    CRASH304_SAMPLE("authvoice297", SampleAuthVoice297);
+    CRASH304_SAMPLE("a11ygk298", SampleA11yGk298);
+    CRASH304_SAMPLE("qosfont299", SampleQosFont299);
+    CRASH304_SAMPLE("focusstore300", SampleFocusStore300);
+    CRASH304_SAMPLE("callwired301", SampleCallWired301);
+    CRASH304_SAMPLE("siriwallet302", SampleSiriWallet302);
+    CRASH304_SAMPLE("musicnfc303", SampleMusicNfc303);
+    if (crash304Crumbs)
+        IOS_DiagNote("crash304: tick=%d step=texmem-summary build=304", texTick);
     IOS_TexMemSummary();
+    if (crash304Crumbs)
+        IOS_DiagNote("crash304: tick=%d step=sample-chain-complete build=304", texTick);
+#undef CRASH304_SAMPLE
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
     // fix-12 (advanced log): textures vanishing / popping in mid-play.
