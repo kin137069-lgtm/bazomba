@@ -1356,6 +1356,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(263, "nfc303", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 nfcAvailabilityCensus10s=1 tagNdefHashFlipsNoSession=1 queriesOnly=1 build=303");
         IOS_Verdict(264, "crash305", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 startupCrumbsSplitSyscpuAudsess282=1 syscpuAudsessSamplingDisabled=1 sixCensusesReenabled=1 causeUnproven=1 build=305");
         IOS_Verdict(265, "crash306", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 censusChainDelayed10s=1 syscpuAudsessReenabled=1 crumbsFirst3CensusRuns=1 causeUnproven=1 build=306");
+        IOS_Verdict(267, "crash307", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 censusChainDelayed10s=1 zonereg281SamplingDisabled=1 mzoneVmregCrumbsSplit=1 crumbsFirst3CensusRuns=1 causeUnproven=1 build=307");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2245,8 +2246,16 @@ static void DiagArchPort280(void){
 }
 // MZONE281+VMREG281 (build 281, LOGGING ONLY): sampled on the 2s diag
 // tick, one line each per 10s window. Reads only; no behaviour change.
+// crash307 (build 307): 306 survived launch to frontend menu with
+// census delayed 10s, then crashed at first census run with last
+// crumb zonereg281 (same as 305). Sampling below is disabled for
+// this test (both mzone281+vmreg281, markers/summaries kept);
+// which sub-step, if either, is unproven. Code inspection: mzone
+// walks malloc_get_all_zones + malloc_zone_statistics per zone
+// (concurrent zone teardown not excluded), vmreg walks
+// vm_region_64 capped 50000; no proven unsafe call.
 static Mzone281Window s_mzone281; static Vmreg281Window s_vmreg281;
-static void SampleZoneReg281(void){
+static void __attribute__((unused)) SampleZoneReg281(void){ // crash307 sampling disabled
  int savedErrno=errno;
  vm_address_t *zones=NULL; unsigned zoneCnt=0;
  if(malloc_get_all_zones(mach_task_self(),NULL,&zones,&zoneCnt)
@@ -4212,14 +4221,14 @@ void IOS_DiagTick(void) {
     double censusElapsed = censusNow - s_censusLaunch;
     const int censusReady = (censusElapsed >= 10.0);
     if (!censusReady)
-        IOS_DiagNote("crash306: tick=%d step=census-deferred elapsed=%.1fs delayUntil=10s loggingOnly=1 fix=0 build=306", texTick, censusElapsed);
+        IOS_DiagNote("crash307: tick=%d step=census-deferred elapsed=%.1fs delayUntil=10s loggingOnly=1 fix=0 build=307", texTick, censusElapsed);
     const int crash304Crumbs = censusReady && (s_censusRuns < 3);
     if (censusReady) ++s_censusRuns;
     if (crash304Crumbs)
-        IOS_DiagNote("crash306: tick=%d run=%d elapsed=%.1fs step=sample-chain-begin reenabled=syscpu282,audsess282 loggingOnly=1 fix=0 build=306", texTick, s_censusRuns, censusElapsed);
+        IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=sample-chain-begin disabled=mzone281,vmreg281 loggingOnly=1 fix=0 build=307", texTick, s_censusRuns, censusElapsed);
 #define CRASH304_SAMPLE(name, fn) do { \
     if (censusReady) { \
-      if (crash304Crumbs) IOS_DiagNote("crash306: tick=%d run=%d elapsed=%.1fs step=%s build=306", texTick, s_censusRuns, censusElapsed, name); \
+      if (crash304Crumbs) IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=%s build=307", texTick, s_censusRuns, censusElapsed, name); \
       fn(); } } while (0)
     CRASH304_SAMPLE("entpow274", SampleEntPow274);
     CRASH304_SAMPLE("diskdisp276", SampleDiskDisp276);
@@ -4227,7 +4236,10 @@ void IOS_DiagTick(void) {
     CRASH304_SAMPLE("clockvm278", SampleClockVm278);
     CRASH304_SAMPLE("fdstall279", SampleFdStall279);
     CRASH304_SAMPLE("archport280", SampleArchPort280);
-    CRASH304_SAMPLE("zonereg281", SampleZoneReg281);
+    // crash307: zonereg281 sampling disabled (see above); crumbs
+    // split so mzone281/vmreg281 order stays visible in logs.
+    if (censusReady && crash304Crumbs) IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=mzone281-disabled build=307", texTick, s_censusRuns, censusElapsed);
+    if (censusReady && crash304Crumbs) IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=vmreg281-disabled build=307", texTick, s_censusRuns, censusElapsed);
     CRASH304_SAMPLE("syscpu282", SampleSysCpu282);
     CRASH304_SAMPLE("audsess282", SampleAudSess282);
     CRASH304_SAMPLE("ctrlwin283", SampleCtrlWin283);
@@ -4252,10 +4264,10 @@ void IOS_DiagTick(void) {
     CRASH304_SAMPLE("siriwallet302", SampleSiriWallet302);
     CRASH304_SAMPLE("musicnfc303", SampleMusicNfc303);
     if (crash304Crumbs)
-        IOS_DiagNote("crash306: tick=%d run=%d elapsed=%.1fs step=texmem-summary build=306", texTick, s_censusRuns, censusElapsed);
+        IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=texmem-summary build=307", texTick, s_censusRuns, censusElapsed);
     IOS_TexMemSummary();
     if (crash304Crumbs)
-        IOS_DiagNote("crash306: tick=%d run=%d elapsed=%.1fs step=sample-chain-complete build=306", texTick, s_censusRuns, censusElapsed);
+        IOS_DiagNote("crash307: tick=%d run=%d elapsed=%.1fs step=sample-chain-complete build=307", texTick, s_censusRuns, censusElapsed);
 #undef CRASH304_SAMPLE
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
