@@ -145,10 +145,13 @@ static void IOS_AimUntoggle(const char *ev){ if(s_aimMode==1)s_aimMode=0; s_aimA
 extern "C" int IOS_AimScopeWithFire(void){return s_aimMode==2;}
 extern "C" void IOS_SetAimScopeWithFire(int on){s_aimMode=on?2:0;s_aimActive=0;s_aimPendingClickMs=0;}
 static int s_carMode=0;
+static int s_motorMode=0; /*motor263: motorcycle scene only*/
+extern "C" void IOS_MoveStick(float *x, float *y);
 /*visual: 3 auto+active(red bright) 1 auto armed(red) 2 toggle/held(teal bright) 0 off*/
 extern "C" int IOS_AimVisualState(void){ if(s_carMode)return s_aimButtonHeld?2:0; if(s_aimMode==2)return (s_aimActive||s_aimButtonHeld)?3:1; return (s_aimActive||s_aimButtonHeld)?2:0; }
 extern "C" int IOS_CarMode(void){return s_carMode;}
 extern "C" void IOS_SetCarMode(int on){s_carMode=on?1:0;if(on){s_aimButtonHeld=0;s_aimPendingClickMs=0;}}
+extern "C" void IOS_SetMotorMode(int on){s_motorMode=on?1:0;}
 static void IOS_AimApplySingleClick(void){
  if(s_aimMode==2){IOS_AimLog("auto-single-ignored");return;} /*auto exits only double tap*/
  if(s_aimMode==1||s_aimActive){s_aimMode=0;s_aimActive=0;IOS_AimLog("click-untoggle");}
@@ -170,6 +173,19 @@ extern "C" void IOS_SetAimButtonHeld(int held){
  s_aimLastClickMs=now;s_aimPendingClickMs=now;IOS_AimLog("click-pending");
 }
 extern "C" int IOS_AimHeld(void){
+ if(s_motorMode){
+  /*motor263: proven cause - motorcycle throttle reads only +gas
+    (left trigger = AIM button); analog forwardmove only steers.
+    Analog forward past threshold holds same left-trigger gas, so
+    analog alone accelerates full throttle. Motor scene only; car
+    GAS/BRAKE and foot AIM untouched. Left/right still steers.*/
+  float mx=0,my=0; IOS_MoveStick(&mx,&my);
+  int gas=(s_aimButtonHeld||my>0.25f)?1:0;
+  static int s_lastMotorGas=-1;
+  if(gas!=s_lastMotorGas){s_lastMotorGas=gas;
+   printf("verdict: item=189 name=motor263 result=ARMED evidence=gas=%d aimHeld=%d moveX=%.2f moveY=%.2f threshold=0.25 analogAloneAccelerates=1 fixClaimed=0 build=263-motor\n",gas,s_aimButtonHeld,mx,my);fflush(stdout);}
+  return gas;
+ }
  if(s_carMode)return s_aimButtonHeld;
  if(s_aimPendingClickMs&&!s_aimButtonHeld&&Sys_Milliseconds()-s_aimPendingClickMs>220){s_aimPendingClickMs=0;s_aimLastClickMs=0;IOS_AimApplySingleClick();}
  return (s_aimActive||s_aimButtonHeld)?1:0;

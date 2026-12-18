@@ -2488,6 +2488,7 @@ extern "C" int IOS_RunProbeState179(int localClientNum, int *weaponState,
                                     int *sprintCooldown, int *sprintMaxLength,
                                     int *maxSprintTime, int *pmType);
 extern "C" void IOS_SetCarMode(int on);
+extern "C" void IOS_SetMotorMode(int on); // motor263
 extern "C" int IOS_CarMode(void);
 // 6h round: sprint key state for the runbind verification log below.
 // playersKb is defined in src/client_mp/cl_input_mp.cpp as
@@ -2805,6 +2806,7 @@ static void IOS_UpdateButtonVisibility(int force) {
     int drivingMotor264 = driving ? CG_DrivingMotorcycle264(0) : 0;
     int labelState264 = !driving ? 0 : (drivingMotor264 ? 2 : 1);
     IOS_SetCarMode(driving);
+    IOS_SetMotorMode(drivingMotor264); // motor263 analog gas, motor only
     int shown = loading ? 2 : (driving ? 3 : gameplay);
     // Build 251 item168 cutctl251: Cuba interstitial only. Do NOT flip
     // menu/gameplay/loading/shown (249 did, sensitivity/textures broke,
