@@ -65,6 +65,7 @@ extern "C" void IOS_Crumb200(int,int);
 
 #include "metal_internal.h"
 #include "dropcause245.h" // build 245 cause logging only
+#include "flight267.h" // build 267 flight recorder, logging only
 extern "C" void Metal_Encode192Counts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*); // DROP245
 #include <ios/ios_diag.h> // Phase 2: IOS_DiagSummary (both-log 1/s summaries)
 
@@ -5373,6 +5374,20 @@ extern "C" void Metal_Drop203Counts(unsigned *total, unsigned *coalesced) {
     if (total) *total = s_dropTotal203.load(std::memory_order_relaxed);
     if (coalesced) *coalesced = s_dropCoalesced203.load(std::memory_order_relaxed);
 }
+// FLIGHT267: ring + counters. Touched only from
+// Metal_NoteFramePresented (same thread assumption the existing
+// unguarded s_last*203 statics already make); counters atomic so
+// the diag tick can read them from its own thread.
+static Flight267Ring s_flight267;
+static std::atomic<unsigned> s_flightSpikes267{0}, s_flightDumps267{0},
+                             s_flightSuppressed267{0};
+extern "C" void Metal_Flight267Counts(unsigned *spikes, unsigned *dumps,
+                                      unsigned *suppressed) {
+    if (spikes) *spikes = s_flightSpikes267.load(std::memory_order_relaxed);
+    if (dumps) *dumps = s_flightDumps267.load(std::memory_order_relaxed);
+    if (suppressed)
+        *suppressed = s_flightSuppressed267.load(std::memory_order_relaxed);
+}
 void Metal_NoteFramePresented(void)
 {
     s_presentedFrames.fetch_add(1, std::memory_order_acq_rel);
@@ -5400,6 +5415,85 @@ void Metal_NoteFramePresented(void)
     uint64_t drawUs245 = g_logDrawableWaitUs245.load(std::memory_order_relaxed);
     uint64_t serUs245 = g_logSerializeUsTotal.load(std::memory_order_relaxed);
     uint64_t addUs245 = Metal_ArchiveAddUs245();
+    // FLIGHT267 push: every presented frame, stores only (no IO,
+    // no alloc, no lock). Thermal/footprint cached at 1 Hz so the
+    // frame path never calls into NSProcessInfo per frame.
+    {
+        static double s_flightCacheAt267 = 0, s_flightDumpAt267 = 0;
+        static int s_flightThermal267 = -1;
+        static unsigned s_flightFootprint267 = 0;
+        if (now203 - s_flightCacheAt267 >= 1.0) {
+            s_flightCacheAt267 = now203;
+            s_flightThermal267 =
+                (int)[NSProcessInfo processInfo].thermalState;
+            unsigned long long fp267 = 0, av267 = 0, cp267 = 0;
+            IOS_DiagMemSnapshot245(&fp267, &av267, &cp267);
+            s_flightFootprint267 = (unsigned)fp267;
+        }
+        if (intervalMs > 0) {
+            Flight267Sample fs267;
+            fs267.intervalMs = (float)intervalMs;
+            fs267.draws = s_lastFrameDraws;
+            fs267.asyncPend =
+                s_pipeAsyncPending202.load(std::memory_order_relaxed);
+            fs267.pipeMs = (buildUs203 - s_lastBuildUs203) / 1000.0f;
+            fs267.shaderMs = (shaderUs203 - s_lastShaderUs203) / 1000.0f;
+            fs267.waitMs = (waitUs203 - s_lastWaitUs203) / 1000.0f;
+            fs267.thermal = s_flightThermal267;
+            fs267.footprintMB = s_flightFootprint267;
+            s_flight267.Push(fs267);
+            if (intervalMs > 50.0 && intervalMs <= 2000.0) {
+                s_flightSpikes267.fetch_add(1, std::memory_order_relaxed);
+                if (now203 - s_flightDumpAt267 < 10.0) {
+                    s_flightSuppressed267.fetch_add(
+                        1, std::memory_order_relaxed);
+                } else {
+                    s_flightDumpAt267 = now203;
+                    s_flightDumps267.fetch_add(1,
+                                               std::memory_order_relaxed);
+                    Flight267Summary sum267 = s_flight267.SummarizePrior();
+                    char seq267[96] = "";
+                    unsigned total267 = s_flight267.Count();
+                    unsigned from267 = total267 > 13 ? total267 - 13 : 0;
+                    for (unsigned i267 = from267; i267 + 1 < total267;
+                         ++i267) {
+                        char one267[16];
+                        snprintf(one267, sizeof(one267), "%s%d",
+                                 i267 > from267 ? "," : "",
+                                 (int)(s_flight267.At(i267).intervalMs +
+                                       0.5f));
+                        strncat(seq267, one267,
+                                sizeof(seq267) - strlen(seq267) - 1);
+                    }
+                    char map267[64] = "?"; const char *ctx267 = "menu";
+                    Metal_CurrentMapAndContext(map267, sizeof(map267),
+                                               &ctx267);
+                    IOS_DiagNote(
+                        "flight267: spikeMs=%.1f shape=%s map=%s context=%s "
+                        "priorFrames=%u priorMeanMs=%.1f priorP95Ms=%.1f "
+                        "priorMaxMs=%.1f firstHalfMs=%.1f secondHalfMs=%.1f "
+                        "drawsMax=%u asyncPendMax=%u pipeSumMs=%.0f "
+                        "shaderSumMs=%.0f waitSumMs=%.0f thermalMin=%d "
+                        "thermalMax=%d thermalHot=%u footprintDeltaMB=%d "
+                        "last12Ms=%s spikes=%u dumps=%u suppressed=%u "
+                        "loggingOnly=1 fix=0 build=267",
+                        intervalMs, sum267.shape, map267, ctx267,
+                        sum267.count, sum267.meanMs, sum267.p95Ms,
+                        sum267.maxMs, sum267.firstHalfMeanMs,
+                        sum267.secondHalfMeanMs, sum267.drawsMax,
+                        sum267.asyncPendMax, sum267.pipeSumMs,
+                        sum267.shaderSumMs, sum267.waitSumMs,
+                        sum267.thermalMin, sum267.thermalMax,
+                        sum267.thermalHotCount, sum267.footprintDeltaMB,
+                        seq267,
+                        s_flightSpikes267.load(std::memory_order_relaxed),
+                        s_flightDumps267.load(std::memory_order_relaxed),
+                        s_flightSuppressed267.load(
+                            std::memory_order_relaxed));
+                }
+            }
+        }
+    }
     unsigned mid245 = s_midgameBuilds.load(std::memory_order_relaxed);
     unsigned pass245 = 0, blit245 = 0, encDummy245 = 0;
     Metal_Encode192Counts(&pass245, &blit245, &encDummy245, &encDummy245,

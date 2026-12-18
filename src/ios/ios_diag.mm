@@ -50,6 +50,7 @@ extern "C" void Metal_Replay201Counts(unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Dips202Counts(unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Dips203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Drop203Counts(unsigned*,unsigned*);
+extern "C" void Metal_Flight267Counts(unsigned*,unsigned*,unsigned*);
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
@@ -1126,6 +1127,9 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(97, "dips203", "ARMED", "asyncConcCap2=1 asyncUtilityQoS=1 journalAllTuples=1 doneDrainLru=1 maxConc=%u maxPend=%u qualityCut=0 presentSkip=0 build=211", maxConc203, maxPend203);
         IOS_Verdict(98, "droplog203", "ARMED", "everyDropOver25ms=1 causeClassified=1 coalesce10PerSec=1 dropTotal=%u build=211", dropTotal203);
         IOS_Verdict(156, "dropcause245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 measuredPhasesOnly=1 drawsNeverCause=1 asyncNeverCause=1 unexplainedShown=1 dropCause245Total=%u build=245", dcTotal245);
+        { unsigned fSp267=0,fDu267=0,fSu267=0;
+          Metal_Flight267Counts(&fSp267,&fDu267,&fSu267);
+          IOS_Verdict(191, "flight267", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 ring240=1 priorWindow=1 shapeDescriptiveNotCause=1 dumpMax1Per10s=1 spikes=%u dumps=%u suppressed=%u build=267", fSp267, fDu267, fSu267); }
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
