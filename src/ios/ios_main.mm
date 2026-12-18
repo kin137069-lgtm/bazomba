@@ -2476,6 +2476,7 @@ extern "C" void IOS_SndResume(void);
 // plays while the Notification Center / Control Center is open.
 extern "C" void IOS_SndPause(void);
 extern "C" int CG_IsDrivingVehicle(int localClientNum);
+extern "C" int CG_DrivingMotorcycle264(int localClientNum); // label264
 extern "C" int IOS_RunProbeState(int localClientNum, float *speed,
                                  int *pmFlags, int *sprintBtnUpReq,
                                  int *lastSprintStart, int *lastSprintEnd,
@@ -2799,6 +2800,10 @@ static void IOS_UpdateButtonVisibility(int force) {
     // (CG_IsDrivingVehicle / IOS_SetCarMode / IOS_CarMode are declared
     // extern "C" at file scope above.)
     int driving = (!loading && gameplay) ? CG_IsDrivingVehicle(0) : 0;
+    // Build 264 label264: motor escape (motorcycle_player) gets normal
+    // FIRE/AIM names; GAS/BRAKE names stay car scene only. Names only.
+    int drivingMotor264 = driving ? CG_DrivingMotorcycle264(0) : 0;
+    int labelState264 = !driving ? 0 : (drivingMotor264 ? 2 : 1);
     IOS_SetCarMode(driving);
     int shown = loading ? 2 : (driving ? 3 : gameplay);
     // Build 251 item168 cutctl251: Cuba interstitial only. Do NOT flip
@@ -2855,34 +2860,37 @@ static void IOS_UpdateButtonVisibility(int force) {
         }
     }
     static int s_lastCuba251 = -1;
-    if (!force && shown == s_lastShown && cuba251 == s_lastCuba251) return;
+    static int s_lastLabel264 = -1;
+    if (!force && shown == s_lastShown && cuba251 == s_lastCuba251
+        && labelState264 == s_lastLabel264) return;
     s_lastCuba251 = cuba251;
     // Build 264 item188 label264: Hamza motor escape — analog moves and
-    // accelerates, shot button shoots, so its name stays exactly the
-    // normal gameplay name FIRE (not GAS); brake button name back to
-    // normal AIM (not BRAKE). Names only: IOS_SetCarMode(driving) above
-    // and every button action/hold are untouched, analog accelerate
-    // unchanged. Set the normal names on both transitions so no stale
-    // GAS/BRAKE label can survive.
-    static int s_lastCarMode = 0;
-    if (driving && !s_lastCarMode) {
-        if (s_fireButton) [s_fireButton setTitle:@"FIRE"];
-        if (s_aimButton) [s_aimButton setTitle:@"AIM"];
+    // accelerates, shot button shoots, so on the motor its name is
+    // exactly the normal gameplay name FIRE and the other button is
+    // normal AIM. GAS/BRAKE names stay car scene only (labelState264
+    // 1=car, 2=motor, 0=foot). Names only: IOS_SetCarMode(driving)
+    // above and every button action/hold are untouched, analog
+    // accelerate unchanged.
+    if (labelState264 != s_lastLabel264) {
+        const char *stage264 = labelState264 == 1 ? "carEnter"
+                             : labelState264 == 2 ? "motorEnter" : "foot";
+        if (labelState264 == 1) {
+            if (s_fireButton) [s_fireButton setTitle:@"GAS"];
+            if (s_aimButton) [s_aimButton setTitle:@"BRAKE"];
+        } else {
+            if (s_fireButton) [s_fireButton setTitle:@"FIRE"];
+            if (s_aimButton) [s_aimButton setTitle:@"AIM"];
+        }
         IOS_Verdict(188, "label264", "ARMED",
-            "stage=carEnter fireLabel=FIRE aimLabel=AIM namesOnly=1 build=264");
-        IOS_DiagNote("carctl: controls=car label264 names=FIRE/AIM");
-        printf("bazomba controls: car mode label264 (names FIRE/AIM)\n");
-        fflush(stdout);
-    } else if (!driving && s_lastCarMode) {
-        if (s_fireButton) [s_fireButton setTitle:@"FIRE"];
-        if (s_aimButton) [s_aimButton setTitle:@"AIM"];
-        IOS_Verdict(188, "label264", "ARMED",
-            "stage=carExit fireLabel=FIRE aimLabel=AIM namesOnly=1 build=264");
-        IOS_DiagNote("carctl: driving=0 controls=foot label264 names=FIRE/AIM");
-        printf("bazomba controls: back on foot label264 (names FIRE/AIM)\n");
+            "stage=%s fireLabel=%s aimLabel=%s namesOnly=1 build=264",
+            stage264, labelState264 == 1 ? "GAS" : "FIRE",
+            labelState264 == 1 ? "BRAKE" : "AIM");
+        IOS_DiagNote("carctl: label264 stage=%s names=%s/%s", stage264,
+                     labelState264 == 1 ? "GAS" : "FIRE",
+                     labelState264 == 1 ? "BRAKE" : "AIM");
         fflush(stdout);
     }
-    s_lastCarMode = driving;
+    s_lastLabel264 = labelState264;
     s_lastShown = shown;
     // fix-17: per-button hide — a button the player hid in edit mode
     // stays hidden in gameplay (BO1ButtonHidden). Hidden buttons still

@@ -557,6 +557,27 @@ extern "C" int CG_IsDrivingVehicle(int localClientNum)
     return ((ps->eFlags & 0x4000) != 0 && ps->viewlocked_entNum != 1023 && !ps->vehiclePos) ? 1 : 0;
 }
 
+// Build 264 label264: 1 only when the driven vehicle is the motor
+// (vehicle_info name "motorcycle_player", the same name
+// CG_UpdateVehicleBindings special-cases above). Read-only; the iOS
+// touch layer uses it for button NAMES only (motor = normal FIRE/AIM,
+// car scene keeps GAS/BRAKE). No binding/action change.
+extern "C" int CG_DrivingMotorcycle264(int localClientNum)
+{
+    if (!CG_IsDrivingVehicle(localClientNum))
+        return 0;
+    cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    playerState_s *ps = &cgameGlob->predictedPlayerState;
+    centity_s *vehicle = CG_GetEntity(localClientNum, ps->viewlocked_entNum);
+    if (!vehicle)
+        return 0;
+    const vehicle_info_t *info =
+        CG_GetVehicleInfo(vehicle->nextState.vehicleState.vehicleInfoIndex);
+    if (!info || !info->name)
+        return 0;
+    return !I_strcmp(info->name, "motorcycle_player") ? 1 : 0;
+}
+
 // RUNPROBE (log-only): predicted player sprint state for the iOS RUN
 // discriminating log (ios_main.mm runbind). Returns 0 with no snapshot.
 // speed = horizontal velocity magnitude; pm_flags reported raw so no
