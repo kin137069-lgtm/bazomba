@@ -2179,11 +2179,11 @@ static void SampleZoneReg281(void){
   const uint64_t page=(uint64_t)vm_page_size;
   while(regions<50000){
    vm_size_t size=0;
-   vm_region_extended_info_data_64_t info;
-   mach_msg_type_number_t cnt=VM_REGION_EXTENDED_INFO_COUNT_64;
+   vm_region_extended_info_data_t info;
+   mach_msg_type_number_t cnt=VM_REGION_EXTENDED_INFO_COUNT;
    mach_port_t objectName=MACH_PORT_NULL;
    kern_return_t kr=vm_region_64(mach_task_self(),&addr,&size,
-    VM_REGION_EXTENDED_INFO_64,(vm_region_info_64_t)&info,&cnt,
+    VM_REGION_EXTENDED_INFO,(vm_region_info_64_t)&info,&cnt,
     &objectName);
    if(objectName!=MACH_PORT_NULL)
     mach_port_deallocate(mach_task_self(),objectName);
