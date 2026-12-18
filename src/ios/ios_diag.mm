@@ -61,6 +61,8 @@
 #include "bundledefaults288.h" // build 288 bundle/defaults windows, logging only
 #include "direnv289.h" // build 289 dirs/env windows, logging only
 #include "metallayer290.h" // build 290 metal/layer windows, logging only
+#include "permhapt291.h" // build 291 perm/hapt windows, logging only
+#import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
@@ -1290,6 +1292,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(235, "env289", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 processEnvCensus10s=1 envKeySetHashDyldCountArgsCpuMemNoKeysValues=1 readsOnly=1 build=289");
         IOS_Verdict(236, "metal290", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 metalDeviceCensus10s=1 workingSetFamilyLimitsHashFlipsNoNames=1 readsOnlyExistingDevice=1 build=290");
         IOS_Verdict(237, "layer290", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 metalLayerCensus10s=1 drawablePoolSyncSizeHiddenConfigFlips=1 readsOnlyCappedWalk=1 build=290");
+        IOS_Verdict(238, "perm291", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 permCensus10s=1 cameraMicAuthFlipsDevicePresenceNoRequest=1 readsOnly=1 build=291");
+        IOS_Verdict(239, "hapt291", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 hapticsCapabilityCensus10s=1 supportsHapticsAudioMaskFlipsNoEngine=1 readsOnly=1 build=291");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3036,6 +3040,68 @@ static void DiagMetalLayer290(void){
  s_layer290=Layer290Window();
 }
 
+// PERM291+HAPT291 (build 291, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Authorization and
+// capability reads only; nothing is requested, created or started.
+static Perm291Window s_perm291;
+static Hapt291Window s_hapt291;
+static void SamplePermHapt291(void){
+ int savedErrno=errno;
+ @try{
+  int vAuth=(int)[AVCaptureDevice
+   authorizationStatusForMediaType:AVMediaTypeVideo];
+  int aAuth=(int)[AVCaptureDevice
+   authorizationStatusForMediaType:AVMediaTypeAudio];
+  AVCaptureDevice *vd=[AVCaptureDevice
+   defaultDeviceWithMediaType:AVMediaTypeVideo];
+  AVCaptureDevice *ad=[AVCaptureDevice
+   defaultDeviceWithMediaType:AVMediaTypeAudio];
+  Perm291Add(s_perm291,vAuth,aAuth,vd?1:0,ad?1:0,
+   (vd&&[vd hasTorch])?1:0,(vd&&[vd hasFlash])?1:0);
+ }@catch(id e){}
+ @try{
+  CHHapticDeviceCapability *cap=
+   [CHHapticEngine capabilitiesForHardware];
+  Hapt291Add(s_hapt291,
+   (cap&&[cap supportsHaptics])?1:0,
+   (cap&&[cap supportsAudio])?1:0);
+ }@catch(id e){}
+ errno=savedErrno;
+}
+static void DiagPermHapt291(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Perm291Summary a=Perm291Summarize(s_perm291);
+ IOS_DiagNote("perm291: map=%s context=%s samples=%llu videoAuth=%d audioAuth=%d videoAuthFlips=%llu audioAuthFlips=%llu videoNotDeterminedSamples=%llu videoRestrictedSamples=%llu videoDeniedSamples=%llu videoAuthorizedSamples=%llu audioNotDeterminedSamples=%llu audioRestrictedSamples=%llu audioDeniedSamples=%llu audioAuthorizedSamples=%llu videoDeviceSamples=%llu audioDeviceSamples=%llu torchSamples=%llu flashSamples=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=291",
+  mb,cx,(unsigned long long)s_perm291.samples,
+  s_perm291.videoAuthLast,s_perm291.audioAuthLast,
+  (unsigned long long)s_perm291.videoAuthFlips,
+  (unsigned long long)s_perm291.audioAuthFlips,
+  (unsigned long long)s_perm291.videoNotDeterminedSamples,
+  (unsigned long long)s_perm291.videoRestrictedSamples,
+  (unsigned long long)s_perm291.videoDeniedSamples,
+  (unsigned long long)s_perm291.videoAuthorizedSamples,
+  (unsigned long long)s_perm291.audioNotDeterminedSamples,
+  (unsigned long long)s_perm291.audioRestrictedSamples,
+  (unsigned long long)s_perm291.audioDeniedSamples,
+  (unsigned long long)s_perm291.audioAuthorizedSamples,
+  (unsigned long long)s_perm291.videoDeviceSamples,
+  (unsigned long long)s_perm291.audioDeviceSamples,
+  (unsigned long long)s_perm291.torchSamples,
+  (unsigned long long)s_perm291.flashSamples,a.shape);
+ s_perm291=Perm291Window();
+ Hapt291Summary q=Hapt291Summarize(s_hapt291);
+ IOS_DiagNote("hapt291: map=%s context=%s samples=%llu hapticsSamples=%llu audioSamples=%llu bothSamples=%llu neitherSamples=%llu mask=%d maskFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=291",
+  mb,cx,(unsigned long long)s_hapt291.samples,
+  (unsigned long long)s_hapt291.hapticsSamples,
+  (unsigned long long)s_hapt291.audioSamples,
+  (unsigned long long)s_hapt291.bothSamples,
+  (unsigned long long)s_hapt291.neitherSamples,
+  s_hapt291.maskLast,
+  (unsigned long long)s_hapt291.maskFlips,q.shape);
+ s_hapt291=Hapt291Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3322,6 +3388,7 @@ void IOS_DiagTick(void) {
     SampleBundleDefaults288(); // build 288 log tools, 2s sample
     SampleDirsEnv289(); // build 289 log tools, 2s sample
     SampleMetalLayer290(); // build 290 log tools, 2s sample
+    SamplePermHapt291(); // build 291 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3415,6 +3482,7 @@ void IOS_DiagTick(void) {
         DiagBundleDefaults288(); // build 288 log tools
         DiagDirsEnv289(); // build 289 log tools
         DiagMetalLayer290(); // build 290 log tools
+        DiagPermHapt291(); // build 291 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
