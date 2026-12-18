@@ -81,6 +81,7 @@ extern "C" void IOS_BgCounterInc(int);
 //   Metal_TextureEnsureGPU .......... metal_texture.mm (create a texture's GPU texture)
 MetalSurface *Metal_BackbufferSurface(MetalDeviceState *state);
 extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
+extern "C" int IOS_AppInactive262(void); // nc262/nc265 (ios_main.mm)
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
 void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffer> cb); // PHASE190
 bool Metal_TextureEnsureGPU(MetalTexture *tex);
@@ -564,7 +565,15 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
     // into or out of, and the next foreground frame re-resolves from a
     // real drawable. Foreground is untouched: an unresolved texture
     // in the foreground still logs and fails exactly as before.
-    if (IOS_AppInBackground()
+    // nc265 (build 264 logs kisakblack-9c1b4ebb/ios-diag-1c1cee92):
+    // nc262 extended the drawable-acquire gate to resignActive
+    // (Notification Center) but this no-op still checked background
+    // only, so a paused-menu backbuffer resolve during NC hit
+    // srcTex=nil -> D3DERR_INVALIDCALL -> Com_ERROR rb_backend:1352
+    // SYS ERROR crash. Inactive is the same occluded state: extend
+    // the exact no-op to IOS_AppInactive262. Active foreground
+    // behaviour is byte-for-byte the old path.
+    if ((IOS_AppInBackground() || IOS_AppInactive262())
         && (srcSurf == Metal_BackbufferSurface(state)
             || dstSurf == Metal_BackbufferSurface(state))) {
         static unsigned s_stretchBgSkipped = 0;
@@ -573,8 +582,10 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
         double nowSec = CFAbsoluteTimeGetCurrent();
         if (nowSec - s_stretchBgLastLog >= 1.0) {
             s_stretchBgLastLog = nowSec;
-            Metal_Log("stretchbg: skipped-background count=%u srcBB=%d dstBB=%d fmt=%u %ux%u (no presented frame; no-op success)",
+            Metal_Log("nc265 stretchbg: skipped-occluded count=%u inactive=%d background=%d srcBB=%d dstBB=%d fmt=%u %ux%u (no presented frame; no-op success) build=265",
                       s_stretchBgSkipped,
+                      IOS_AppInactive262() ? 1 : 0,
+                      IOS_AppInBackground() ? 1 : 0,
                       srcSurf == Metal_BackbufferSurface(state) ? 1 : 0,
                       dstSurf == Metal_BackbufferSurface(state) ? 1 : 0,
                       unsigned(srcSurf->format), srcSurf->width, srcSurf->height);
@@ -679,8 +690,9 @@ HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3D
     // caller (rb_backend.cpp:3129). While backgrounded with the
     // backbuffer placeholder as source there is no presented frame to
     // read back — succeed as a no-op instead of failing fatally.
-    // Foreground behaviour unchanged.
-    if (srcSurf && IOS_AppInBackground()
+    // Foreground behaviour unchanged. nc265: same extension to
+    // resignActive-inactive as StretchRect above (nc262 gate).
+    if (srcSurf && (IOS_AppInBackground() || IOS_AppInactive262())
         && srcSurf == Metal_BackbufferSurface(state)) {
         static unsigned s_grtdBgSkipped = 0;
         static double s_grtdBgLastLog = 0;
@@ -688,8 +700,10 @@ HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3D
         double nowSec = CFAbsoluteTimeGetCurrent();
         if (nowSec - s_grtdBgLastLog >= 1.0) {
             s_grtdBgLastLog = nowSec;
-            Metal_Log("stretchbg: GetRenderTargetData skipped-background count=%u (no presented frame; no-op success)",
-                      s_grtdBgSkipped);
+            Metal_Log("nc265 stretchbg: GetRenderTargetData skipped-occluded count=%u inactive=%d background=%d (no presented frame; no-op success) build=265",
+                      s_grtdBgSkipped,
+                      IOS_AppInactive262() ? 1 : 0,
+                      IOS_AppInBackground() ? 1 : 0);
         }
         return D3D_OK;
     }
