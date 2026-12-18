@@ -299,7 +299,6 @@ target_link_libraries(${BIN_NAME} PRIVATE
     "-framework PassKit" # build 302 wallet302 query only
     "-framework MediaPlayer" # build 303 music303 status only
     "-framework CoreNFC" # build 303 nfc303 availability only
-    "-framework HealthKit" # build 304 health304 status only
     # MoltenVK's MVKImage::useIOSurface calls IOSurfaceCreate /
     # IOSurfaceGetWidth / kIOSurface* — the framework must be linked.
     "-framework IOSurface"

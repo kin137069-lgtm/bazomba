@@ -95,9 +95,6 @@
 #include "musicnfc303.h" // build 303 music/nfc windows, logging only
 #import <MediaPlayer/MediaPlayer.h> // build 303 music303 status only
 #import <CoreNFC/CoreNFC.h> // build 303 nfc303 availability only
-#include "stackhealth304.h" // build 304 stack/health windows, logging only
-#import <HealthKit/HealthKit.h> // build 304 health304 status only
-#include <pthread.h> // build 304 stack304 queries only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1355,8 +1352,6 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(261, "wallet302", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 passKitLibraryCensus10s=1 availablePassCountCanAddHashFlipsNoIds=1 queriesOnly=1 build=302");
         IOS_Verdict(262, "music303", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mediaLibraryAuthCensus10s=1 statusHashFlipsNoRequestNoItems=1 queriesOnly=1 build=303");
         IOS_Verdict(263, "nfc303", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 nfcAvailabilityCensus10s=1 tagNdefHashFlipsNoSession=1 queriesOnly=1 build=303");
-        IOS_Verdict(264, "stack304", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 diagThreadStackCensus10s=1 sizeUsedHeadroomPctMaxHashFlipsQueriesOnly=1 build=304");
-        IOS_Verdict(265, "health304", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 healthKitCensus10s=1 availabilityAuthStatusHashFlipsNoRequestNoData=1 queriesOnly=1 build=304");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3910,64 +3905,6 @@ static void DiagMusicNfc303(void){
  s_nfc303=Nfc303Window();
 }
 
-// STACK304+HEALTH304 (build 304, LOGGING ONLY): sampled on the 2s
-// diag tick, one line each per 10s window. Stack bounds and
-// HealthKit availability/status queried only (nothing resized,
-// never requested, no health data read).
-static Stack304Window s_stack304;
-static Health304Window s_health304;
-static void SampleStackHealth304(void){
- pthread_t self=pthread_self();
- void*top=pthread_get_stackaddr_np(self);
- size_t size=pthread_get_stacksize_np(self);
- char marker=0;
- uint64_t usedKB=0;
- if(top&&size){
-  uintptr_t t=(uintptr_t)top;
-  uintptr_t here=(uintptr_t)&marker;
-  if(here<t&&t-here<=size)usedKB=(t-here)/1024;
-  else if(here>=t)usedKB=0;
-  else usedKB=size/1024;}
- Stack304Add(s_stack304,(uint64_t)(size/1024),usedKB,
-  pthread_main_np()?1:0);
- int available=[HKHealthStore isHealthDataAvailable]?1:0;
- int status=-1;
- if(available){
-  static HKHealthStore*store=nil;
-  if(!store)store=[[HKHealthStore alloc] init];
-  HKQuantityType*steps=[HKObjectType
-   quantityTypeForIdentifier:HKQuantityTypeIdentifierStepCount];
-  if(steps)status=(int)[store authorizationStatusForType:steps];}
- Health304Add(s_health304,available,status);
-}
-static void DiagStackHealth304(void){
- char mb[64]="?"; const char*cx="menu";
- Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
- Stack304Summary a=Stack304Summarize(s_stack304);
- IOS_DiagNote("stack304: map=%s context=%s samples=%llu sizeKB=%llu usedKB=%llu usedKBMax=%llu headKBMin=%llu usedPct=%d usedPctMax=%d mainSamples=%llu unknownSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=304",
-  mb,cx,(unsigned long long)s_stack304.samples,
-  (unsigned long long)s_stack304.sizeKBLast,
-  (unsigned long long)s_stack304.usedKBLast,
-  (unsigned long long)s_stack304.usedKBMax,
-  (unsigned long long)s_stack304.headKBMin,
-  s_stack304.usedPctLast,s_stack304.usedPctMax,
-  (unsigned long long)s_stack304.mainSamples,
-  (unsigned long long)s_stack304.unknownSamples,
-  (unsigned long long)s_stack304.hashFlips,a.shape);
- s_stack304=Stack304Window();
- Health304Summary q=Health304Summarize(s_health304);
- IOS_DiagNote("health304: map=%s context=%s samples=%llu status=%d availableSamples=%llu unavailableSamples=%llu authorizedSamples=%llu deniedSamples=%llu notDeterminedSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=304",
-  mb,cx,(unsigned long long)s_health304.samples,
-  s_health304.statusLast,
-  (unsigned long long)s_health304.availableSamples,
-  (unsigned long long)s_health304.unavailableSamples,
-  (unsigned long long)s_health304.authorizedSamples,
-  (unsigned long long)s_health304.deniedSamples,
-  (unsigned long long)s_health304.notDeterminedSamples,
-  (unsigned long long)s_health304.hashFlips,q.shape);
- s_health304=Health304Window();
-}
-
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -4267,7 +4204,6 @@ void IOS_DiagTick(void) {
     SampleCallWired301(); // build 301 log tools, 2s sample
     SampleSiriWallet302(); // build 302 log tools, 2s sample
     SampleMusicNfc303(); // build 303 log tools, 2s sample
-    SampleStackHealth304(); // build 304 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -4374,7 +4310,6 @@ void IOS_DiagTick(void) {
         DiagCallWired301(); // build 301 log tools
         DiagSiriWallet302(); // build 302 log tools
         DiagMusicNfc303(); // build 303 log tools
-        DiagStackHealth304(); // build 304 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
