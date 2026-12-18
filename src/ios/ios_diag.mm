@@ -36,6 +36,7 @@
 #include "filetex272.h" // build 272 file/texfp, logging only
 #include "drawpres273.h" // build 273 draw/present, logging only
 #include "entpow274.h" // build 274 ent/power windows, logging only
+#include "zonegpu275.h" // build 275 zone/gpu windows, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -1230,6 +1231,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(203, "pres273", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 drawableAcquireCensus10s=1 waitBucketsNilGated=1 build=273");
         IOS_Verdict(204, "ent274", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 entityActorWindow10s=1 maxAvgOver24Cap=1 build=274");
         IOS_Verdict(205, "pow274", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 powerThermalWindow10s=1 batteryLowPowerFlips=1 build=274");
+        IOS_Verdict(206, "zone275", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 zoneLoadTimeline10s=1 avgMaxSlowLastName=1 build=275");
+        IOS_Verdict(207, "gpu275", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 gpuFrameTime10s=1 avgMaxOver8Over16Over33Errors=1 existingHandlersOnly=1 build=275");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -1788,6 +1791,93 @@ static void DiagEntPow274(void){
  int keepLow=s_pow274.lastLowPower;
  s_pow274=Pow274Window(); s_pow274.lastLowPower=keepLow;
 }
+// ZONE275+GPU275 (build 275, LOGGING ONLY): atomic counters fed by
+// DB_LoadXAssets (db_registry.cpp) and the existing frame completion
+// handlers (metal_present.mm / metal_device.mm); one line each/10s.
+static std::atomic<uint64_t> s_zone275Calls{0},s_zone275Zones{0},
+ s_zone275Sync{0},s_zone275TotalUs{0},s_zone275MaxUs{0},
+ s_zone275LastUs{0},s_zone275Over100{0},s_zone275Over1s{0};
+static std::mutex s_zone275NameMutex;
+static char s_zone275LastName[64]="?";
+extern "C" void Zone275NoteLoad(unsigned zones,int sync,uint64_t us,
+                                const char*firstName){
+ s_zone275Calls.fetch_add(1,std::memory_order_relaxed);
+ s_zone275Zones.fetch_add(zones,std::memory_order_relaxed);
+ if(sync)s_zone275Sync.fetch_add(1,std::memory_order_relaxed);
+ s_zone275TotalUs.fetch_add(us,std::memory_order_relaxed);
+ s_zone275LastUs.store(us,std::memory_order_relaxed);
+ uint64_t m=s_zone275MaxUs.load(std::memory_order_relaxed);
+ while(us>m&&!s_zone275MaxUs.compare_exchange_weak(
+   m,us,std::memory_order_relaxed)){}
+ if(us>100000)s_zone275Over100.fetch_add(1,std::memory_order_relaxed);
+ if(us>1000000)s_zone275Over1s.fetch_add(1,std::memory_order_relaxed);
+ if(firstName&&firstName[0]){
+  std::lock_guard<std::mutex> lk(s_zone275NameMutex);
+  snprintf(s_zone275LastName,sizeof(s_zone275LastName),"%s",firstName);}
+}
+static std::atomic<uint64_t> s_gpu275Done{0},s_gpu275Timed{0},
+ s_gpu275Zero{0},s_gpu275Errors{0},s_gpu275TotalUs{0},
+ s_gpu275MaxUs{0},s_gpu275Over8{0},s_gpu275Over16{0},s_gpu275Over33{0};
+extern "C" void Gpu275Note(double gpuStart,double gpuEnd,int hasError){
+ s_gpu275Done.fetch_add(1,std::memory_order_relaxed);
+ if(hasError)s_gpu275Errors.fetch_add(1,std::memory_order_relaxed);
+ double sec=gpuEnd-gpuStart;
+ if(gpuStart<=0||gpuEnd<=0||sec<0){
+  s_gpu275Zero.fetch_add(1,std::memory_order_relaxed); return;}
+ uint64_t us=(uint64_t)(sec*1000000.0);
+ s_gpu275Timed.fetch_add(1,std::memory_order_relaxed);
+ s_gpu275TotalUs.fetch_add(us,std::memory_order_relaxed);
+ uint64_t m=s_gpu275MaxUs.load(std::memory_order_relaxed);
+ while(us>m&&!s_gpu275MaxUs.compare_exchange_weak(
+   m,us,std::memory_order_relaxed)){}
+ if(us>8000)s_gpu275Over8.fetch_add(1,std::memory_order_relaxed);
+ if(us>16000)s_gpu275Over16.fetch_add(1,std::memory_order_relaxed);
+ if(us>33000)s_gpu275Over33.fetch_add(1,std::memory_order_relaxed);
+}
+static void DiagZoneGpu275(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Zone275Sample zc; zc.calls=s_zone275Calls.load(std::memory_order_relaxed);
+ zc.zones=s_zone275Zones.load(std::memory_order_relaxed);
+ zc.syncCalls=s_zone275Sync.load(std::memory_order_relaxed);
+ zc.totalUs=s_zone275TotalUs.load(std::memory_order_relaxed);
+ zc.maxUs=s_zone275MaxUs.load(std::memory_order_relaxed);
+ zc.lastUs=s_zone275LastUs.load(std::memory_order_relaxed);
+ zc.over100ms=s_zone275Over100.load(std::memory_order_relaxed);
+ zc.over1s=s_zone275Over1s.load(std::memory_order_relaxed);
+ static Zone275Sample s_prevZ275; static int s_haveZ275=0;
+ Zone275Delta zd=Zone275Compute(s_haveZ275?&s_prevZ275:nullptr,zc);
+ char lastName[64];
+ { std::lock_guard<std::mutex> lk(s_zone275NameMutex);
+   snprintf(lastName,sizeof(lastName),"%s",s_zone275LastName); }
+ IOS_DiagNote("zone275: map=%s context=%s havePrev=%d reset=%d calls=%llu dCalls=%llu dZones=%llu dSync=%llu totalMs=%.1f avgMs=%.1f maxMs=%.1f lastMs=%.1f lastFirstZone=%s dOver100ms=%llu dOver1s=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=275",
+  mb,cx,zd.havePrev,zd.reset,(unsigned long long)zc.calls,
+  (unsigned long long)zd.dCalls,(unsigned long long)zd.dZones,
+  (unsigned long long)zd.dSync,zd.totalMs,zd.avgMs,
+  zc.maxUs/1000.0,zc.lastUs/1000.0,lastName,
+  (unsigned long long)zd.dOver100,(unsigned long long)zd.dOver1s,
+  zd.shape);
+ s_prevZ275=zc; s_haveZ275=1;
+ Gpu275Sample gc; gc.completions=s_gpu275Done.load(std::memory_order_relaxed);
+ gc.timed=s_gpu275Timed.load(std::memory_order_relaxed);
+ gc.zeroTime=s_gpu275Zero.load(std::memory_order_relaxed);
+ gc.errors=s_gpu275Errors.load(std::memory_order_relaxed);
+ gc.totalUs=s_gpu275TotalUs.load(std::memory_order_relaxed);
+ gc.maxUs=s_gpu275MaxUs.load(std::memory_order_relaxed);
+ gc.over8ms=s_gpu275Over8.load(std::memory_order_relaxed);
+ gc.over16ms=s_gpu275Over16.load(std::memory_order_relaxed);
+ gc.over33ms=s_gpu275Over33.load(std::memory_order_relaxed);
+ static Gpu275Sample s_prevG275; static int s_haveG275=0;
+ Gpu275Delta gd=Gpu275Compute(s_haveG275?&s_prevG275:nullptr,gc);
+ IOS_DiagNote("gpu275: map=%s context=%s havePrev=%d reset=%d completions=%llu dCompletions=%llu dTimed=%llu dZeroTime=%llu dErrors=%llu avgGpuMs=%.2f maxGpuMs=%.2f dOver8ms=%llu dOver16ms=%llu over16Pct=%.1f dOver33ms=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=275",
+  mb,cx,gd.havePrev,gd.reset,(unsigned long long)gc.completions,
+  (unsigned long long)gd.dCompletions,(unsigned long long)gd.dTimed,
+  (unsigned long long)gd.dZero,(unsigned long long)gd.dErrors,
+  gd.avgMs,gc.maxUs/1000.0,(unsigned long long)gd.dOver8,
+  (unsigned long long)gd.dOver16,gd.over16Pct,
+  (unsigned long long)gd.dOver33,gd.shape);
+ s_prevG275=gc; s_haveG275=1;
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2136,6 +2226,7 @@ void IOS_DiagTick(void) {
         DiagFileTex272(); // build 272 log tools
         DiagDrawPres273(); // build 273 log tools
         DiagEntPow274(); // build 274 log tools
+        DiagZoneGpu275(); // build 275 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >

@@ -50,6 +50,7 @@ extern "C" unsigned Metal_PresentSkip194(void);
 extern "C" double Metal_PresentStale195(void);
 extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
 extern "C" int IOS_AppInactive262(void); // nc262
+extern "C" void Gpu275Note(double,double,int); // build 275 gpu275, logging only
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
 // Build Q: screen size in points (ios_main.mm) — the contentsScale is
 // backBufferWidth / screenPointsWidth.
@@ -183,7 +184,7 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
                 // CRASH193: never addCompletedHandler after commit.
                 if (state->cmdBuf.status < MTLCommandBufferStatusCommitted) {
                     [state->cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-                        (void)cb;
+                        Gpu275Note(cb.GPUStartTime,cb.GPUEndTime,cb.error?1:0);
                         Metal_SignalFrameSlot(state);
                     }];
                 } else {
@@ -216,7 +217,7 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
         // CRASH193: never addCompletedHandler after commit.
         if (state->cmdBuf.status < MTLCommandBufferStatusCommitted) {
             [state->cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-                (void)cb;
+                Gpu275Note(cb.GPUStartTime,cb.GPUEndTime,cb.error?1:0);
                 Metal_SignalFrameSlot(state);
             }];
         } else {

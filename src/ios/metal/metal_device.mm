@@ -3378,6 +3378,7 @@ void Metal_SignalFrameSlot(MetalDeviceState *state)
 // commits the waited frame's command buffer takes ownership of its
 // signal and clears the wait flag, so Present cannot signal it twice
 // and a later draw waits for a fresh slot instead of leaking this one.
+extern "C" void Gpu275Note(double,double,int); // build 275 gpu275, logging only
 void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffer> cb)
 {
     if (!state || !cb || !s_frameWaitDone)
@@ -3388,7 +3389,7 @@ void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffe
     // buffer was already committed, signal directly instead.
     if (cb.status < MTLCommandBufferStatusCommitted) {
         [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-            (void)done;
+            Gpu275Note(done.GPUStartTime,done.GPUEndTime,done.error?1:0);
             Metal_SignalFrameSlot(state);
         }];
     } else {

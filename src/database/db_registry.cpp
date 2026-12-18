@@ -51,6 +51,24 @@ extern bool g_minimumFastFileLoaded;                                        // d
 #include <client_mp/cl_scrn_mp.h>
 #ifdef KISAK_IOS
 extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*MEMFIX*/
+// ZONE275 (build 275, LOGGING ONLY): time DB_LoadXAssets calls.
+// RAII so every exit path records exactly once; counters only.
+#include <chrono>
+extern "C" void Zone275NoteLoad(unsigned, int, unsigned long long,
+                                const char *);
+struct Zone275Timer {
+    std::chrono::steady_clock::time_point t0;
+    unsigned zones; int sync; const char *first;
+    Zone275Timer(unsigned z, int s, const char *f)
+        : t0(std::chrono::steady_clock::now()), zones(z), sync(s),
+          first(f) {}
+    ~Zone275Timer() {
+        unsigned long long us = (unsigned long long)
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+        Zone275NoteLoad(zones, sync, us, first);
+    }
+};
 #endif
 
 
@@ -3895,6 +3913,10 @@ void __cdecl DB_LoadXAssets(XZoneInfo *zoneInfo, unsigned int zoneCount, int syn
 
     iassert(Sys_IsMainThread() || Sys_IsRenderThread());
     iassert(zoneCount);
+#ifdef KISAK_IOS
+    Zone275Timer zone275Timer(zoneCount, sync,
+        (zoneInfo && zoneCount) ? zoneInfo[0].name : nullptr);
+#endif
 
     if ( !g_zoneInited )
     {
