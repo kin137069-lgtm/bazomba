@@ -183,7 +183,7 @@ extern "C" int IOS_AimHeld(void){
   int gas=(s_aimButtonHeld||my>0.25f)?1:0;
   static int s_lastMotorGas=-1;
   if(gas!=s_lastMotorGas){s_lastMotorGas=gas;
-   printf("verdict: item=189 name=motor263 result=ARMED evidence=gas=%d aimHeld=%d moveX=%.2f moveY=%.2f threshold=0.25 analogAloneAccelerates=1 fixClaimed=0 build=263-motor\n",gas,s_aimButtonHeld,mx,my);fflush(stdout);}
+   printf("verdict: item=266 name=motor306 result=ARMED evidence=gas=%d aimHeld=%d moveX=%.2f moveY=%.2f threshold=0.25 analogAloneAccelerates=1 fixClaimed=0 build=306\n",gas,s_aimButtonHeld,mx,my);fflush(stdout);}
   return gas;
  }
  if(s_carMode)return s_aimButtonHeld;
