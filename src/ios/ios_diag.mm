@@ -56,6 +56,7 @@
 #include "dyldaccess284.h" // build 284 dyld/access windows, logging only
 #include <mach-o/dyld.h> // build 284 dyld284 image census, logging only
 #include "locinput285.h" // build 285 locale/kbmouse windows, logging only
+#include "devapp286.h" // build 286 device/app windows, logging only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
 #include "ios_geomem.h"
@@ -1274,6 +1275,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(225, "access284", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 accessibilityCensus10s=1 flagMaskFlipsVoiceOverMonoContentSize=1 readsOnly=1 build=284");
         IOS_Verdict(226, "locale285", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 localeCensus10s=1 langTzCalendarHashFlipsOffsetMetricNoNames=1 readsOnly=1 build=285");
         IOS_Verdict(227, "kbmouse285", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 kbMouseCensus10s=1 presenceFlipsSigHashNoNames=1 readsOnly=1 build=285");
+        IOS_Verdict(228, "device286", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 deviceCensus10s=1 idiomModelSystemIdfvHashFlipsNoNames=1 readsOnly=1 build=286");
+        IOS_Verdict(229, "app286", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 appStateCensus10s=1 bgRefreshIdleTimerAltIcon=1 readsOnly=1 build=286");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2566,6 +2569,73 @@ static void DiagLocInput285(void){
  s_kbmouse285=KbMouse285Window();
 }
 
+// DEVICE286+APP286 (build 286, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Reads only; no device
+// or app state is set here.
+static Device286Window s_device286;
+static App286Window s_app286;
+static void SampleDevApp286(void){
+ int savedErrno=errno;
+ @try{
+  UIDevice *d=[UIDevice currentDevice];
+  NSUUID *idfv=[d identifierForVendor];
+  uint32_t sysHash=2166136261u;
+  sysHash^=Hash283Str([d systemName]);sysHash*=16777619u;
+  sysHash^=Hash283Str([d systemVersion]);sysHash*=16777619u;
+  Device286Add(s_device286,(int)[d userInterfaceIdiom],
+   Hash283Str([d model]),sysHash,idfv?1:0,
+   Hash283Str(idfv?[idfv UUIDString]:nil),
+   [d proximityState]?1:0,
+   [d isProximityMonitoringEnabled]?1:0,
+   [d isMultitaskingSupported]?1:0,
+   [d isBatteryMonitoringEnabled]?1:0,
+   [d generatesDeviceOrientationNotifications]?1:0);
+ }@catch(id e){}
+ @try{
+  UIApplication *app=[UIApplication sharedApplication];
+  App286Add(s_app286,(int)[app backgroundRefreshStatus],
+   (double)[app backgroundTimeRemaining],
+   [app isIdleTimerDisabled]?1:0,
+   [app isRegisteredForRemoteNotifications]?1:0,
+   [app supportsAlternateIcons]?1:0,
+   Hash283Str([app alternateIconName]));
+ }@catch(id e){}
+ errno=savedErrno;
+}
+static void DiagDevApp286(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Device286Summary a=Device286Summarize(s_device286);
+ IOS_DiagNote("device286: map=%s context=%s samples=%llu idiom=%d modelFlips=%llu systemFlips=%llu idfvFlips=%llu idfvPresentSamples=%llu proximitySamples=%llu proximityMonSamples=%llu multitaskingSamples=%llu batteryMonSamples=%llu orientNotifSamples=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=286",
+  mb,cx,(unsigned long long)s_device286.samples,
+  s_device286.idiomLast,
+  (unsigned long long)s_device286.modelFlips,
+  (unsigned long long)s_device286.systemFlips,
+  (unsigned long long)s_device286.idfvFlips,
+  (unsigned long long)s_device286.idfvPresentSamples,
+  (unsigned long long)s_device286.proximitySamples,
+  (unsigned long long)s_device286.proximityMonSamples,
+  (unsigned long long)s_device286.multitaskingSamples,
+  (unsigned long long)s_device286.batteryMonSamples,
+  (unsigned long long)s_device286.orientNotifSamples,a.shape);
+ s_device286=Device286Window();
+ App286Summary q=App286Summarize(s_app286);
+ IOS_DiagNote("app286: map=%s context=%s samples=%llu bgRefresh=%d bgRefreshMin=%d bgRefreshMax=%d bgRefreshFlips=%llu bgRestrictedSamples=%llu bgDeniedSamples=%llu bgAvailableSamples=%llu bgTimeSec=%.1f bgTimeMinSec=%.1f idleTimerSamples=%llu registeredRemoteSamples=%llu supportsAltIconSamples=%llu altIconFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=286",
+  mb,cx,(unsigned long long)s_app286.samples,
+  s_app286.bgRefreshLast,s_app286.bgRefreshMin,
+  s_app286.bgRefreshMax,
+  (unsigned long long)s_app286.bgRefreshFlips,
+  (unsigned long long)s_app286.bgRestrictedSamples,
+  (unsigned long long)s_app286.bgDeniedSamples,
+  (unsigned long long)s_app286.bgAvailableSamples,
+  s_app286.bgTimeLast,s_app286.bgTimeMin,
+  (unsigned long long)s_app286.idleTimerSamples,
+  (unsigned long long)s_app286.registeredRemoteSamples,
+  (unsigned long long)s_app286.supportsAltIconSamples,
+  (unsigned long long)s_app286.altIconFlips,q.shape);
+ s_app286=App286Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2847,6 +2917,7 @@ void IOS_DiagTick(void) {
     SampleCtrlWin283(); // build 283 log tools, 2s sample
     SampleDyldAccess284(); // build 284 log tools, 2s sample
     SampleLocInput285(); // build 285 log tools, 2s sample
+    SampleDevApp286(); // build 286 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2935,6 +3006,7 @@ void IOS_DiagTick(void) {
         DiagCtrlWin283(); // build 283 log tools
         DiagDyldAccess284(); // build 284 log tools
         DiagLocInput285(); // build 285 log tools
+        DiagDevApp286(); // build 286 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
