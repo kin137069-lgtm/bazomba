@@ -2857,24 +2857,29 @@ static void IOS_UpdateButtonVisibility(int force) {
     static int s_lastCuba251 = -1;
     if (!force && shown == s_lastShown && cuba251 == s_lastCuba251) return;
     s_lastCuba251 = cuba251;
-    // Build Q (car mode): relabel FIRE->GAS and AIM->BRAKE on entering the
-    // car, restore on exit. The relabel is gated on the carctl: diagnostic
-    // at runtime (the cuba car's gasBtn/revBtn are data, not source) — if
-    // the dump shows FIRE is not gas, the builder wires the fallback
-    // instead of shipping a dead GAS button. For now the relabel follows
-    // the driving state; the diagnostic line proves the mapping.
+    // Build 264 item188 label264: Hamza motor escape — analog moves and
+    // accelerates, shot button shoots, so its name stays exactly the
+    // normal gameplay name FIRE (not GAS); brake button name back to
+    // normal AIM (not BRAKE). Names only: IOS_SetCarMode(driving) above
+    // and every button action/hold are untouched, analog accelerate
+    // unchanged. Set the normal names on both transitions so no stale
+    // GAS/BRAKE label can survive.
     static int s_lastCarMode = 0;
     if (driving && !s_lastCarMode) {
-        if (s_fireButton) [s_fireButton setTitle:@"GAS"];
-        if (s_aimButton) [s_aimButton setTitle:@"BRAKE"];
-        IOS_DiagNote("carctl: controls=car (FIRE->GAS, AIM->BRAKE)");
-        printf("bazomba controls: car mode (FIRE->GAS, AIM->BRAKE)\n");
+        if (s_fireButton) [s_fireButton setTitle:@"FIRE"];
+        if (s_aimButton) [s_aimButton setTitle:@"AIM"];
+        IOS_Verdict(188, "label264", "ARMED",
+            "stage=carEnter fireLabel=FIRE aimLabel=AIM namesOnly=1 build=264");
+        IOS_DiagNote("carctl: controls=car label264 names=FIRE/AIM");
+        printf("bazomba controls: car mode label264 (names FIRE/AIM)\n");
         fflush(stdout);
     } else if (!driving && s_lastCarMode) {
         if (s_fireButton) [s_fireButton setTitle:@"FIRE"];
         if (s_aimButton) [s_aimButton setTitle:@"AIM"];
-        IOS_DiagNote("carctl: driving=0 controls=foot");
-        printf("bazomba controls: back on foot (GAS->FIRE, BRAKE->AIM)\n");
+        IOS_Verdict(188, "label264", "ARMED",
+            "stage=carExit fireLabel=FIRE aimLabel=AIM namesOnly=1 build=264");
+        IOS_DiagNote("carctl: driving=0 controls=foot label264 names=FIRE/AIM");
+        printf("bazomba controls: back on foot label264 (names FIRE/AIM)\n");
         fflush(stdout);
     }
     s_lastCarMode = driving;
