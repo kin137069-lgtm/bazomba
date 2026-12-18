@@ -49,6 +49,8 @@
 #include "fdstall279.h" // build 279 fd/stall windows, logging only
 #include "archport280.h" // build 280 arch/port windows, logging only
 #include "zonereg281.h" // build 281 mzone/vmreg windows, logging only
+#include "sysaud282.h" // build 282 syscpu/audsess windows, logging only
+#import <AVFoundation/AVFoundation.h> // build 282 audsess282 reads only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
 #include "ios_geomem.h"
@@ -1259,6 +1261,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(217, "port280", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 machPortCensus10s=1 byTypeGrowthDeadNames=1 build=280");
         IOS_Verdict(218, "mzone281", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mallocZoneCensus10s=1 perZoneInUseLargestFrag=1 build=281");
         IOS_Verdict(219, "vmreg281", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 vmRegionCensus10s=1 shareModeResidentDirtiedSwapped=1 build=281");
+        IOS_Verdict(220, "syscpu282", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 wholeDeviceCpu10s=1 busySysIdleLoadAvg=1 build=282");
+        IOS_Verdict(221, "audsess282", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 audioSession10s=1 rateBufferLatencyRouteOtherAudio=1 readsOnly=1 build=282");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2244,6 +2248,77 @@ static void DiagZoneReg281(void){
   (double)s_vmreg281.largestRegionLast/1048576.0,q.shape);
  s_vmreg281=Vmreg281Window();
 }
+// SYSCPU282+AUDSESS282 (build 282, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Reads only; the audio
+// session category/mode/active state is never set here.
+static Syscpu282Window s_syscpu282;
+static Audsess282Window s_audsess282;
+static uint32_t Hash282Str(NSString *str){
+ uint32_t h=2166136261u;
+ const char *c=str?[str UTF8String]:NULL;
+ if(c)for(const unsigned char *q=(const unsigned char*)c;*q;++q){
+  h^=*q;h*=16777619u;}
+ return h;}
+static void SampleSysAud282(void){
+ int savedErrno=errno;
+ host_cpu_load_info_data_t cpu;
+ mach_msg_type_number_t cnt=HOST_CPU_LOAD_INFO_COUNT;
+ if(host_statistics(mach_host_self(),HOST_CPU_LOAD_INFO,
+     (host_info_t)&cpu,&cnt)==KERN_SUCCESS){
+  double loads[3]={0,0,0}; getloadavg(loads,3);
+  NSProcessInfo *pi=[NSProcessInfo processInfo];
+  Syscpu282Add(s_syscpu282,
+   (uint64_t)cpu.cpu_ticks[CPU_STATE_USER],
+   (uint64_t)cpu.cpu_ticks[CPU_STATE_SYSTEM],
+   (uint64_t)cpu.cpu_ticks[CPU_STATE_IDLE],
+   (uint64_t)cpu.cpu_ticks[CPU_STATE_NICE],
+   loads[0],loads[1],
+   (int)[pi activeProcessorCount],(int)[pi processorCount]);
+ }
+ AVAudioSession *as=[AVAudioSession sharedInstance];
+ if(as){
+  NSArray *outs=[[as currentRoute] outputs];
+  uint32_t routeHash=2166136261u;
+  for(AVAudioSessionPortDescription *port in outs){
+   routeHash^=Hash282Str([port portType]);
+   routeHash*=16777619u;}
+  Audsess282Add(s_audsess282,[as sampleRate],
+   [as IOBufferDuration]*1000.0,[as outputLatency]*1000.0,
+   (double)[as outputVolume],
+   [as isOtherAudioPlaying]?1:0,
+   [as secondaryAudioShouldBeSilencedHint]?1:0,
+   (int)[outs count],routeHash,Hash282Str([as category]));
+ }
+ errno=savedErrno;
+}
+static void DiagSysAud282(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Syscpu282Summary a=Syscpu282Summarize(s_syscpu282);
+ IOS_DiagNote("syscpu282: map=%s context=%s samples=%llu busyPct=%.1f sysPct=%.1f idlePct=%.1f dUser=%llu dSys=%llu dIdle=%llu dNice=%llu load1=%.2f load1Max=%.2f load5=%.2f activeProc=%d activeProcMin=%d proc=%d shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=282",
+  mb,cx,(unsigned long long)s_syscpu282.samples,a.busyPct,a.sysPct,
+  a.idlePct,(unsigned long long)a.dUser,
+  (unsigned long long)a.dSys,(unsigned long long)a.dIdle,
+  (unsigned long long)a.dNice,s_syscpu282.load1Last,
+  s_syscpu282.load1Max,s_syscpu282.load5Last,
+  s_syscpu282.activeProcLast,s_syscpu282.activeProcMin,
+  s_syscpu282.procLast,a.shape);
+ s_syscpu282=Syscpu282Window();
+ Audsess282Summary q=Audsess282Summarize(s_audsess282);
+ IOS_DiagNote("audsess282: map=%s context=%s samples=%llu rate=%.0f rateMin=%.0f rateMax=%.0f bufferMs=%.1f bufferMsMax=%.1f outLatMs=%.1f outLatMsMax=%.1f volume=%.2f volumeMin=%.2f otherAudio=%d otherAudioSamples=%llu secondarySamples=%llu routeOutputs=%d routeOutputsMax=%d routeFlips=%llu categoryFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=282",
+  mb,cx,(unsigned long long)s_audsess282.samples,
+  s_audsess282.rateLast,s_audsess282.rateMin,
+  s_audsess282.rateMax,s_audsess282.bufferMsLast,
+  s_audsess282.bufferMsMax,s_audsess282.outLatMsLast,
+  s_audsess282.outLatMsMax,s_audsess282.volumeLast,
+  s_audsess282.volumeMin,s_audsess282.otherAudioLast,
+  (unsigned long long)s_audsess282.otherAudioSamples,
+  (unsigned long long)s_audsess282.secondarySamples,
+  s_audsess282.routeOutputsLast,s_audsess282.routeOutputsMax,
+  (unsigned long long)s_audsess282.routeFlips,
+  (unsigned long long)s_audsess282.categoryFlips,q.shape);
+ s_audsess282=Audsess282Window();
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2521,6 +2596,7 @@ void IOS_DiagTick(void) {
     SampleFdStall279(); // build 279 log tools, 2s sample
     SampleArchPort280(); // build 280 log tools, 2s sample
     SampleZoneReg281(); // build 281 log tools, 2s sample
+    SampleSysAud282(); // build 282 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2605,6 +2681,7 @@ void IOS_DiagTick(void) {
         DiagFdStall279(); // build 279 log tools
         DiagArchPort280(); // build 280 log tools
         DiagZoneReg281(); // build 281 log tools
+        DiagSysAud282(); // build 282 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
