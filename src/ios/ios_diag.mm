@@ -53,6 +53,8 @@
 #import <AVFoundation/AVFoundation.h> // build 282 audsess282 reads only
 #include "ctrlwin283.h" // build 283 ctrl/win windows, logging only
 #import <GameController/GameController.h> // build 283 ctrl283 reads only
+#include "dyldaccess284.h" // build 284 dyld/access windows, logging only
+#include <mach-o/dyld.h> // build 284 dyld284 image census, logging only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
 #include "ios_geomem.h"
@@ -1267,6 +1269,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(221, "audsess282", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 audioSession10s=1 rateBufferLatencyRouteOtherAudio=1 readsOnly=1 build=282");
         IOS_Verdict(222, "ctrl283", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 controllerCensus10s=1 countExtMicroFlipsBattery=1 readsOnly=1 build=283");
         IOS_Verdict(223, "win283", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 windowSceneCensus10s=1 keyBoundsSafeAreaTraitsOrient=1 readsOnly=1 build=283");
+        IOS_Verdict(224, "dyld284", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 loadedImageCensus10s=1 systemAppOtherHashFlipsNoPaths=1 readsOnly=1 build=284");
+        IOS_Verdict(225, "access284", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 accessibilityCensus10s=1 flagMaskFlipsVoiceOverMonoContentSize=1 readsOnly=1 build=284");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2405,6 +2409,94 @@ static void DiagCtrlWin283(void){
   (unsigned long long)s_win283.boundsFlips,q.shape);
  s_win283=Win283Window();
 }
+// DYLD284+ACCESS284 (build 284, LOGGING ONLY): sampled on the 2s diag
+// tick, one line each per 10s window. Reads only; no image is loaded
+// or unloaded and no accessibility state is set here.
+static Dyld284Window s_dyld284;
+static Access284Window s_access284;
+static void SampleDyldAccess284(void){
+ int savedErrno=errno;
+ @try{
+  uint32_t n=_dyld_image_count();
+  if(n>4096)n=4096;
+  int system=0,app=0,other=0;
+  uint32_t h=2166136261u;
+  for(uint32_t i=0;i<n;++i){
+   const char *name=_dyld_get_image_name(i);
+   if(!name){++other;continue;}
+   if(strncmp(name,"/System/",8)==0||
+      strncmp(name,"/usr/lib/",9)==0)++system;
+   else if(strstr(name,".app/"))++app;
+   else ++other;
+   for(const unsigned char *q=(const unsigned char*)name;*q;++q){
+    h^=*q;h*=16777619u;}
+   h^=0xffu;h*=16777619u;}
+  Dyld284Add(s_dyld284,(int)n,system,app,other,h);
+ }@catch(id e){}
+ @try{
+  uint32_t f=0;
+  if(UIAccessibilityIsVoiceOverRunning())f|=kAccess284VoiceOver;
+  if(UIAccessibilityIsSwitchControlRunning())
+   f|=kAccess284SwitchControl;
+  if(UIAccessibilityIsAssistiveTouchRunning())
+   f|=kAccess284AssistiveTouch;
+  if(UIAccessibilityIsBoldTextEnabled())f|=kAccess284BoldText;
+  if(UIAccessibilityIsReduceMotionEnabled())
+   f|=kAccess284ReduceMotion;
+  if(UIAccessibilityIsReduceTransparencyEnabled())
+   f|=kAccess284ReduceTransparency;
+  if(UIAccessibilityIsDarkerSystemColorsEnabled())
+   f|=kAccess284DarkerColors;
+  if(UIAccessibilityIsInvertColorsEnabled())
+   f|=kAccess284InvertColors;
+  if(UIAccessibilityIsGrayscaleEnabled())f|=kAccess284Grayscale;
+  if(UIAccessibilityIsButtonShapesEnabled())
+   f|=kAccess284ButtonShapes;
+  if(UIAccessibilityIsOnOffSwitchLabelsEnabled())
+   f|=kAccess284OnOffLabels;
+  if(UIAccessibilityIsSpeakSelectionEnabled())
+   f|=kAccess284SpeakSelection;
+  if(UIAccessibilityIsSpeakScreenEnabled())
+   f|=kAccess284SpeakScreen;
+  if(UIAccessibilityIsShakeToUndoEnabled())
+   f|=kAccess284ShakeToUndo;
+  if(UIAccessibilityIsClosedCaptioningEnabled())
+   f|=kAccess284ClosedCaptioning;
+  if(UIAccessibilityIsMonoAudioEnabled())f|=kAccess284MonoAudio;
+  if(UIAccessibilityIsVideoAutoplayEnabled())
+   f|=kAccess284VideoAutoplay;
+  if(UIAccessibilityShouldDifferentiateWithoutColor())
+   f|=kAccess284Differentiate;
+  if(UIAccessibilityPrefersCrossFadeTransitions())
+   f|=kAccess284CrossFade;
+  uint32_t ch=Hash283Str(
+   [UIApplication sharedApplication].preferredContentSizeCategory);
+  Access284Add(s_access284,f,ch);
+ }@catch(id e){}
+ errno=savedErrno;
+}
+static void DiagDyldAccess284(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Dyld284Summary a=Dyld284Summarize(s_dyld284);
+ IOS_DiagNote("dyld284: map=%s context=%s samples=%llu images=%d imagesMax=%d imagesMin=%d growth=%d system=%d app=%d other=%d otherMax=%d hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=284",
+  mb,cx,(unsigned long long)s_dyld284.samples,s_dyld284.imagesLast,
+  s_dyld284.imagesMax,s_dyld284.imagesMin,a.growth,
+  s_dyld284.systemLast,s_dyld284.appLast,s_dyld284.otherLast,
+  s_dyld284.otherMax,(unsigned long long)s_dyld284.hashFlips,a.shape);
+ s_dyld284=Dyld284Window();
+ Access284Summary q=Access284Summarize(s_access284);
+ IOS_DiagNote("access284: map=%s context=%s samples=%llu flags=0x%x flagsOn=%d flagFlips=%llu voiceOverSamples=%llu monoSamples=%llu reduceMotionSamples=%llu assistiveSamples=%llu contentFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=284",
+  mb,cx,(unsigned long long)s_access284.samples,s_access284.flagsLast,
+  s_access284.flagsOnLast,
+  (unsigned long long)s_access284.flagFlips,
+  (unsigned long long)s_access284.voiceOverSamples,
+  (unsigned long long)s_access284.monoSamples,
+  (unsigned long long)s_access284.reduceMotionSamples,
+  (unsigned long long)s_access284.assistiveSamples,
+  (unsigned long long)s_access284.contentFlips,q.shape);
+ s_access284=Access284Window();
+}
 
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
@@ -2685,6 +2777,7 @@ void IOS_DiagTick(void) {
     SampleZoneReg281(); // build 281 log tools, 2s sample
     SampleSysAud282(); // build 282 log tools, 2s sample
     SampleCtrlWin283(); // build 283 log tools, 2s sample
+    SampleDyldAccess284(); // build 284 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2771,6 +2864,7 @@ void IOS_DiagTick(void) {
         DiagZoneReg281(); // build 281 log tools
         DiagSysAud282(); // build 282 log tools
         DiagCtrlWin283(); // build 283 log tools
+        DiagDyldAccess284(); // build 284 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
