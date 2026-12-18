@@ -55,6 +55,7 @@
 #import <GameController/GameController.h> // build 283 ctrl283 reads only
 #include "dyldaccess284.h" // build 284 dyld/access windows, logging only
 #include <mach-o/dyld.h> // build 284 dyld284 image census, logging only
+#include "locinput285.h" // build 285 locale/kbmouse windows, logging only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
 #include "ios_geomem.h"
@@ -1271,6 +1272,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(223, "win283", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 windowSceneCensus10s=1 keyBoundsSafeAreaTraitsOrient=1 readsOnly=1 build=283");
         IOS_Verdict(224, "dyld284", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 loadedImageCensus10s=1 systemAppOtherHashFlipsNoPaths=1 readsOnly=1 build=284");
         IOS_Verdict(225, "access284", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 accessibilityCensus10s=1 flagMaskFlipsVoiceOverMonoContentSize=1 readsOnly=1 build=284");
+        IOS_Verdict(226, "locale285", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 localeCensus10s=1 langTzCalendarHashFlipsOffsetMetricNoNames=1 readsOnly=1 build=285");
+        IOS_Verdict(227, "kbmouse285", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 kbMouseCensus10s=1 presenceFlipsSigHashNoNames=1 readsOnly=1 build=285");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2498,6 +2501,71 @@ static void DiagDyldAccess284(void){
  s_access284=Access284Window();
 }
 
+// LOCALE285+KBMOUSE285 (build 285, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Reads only; no locale,
+// timezone, keyboard or mouse state is set here.
+static Locale285Window s_locale285;
+static KbMouse285Window s_kbmouse285;
+static void SampleLocInput285(void){
+ int savedErrno=errno;
+ @try{
+  NSLocale *loc=[NSLocale currentLocale];
+  NSTimeZone *tz=[NSTimeZone localTimeZone];
+  NSArray<NSString*> *pref=[NSLocale preferredLanguages];
+  NSString *dec=loc.decimalSeparator;
+  int decCode=(dec&&[dec length])?(int)[dec characterAtIndex:0]:0;
+  Locale285Add(s_locale285,Hash283Str(loc.localeIdentifier),
+   Hash283Str(loc.languageCode),Hash283Str(tz.name),
+   Hash283Str(loc.calendarIdentifier),
+   Hash283Str([pref count]?pref[0]:nil),
+   (int)[tz secondsFromGMT],loc.usesMetricSystem?1:0,
+   [loc.languageCode isEqualToString:@"en"]?1:0,
+   (int)[pref count],decCode);
+ }@catch(id e){}
+ @try{
+  GCKeyboard *kb=[GCKeyboard coalescedKeyboard];
+  GCMouse *ms=[GCMouse coalescedMouse];
+  uint32_t sig=2166136261u;
+  sig^=Hash283Str(kb?kb.vendorName:nil);sig*=16777619u;
+  sig^=Hash283Str(kb?kb.productCategory:nil);sig*=16777619u;
+  sig^=Hash283Str(ms?ms.vendorName:nil);sig*=16777619u;
+  sig^=Hash283Str(ms?ms.productCategory:nil);sig*=16777619u;
+  KbMouse285Add(s_kbmouse285,kb?1:0,ms?1:0,sig);
+ }@catch(id e){}
+ errno=savedErrno;
+}
+static void DiagLocInput285(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Locale285Summary a=Locale285Summarize(s_locale285);
+ IOS_DiagNote("locale285: map=%s context=%s samples=%llu localeFlips=%llu langFlips=%llu tzFlips=%llu calendarFlips=%llu firstLangFlips=%llu tzOffsetSec=%d tzOffsetMin=%d tzOffsetMax=%d metricSamples=%llu englishSamples=%llu prefCount=%d prefCountMax=%d decimalCode=%d shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=285",
+  mb,cx,(unsigned long long)s_locale285.samples,
+  (unsigned long long)s_locale285.localeFlips,
+  (unsigned long long)s_locale285.langFlips,
+  (unsigned long long)s_locale285.tzFlips,
+  (unsigned long long)s_locale285.calendarFlips,
+  (unsigned long long)s_locale285.firstLangFlips,
+  s_locale285.tzOffsetLast,s_locale285.tzOffsetMin,
+  s_locale285.tzOffsetMax,
+  (unsigned long long)s_locale285.metricSamples,
+  (unsigned long long)s_locale285.englishSamples,
+  s_locale285.prefCountLast,s_locale285.prefCountMax,
+  s_locale285.decimalCodeLast,a.shape);
+ s_locale285=Locale285Window();
+ KbMouse285Summary q=KbMouse285Summarize(s_kbmouse285);
+ IOS_DiagNote("kbmouse285: map=%s context=%s samples=%llu kb=%d mouse=%d kbPresentSamples=%llu mousePresentSamples=%llu bothSamples=%llu neitherSamples=%llu kbFlips=%llu mouseFlips=%llu sigFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=285",
+  mb,cx,(unsigned long long)s_kbmouse285.samples,
+  s_kbmouse285.kbLast,s_kbmouse285.mouseLast,
+  (unsigned long long)s_kbmouse285.kbPresentSamples,
+  (unsigned long long)s_kbmouse285.mousePresentSamples,
+  (unsigned long long)s_kbmouse285.bothSamples,
+  (unsigned long long)s_kbmouse285.neitherSamples,
+  (unsigned long long)s_kbmouse285.kbFlips,
+  (unsigned long long)s_kbmouse285.mouseFlips,
+  (unsigned long long)s_kbmouse285.sigFlips,q.shape);
+ s_kbmouse285=KbMouse285Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2778,6 +2846,7 @@ void IOS_DiagTick(void) {
     SampleSysAud282(); // build 282 log tools, 2s sample
     SampleCtrlWin283(); // build 283 log tools, 2s sample
     SampleDyldAccess284(); // build 284 log tools, 2s sample
+    SampleLocInput285(); // build 285 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2865,6 +2934,7 @@ void IOS_DiagTick(void) {
         DiagSysAud282(); // build 282 log tools
         DiagCtrlWin283(); // build 283 log tools
         DiagDyldAccess284(); // build 284 log tools
+        DiagLocInput285(); // build 285 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
