@@ -84,6 +84,9 @@
 #include "qosfont299.h" // build 299 qos/font windows, logging only
 #include <dispatch/dispatch.h> // build 299 qos299 queue label query only
 #include <sched.h> // build 299 qos299 sched query only
+#include "focusstore300.h" // build 300 focus/store windows, logging only
+#import <Intents/Intents.h> // build 300 focus300 status only
+#import <StoreKit/StoreKit.h> // build 300 store300 queue query only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1333,6 +1336,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(253, "gk298", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 gameCenterCensus10s=1 authenticatedUnderageRestrictedIdPresenceHashFlipsNoIds=1 queriesOnlyNoAuth=1 build=298");
         IOS_Verdict(254, "qos299", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mainThreadQosCensus10s=1 qosRelPolicyPrioQueueHashFlips=1 queriesOnly=1 build=299");
         IOS_Verdict(255, "font299", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 installedFontCensus10s=1 familyFontCountsSetHashFlipsNoNames=1 queriesOnly=1 build=299");
+        IOS_Verdict(256, "focus300", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 focusCensus10s=1 authStatusFocusedHashFlipsNoRequest=1 queriesOnly=1 build=300");
+        IOS_Verdict(257, "store300", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 storeKitQueueCensus10s=1 canPayTxByStateStorefrontHashFlipsNoIds=1 queriesOnlyNoObserver=1 build=300");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3688,6 +3693,70 @@ static void DiagQosFont299(void){
  s_font299=Font299Window();
 }
 
+// FOCUS300+STORE300 (build 300, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Focus authorization
+// queried only (never requested); StoreKit queue queried only
+// (no observer, nothing finished, no IDs logged).
+static Focus300Window s_focus300;
+static Store300Window s_store300;
+static void SampleFocusStore300(void){
+ int auth=0,focused=0;
+ if(@available(iOS 15.0,*)){
+  INFocusStatusCenter*fc=[INFocusStatusCenter defaultCenter];
+  auth=(int)fc.authorizationStatus;
+  focused=fc.focusStatus.isFocused?1:0;}
+ Focus300Add(s_focus300,auth,focused);
+ SKPaymentQueue*q=[SKPaymentQueue defaultQueue];
+ int purchasing=0,purchased=0,failed=0,restored=0,deferred=0;
+ NSArray<SKPaymentTransaction*>*txs=q.transactions;
+ for(SKPaymentTransaction*tx in txs){
+  switch(tx.transactionState){
+   case SKPaymentTransactionStatePurchasing:purchasing=1;break;
+   case SKPaymentTransactionStatePurchased:purchased=1;break;
+   case SKPaymentTransactionStateFailed:failed=1;break;
+   case SKPaymentTransactionStateRestored:restored=1;break;
+   case SKPaymentTransactionStateDeferred:deferred=1;break;}}
+ uint64_t sfHash=0;
+ if(@available(iOS 13.0,*)){
+  SKStorefront*sf=q.storefront;
+  if(sf){sfHash=1469598103934665603ull;
+   const char*id=[sf.identifier UTF8String];
+   if(id)while(*id){sfHash^=(unsigned char)*id++;
+    sfHash*=1099511628211ull;}}}
+ Store300Add(s_store300,[SKPaymentQueue canMakePayments]?1:0,
+  (uint64_t)txs.count,purchasing,purchased,failed,restored,
+  deferred,sfHash);
+}
+static void DiagFocusStore300(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Focus300Summary a=Focus300Summarize(s_focus300);
+ IOS_DiagNote("focus300: map=%s context=%s samples=%llu auth=%d focusedSamples=%llu authorizedSamples=%llu deniedSamples=%llu restrictedSamples=%llu notDeterminedSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=300",
+  mb,cx,(unsigned long long)s_focus300.samples,
+  s_focus300.authLast,
+  (unsigned long long)s_focus300.focusedSamples,
+  (unsigned long long)s_focus300.authorizedSamples,
+  (unsigned long long)s_focus300.deniedSamples,
+  (unsigned long long)s_focus300.restrictedSamples,
+  (unsigned long long)s_focus300.notDeterminedSamples,
+  (unsigned long long)s_focus300.hashFlips,a.shape);
+ s_focus300=Focus300Window();
+ Store300Summary q=Store300Summarize(s_store300);
+ IOS_DiagNote("store300: map=%s context=%s samples=%llu canPaySamples=%llu tx=%llu txMax=%llu purchasingSamples=%llu purchasedSamples=%llu failedSamples=%llu restoredSamples=%llu deferredSamples=%llu storefrontSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=300",
+  mb,cx,(unsigned long long)s_store300.samples,
+  (unsigned long long)s_store300.canPaySamples,
+  (unsigned long long)s_store300.txLast,
+  (unsigned long long)s_store300.txMax,
+  (unsigned long long)s_store300.purchasingSamples,
+  (unsigned long long)s_store300.purchasedSamples,
+  (unsigned long long)s_store300.failedSamples,
+  (unsigned long long)s_store300.restoredSamples,
+  (unsigned long long)s_store300.deferredSamples,
+  (unsigned long long)s_store300.storefrontSamples,
+  (unsigned long long)s_store300.hashFlips,q.shape);
+ s_store300=Store300Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3983,6 +4052,7 @@ void IOS_DiagTick(void) {
     SampleAuthVoice297(); // build 297 log tools, 2s sample
     SampleA11yGk298(); // build 298 log tools, 2s sample
     SampleQosFont299(); // build 299 log tools, 2s sample
+    SampleFocusStore300(); // build 300 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -4085,6 +4155,7 @@ void IOS_DiagTick(void) {
         DiagAuthVoice297(); // build 297 log tools
         DiagA11yGk298(); // build 298 log tools
         DiagQosFont299(); // build 299 log tools
+        DiagFocusStore300(); // build 300 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
