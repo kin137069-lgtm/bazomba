@@ -286,6 +286,11 @@ target_link_libraries(${BIN_NAME} PRIVATE
     "-framework Security" # build 295 key295 counts only
     "-framework CoreMotion" # build 295 motion295 reads only
     "-framework SystemConfiguration" # build 296 reach296 reads only
+    "-framework CoreLocation" # build 297 auth297 status only
+    "-framework CoreBluetooth" # build 297 auth297 status only
+    "-framework EventKit" # build 297 auth297 status only
+    "-framework Contacts" # build 297 auth297 status only
+    "-framework Photos" # build 297 auth297 status only
     # MoltenVK's MVKImage::useIOSurface calls IOSurfaceCreate /
     # IOSurfaceGetWidth / kIOSurface* — the framework must be linked.
     "-framework IOSurface"

@@ -73,6 +73,12 @@
 #include <dlfcn.h> // build 296 io296 dlsym proc_pid_rusage reads only
 #import <SystemConfiguration/SystemConfiguration.h> // build 296 reach296 flags reads only
 #include <netinet/in.h> // build 296 reach296 zero address, logging only
+#include "authvoice297.h" // build 297 auth/voice windows, logging only
+#import <CoreLocation/CoreLocation.h> // build 297 auth297 status only
+#import <CoreBluetooth/CoreBluetooth.h> // build 297 auth297 status only
+#import <EventKit/EventKit.h> // build 297 auth297 status only
+#import <Contacts/Contacts.h> // build 297 auth297 status only
+#import <Photos/Photos.h> // build 297 auth297 status only
 #include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
@@ -1316,6 +1322,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(247, "motion295", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 motionSensorCensus10s=1 availActiveMaskIntervalHashFlips=1 readsOnlyNoStart=1 build=295");
         IOS_Verdict(248, "io296", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 processDiskIoCensus10s=1 readWriteFootprintPageinDeltasStepMax=1 readsOnly=1 build=296");
         IOS_Verdict(249, "reach296", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 networkReachabilityCensus10s=1 reachableRequiredInterventionWwanFlagFlips=1 readsOnlyNoConnection=1 build=296");
+        IOS_Verdict(250, "auth297", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 systemAuthorizationCensus10s=1 locBtCalRemContactsPhotosStatusFlipsNoRequest=1 readsOnly=1 build=297");
+        IOS_Verdict(251, "voice297", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 speechVoiceCensus10s=1 voiceCountSpeakingPausedDefaultHashFlipsNoText=1 readsOnlyNoSpeak=1 build=297");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3474,6 +3482,68 @@ static void DiagIoReach296(void){
  s_reach296=Reach296Window();
 }
 
+// AUTH297+VOICE297 (build 297, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. System authorization
+// statuses (queries only, never requested, nothing started) and
+// speech-voice census (queried only, nothing spoken).
+static Auth297Window s_auth297;
+static Voice297Window s_voice297;
+static void SampleAuthVoice297(void){
+ Auth297Add(s_auth297,
+  (int)[CLLocationManager authorizationStatus],
+  (int)[CBManager authorization],
+  (int)[EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent],
+  (int)[EKEventStore authorizationStatusForEntityType:EKEntityTypeReminder],
+  (int)[CNContactStore authorizationStatusForEntityType:CNEntityTypeContacts],
+  (int)[PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite],
+  [CLLocationManager locationServicesEnabled]?1:0,
+  [CLLocationManager headingAvailable]?1:0);
+ static AVSpeechSynthesizer*s_synth297=nil;
+ if(!s_synth297)s_synth297=[[AVSpeechSynthesizer alloc] init];
+ NSArray<AVSpeechSynthesisVoice*>*voices=
+  [AVSpeechSynthesisVoice speechVoices];
+ uint64_t hash=1469598103934665603ull;
+ for(AVSpeechSynthesisVoice*v in voices){
+  NSString*lang=v.language?:@"";
+  const char*c=[lang UTF8String];
+  if(c)while(*c){hash^=(unsigned char)*c++;
+   hash*=1099511628211ull;}
+  hash^=(uint64_t)[lang length]+1;hash*=1099511628211ull;}
+ AVSpeechSynthesisVoice*def=
+  [AVSpeechSynthesisVoice voiceWithLanguage:nil];
+ Voice297Add(s_voice297,(uint64_t)[voices count],
+  s_synth297.isSpeaking?1:0,s_synth297.isPaused?1:0,
+  def?1:0,hash);
+}
+static void DiagAuthVoice297(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Auth297Summary a=Auth297Summarize(s_auth297);
+ IOS_DiagNote("auth297: map=%s context=%s samples=%llu loc=%d bt=%d cal=%d rem=%d contacts=%d photos=%d deniedSamples=%llu notDeterminedSamples=%llu restrictedSamples=%llu authorizedSamples=%llu locServicesOffSamples=%llu headingSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=297",
+  mb,cx,(unsigned long long)s_auth297.samples,
+  s_auth297.locLast,s_auth297.btLast,s_auth297.calLast,
+  s_auth297.remLast,s_auth297.contactsLast,s_auth297.photosLast,
+  (unsigned long long)s_auth297.deniedSamples,
+  (unsigned long long)s_auth297.notDeterminedSamples,
+  (unsigned long long)s_auth297.restrictedSamples,
+  (unsigned long long)s_auth297.authorizedSamples,
+  (unsigned long long)s_auth297.locServicesOffSamples,
+  (unsigned long long)s_auth297.headingSamples,
+  (unsigned long long)s_auth297.hashFlips,a.shape);
+ s_auth297=Auth297Window();
+ Voice297Summary q=Voice297Summarize(s_voice297);
+ IOS_DiagNote("voice297: map=%s context=%s samples=%llu voices=%llu voicesMax=%llu speakingSamples=%llu pausedSamples=%llu defaultVoiceSamples=%llu noVoiceSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=297",
+  mb,cx,(unsigned long long)s_voice297.samples,
+  (unsigned long long)s_voice297.voicesLast,
+  (unsigned long long)s_voice297.voicesMax,
+  (unsigned long long)s_voice297.speakingSamples,
+  (unsigned long long)s_voice297.pausedSamples,
+  (unsigned long long)s_voice297.defaultVoiceSamples,
+  (unsigned long long)s_voice297.noVoiceSamples,
+  (unsigned long long)s_voice297.hashFlips,q.shape);
+ s_voice297=Voice297Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3766,6 +3836,7 @@ void IOS_DiagTick(void) {
     SampleCapProt294(); // build 294 log tools, 2s sample
     SampleKeyMotion295(); // build 295 log tools, 2s sample
     SampleIoReach296(); // build 296 log tools, 2s sample
+    SampleAuthVoice297(); // build 297 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3865,6 +3936,7 @@ void IOS_DiagTick(void) {
         DiagCapProt294(); // build 294 log tools
         DiagKeyMotion295(); // build 295 log tools
         DiagIoReach296(); // build 296 log tools
+        DiagAuthVoice297(); // build 297 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
