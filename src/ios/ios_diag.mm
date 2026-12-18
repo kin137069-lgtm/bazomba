@@ -37,6 +37,8 @@
 #include "drawpres273.h" // build 273 draw/present, logging only
 #include "entpow274.h" // build 274 ent/power windows, logging only
 #include "zonegpu275.h" // build 275 zone/gpu windows, logging only
+#include "diskdisp276.h" // build 276 disk/display windows, logging only
+#include <sys/statvfs.h> // build 276 disk276 free space, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -1233,6 +1235,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(205, "pow274", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 powerThermalWindow10s=1 batteryLowPowerFlips=1 build=274");
         IOS_Verdict(206, "zone275", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 zoneLoadTimeline10s=1 avgMaxSlowLastName=1 build=275");
         IOS_Verdict(207, "gpu275", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 gpuFrameTime10s=1 avgMaxOver8Over16Over33Errors=1 existingHandlersOnly=1 build=275");
+        IOS_Verdict(208, "disk276", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 storageWindow10s=1 freeDeltaLogGrowth=1 build=276");
+        IOS_Verdict(209, "disp276", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 displayWindow10s=1 maxFpsScaleBrightnessResize=1 build=276");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -1878,6 +1882,52 @@ static void DiagZoneGpu275(void){
   (unsigned long long)gd.dOver33,gd.shape);
  s_prevG275=gc; s_haveG275=1;
 }
+
+// DISK276+DISP276 (build 276, LOGGING ONLY): sampled on the 2s diag
+// tick, one line each per 10s window. Reads only; no behaviour change.
+static Disk276Window s_disk276; static Disp276Window s_disp276;
+static void SampleDiskDisp276(void){
+ uint64_t freeB=0,totalB=0;
+ const char*home=[NSHomeDirectory() UTF8String];
+ struct statvfs vfs;
+ if(home&&statvfs(home,&vfs)==0){
+  freeB=(uint64_t)vfs.f_bavail*(uint64_t)vfs.f_frsize;
+  totalB=(uint64_t)vfs.f_blocks*(uint64_t)vfs.f_frsize;}
+ struct stat st; uint64_t logB=0,oldB=0;
+ if(s_diagLog[0]&&stat(s_diagLog,&st)==0)logB=(uint64_t)st.st_size;
+ if(s_diagOld[0]&&stat(s_diagOld,&st)==0)oldB=(uint64_t)st.st_size;
+ Disk276Add(s_disk276,freeB,totalB,logB,oldB);
+ UIScreen*scr=[UIScreen mainScreen];
+ CGSize nat=scr.nativeBounds.size;
+ UIWindow*win=[UIApplication sharedApplication].keyWindow;
+ CGSize ws=win?win.bounds.size:CGSizeZero;
+ Disp276Add(s_disp276,(int)scr.maximumFramesPerSecond,
+  (int)(scr.scale*100.0+0.5),(int)nat.width,(int)nat.height,
+  (int)(scr.brightness*100.0+0.5),(int)ws.width,(int)ws.height);
+}
+static void DiagDiskDisp276(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Disk276Summary d=Disk276Summarize(s_disk276);
+ IOS_DiagNote("disk276: map=%s context=%s samples=%llu freeMB=%llu freeMinMB=%llu totalMB=%llu freePct=%.1f freeDeltaMB=%lld logKB=%llu logGrowthKB=%lld oldLogKB=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=276",
+  mb,cx,(unsigned long long)s_disk276.samples,
+  (unsigned long long)(s_disk276.freeLast/(1024*1024)),
+  (unsigned long long)(s_disk276.freeMin/(1024*1024)),
+  (unsigned long long)(s_disk276.totalLast/(1024*1024)),
+  d.freePct,(long long)d.freeDeltaMB,
+  (unsigned long long)(s_disk276.logLast/1024),
+  (long long)d.logGrowthKB,
+  (unsigned long long)(s_disk276.oldLast/1024),d.shape);
+ s_disk276=Disk276Window();
+ Disp276Summary v=Disp276Summarize(s_disp276);
+ IOS_DiagNote("disp276: map=%s context=%s samples=%llu maxFps=%d scale100=%d native=%dx%d window=%dx%d sizeFlips=%llu brightnessPct=%d brightnessMin=%d brightnessMax=%d brightnessDelta=%d shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=276",
+  mb,cx,(unsigned long long)s_disp276.samples,s_disp276.maxFps,
+  s_disp276.scale100,s_disp276.nativeW,s_disp276.nativeH,
+  s_disp276.lastW,s_disp276.lastH,
+  (unsigned long long)s_disp276.sizeFlips,s_disp276.brightLast,
+  s_disp276.brightMin,s_disp276.brightMax,v.brightDelta,v.shape);
+ s_disp276=Disp276Window();
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2149,6 +2199,7 @@ void IOS_DiagTick(void) {
     static int texTick = 0;
     ++texTick;
     SampleEntPow274(); // build 274 log tools, 2s sample
+    SampleDiskDisp276(); // build 276 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2227,6 +2278,7 @@ void IOS_DiagTick(void) {
         DiagDrawPres273(); // build 273 log tools
         DiagEntPow274(); // build 274 log tools
         DiagZoneGpu275(); // build 275 log tools
+        DiagDiskDisp276(); // build 276 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
