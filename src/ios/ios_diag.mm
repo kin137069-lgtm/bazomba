@@ -44,6 +44,8 @@
 #include <ifaddrs.h> // build 277 net277 getifaddrs, logging only
 #include <net/if.h> // build 277 net277 IFF_UP, logging only
 #include <sys/socket.h> // build 277 net277 AF_INET, logging only
+#include "clockvm278.h" // build 278 clock/vm windows, logging only
+#include <mach/mach_time.h> // build 278 clock278 continuous, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -1244,6 +1246,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(209, "disp276", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 displayWindow10s=1 maxFpsScaleBrightnessResize=1 build=276");
         IOS_Verdict(210, "proc277", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 kernelAccountingWindow10s=1 cpuSysFaultsCtxSwitch=1 build=277");
         IOS_Verdict(211, "net277", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 interfaceCensus10s=1 en0UtunFlipsNoAddresses=1 build=277");
+        IOS_Verdict(212, "clock278", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 wallMonoContinuous10s=1 driftJumpSuspend=1 build=278");
+        IOS_Verdict(213, "vm278", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 systemVmWindow10s=1 compressionPagingSwapDeltas=1 build=278");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -1986,6 +1990,56 @@ static void DiagProcNet277(void){
   (unsigned long long)s_net277.flips,n.shape);
  s_net277=Net277Window();
 }
+// CLOCK278+VM278 (build 278, LOGGING ONLY): sampled on the 2s diag
+// tick, one line each per 10s window. Reads only; no behaviour change.
+static Clock278Window s_clock278; static Vm278Window s_vm278;
+static void SampleClockVm278(void){
+ struct timespec ts;
+ double mono=0;
+ if(clock_gettime(CLOCK_MONOTONIC,&ts)==0)
+  mono=ts.tv_sec+ts.tv_nsec/1e9;
+ static mach_timebase_info_data_t tb; static int tbOk=0;
+ if(!tbOk)tbOk=(mach_timebase_info(&tb)==KERN_SUCCESS);
+ double cont=mono;
+ if(tbOk&&tb.denom)cont=(double)mach_continuous_time()*tb.numer/tb.denom/1e9;
+ Clock278Add(s_clock278,(double)CFAbsoluteTimeGetCurrent(),mono,cont);
+ vm_statistics64_data_t vm; mach_msg_type_number_t cnt=HOST_VM_INFO64_COUNT;
+ if(host_statistics64(mach_host_self(),HOST_VM_INFO64,
+    (host_info64_t)&vm,&cnt)==KERN_SUCCESS){
+  vm_size_t page=0; host_page_size(mach_host_self(),&page);
+  int64_t mb=(int64_t)(page/1024); // KB per page
+  #define VM278MB(n) ((int64_t)(n)*mb/1024)
+  Vm278Add(s_vm278,VM278MB(vm.free_count),VM278MB(vm.active_count),
+   VM278MB(vm.inactive_count),VM278MB(vm.wire_count),
+   VM278MB(vm.compressor_page_count),VM278MB(vm.speculative_count),
+   VM278MB(vm.purgeable_count),(uint64_t)vm.compressions,
+   (uint64_t)vm.decompressions,(uint64_t)vm.pageins,
+   (uint64_t)vm.pageouts,(uint64_t)vm.swapins,(uint64_t)vm.swapouts);
+  #undef VM278MB
+ }
+}
+static void DiagClockVm278(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Clock278Summary c=Clock278Summarize(s_clock278);
+ IOS_DiagNote("clock278: map=%s context=%s samples=%llu elapsedMonoSec=%.1f wallDeltaSec=%.2f driftMs=%.0f offsetRangeMs=%.0f suspendDeltaSec=%.2f shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=278",
+  mb,cx,(unsigned long long)s_clock278.samples,c.elapsedMonoSec,
+  c.wallDeltaSec,c.driftMs,c.offsetRangeMs,c.suspendDeltaSec,c.shape);
+ s_clock278=Clock278Window();
+ Vm278Summary v=Vm278Summarize(s_vm278);
+ IOS_DiagNote("vm278: map=%s context=%s samples=%llu freeMB=%lld freeMinMB=%lld activeMB=%lld inactiveMB=%lld wiredMB=%lld compressorMB=%lld speculativeMB=%lld purgeableMB=%lld compDelta=%llu decompDelta=%llu pageinDelta=%llu pageoutDelta=%llu swapinDelta=%llu swapoutDelta=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=278",
+  mb,cx,(unsigned long long)s_vm278.samples,
+  (long long)s_vm278.freeLastMB,(long long)s_vm278.freeMinMB,
+  (long long)s_vm278.activeLastMB,(long long)s_vm278.inactiveLastMB,
+  (long long)s_vm278.wiredLastMB,(long long)s_vm278.compressorLastMB,
+  (long long)s_vm278.speculativeLastMB,
+  (long long)s_vm278.purgeableLastMB,
+  (unsigned long long)v.compDelta,(unsigned long long)v.decompDelta,
+  (unsigned long long)v.pageinDelta,(unsigned long long)v.pageoutDelta,
+  (unsigned long long)v.swapinDelta,(unsigned long long)v.swapoutDelta,
+  v.shape);
+ s_vm278=Vm278Window();
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2259,6 +2313,7 @@ void IOS_DiagTick(void) {
     SampleEntPow274(); // build 274 log tools, 2s sample
     SampleDiskDisp276(); // build 276 log tools, 2s sample
     SampleProcNet277(); // build 277 log tools, 2s sample
+    SampleClockVm278(); // build 278 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2339,6 +2394,7 @@ void IOS_DiagTick(void) {
         DiagZoneGpu275(); // build 275 log tools
         DiagDiskDisp276(); // build 276 log tools
         DiagProcNet277(); // build 277 log tools
+        DiagClockVm278(); // build 278 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
