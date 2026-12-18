@@ -39,6 +39,8 @@
 #include <win32/win_shared.h>
 #include <Windows.h>
 #include <atomic>
+#include <thread>
+#include <chrono>
 
 namespace {
 const dvar_s *probe,*automatic,*exitAfterProbe,*probeCount,*deathTest,*restoreTest,*enabled,*saveCycle,*restoreCount,*zombieSaveProbe;
@@ -98,14 +100,29 @@ bool ZombieSaveReadDisk214(std::vector<std::uint8_t>& image,char* mapOut,int map
 // point with the process. Persist every committed Campaign checkpoint
 // to disk (main-thread write, commit can run on server thread) and
 // reload it on map init, so a crash/restart resumes the exact part.
+// camp266: undo crash263 synchronous main-thread ~6MB checkpoint
+// write (7 writes in Hamza Vorkuta session kisakblack-643266e2,
+// thermal=2, present stalls). Same disk resume, written on a
+// background thread to tmp + atomic rename; main thread only copies
+// the image and captures the path. Verdict names writeMs/thread.
 std::vector<std::uint8_t> campaignPendingImage; char campaignPendingMap[64]={}; int campaignPendingId=0; int campaignPendingTime=0;
 void CampaignCheckpointWriteMain263(){
     if(campaignPendingImage.empty())return;
-    int h=FS_FOpenFileWrite((char*)"saves/campaign_checkpoint.bin"); if(!h){campaignPendingImage.clear();return;}
-    char hdr[96]; int n=snprintf(hdr,sizeof(hdr),"BCHECK1 %s %i %i\n",campaignPendingMap,campaignPendingId,campaignPendingTime);
-    FS_Write(hdr,n,h); FS_Write((char*)campaignPendingImage.data(),(unsigned)campaignPendingImage.size(),h); FS_FCloseFile(h);
-    Com_Printf(15,"verdict: item=187 name=crash263 result=ARMED evidence=stage=campaignCheckpointDiskWrite map=%s id=%i time=%i bytes=%u build=263\n",campaignPendingMap,campaignPendingId,campaignPendingTime,(unsigned)campaignPendingImage.size());
-    campaignPendingImage.clear();
+    std::vector<std::uint8_t> img=std::move(campaignPendingImage); campaignPendingImage.clear();
+    char map[64]; snprintf(map,sizeof(map),"%s",campaignPendingMap);
+    int cid=campaignPendingId, ctime=campaignPendingTime;
+    char dir[512]; snprintf(dir,sizeof(dir),"%s/%s/saves",fs_homepath->current.string,fs_gamedir);
+    std::thread([img=std::move(img),map=std::string(map),cid,ctime,dir=std::string(dir)]() mutable {
+        auto t0=std::chrono::steady_clock::now();
+        std::string tmp=dir+"/campaign_checkpoint.bin.tmp266";
+        std::string dst=dir+"/campaign_checkpoint.bin";
+        FILE* fp=fopen(tmp.c_str(),"wb"); if(!fp)return;
+        char hdr[96]; int n=snprintf(hdr,sizeof(hdr),"BCHECK1 %s %i %i\n",map.c_str(),cid,ctime);
+        fwrite(hdr,1,(size_t)n,fp); fwrite(img.data(),1,img.size(),fp); fflush(fp); fclose(fp);
+        rename(tmp.c_str(),dst.c_str());
+        double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+        printf("verdict: item=189 name=camp266 result=ARMED evidence=stage=campaignCheckpointDiskWriteBg map=%s id=%i time=%i bytes=%u writeMs=%.1f mainThreadWrite=0 build=266\n",map.c_str(),cid,ctime,(unsigned)img.size(),ms); fflush(stdout);
+    }).detach();
 }
 void CampaignCheckpointWriteDisk263(const std::vector<std::uint8_t>& image,int id){
     campaignPendingImage=image; snprintf(campaignPendingMap,sizeof(campaignPendingMap),"%s",Dvar_GetString("mapname")); campaignPendingId=id; campaignPendingTime=level.time;

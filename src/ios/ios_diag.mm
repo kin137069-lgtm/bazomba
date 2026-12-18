@@ -445,7 +445,11 @@ void IOS_DiagSummary(const char *category, const char *fmt, ...) {
     }
     if (!slot)
         return; // table full: drop (never happens with ~10 categories)
-    const double interval = (strcmp(category, "black") == 0) ? 10.0 : 1.0; // BLACKFIX spam
+    // camp266: heavy summary probes (glowprobe/headlog/scopelog/
+    // hitcensus: ~9000 synchronous fflush lines in Hamza Vorkuta
+    // session) throttled 1s -> 5s in gameplay; verdicts/fps1s
+    // (DiagNote) untouched, evidence still emitted with suppressed.
+    const double interval = (strcmp(category, "black") == 0) ? 10.0 : 5.0; // camp266
     if (slot->lastEmit > 0 && now - slot->lastEmit < interval) {
         ++slot->suppressed;
         return;
