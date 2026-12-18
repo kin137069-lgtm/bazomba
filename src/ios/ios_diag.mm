@@ -34,6 +34,7 @@
 #include "audsave270.h" // build 270 aud/save windows, logging only
 #include "inputlife271.h" // build 271 input/lifecycle, logging only
 #include "filetex272.h" // build 272 file/texfp, logging only
+#include "drawpres273.h" // build 273 draw/present, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -59,6 +60,8 @@ extern "C" void Metal_Flight267Counts(unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Tex268Counts(unsigned out[8]);
 extern "C" void IOS_File272Counts(uint64_t out[23]);
 extern "C" void Metal_TexFp272Counts(uint64_t out[9]);
+extern "C" void Metal_Draw273Counts(uint64_t out[18]);
+extern "C" void Metal_Pres273Counts(uint64_t out[13]);
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
@@ -1222,6 +1225,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(199, "life271", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 lifecycleCountsDurations10s=1 memWarn=1 build=271");
         IOS_Verdict(200, "file272", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 createFileTimeline10s=1 byClassOkFailSlow=1 build=272");
         IOS_Verdict(201, "texfp272", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 fallbackFingerprint64=1 topShareDistinct=1 build=272");
+        IOS_Verdict(202, "draw273", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 frameDrawShapeCensus10s=1 bucketsZeroSkipOff=1 build=273");
+        IOS_Verdict(203, "pres273", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 drawableAcquireCensus10s=1 waitBucketsNilGated=1 build=273");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -1691,6 +1696,47 @@ static void DiagFileTex272(void){
   tc.topFmt,tc.topW,tc.topH,tc.topLevels,v.shape);
  s_prevTexFp272=tc; s_haveTexFp272=1;
 }
+// DRAW273+PRES273 (build 273, LOGGING ONLY): one line each per 10s.
+static void DiagDrawPres273(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ uint64_t o[18]={}; Metal_Draw273Counts(o);
+ Draw273Sample cur; cur.frames=o[0];cur.draws=o[1];cur.dip=o[2];
+ cur.prim=o[3];cur.primUp=o[4];cur.skipped=o[5];cur.bb=o[6];cur.off=o[7];
+ cur.scene=o[8];cur.missile=o[9];cur.cmdBufs=o[10];cur.zeroFrames=o[11];
+ for(int i=0;i<5;++i)cur.bucket[i]=o[12+i]; cur.maxDrawsFrame=o[17];
+ static Draw273Sample s_prevD273; static int s_haveD273=0;
+ Draw273Delta d=Draw273Compute(s_haveD273?&s_prevD273:nullptr,cur);
+ IOS_DiagNote("draw273: map=%s context=%s havePrev=%d reset=%d frames=%llu dFrames=%llu dDraws=%llu avgDraws=%.0f maxDrawsFrame=%llu dDip=%llu dPrim=%llu dPrimUp=%llu dSkipped=%llu skipPct=%.2f dBb=%llu dOff=%llu offPct=%.1f dScene=%llu dMissile=%llu dCmdBufs=%llu cmdPerFrame=%.2f dZeroFrames=%llu dBucketLt100=%llu dBucket100=%llu dBucket1000=%llu dBucket3000=%llu dBucket5000=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=273",
+  mb,cx,d.havePrev,d.reset,(unsigned long long)cur.frames,
+  (unsigned long long)d.dFrames,(unsigned long long)d.dDraws,d.avgDraws,
+  (unsigned long long)cur.maxDrawsFrame,(unsigned long long)d.dDip,
+  (unsigned long long)d.dPrim,(unsigned long long)d.dPrimUp,
+  (unsigned long long)d.dSkipped,d.skipPct,(unsigned long long)d.dBb,
+  (unsigned long long)d.dOff,d.offPct,(unsigned long long)d.dScene,
+  (unsigned long long)d.dMissile,(unsigned long long)d.dCmdBufs,
+  d.cmdPerFrame,(unsigned long long)d.dZero,
+  (unsigned long long)d.dBucket[0],(unsigned long long)d.dBucket[1],
+  (unsigned long long)d.dBucket[2],(unsigned long long)d.dBucket[3],
+  (unsigned long long)d.dBucket[4],d.shape);
+ s_prevD273=cur; s_haveD273=1;
+ uint64_t q[13]={}; Metal_Pres273Counts(q);
+ Pres273Sample pc; pc.calls=q[0];pc.noLayer=q[1];pc.cached=q[2];
+ pc.gatedBg=q[3];pc.gatedInactive=q[4];pc.acquires=q[5];pc.nilDraw=q[6];
+ pc.waitUs=q[7];pc.maxUs=q[8];pc.over8=q[9];pc.over16=q[10];
+ pc.over50=q[11];pc.over250=q[12];
+ static Pres273Sample s_prevP273; static int s_haveP273=0;
+ Pres273Delta v=Pres273Compute(s_haveP273?&s_prevP273:nullptr,pc);
+ IOS_DiagNote("pres273: map=%s context=%s havePrev=%d reset=%d calls=%llu dCalls=%llu dNoLayer=%llu dCached=%llu dGatedBg=%llu dGatedInactive=%llu dAcquires=%llu dNil=%llu avgWaitMs=%.3f maxWaitMs=%.2f dOver8=%llu dOver16=%llu dOver50=%llu dOver250=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=273",
+  mb,cx,v.havePrev,v.reset,(unsigned long long)pc.calls,
+  (unsigned long long)v.dCalls,(unsigned long long)v.dNoLayer,
+  (unsigned long long)v.dCached,(unsigned long long)v.dGatedBg,
+  (unsigned long long)v.dGatedInactive,(unsigned long long)v.dAcquires,
+  (unsigned long long)v.dNil,v.avgWaitMs,pc.maxUs/1000.0,
+  (unsigned long long)v.dOver8,(unsigned long long)v.dOver16,
+  (unsigned long long)v.dOver50,(unsigned long long)v.dOver250,v.shape);
+ s_prevP273=pc; s_haveP273=1;
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2036,6 +2082,7 @@ void IOS_DiagTick(void) {
         DiagAudSave270(); // build 270 log tools
         DiagInputLife271(); // build 271 log tools
         DiagFileTex272(); // build 272 log tools
+        DiagDrawPres273(); // build 273 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >

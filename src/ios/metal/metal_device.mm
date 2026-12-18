@@ -67,6 +67,7 @@ extern "C" void IOS_Crumb200(int,int);
 #include "dropcause245.h" // build 245 cause logging only
 #include "flight267.h" // build 267 flight recorder, logging only
 #include "../filetex272.h" // build 272 tex fingerprints, logging only
+#include "../drawpres273.h" // build 273 draw/present census, logging only
 extern "C" void Metal_Encode192Counts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*); // DROP245
 #include <ios/ios_diag.h> // Phase 2: IOS_DiagSummary (both-log 1/s summaries)
 
@@ -547,6 +548,23 @@ extern "C" void Metal_TexFp272Counts(uint64_t out[9]) {
     out[7] = s_fp272H[top].load(std::memory_order_relaxed);
     out[8] = s_fp272Levels[top].load(std::memory_order_relaxed);
 }
+// DRAW273+PRES273 (build 273, LOGGING ONLY): relaxed atomics only.
+static std::atomic<uint64_t> s_d273[19];
+static void Draw273NoteFrame(unsigned draws,unsigned dip,unsigned prim,
+ unsigned primUp,unsigned skipped,unsigned bb,unsigned off,unsigned scene,
+ unsigned missile,unsigned cmdBufs){
+ auto A=[](int i,uint64_t v){s_d273[i].fetch_add(v,std::memory_order_relaxed);};
+ A(0,1);A(1,draws);A(2,dip);A(3,prim);A(4,primUp);A(5,skipped);A(6,bb);
+ A(7,off);A(8,scene);A(9,missile);A(10,cmdBufs);A(11,draws?0:1);
+ A(12+Draw273Bucket(draws),1);
+ if(draws>s_d273[17].load(std::memory_order_relaxed))
+  s_d273[17].store(draws,std::memory_order_relaxed);}
+extern "C" void Metal_Draw273Counts(uint64_t out[18]){
+ if(!out)return; for(int i=0;i<18;++i)out[i]=s_d273[i].load(std::memory_order_relaxed);}
+static std::atomic<uint64_t> s_p273[13];
+static void Pres273Add(int i,uint64_t v=1){s_p273[i].fetch_add(v,std::memory_order_relaxed);}
+extern "C" void Metal_Pres273Counts(uint64_t out[13]){
+ if(!out)return; for(int i=0;i<13;++i)out[i]=s_p273[i].load(std::memory_order_relaxed);}
 extern "C" void Metal_Tex268Counts(unsigned out[8]) {
     if (!out) return;
     out[0] = s_danglingTex.load(std::memory_order_relaxed);
@@ -3535,8 +3553,8 @@ bool Metal_FrameSlotWaited()
 // drawable. Returns the drawable texture, or nil (logged once).
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
 {
-    if (!state || !state->layer)
-        return nil;
+    Pres273Add(0); // build 273 logging only
+    if (!state || !state->layer) { Pres273Add(1); return nil; }
     // BGRETURN (2026-12-11): never acquire/present while backgrounded.
     // An in-flight frame hitting background used to call nextDrawable
     // occluded: pool drawables held by the compositor, ~1 s timeout,
@@ -3546,6 +3564,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     {
         static bool s_bgGateLogged = false;
         if (IOS_AppInBackground() || IOS_AppInactive262()) { // nc262
+            Pres273Add(IOS_AppInBackground() ? 3 : 4); // build 273
             if (IOS_AppInactive262() && !IOS_AppInBackground()) {
                 s_nc262Gated.fetch_add(1, std::memory_order_acq_rel);
                 // nc262: pace dropped frames ~60/s instead of the
@@ -3568,8 +3587,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     // between frames before acquire — no cross-thread nil race.
     if (s_invalidateDrawablePending.exchange(false, std::memory_order_acq_rel))
         state->drawable = nil;
-    if (state->drawable)
-        return state->drawable.texture;
+    if (state->drawable) { Pres273Add(2); return state->drawable.texture; }
     // FREEZE191: never let nextDrawable block unbounded on an empty pool.
     if (!state->layer.allowsNextDrawableTimeout)
         state->layer.allowsNextDrawableTimeout = YES;
@@ -3580,6 +3598,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     IOS_Crumb200(6, 0); IOS_Crumb200(3, 0);
     // 1FPS proof (FINDINGS-20261211-1fps-stall): time drawable acquisition;
     // a ~1 s block here was the prime suspect and was previously untimed.
+    Pres273Add(5); // build 273 logging only
     double ndStart = CFAbsoluteTimeGetCurrent();
     id<CAMetalDrawable> drawable = [state->layer nextDrawable];
     IOS_Crumb200(4, drawable ? 1 : 0);
@@ -3588,6 +3607,11 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                                  std::memory_order_relaxed); // LOGSYS
     g_logDrawableWaitUs245.fetch_add((uint64_t)(ndMs * 1000.0),
                                      std::memory_order_relaxed); // DROP245
+    { uint64_t us273=(uint64_t)(ndMs*1000.0); Pres273Add(7,us273);
+      if(us273>s_p273[8].load(std::memory_order_relaxed))
+       s_p273[8].store(us273,std::memory_order_relaxed);
+      if(ndMs>8)Pres273Add(9); if(ndMs>16)Pres273Add(10);
+      if(ndMs>50)Pres273Add(11); if(ndMs>250)Pres273Add(12); }
     if (ndMs > 250.0) IOS_NoteNextDrawableSlow();
     if (ndMs > 50.0) {
         static double s_lastNdLog = 0;
@@ -3600,7 +3624,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                       (int)state->layer.allowsNextDrawableTimeout);
         }
     }
-    if (!drawable) {
+    if (!drawable) { Pres273Add(6); // build 273 logging only
         // Build Q: throttled (1/sec) instead of once-only, so repeat resume
         // failures show up in the log instead of going silent.
         static double s_lastNilLog = 0;
@@ -5384,6 +5408,10 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     s_snapMissileViewDraws = s_frameMissileViewDraws;
     s_snapPostfxDraws = s_framePostfxDraws;
     s_snapMissileTexProxyDraws = s_frameMissileTexProxyDraws;
+    Draw273NoteFrame(s_frameDraws,s_frameDipCalls,s_frameDrawPrimCalls,
+        s_frameDrawPrimUpCalls,s_frameSkipped,s_frameDrawsBackbuffer,
+        s_frameDrawsOffscreen,s_frameDrawsScene,s_frameDrawsMissileCam,
+        s_frameCmdBufsCommitted); // build 273 logging only
     s_frameDraws = 0;
     s_frameSkipped = 0;
     s_constOverflowCount = 0;
