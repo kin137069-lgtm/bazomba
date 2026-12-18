@@ -1200,7 +1200,8 @@ extern "C" void IOS_FpsLogTick(void) {
         else s_zeroRenderedSecs = 0;
         if (frameDelta > 0 && presentedDelta == 0) ++s_zeroPresentedSecs;
         else s_zeroPresentedSecs = 0;
-        if (s_zeroRenderedSecs >= 1 || s_zeroPresentedSecs >= 1) {
+        if ((s_zeroRenderedSecs >= 1 || s_zeroPresentedSecs >= 1) &&
+            ((s_zeroRenderedSecs + s_zeroPresentedSecs) % 5) == 1) { // fix313 heartbeat 1/s->1/5s
             unsigned w=0,sg=0,r=0,c=0; Metal_Phase190Counts(&w,&sg,&r,&c);
             int st194=0; double age194=0; unsigned sk194=0;
             Metal_Freeze194Info(&st194,&age194,&sk194);

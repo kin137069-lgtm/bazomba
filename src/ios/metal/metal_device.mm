@@ -894,8 +894,8 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
     // resolved texture, including fallback substitution). One MIP2 draw
     // per frame; the snapshot is logged in EndFrameBookkeeping.
     else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP2].surface.color) {
-        for (unsigned i = 0; i < 16; ++i)
-            s_mip2DrawBoundTex[i] = Metal_TextureForBinding(state, state->boundTexture[i], (int)i);
+        for (unsigned i = 0; i < 16; ++i) // fix313 probe must not pollute null-slot counter (s9/s10 ~2/frame proven)
+            s_mip2DrawBoundTex[i] = state->boundTexture[i] ? Metal_TextureForBinding(state, state->boundTexture[i], (int)i) : nil;
         s_mip2DrawSeen = true;
         // bloomdraw (P5): capture the bound state of this draw. The
         // effective viewport mirrors Metal_SetupDrawState (viewportSet
@@ -7327,7 +7327,7 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
     s_flash.lastSeen = now; s_flash.lastUpdate = now; ++s_flash.frames;
     // ENCODE192: was an unthrottled diag file write every frame of
     // a flash/cinematic episode on the render thread.
-    if ((s_frameIndex % 120) == 0) // fix313 flashenv throttle
+    if (isCine && (s_frameIndex % 120) == 0) // fix313 flashenv throttle, no duplicate white+cine pair
         IOS_DiagNote("flashenv: frame=%u cine=%d target=%.3f presented=%.3f coverage=%.3f phase=%d spent=%d fullWhiteMs=%.0f",
                      s_frameIndex, isCine ? 1 : 0, target, s_flash.presented, coverage, s_flash.phase,
                      s_flash.spent ? 1 : 0, s_flash.fullWhiteMs);
