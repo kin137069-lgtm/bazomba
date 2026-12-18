@@ -51,6 +51,8 @@
 #include "zonereg281.h" // build 281 mzone/vmreg windows, logging only
 #include "sysaud282.h" // build 282 syscpu/audsess windows, logging only
 #import <AVFoundation/AVFoundation.h> // build 282 audsess282 reads only
+#include "ctrlwin283.h" // build 283 ctrl/win windows, logging only
+#import <GameController/GameController.h> // build 283 ctrl283 reads only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
 #include "ios_geomem.h"
@@ -1263,6 +1265,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(219, "vmreg281", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 vmRegionCensus10s=1 shareModeResidentDirtiedSwapped=1 build=281");
         IOS_Verdict(220, "syscpu282", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 wholeDeviceCpu10s=1 busySysIdleLoadAvg=1 build=282");
         IOS_Verdict(221, "audsess282", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 audioSession10s=1 rateBufferLatencyRouteOtherAudio=1 readsOnly=1 build=282");
+        IOS_Verdict(222, "ctrl283", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 controllerCensus10s=1 countExtMicroFlipsBattery=1 readsOnly=1 build=283");
+        IOS_Verdict(223, "win283", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 windowSceneCensus10s=1 keyBoundsSafeAreaTraitsOrient=1 readsOnly=1 build=283");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2319,6 +2323,89 @@ static void DiagSysAud282(void){
   (unsigned long long)s_audsess282.categoryFlips,q.shape);
  s_audsess282=Audsess282Window();
 }
+// CTRL283+WIN283 (build 283, LOGGING ONLY): sampled on the 2s diag
+// tick, one line each per 10s window. Reads only; no controller
+// discovery is started and no window/scene state is set here.
+static Ctrl283Window s_ctrl283;
+static Win283Window s_win283;
+static uint32_t Hash283Str(NSString *str){
+ uint32_t h=2166136261u;
+ const char *c=str?[str UTF8String]:NULL;
+ if(c)for(const unsigned char *q=(const unsigned char*)c;*q;++q){
+  h^=*q;h*=16777619u;}
+ return h;}
+static void SampleCtrlWin283(void){
+ int savedErrno=errno;
+ @try{
+  NSArray<GCController*> *cs=[GCController controllers];
+  int ext=0,micro=0,attached=0;double battery=-1;
+  uint32_t sig=2166136261u;
+  for(GCController *c in cs){
+   if(c.extendedGamepad)++ext;
+   if(c.microGamepad)++micro;
+   if(c.isAttachedToDevice)++attached;
+   sig^=Hash283Str(c.vendorName);sig*=16777619u;
+   sig^=Hash283Str(c.productCategory);sig*=16777619u;
+   sig^=(uint32_t)(c.playerIndex+2);sig*=16777619u;
+   if(c.battery){double b=(double)c.battery.batteryLevel;
+    if(b>=0&&(battery<0||b<battery))battery=b;}}
+  Ctrl283Add(s_ctrl283,(int)[cs count],ext,micro,attached,sig,battery);
+ }@catch(id e){}
+ @try{
+  int windows=0;UIWindow *key=nil;UIWindow *first=nil;
+  for(UIScene *sc in [UIApplication sharedApplication].connectedScenes){
+   if([sc isKindOfClass:[UIWindowScene class]]){
+    for(UIWindow *w in ((UIWindowScene*)sc).windows){
+     ++windows;if(!first)first=w;if(w.isKeyWindow)key=w;}}}
+  UIWindow *w=key?key:first;
+  if(w){
+   UIEdgeInsets sa=w.safeAreaInsets;
+   UITraitCollection *tc=w.traitCollection;
+   int orient=w.windowScene?(int)w.windowScene.interfaceOrientation:0;
+   uint32_t th=2166136261u;
+   th^=(uint32_t)tc.horizontalSizeClass;th*=16777619u;
+   th^=(uint32_t)tc.verticalSizeClass;th*=16777619u;
+   th^=(uint32_t)tc.userInterfaceStyle;th*=16777619u;
+   th^=Hash283Str(tc.preferredContentSizeCategory);
+   Win283Add(s_win283,windows,key?1:0,
+    w.bounds.size.width,w.bounds.size.height,
+    sa.top,sa.bottom,sa.left,sa.right,
+    (int)tc.horizontalSizeClass,(int)tc.verticalSizeClass,
+    (int)tc.userInterfaceStyle,orient,(double)tc.displayScale,th);
+  }else{
+   Win283Add(s_win283,windows,0,0,0,0,0,0,0,0,0,0,0,0,0);}
+ }@catch(id e){}
+ errno=savedErrno;
+}
+static void DiagCtrlWin283(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Ctrl283Summary a=Ctrl283Summarize(s_ctrl283);
+ IOS_DiagNote("ctrl283: map=%s context=%s samples=%llu count=%d countMax=%d countMin=%d ext=%d micro=%d attached=%d zeroSamples=%llu presentSamples=%llu sigFlips=%llu battery=%.2f batteryMin=%.2f batteryLowSamples=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=283",
+  mb,cx,(unsigned long long)s_ctrl283.samples,s_ctrl283.countLast,
+  s_ctrl283.countMax,s_ctrl283.countMin,s_ctrl283.extLast,
+  s_ctrl283.microLast,s_ctrl283.attachedLast,
+  (unsigned long long)s_ctrl283.zeroSamples,
+  (unsigned long long)s_ctrl283.presentSamples,
+  (unsigned long long)s_ctrl283.sigFlips,s_ctrl283.batteryLast,
+  s_ctrl283.batteryMin,
+  (unsigned long long)s_ctrl283.batteryLowSamples,a.shape);
+ s_ctrl283=Ctrl283Window();
+ Win283Summary q=Win283Summarize(s_win283);
+ IOS_DiagNote("win283: map=%s context=%s samples=%llu windows=%d windowsMax=%d key=%d noKeySamples=%llu noWindowSamples=%llu width=%.0f height=%.0f safeTop=%.0f safeBottom=%.0f safeLeft=%.0f safeRight=%.0f hClass=%d vClass=%d style=%d orient=%d scale=%.1f traitFlips=%llu orientFlips=%llu boundsFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=283",
+  mb,cx,(unsigned long long)s_win283.samples,s_win283.windowsLast,
+  s_win283.windowsMax,s_win283.keyLast,
+  (unsigned long long)s_win283.noKeySamples,
+  (unsigned long long)s_win283.noWindowSamples,s_win283.widthLast,
+  s_win283.heightLast,s_win283.safeTopLast,s_win283.safeBottomLast,
+  s_win283.safeLeftLast,s_win283.safeRightLast,s_win283.hClassLast,
+  s_win283.vClassLast,s_win283.styleLast,s_win283.orientLast,
+  s_win283.scaleLast,(unsigned long long)s_win283.traitFlips,
+  (unsigned long long)s_win283.orientFlips,
+  (unsigned long long)s_win283.boundsFlips,q.shape);
+ s_win283=Win283Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2597,6 +2684,7 @@ void IOS_DiagTick(void) {
     SampleArchPort280(); // build 280 log tools, 2s sample
     SampleZoneReg281(); // build 281 log tools, 2s sample
     SampleSysAud282(); // build 282 log tools, 2s sample
+    SampleCtrlWin283(); // build 283 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2682,6 +2770,7 @@ void IOS_DiagTick(void) {
         DiagArchPort280(); // build 280 log tools
         DiagZoneReg281(); // build 281 log tools
         DiagSysAud282(); // build 282 log tools
+        DiagCtrlWin283(); // build 283 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
