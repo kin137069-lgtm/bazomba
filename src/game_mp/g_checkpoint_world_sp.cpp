@@ -257,19 +257,22 @@ void G_CheckpointApplyWorld_SP(const std::vector<checkpoint::NativeRecord>& reco
         case 9:{SavedGlobals globals;GlobalFields(reader,globals);std::memcpy(g_path.pathLinkInfoArray,globals.blockers,sizeof(globals.blockers));g_path.pathLinkInfoArrayInited=globals.blockersInitialized;g_threatBias=globals.threat;holdrand=globals.random;physGlob.timeLastSnapshot=globals.physicsSnapshot;physGlob.timeLastUpdate=globals.physicsUpdate;G_SetAILimit_SP(globals.aiLimit);
             for(unsigned i=0;i<MAX_CONFIGSTRINGS;++i){const char* text=globals.configstrings[i]?globals.configstrings[i]:"";
                 const char* existing=sv.configstrings[i]?SL_ConvertToString(sv.configstrings[i],SCRIPTINSTANCE_SERVER):"";
-                // zombie260: configstring 3 is sv_serverId_value (sv_game.cpp
-                // SV_SetConfigstring(3, va("%i", sv_serverId_value))), owned by
-                // the CURRENT session: a fresh map load bumps it +16
-                // (sv_init_mp.cpp), the client adopts cs3 from the gamestate
-                // (CL_ServerIdChanged) and echoes it in every packet, and
-                // SV_ExecuteClientMessage resends the gamestate forever while
-                // cl->serverId != sv_serverId_value (high nibble differs).
-                // Restoring the saved session's cs3 (259 log: gamestate resent
-                // every ~33 frames, connstate 10->9 CA_PRIMED, briefing white
-                // screen, controls hidden loading) loops that resend. Keep
-                // the current session's cs3; every other configstring restores.
-                if(i==3){Com_Printf(15,"verdict: item=184 name=zombie260 result=ARMED evidence=stage=serverIdKept savedCs3=%s currentCs3=%s build=260\n",text,existing?existing:"");continue;}
                 if(std::strcmp(existing?existing:"",text))SV_SetConfigstring(i,const_cast<char*>(text));}
+            // zombie261 (260 cs3-skip undone, did not fix): cs3 is
+            // sv_serverId_value. Restoring the saved cs3 while the server
+            // keeps the fresh-load value (bumped +16 per map load) makes
+            // the client echo the saved id, SV_ExecuteClientMessage sees
+            // a high-nibble mismatch and resends the gamestate forever
+            // (259/261 logs: connstate stuck 9 CA_PRIMED, briefing draws=6,
+            // white screen, JUMP/ESC only). Another way: when the saved
+            // generation differs, adopt the saved id as the server's own
+            // so cs3, sv_serverId_value and the client echo all agree.
+            // Same-generation restores (campaign death, low nibble only)
+            // are untouched.
+            {const int savedId=globals.configstrings[3]?std::atoi(globals.configstrings[3]):0;
+             if(savedId&&(savedId&0xF0)!=(sv_serverId_value&0xF0)){
+                 Com_Printf(15,"verdict: item=185 name=zombie261 result=ARMED evidence=stage=serverIdAdopted saved=%d current=%d build=261\n",savedId,sv_serverId_value);
+                 sv_serverId_value=savedId;}}
             G_SetTargetsFromCheckpoint(globals.targets);
             break;}
         default:throw std::runtime_error("unsupported live world record");

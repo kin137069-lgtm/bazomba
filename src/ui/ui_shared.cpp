@@ -13577,24 +13577,9 @@ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item)
             return true;
         const char *primary = item->window.name[0] == 'p' ? "pausedmenu_zombiesavequit" : "zombie_continue_btn";
         const menuDef_t *menu = item->parent;
-        // zombie260: 259 returned on the FIRST primary-named layer, but
-        // non-highlight layers share the primary name and have their focus
-        // bit cleared (only the primary clone is a focus stop), so SAVE
-        // never highlighted when focused (Hamza 259: look fixed, not
-        // highlighted). Scan every primary-named layer; highlight shows
-        // while any of them (the focusable clone) has focus.
         for ( int i = 0; i < menu->itemCount; ++i )
-            if ( UI_NX_ItemNamed(menu->items[i], primary)
-                && Window_HasFocus(contextIndex, &menu->items[i]->window) )
-            {
-                static int s_zombie260HlLogged = 0;
-                if ( !s_zombie260HlLogged )
-                {
-                    s_zombie260HlLogged = 1;
-                    Com_Printf(14, "verdict: item=184 name=zombie260 result=ARMED evidence=stage=highlightShown button=%s build=260\n", primary);
-                }
-                return false;
-            }
+            if ( UI_NX_ItemNamed(menu->items[i], primary) )
+                return !Window_HasFocus(contextIndex, &menu->items[i]->window);
         return true;
     }
     // Build 214 item109 zombiesave214: Save/Load pause buttons only in Zombies.
@@ -13602,6 +13587,11 @@ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item)
         return !Dvar_GetBool("zombiemode");
     if ( !I_stricmp(item->window.name, "zombie_continue_btn") )
         return !s_zombie258SaveOnDisk; // zombie258: disk truth, refreshed on menu open
+    // zombie261: non-focus CONTINUE layers carry the _row name (below) so
+    // the highlight gate's first primary-name match is the focusable clone;
+    // they still hide with no save on disk, exactly like the primary.
+    if ( !I_stricmp(item->window.name, "zombie_continue_btn_row") )
+        return !s_zombie258SaveOnDisk;
     const char *choice = nullptr;
     if ( !I_stricmp(item->window.name, "options_gamepad_nx_aimassist_hl") )
         choice = "options_gamepad_nx_aimassist";
@@ -14540,6 +14530,14 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
     int deduped259 = 0, skippedAlt259 = 0, insertAt259 = menu->itemCount;
     const char *names[1] = { pauseMenu214 ? "pausedmenu_zombiesavequit" : "zombie_continue_btn" };
     const char *hlNames[1] = { pauseMenu214 ? "pausedmenu_zombiesavequit_hl" : "zombie_continue_btn_hl" };
+    // zombie261 (260 undone: its scan-all-layers highlight gate and
+    // cs3-skip did not fix Hamza's video -- SAVE still unhighlighted,
+    // Continue still white/no controls). Another way: only the focusable
+    // primary clone keeps the primary name; non-highlight layers get the
+    // _row name, so the 259 first-match gate can only ever test the
+    // focusable clone's focus bit. SAVE _row layers stay gated by the
+    // pausedmenu_zombie prefix above; CONTINUE _row by the gate above.
+    const char *rowNames[1] = { pauseMenu214 ? "pausedmenu_zombiesavequit_row" : "zombie_continue_btn_row" };
     const char *texts[1] = { pauseMenu214 ? "SAVE AND QUIT" : "CONTINUE" };
     const char *scripts[1] = { pauseMenu214
         ? "play \"uin_navigation_click\" ; close pausedmenu ; exec zombie_save_quit ;"
@@ -14597,7 +14595,7 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
             { ++skippedAlt259; continue; }
             const bool primary259 = src == label;
             const bool highlight259 = !primary259 && src->visibleExp.numRpn != label->visibleExp.numRpn;
-            itemDef_s *copy = UI_NX_CloneItem(menu, src, highlight259 ? hlNames[row] : names[row], dy, primary259);
+            itemDef_s *copy = UI_NX_CloneItem(menu, src, highlight259 ? hlNames[row] : (primary259 ? names[row] : rowNames[row]), dy, primary259);
             if ( !copy )
                 continue;
             if ( !primary259 )
@@ -14646,7 +14644,7 @@ static void UI_NX_AddZombieSaveButtons(menuDef_t *menu)
            (menu->itemCount - insertAt259) * sizeof(itemDef_s *));
     menu->items = items;
     menu->itemCount += addedCount;
-    Com_Printf(14, "verdict: item=183 name=zombie259 result=ARMED evidence=stage=injected menu=%s button=%s label=%s added=%d deduped=%d skippedAlt=%d insertAt=%d rowStep=%.1f labelY=%.1f saveOnDisk=%d zombiemode=%d build=259\n", menu->window.name, texts[0], label->window.name ? label->window.name : "", addedCount, deduped259, skippedAlt259, insertAt259, rowStep, label->window.rect.y, s_zombie258SaveOnDisk?1:0, Dvar_GetBool("zombiemode")?1:0);
+    Com_Printf(14, "verdict: item=185 name=zombie261 result=ARMED evidence=stage=injected menu=%s button=%s label=%s added=%d deduped=%d skippedAlt=%d insertAt=%d rowStep=%.1f labelY=%.1f saveOnDisk=%d zombiemode=%d build=261\n", menu->window.name, texts[0], label->window.name ? label->window.name : "", addedCount, deduped259, skippedAlt259, insertAt259, rowStep, label->window.rect.y, s_zombie258SaveOnDisk?1:0, Dvar_GetBool("zombiemode")?1:0);
 }
 
 void __cdecl UI_AddMenu(int localClientNum, UiContext *dc, menuDef_t *menu, int close)

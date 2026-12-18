@@ -27,6 +27,7 @@
 #include <cmath>
 #include <client/client.h>
 #include <cgame_mp/cg_main_mp.h>
+#include <client_mp/cl_cgame_mp.h>
 #include <cgame_mp/cg_draw_mp.h>
 #include <cgame_mp/cg_view_mp.h>
 #include <qcommon/dobj_management.h>
@@ -358,7 +359,15 @@ void RestoreCheckpointMain_SP(){
     if(!applied){Com_Printf(15,"CHECKPOINT_RESTORE_ERROR apply: %s\n",error.c_str());
         if(zombieRestore259){zombieRestore259=false;Com_Printf(15,"verdict: item=183 name=zombie259 result=FAIL evidence=stage=restoreApply error=%s noQuit=1 build=259\n",error.c_str());return;}
         Cbuf_AddText(0,"quit\n");return;}
-    if(zombieRestore259){zombieRestore259=false;Com_Printf(15,"verdict: item=183 name=zombie259 result=ARMED evidence=stage=restoreApplied map=%s health=%i time=%i build=259\n",Dvar_GetString("mapname"),g_entities[0].health,level.time);}loadedWallTime=static_cast<unsigned>(Sys_Milliseconds());if(test)restoredAt=static_cast<unsigned>(level.time);
+    if(zombieRestore259){zombieRestore259=false;Com_Printf(15,"verdict: item=183 name=zombie259 result=ARMED evidence=stage=restoreApplied map=%s health=%i time=%i build=259\n",Dvar_GetString("mapname"),g_entities[0].health,level.time);
+        // zombie261: restore can land while the client is still CA_PRIMED
+        // (server spawn precedes first snapshot; ApplyClient clears
+        // newSnapshots, so CL_SetCGameTime's primed branch never runs
+        // CL_FirstSnapshot and the briefing/white screen with loading
+        // controls sticks -- Hamza video). The restored snap is valid;
+        // run the legitimate first-snapshot transition (CA_ACTIVE,
+        // UI_CloseAll, time delta) exactly once here.
+        if(CL_GetLocalClientConnectionState(0)==CA_PRIMED){Com_Printf(15,"verdict: item=185 name=zombie261 result=ARMED evidence=stage=firstSnapshotAfterRestore connstate=9 build=261\n");CL_FirstSnapshot(0);}}loadedWallTime=static_cast<unsigned>(Sys_Milliseconds());if(test)restoredAt=static_cast<unsigned>(level.time);
     // Retail SP 0x0046BE71: the level's save-restored callbacks run on the world entity once
     // the game is back, so missions can re-apply what the save does not hold (client dvars,
     // extra cameras, vision sets).
