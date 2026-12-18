@@ -3060,7 +3060,7 @@ static void SamplePermHapt291(void){
    (vd&&[vd hasTorch])?1:0,(vd&&[vd hasFlash])?1:0);
  }@catch(id e){}
  @try{
-  CHHapticDeviceCapability *cap=
+  id<CHHapticDeviceCapability> cap=
    [CHHapticEngine capabilitiesForHardware];
   Hapt291Add(s_hapt291,
    (cap&&[cap supportsHaptics])?1:0,
