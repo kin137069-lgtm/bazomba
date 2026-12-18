@@ -2945,8 +2945,8 @@ static void SampleMetalLayer290(void){
    uint64_t reg=[d registryID];
    Metal290Add(s_metal290,1,Hash290([d name]),
     reg*11400714819323198485ull,
-    [d isLowPower]?1:0,[d isHeadless]?1:0,
-    [d isRemovable]?1:0,
+    [[NSProcessInfo processInfo] isLowPowerModeEnabled]?1:0,0,
+    0,
     (uint64_t)([d recommendedMaxWorkingSetSize]/(1024*1024)),
     (uint64_t)([d maxBufferLength]/(1024*1024)),
     (uint64_t)([d maxThreadgroupMemoryLength]/1024),
@@ -2974,7 +2974,7 @@ static void SampleMetalLayer290(void){
     cfg^=(uint32_t)[m drawableSize].height;cfg*=16777619u;
     cfg^=[m framebufferOnly]?1u:0u;cfg*=16777619u;
     cfg^=[m presentsWithTransaction]?1u:0u;cfg*=16777619u;
-    cfg^=[m displaySyncEnabled]?1u:0u;cfg*=16777619u;
+    cfg^=([m respondsToSelector:@selector(displaySyncEnabled)]&&[[m valueForKey:@"displaySyncEnabled"] boolValue])?1u:0u;cfg*=16777619u;
     if(layers==1){
      fmt=(int)[m pixelFormat];
      maxDr=(int)[m maximumDrawableCount];
@@ -2983,7 +2983,7 @@ static void SampleMetalLayer290(void){
      scale=(int)([m contentsScale]*100.0);
      fb=[m framebufferOnly]?1:0;
      txn=[m presentsWithTransaction]?1:0;
-     sync=[m displaySyncEnabled]?1:0;
+     sync=([m respondsToSelector:@selector(displaySyncEnabled)]&&[[m valueForKey:@"displaySyncEnabled"] boolValue])?1:0;
      hid=[m isHidden]?1:0;
      trans=[m opacity]<0.99f?1:0;}}
    for(CALayer *sub in [l sublayers])[stack addObject:sub];}
