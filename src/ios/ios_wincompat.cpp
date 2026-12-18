@@ -34,6 +34,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ios_crash_reporter.h"
+#include "filetex272.h" // build 272 file-open timeline, logging only
+#include <cstdint>
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -820,9 +822,56 @@ BOOL CryptReleaseContext(HCRYPTPROV, DWORD) { return TRUE; }
 // ===========================================================================
 // files
 // ===========================================================================
+// FILE272 (build 272, log-system, LOGGING ONLY): every CreateFileA is
+// timed (normalize+case-resolve+open) and counted by file class
+// (kbz/ff/iwd/bik/audio/other), ok/fail, read/write, slow>10/>50ms.
+// Relaxed atomics only; open result, flags and errno seen by the
+// engine are unchanged. Diag emits one file272 line per 10s window.
+static std::atomic<uint64_t> s_f272Opens{0},s_f272Ok{0},s_f272Fail{0},
+ s_f272Read{0},s_f272Write{0},s_f272Slow10{0},s_f272Slow50{0},
+ s_f272TotalUs{0},s_f272MaxUs{0};
+static std::atomic<uint64_t> s_f272ByClass[6],s_f272FailByClass[6];
+static std::atomic<int> s_f272LastErrno{0},s_f272LastFailClass{5};
+static void File272Note(const char*path,int ok,int isWrite,uint64_t us,int err){
+ int cls=File272Classify(path);
+ s_f272Opens.fetch_add(1,std::memory_order_relaxed);
+ if(ok)s_f272Ok.fetch_add(1,std::memory_order_relaxed);
+ else{s_f272Fail.fetch_add(1,std::memory_order_relaxed);
+  s_f272FailByClass[cls].fetch_add(1,std::memory_order_relaxed);
+  s_f272LastErrno.store(err,std::memory_order_relaxed);
+  s_f272LastFailClass.store(cls,std::memory_order_relaxed);}
+ if(isWrite)s_f272Write.fetch_add(1,std::memory_order_relaxed);
+ else s_f272Read.fetch_add(1,std::memory_order_relaxed);
+ s_f272ByClass[cls].fetch_add(1,std::memory_order_relaxed);
+ s_f272TotalUs.fetch_add(us,std::memory_order_relaxed);
+ if(us>10000)s_f272Slow10.fetch_add(1,std::memory_order_relaxed);
+ if(us>50000)s_f272Slow50.fetch_add(1,std::memory_order_relaxed);
+ uint64_t m=s_f272MaxUs.load(std::memory_order_relaxed);
+ while(us>m&&!s_f272MaxUs.compare_exchange_weak(m,us,std::memory_order_relaxed)){}
+}
+extern "C" void IOS_File272Counts(uint64_t out[23]){
+ if(!out)return;
+ out[0]=s_f272Opens.load(std::memory_order_relaxed);
+ out[1]=s_f272Ok.load(std::memory_order_relaxed);
+ out[2]=s_f272Fail.load(std::memory_order_relaxed);
+ out[3]=s_f272Read.load(std::memory_order_relaxed);
+ out[4]=s_f272Write.load(std::memory_order_relaxed);
+ out[5]=s_f272Slow10.load(std::memory_order_relaxed);
+ out[6]=s_f272Slow50.load(std::memory_order_relaxed);
+ out[7]=s_f272TotalUs.load(std::memory_order_relaxed);
+ out[8]=s_f272MaxUs.load(std::memory_order_relaxed);
+ for(int i=0;i<6;++i){out[9+i]=s_f272ByClass[i].load(std::memory_order_relaxed);
+  out[15+i]=s_f272FailByClass[i].load(std::memory_order_relaxed);}
+ out[21]=(uint64_t)(int64_t)s_f272LastErrno.load(std::memory_order_relaxed);
+ out[22]=(uint64_t)s_f272LastFailClass.load(std::memory_order_relaxed);
+}
+static uint64_t File272NowUs(void){
+ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
+ return (uint64_t)ts.tv_sec*1000000ULL+(uint64_t)ts.tv_nsec/1000ULL;}
 HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTES,
                    DWORD creation, DWORD, void *)
 {
+    uint64_t f272t0 = File272NowUs(); // FILE272 logging only
     char path[1024];
     ios_norm_path(name, path, sizeof(path));
     ios_resolve_case_insensitive(path, sizeof(path));
@@ -838,6 +887,10 @@ HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTES,
     case OPEN_EXISTING: default: break;
     }
     int fd = open(path, flags, 0666);
+    { int f272err = errno; // FILE272: count, then restore errno exactly
+      File272Note(path, fd >= 0, (access & GENERIC_WRITE) != 0,
+                  File272NowUs() - f272t0, fd < 0 ? f272err : 0);
+      errno = f272err; }
     if (fd < 0) {
         // DIAGNOSTIC (casefix-diag-1): 'path' is already the resolved
         // spelling — if it still shows lowercase 'english' the resolver

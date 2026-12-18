@@ -66,6 +66,7 @@ extern "C" void IOS_Crumb200(int,int);
 #include "metal_internal.h"
 #include "dropcause245.h" // build 245 cause logging only
 #include "flight267.h" // build 267 flight recorder, logging only
+#include "../filetex272.h" // build 272 tex fingerprints, logging only
 extern "C" void Metal_Encode192Counts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*); // DROP245
 #include <ios/ios_diag.h> // Phase 2: IOS_DiagSummary (both-log 1/s summaries)
 
@@ -491,6 +492,61 @@ std::atomic<unsigned> s_tex268NullWhite{0}, s_tex268NeverUploaded{0},
     s_tex268NoGPU{0}, s_tex268DepthNoCopy{0}, s_tex268Feedback{0};
 std::atomic<unsigned> s_tex268LastFmt{0}, s_tex268LastW{0},
     s_tex268LastH{0};
+// TEXFP272 (build 272, log-system, LOGGING ONLY): fallback fingerprint
+// table. tex268 counts reasons; this fixed 64-slot table (atomic key
+// claim, no alloc/lock/IO) records WHICH texture shape keeps falling
+// back: reason+format+size+levels+faces+rt/ds, handle hash only for
+// dangling (never dereferenced). Overflow counted, never evicted, so
+// distinct is a floor. Fallback binding itself is unchanged.
+static std::atomic<uint64_t> s_fp272Key[64], s_fp272Count[64];
+static std::atomic<unsigned> s_fp272Reason[64], s_fp272Fmt[64],
+    s_fp272W[64], s_fp272H[64], s_fp272Levels[64];
+static std::atomic<uint64_t> s_fp272Total{0}, s_fp272Distinct{0},
+    s_fp272Overflow{0};
+static void TexFp272Note(unsigned reason, unsigned fmt, unsigned w,
+                         unsigned h, unsigned levels, unsigned faces,
+                         int rt, int ds, uint64_t handleHash) {
+    s_fp272Total.fetch_add(1, std::memory_order_relaxed);
+    uint64_t key = TexFp272Key(reason, fmt, w, h, levels, faces, rt, ds,
+                               handleHash);
+    for (unsigned i = 0; i < 64; ++i) {
+        unsigned idx = (unsigned)((key + i) & 63u);
+        uint64_t cur = s_fp272Key[idx].load(std::memory_order_relaxed);
+        if (cur == key) {
+            s_fp272Count[idx].fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (cur == 0 && s_fp272Key[idx].compare_exchange_strong(
+                            cur, key, std::memory_order_relaxed)) {
+            s_fp272Reason[idx].store(reason, std::memory_order_relaxed);
+            s_fp272Fmt[idx].store(fmt, std::memory_order_relaxed);
+            s_fp272W[idx].store(w, std::memory_order_relaxed);
+            s_fp272H[idx].store(h, std::memory_order_relaxed);
+            s_fp272Levels[idx].store(levels, std::memory_order_relaxed);
+            s_fp272Count[idx].fetch_add(1, std::memory_order_relaxed);
+            s_fp272Distinct.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+    s_fp272Overflow.fetch_add(1, std::memory_order_relaxed);
+}
+extern "C" void Metal_TexFp272Counts(uint64_t out[9]) {
+    if (!out) return;
+    out[0] = s_fp272Total.load(std::memory_order_relaxed);
+    out[1] = s_fp272Distinct.load(std::memory_order_relaxed);
+    out[2] = s_fp272Overflow.load(std::memory_order_relaxed);
+    unsigned top = 0; uint64_t topCount = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+        uint64_t c = s_fp272Count[i].load(std::memory_order_relaxed);
+        if (c > topCount) { topCount = c; top = i; }
+    }
+    out[3] = topCount;
+    out[4] = s_fp272Reason[top].load(std::memory_order_relaxed);
+    out[5] = s_fp272Fmt[top].load(std::memory_order_relaxed);
+    out[6] = s_fp272W[top].load(std::memory_order_relaxed);
+    out[7] = s_fp272H[top].load(std::memory_order_relaxed);
+    out[8] = s_fp272Levels[top].load(std::memory_order_relaxed);
+}
 extern "C" void Metal_Tex268Counts(unsigned out[8]) {
     if (!out) return;
     out[0] = s_danglingTex.load(std::memory_order_relaxed);
@@ -2573,6 +2629,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
             // never fire for a bound slot; count every occurrence, not
             // just the logged first-per-address.
             s_danglingTex.fetch_add(1, std::memory_order_relaxed);
+            TexFp272Note(1,0,0,0,0,0,0,0,(uint64_t)(uintptr_t)handle); // TEXFP272
             static std::unordered_set<const void *> loggedDangling;
             if (loggedDangling.insert((const void *)handle).second) {
                 Metal_Log("render: DANGLING texture handle %p not in live set — fallback bound (was freed after SetTexture, no AddRef)",
@@ -2584,6 +2641,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
     MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
     if (!mt) {
         s_tex268NullWhite.fetch_add(1, std::memory_order_relaxed); // TEX268
+        TexFp272Note(2,0,0,0,0,0,0,0,0); // TEXFP272
         // White-flash diagnostic (6h round): a NULL handle binds the
         // white fallback SILENTLY. Log the first 8 occurrences, then
         // return the fallback exactly as today. Do NOT change the
@@ -2597,6 +2655,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
     }
     if (!mt->tex) {
         s_tex268NeverUploaded.fetch_add(1, std::memory_order_relaxed); // TEX268
+        TexFp272Note(3,unsigned(mt->format),mt->width,mt->height,mt->levels,mt->faces,mt->isRenderTarget?1:0,mt->isDepthStencil?1:0,0); // TEXFP272
         s_tex268LastFmt.store(unsigned(mt->format), std::memory_order_relaxed);
         s_tex268LastW.store(mt->width, std::memory_order_relaxed);
         s_tex268LastH.store(mt->height, std::memory_order_relaxed);
@@ -2614,6 +2673,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
         }
         if (!Metal_TextureEnsureGPU(mt) || !mt->tex) {
             s_tex268NoGPU.fetch_add(1, std::memory_order_relaxed); // TEX268
+            TexFp272Note(4,unsigned(mt->format),mt->width,mt->height,mt->levels,mt->faces,mt->isRenderTarget?1:0,mt->isDepthStencil?1:0,0); // TEXFP272
             static bool logged = false;
             if (!logged) {
                 logged = true;
@@ -2631,6 +2691,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
             if (copy)
                 return copy;
             s_tex268DepthNoCopy.fetch_add(1, std::memory_order_relaxed); // TEX268
+            TexFp272Note(5,unsigned(mt->format),mt->width,mt->height,mt->levels,mt->faces,mt->isRenderTarget?1:0,mt->isDepthStencil?1:0,0); // TEXFP272
             return fallback; // no copy yet (very first frame)
         }
     }
@@ -2638,6 +2699,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
         MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
         if (rt && rt->tex && mt->tex == rt->tex) {
             s_tex268Feedback.fetch_add(1, std::memory_order_relaxed); // TEX268
+            TexFp272Note(6,unsigned(mt->format),mt->width,mt->height,mt->levels,mt->faces,mt->isRenderTarget?1:0,mt->isDepthStencil?1:0,0); // TEXFP272
             static bool logged = false;
             if (!logged) {
                 logged = true;

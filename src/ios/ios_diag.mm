@@ -33,6 +33,7 @@
 #include "memthread269.h" // build 269 mem/thread census, logging only
 #include "audsave270.h" // build 270 aud/save windows, logging only
 #include "inputlife271.h" // build 271 input/lifecycle, logging only
+#include "filetex272.h" // build 272 file/texfp, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -56,6 +57,8 @@ extern "C" void Metal_Dips203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Drop203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Flight267Counts(unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Tex268Counts(unsigned out[8]);
+extern "C" void IOS_File272Counts(uint64_t out[23]);
+extern "C" void Metal_TexFp272Counts(uint64_t out[9]);
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
@@ -1217,6 +1220,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(197, "save270", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 campQueueCopyWriteTimeline10s=1 zombieWriteMainMs=1 reads=1 lastWriteAgeSec=1 inFlight=1 build=270");
         IOS_Verdict(198, "input271", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 touchToPresentedLatency10s=1 avgMaxOver50Over100=1 build=271");
         IOS_Verdict(199, "life271", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 lifecycleCountsDurations10s=1 memWarn=1 build=271");
+        IOS_Verdict(200, "file272", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 createFileTimeline10s=1 byClassOkFailSlow=1 build=272");
+        IOS_Verdict(201, "texfp272", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 fallbackFingerprint64=1 topShareDistinct=1 build=272");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -1643,6 +1648,49 @@ static void DiagInputLife271(void){
   lc.inactiveNow,lc.bgNow,v.shape);
  s_prevLife271=lc; s_haveLife271=1;
 }
+// FILE272+TEXFP272 (build 272, LOGGING ONLY): one line each per 10s
+// diag window. file272 = CreateFileA opens by class/ok/fail/slow;
+// texfp272 = which fallback texture fingerprint dominates.
+static void DiagFileTex272(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ uint64_t fo[23]={}; IOS_File272Counts(fo);
+ File272Sample cur; cur.opens=fo[0];cur.ok=fo[1];cur.fail=fo[2];
+ cur.readOpens=fo[3];cur.writeOpens=fo[4];cur.slow10=fo[5];cur.slow50=fo[6];
+ cur.totalUs=fo[7];cur.maxUs=fo[8];
+ for(int i=0;i<6;++i){cur.byClass[i]=fo[9+i];cur.failByClass[i]=fo[15+i];}
+ cur.lastErrno=(int)(int64_t)fo[21];cur.lastFailClass=(int)fo[22];
+ static File272Sample s_prevFile272; static int s_haveFile272=0;
+ File272Delta d=File272Compute(s_haveFile272?&s_prevFile272:nullptr,cur);
+ IOS_DiagNote("file272: map=%s context=%s havePrev=%d reset=%d opens=%llu dOpens=%llu ok=%llu dOk=%llu fail=%llu dFail=%llu dRead=%llu dWrite=%llu avgOpenMs=%.3f maxOpenMs=%.2f slow10=%llu dSlow10=%llu slow50=%llu dSlow50=%llu dKbz=%llu dFf=%llu dIwd=%llu dBik=%llu dAudio=%llu dOther=%llu dFailKbz=%llu dFailFf=%llu dFailIwd=%llu dFailBik=%llu dFailAudio=%llu dFailOther=%llu lastErrno=%d lastFailClass=%s shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=272",
+  mb,cx,d.havePrev,d.reset,(unsigned long long)cur.opens,(unsigned long long)d.dOpens,
+  (unsigned long long)cur.ok,(unsigned long long)d.dOk,
+  (unsigned long long)cur.fail,(unsigned long long)d.dFail,
+  (unsigned long long)d.dRead,(unsigned long long)d.dWrite,d.avgMs,cur.maxUs/1000.0,
+  (unsigned long long)cur.slow10,(unsigned long long)d.dSlow10,
+  (unsigned long long)cur.slow50,(unsigned long long)d.dSlow50,
+  (unsigned long long)d.dByClass[0],(unsigned long long)d.dByClass[1],
+  (unsigned long long)d.dByClass[2],(unsigned long long)d.dByClass[3],
+  (unsigned long long)d.dByClass[4],(unsigned long long)d.dByClass[5],
+  (unsigned long long)d.dFailByClass[0],(unsigned long long)d.dFailByClass[1],
+  (unsigned long long)d.dFailByClass[2],(unsigned long long)d.dFailByClass[3],
+  (unsigned long long)d.dFailByClass[4],(unsigned long long)d.dFailByClass[5],
+  cur.lastErrno,File272ClassName(cur.lastFailClass),d.shape);
+ s_prevFile272=cur; s_haveFile272=1;
+ uint64_t to[9]={}; Metal_TexFp272Counts(to);
+ TexFp272Sample tc; tc.total=to[0];tc.distinct=to[1];tc.overflow=to[2];
+ tc.topCount=to[3];tc.topReason=(unsigned)to[4];tc.topFmt=(unsigned)to[5];
+ tc.topW=(unsigned)to[6];tc.topH=(unsigned)to[7];tc.topLevels=(unsigned)to[8];
+ static TexFp272Sample s_prevTexFp272; static int s_haveTexFp272=0;
+ TexFp272Delta v=TexFp272Compute(s_haveTexFp272?&s_prevTexFp272:nullptr,tc);
+ IOS_DiagNote("texfp272: map=%s context=%s havePrev=%d reset=%d total=%llu dTotal=%llu distinct=%llu dDistinct=%llu overflow=%llu dOverflow=%llu topCount=%llu topSharePct=%.1f topReason=%s topFmt=%u topSize=%ux%u topLevels=%u shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=272",
+  mb,cx,v.havePrev,v.reset,(unsigned long long)tc.total,(unsigned long long)v.dTotal,
+  (unsigned long long)tc.distinct,(unsigned long long)v.dDistinct,
+  (unsigned long long)tc.overflow,(unsigned long long)v.dOverflow,
+  (unsigned long long)tc.topCount,v.topSharePct,TexFp272ReasonName(tc.topReason),
+  tc.topFmt,tc.topW,tc.topH,tc.topLevels,v.shape);
+ s_prevTexFp272=tc; s_haveTexFp272=1;
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -1987,6 +2035,7 @@ void IOS_DiagTick(void) {
                          virtualMB, regionCount); // build 269 log tools
         DiagAudSave270(); // build 270 log tools
         DiagInputLife271(); // build 271 log tools
+        DiagFileTex272(); // build 272 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
