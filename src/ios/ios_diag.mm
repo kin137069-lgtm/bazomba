@@ -39,6 +39,11 @@
 #include "zonegpu275.h" // build 275 zone/gpu windows, logging only
 #include "diskdisp276.h" // build 276 disk/display windows, logging only
 #include <sys/statvfs.h> // build 276 disk276 free space, logging only
+#include "procnet277.h" // build 277 proc/net windows, logging only
+#include <sys/resource.h> // build 277 proc277 getrusage, logging only
+#include <ifaddrs.h> // build 277 net277 getifaddrs, logging only
+#include <net/if.h> // build 277 net277 IFF_UP, logging only
+#include <sys/socket.h> // build 277 net277 AF_INET, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -1237,6 +1242,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(207, "gpu275", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 gpuFrameTime10s=1 avgMaxOver8Over16Over33Errors=1 existingHandlersOnly=1 build=275");
         IOS_Verdict(208, "disk276", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 storageWindow10s=1 freeDeltaLogGrowth=1 build=276");
         IOS_Verdict(209, "disp276", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 displayWindow10s=1 maxFpsScaleBrightnessResize=1 build=276");
+        IOS_Verdict(210, "proc277", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 kernelAccountingWindow10s=1 cpuSysFaultsCtxSwitch=1 build=277");
+        IOS_Verdict(211, "net277", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 interfaceCensus10s=1 en0UtunFlipsNoAddresses=1 build=277");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -1928,6 +1935,57 @@ static void DiagDiskDisp276(void){
   s_disp276.brightMin,s_disp276.brightMax,v.brightDelta,v.shape);
  s_disp276=Disp276Window();
 }
+
+// PROC277+NET277 (build 277, LOGGING ONLY): sampled on the 2s diag
+// tick, one line each per 10s window. Reads only; no behaviour change.
+// net277 logs interface counts and an address-set hash flip count,
+// never an address itself.
+static Proc277Window s_proc277; static Net277Window s_net277;
+static void SampleProcNet277(void){
+ struct rusage ru;
+ if(getrusage(RUSAGE_SELF,&ru)==0){
+  double user=ru.ru_utime.tv_sec+ru.ru_utime.tv_usec/1e6;
+  double sys=ru.ru_stime.tv_sec+ru.ru_stime.tv_usec/1e6;
+  Proc277Add(s_proc277,(double)CFAbsoluteTimeGetCurrent(),user,sys,
+   (int64_t)ru.ru_minflt,(int64_t)ru.ru_majflt,(int64_t)ru.ru_nvcsw,
+   (int64_t)ru.ru_nivcsw,(int64_t)(ru.ru_maxrss/1024));}
+ struct ifaddrs*list=0;
+ if(getifaddrs(&list)==0){
+  int up=0,v4=0,v6=0,en0=0,utun=0; uint64_t hash=1469598103934665603ULL;
+  for(struct ifaddrs*it=list;it;it=it->ifa_next){
+   if(!it->ifa_name||!(it->ifa_flags&IFF_UP))continue;
+   int fam=it->ifa_addr?it->ifa_addr->sa_family:0;
+   if(fam!=AF_INET&&fam!=AF_INET6)continue;
+   ++up; if(fam==AF_INET)++v4; else ++v6;
+   if(strcmp(it->ifa_name,"en0")==0)en0=1;
+   if(strncmp(it->ifa_name,"utun",4)==0)++utun;
+   const unsigned char*bytes=(const unsigned char*)it->ifa_addr;
+   size_t n=it->ifa_addr->sa_len;
+   for(size_t i=0;i<n;++i){hash^=bytes[i];hash*=1099511628211ULL;}
+   for(const char*c=it->ifa_name;*c;++c){
+    hash^=(unsigned char)*c;hash*=1099511628211ULL;}}
+  freeifaddrs(list);
+  Net277Add(s_net277,up,v4,v6,en0,utun,hash);}
+}
+static void DiagProcNet277(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Proc277Summary p=Proc277Summarize(s_proc277);
+ IOS_DiagNote("proc277: map=%s context=%s samples=%llu elapsedSec=%.1f userDeltaSec=%.2f sysDeltaSec=%.2f cpuPct=%.0f sysPctOfCpu=%.0f minfltDelta=%lld majfltDelta=%lld nvcswDelta=%lld nivcswDelta=%lld maxrssMB=%lld shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=277",
+  mb,cx,(unsigned long long)s_proc277.samples,p.elapsedSec,
+  p.userDeltaSec,p.sysDeltaSec,p.cpuPct,p.sysPctOfCpu,
+  (long long)p.minfltDelta,(long long)p.majfltDelta,
+  (long long)p.nvcswDelta,(long long)p.nivcswDelta,
+  (long long)(s_proc277.maxrssKB/1024),p.shape);
+ s_proc277=Proc277Window();
+ Net277Summary n=Net277Summarize(s_net277);
+ IOS_DiagNote("net277: map=%s context=%s samples=%llu up=%d upMin=%d upMax=%d v4=%d v6=%d utun=%d en0Samples=%llu flips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=277",
+  mb,cx,(unsigned long long)s_net277.samples,s_net277.upLast,
+  s_net277.upMin,s_net277.upMax,s_net277.v4Last,s_net277.v6Last,
+  s_net277.utunLast,(unsigned long long)s_net277.en0Samples,
+  (unsigned long long)s_net277.flips,n.shape);
+ s_net277=Net277Window();
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2200,6 +2258,7 @@ void IOS_DiagTick(void) {
     ++texTick;
     SampleEntPow274(); // build 274 log tools, 2s sample
     SampleDiskDisp276(); // build 276 log tools, 2s sample
+    SampleProcNet277(); // build 277 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2279,6 +2338,7 @@ void IOS_DiagTick(void) {
         DiagEntPow274(); // build 274 log tools
         DiagZoneGpu275(); // build 275 log tools
         DiagDiskDisp276(); // build 276 log tools
+        DiagProcNet277(); // build 277 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
