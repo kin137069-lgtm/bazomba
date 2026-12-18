@@ -64,6 +64,8 @@
 #include "permhapt291.h" // build 291 perm/hapt windows, logging only
 #include "sigrlim292.h" // build 292 sig/rlim windows, logging only
 #include <signal.h> // build 292 sig292 queries only, logging only
+#include "runloopexc293.h" // build 293 runloop/exc windows, logging only
+#include <exception> // build 293 exc293 get_terminate query only, logging only
 #import <CoreHaptics/CoreHaptics.h> // build 291 hapt291 capability reads only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
@@ -1298,6 +1300,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(239, "hapt291", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 hapticsCapabilityCensus10s=1 supportsHapticsAudioMaskFlipsNoEngine=1 readsOnly=1 build=291");
         IOS_Verdict(240, "sig292", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 signalCensus10s=1 customDefaultIgnoreCrashBlockedPendingHashFlipsNoAddresses=1 queriesOnly=1 build=292");
         IOS_Verdict(241, "rlim292", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 resourceLimitCensus10s=1 nofileStackCoreCpuFsizePriorityHashFlips=1 readsOnly=1 build=292");
+        IOS_Verdict(242, "runloop293", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mainRunloopCensus10s=1 modeClassNextTimerMsHashFlipsNoModeString=1 readsOnly=1 build=293");
+        IOS_Verdict(243, "exc293", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 crashHandlerCensus10s=1 nsExceptionTerminatePresenceHashFlipsNoAddresses=1 queriesOnly=1 build=293");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -3183,6 +3187,66 @@ static void DiagSigRlim292(void){
  s_rlim292=Rlim292Window();
 }
 
+// RUNLOOP293+EXC293 (build 293, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Runloop mode/timer and
+// exception/terminate handlers are queried only; nothing is
+// installed, scheduled or changed.
+static Runloop293Window s_runloop293;
+static Exc293Window s_exc293;
+static void SampleRunloopExc293(void){
+ CFRunLoopRef rl=CFRunLoopGetMain();
+ CFStringRef mode=rl?CFRunLoopCopyCurrentMode(rl):NULL;
+ int modeClass=3; long long nextMs=-1;
+ uint64_t hash=1469598103934665603ULL;
+ if(mode){
+  if(CFStringCompare(mode,kCFRunLoopDefaultMode,0)
+     ==kCFCompareEqualTo)modeClass=0;
+  else if(CFStringCompare(mode,
+     CFSTR("UITrackingRunLoopMode"),0)
+     ==kCFCompareEqualTo)modeClass=1;
+  else modeClass=2;
+  CFHashCode mh=CFHash(mode);
+  hash^=(uint64_t)mh; hash*=1099511628211ULL;
+  CFAbsoluteTime fire=CFRunLoopGetNextTimerFireDate(rl,mode);
+  if(fire>0){
+   double d=(fire-CFAbsoluteTimeGetCurrent())*1000.0;
+   nextMs=d<0?0:(long long)d;
+   if(nextMs>3600000)nextMs=3600000;}
+  CFRelease(mode);
+ }
+ Runloop293Add(s_runloop293,modeClass,nextMs,hash);
+ void *nsH=(void*)NSGetUncaughtExceptionHandler();
+ void *termH=(void*)std::get_terminate();
+ uint64_t ehash=1469598103934665603ULL;
+ ehash^=(uint64_t)(uintptr_t)nsH; ehash*=1099511628211ULL;
+ ehash^=(uint64_t)(uintptr_t)termH; ehash*=1099511628211ULL;
+ Exc293Add(s_exc293,nsH?1:0,termH?1:0,ehash);
+}
+static void DiagRunloopExc293(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Runloop293Summary a=Runloop293Summarize(s_runloop293);
+ IOS_DiagNote("runloop293: map=%s context=%s samples=%llu defaultSamples=%llu trackingSamples=%llu otherSamples=%llu noneSamples=%llu nextTimerMs=%lld nextTimerMsMin=%lld nextTimerMsMax=%lld hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=293",
+  mb,cx,(unsigned long long)s_runloop293.samples,
+  (unsigned long long)s_runloop293.defaultSamples,
+  (unsigned long long)s_runloop293.trackingSamples,
+  (unsigned long long)s_runloop293.otherSamples,
+  (unsigned long long)s_runloop293.noneSamples,
+  s_runloop293.nextTimerMsLast,s_runloop293.nextTimerMsMin,
+  s_runloop293.nextTimerMsMax,
+  (unsigned long long)s_runloop293.hashFlips,a.shape);
+ s_runloop293=Runloop293Window();
+ Exc293Summary q=Exc293Summarize(s_exc293);
+ IOS_DiagNote("exc293: map=%s context=%s samples=%llu nsHandlerSamples=%llu terminateSamples=%llu bothSamples=%llu neitherSamples=%llu hashFlips=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=293",
+  mb,cx,(unsigned long long)s_exc293.samples,
+  (unsigned long long)s_exc293.nsHandlerSamples,
+  (unsigned long long)s_exc293.terminateSamples,
+  (unsigned long long)s_exc293.bothSamples,
+  (unsigned long long)s_exc293.neitherSamples,
+  (unsigned long long)s_exc293.hashFlips,q.shape);
+ s_exc293=Exc293Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3471,6 +3535,7 @@ void IOS_DiagTick(void) {
     SampleMetalLayer290(); // build 290 log tools, 2s sample
     SamplePermHapt291(); // build 291 log tools, 2s sample
     SampleSigRlim292(); // build 292 log tools, 2s sample
+    SampleRunloopExc293(); // build 293 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3566,6 +3631,7 @@ void IOS_DiagTick(void) {
         DiagMetalLayer290(); // build 290 log tools
         DiagPermHapt291(); // build 291 log tools
         DiagSigRlim292(); // build 292 log tools
+        DiagRunloopExc293(); // build 293 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
