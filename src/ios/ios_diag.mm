@@ -200,6 +200,8 @@ static double s_t0;
 // Phase 2: build label for the session header (defined in
 // metal_device.mm, non-static so rb_fog.cpp's washlog can use it too).
 const char *Metal_TexSumSubst(void);
+extern "C" void Metal_Tex268Counts(unsigned out[8]);
+extern "C" void Metal_TexFp272Counts(uint64_t out[9]);
 // Phase 2: session shader totals, defined in metal_device.mm (the
 // counters live there); emitted by IOS_DiagSessionEnd.
 void Metal_DiagSessionTotals(void);
@@ -1180,6 +1182,7 @@ extern "C" void IOS_FpsLogTick(void) {
         { unsigned fSp267=0,fDu267=0,fSu267=0;
           Metal_Flight267Counts(&fSp267,&fDu267,&fSu267);
           IOS_Verdict(191, "flight267", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 ring240=1 priorWindow=1 shapeDescriptiveNotCause=1 dumpMax1Per10s=1 spikes=%u dumps=%u suppressed=%u build=267", fSp267, fDu267, fSu267); }
+        IOS_Verdict(271, "tex311", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 tex311Line10s=1 fallbackReasonDeltas=1 dangling=1 texmemDelta=1 logThrottle=1 compareprobe300=1 texMemTop30s=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 causeUnproven=1 build=311");
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
@@ -1570,7 +1573,33 @@ void IOS_DiagTick(void) {
         s_prevLines310 = lines310; s_prevT310 = now310;
     }
     IOS_TexMemSummary();
-    if ((texTick % 5) == 0)
+    // tex311 (build 311, LOGGING ONLY, light): Hamza textures vanish
+    // ms generally, seconds in Zombies, FPS too low. 310 logs proved
+    // danglingTex=0 pipeEvict=0, zombie_theater draws=7161 fps=3,
+    // tex count/metal/texmem jumping in last 10s -- cause unproven,
+    // no guessed fix. One line/10s with fallback deltas by reason.
+    if ((texTick % 5) == 0) {
+        static unsigned s_prevTex311[6] = {0,0,0,0,0,0};
+        unsigned tc311[8] = {0}; uint64_t fp311[9] = {0};
+        Metal_Tex268Counts(tc311); Metal_TexFp272Counts(fp311);
+        char mb311[64] = "?"; const char *cx311 = "menu";
+        Metal_CurrentMapAndContext(mb311, sizeof(mb311), &cx311);
+        IOS_DiagNote("tex311: fps311 map=%s context=%s presentFps=%.1f "
+            "danglingDelta=%u nullWhiteDelta=%u neverUploadedDelta=%u "
+            "noGPUDelta=%u depthNoCopyDelta=%u feedbackDelta=%u "
+            "fpTotal=%llu fpTopReason=%llu fpTopFmt=%llu fpTopSize=%llux%llu "
+            "texMB=%lld footprintMB=%llu availMB=%llu loggingOnly=1 fix=0 build=311",
+            mb311, cx311, presentFps,
+            tc311[0]-s_prevTex311[0], tc311[1]-s_prevTex311[1],
+            tc311[2]-s_prevTex311[2], tc311[3]-s_prevTex311[3],
+            tc311[4]-s_prevTex311[4], tc311[5]-s_prevTex311[5],
+            (unsigned long long)fp311[0], (unsigned long long)fp311[4],
+            (unsigned long long)fp311[5], (unsigned long long)fp311[6],
+            (unsigned long long)fp311[7], IOS_TexMemTotalMB(),
+            (unsigned long long)footprintMB, (unsigned long long)availMB);
+        for (int i311 = 0; i311 < 6; ++i311) s_prevTex311[i311] = tc311[i311];
+    }
+    if ((texTick % 15) == 0)
         IOS_TexMemTop();
     // fix-12 (advanced log): textures vanishing / popping in mid-play.
     // A sharp texmem drop between ticks (> 20 MB in 2 s) means textures
