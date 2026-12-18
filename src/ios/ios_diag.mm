@@ -2881,7 +2881,9 @@ static void SampleDirsEnv289(void){
    (int)[pi activeProcessorCount],(int)[pi processorCount],
    (uint64_t)([pi physicalMemory]/(1024*1024)),
    (uint64_t)[pi systemUptime],
-   [pi isMacCatalystApp]?1:0,[pi isIOSAppOnMac]?1:0);
+   [pi isMacCatalystApp]?1:0,
+   ([pi respondsToSelector:@selector(isIOSAppOnMac)]&&
+    [[pi valueForKey:@"isIOSAppOnMac"] boolValue])?1:0);
  }@catch(id e){}
  errno=savedErrno;
 }
