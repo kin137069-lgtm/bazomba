@@ -32,6 +32,7 @@
 #include "logmeter268.h" // build 268 log-volume meter, logging only
 #include "memthread269.h" // build 269 mem/thread census, logging only
 #include "audsave270.h" // build 270 aud/save windows, logging only
+#include "inputlife271.h" // build 271 input/lifecycle, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -1214,6 +1215,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(195, "thread269", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 threadCensus10s=1 runStates=1 top4CpuNameStateCum=1 build=269");
         IOS_Verdict(196, "aud270", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 trueGotVsSilence10s=1 underruns=1 maxShortfall=1 mixerWaits=1 playedVsExpected48k=1 build=270");
         IOS_Verdict(197, "save270", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 campQueueCopyWriteTimeline10s=1 zombieWriteMainMs=1 reads=1 lastWriteAgeSec=1 inFlight=1 build=270");
+        IOS_Verdict(198, "input271", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 touchToPresentedLatency10s=1 avgMaxOver50Over100=1 build=271");
+        IOS_Verdict(199, "life271", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 lifecycleCountsDurations10s=1 memWarn=1 build=271");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -1544,6 +1547,101 @@ static void DiagAudSave270(void) {
         (unsigned long long)sc.readBytes, (unsigned long long)v.dReadBytes,
         v.readAvgMs, (long long)sc.lastWriteAgeSec, v.shape);
     s_prevSave270 = sc; s_haveSave270 = 1;
+}
+
+// INPUT271+LIFE271 (build 271, LOGGING ONLY): atomics only on touch/
+// presented/lifecycle paths; one line each per 10s diag window.
+static std::atomic<uint64_t> s_in271Downs{0},s_in271Moves{0},s_in271Matched{0},
+ s_in271Unmatched{0},s_in271LatUs{0},s_in271LatMaxUs{0},s_in271Over50{0},s_in271Over100{0};
+static std::atomic<double> s_in271PendingAt{0};
+extern "C" void IOS_Input271Touch(int isDown){
+ if(isDown)s_in271Downs.fetch_add(1,std::memory_order_relaxed);
+ else s_in271Moves.fetch_add(1,std::memory_order_relaxed);
+ double expected=0; double now=CFAbsoluteTimeGetCurrent();
+ // first unmatched touch wins; later touches coalesce into it
+ s_in271PendingAt.compare_exchange_strong(expected,now,std::memory_order_relaxed);
+}
+extern "C" void IOS_Input271Presented(void){
+ double at=s_in271PendingAt.exchange(0,std::memory_order_relaxed);
+ if(at<=0)return;
+ double ms=(CFAbsoluteTimeGetCurrent()-at)*1000.0;
+ if(ms<0||ms>5000){s_in271Unmatched.fetch_add(1,std::memory_order_relaxed);return;}
+ uint64_t us=(uint64_t)(ms*1000.0);
+ s_in271Matched.fetch_add(1,std::memory_order_relaxed);
+ s_in271LatUs.fetch_add(us,std::memory_order_relaxed);
+ uint64_t mx=s_in271LatMaxUs.load(std::memory_order_relaxed);
+ while(us>mx&&!s_in271LatMaxUs.compare_exchange_weak(mx,us,std::memory_order_relaxed)){}
+ if(ms>50)s_in271Over50.fetch_add(1,std::memory_order_relaxed);
+ if(ms>100)s_in271Over100.fetch_add(1,std::memory_order_relaxed);
+}
+static std::atomic<uint64_t> s_life271Resign{0},s_life271Become{0},s_life271Bg{0},
+ s_life271Fg{0},s_life271MemWarn{0},s_life271InactiveUs{0},s_life271InactiveMaxUs{0},
+ s_life271BgUs{0},s_life271BgMaxUs{0};
+static std::atomic<double> s_life271InactiveAt{0},s_life271BgAt{0};
+static void Life271Close(std::atomic<double>&at,std::atomic<uint64_t>&tot,std::atomic<uint64_t>&mx){
+ double a=at.exchange(0,std::memory_order_relaxed); if(a<=0)return;
+ double sec=CFAbsoluteTimeGetCurrent()-a; if(sec<0||sec>86400)return;
+ uint64_t us=(uint64_t)(sec*1e6); tot.fetch_add(us,std::memory_order_relaxed);
+ uint64_t m=mx.load(std::memory_order_relaxed);
+ while(us>m&&!mx.compare_exchange_weak(m,us,std::memory_order_relaxed)){}
+}
+// kind: 0 resign 1 become 2 background 3 foreground 4 memoryWarning
+extern "C" void IOS_Life271Event(int kind){
+ double now=CFAbsoluteTimeGetCurrent();
+ if(kind==0){s_life271Resign.fetch_add(1,std::memory_order_relaxed);
+   double e=0;s_life271InactiveAt.compare_exchange_strong(e,now,std::memory_order_relaxed);}
+ else if(kind==1){s_life271Become.fetch_add(1,std::memory_order_relaxed);
+   Life271Close(s_life271InactiveAt,s_life271InactiveUs,s_life271InactiveMaxUs);}
+ else if(kind==2){s_life271Bg.fetch_add(1,std::memory_order_relaxed);
+   double e=0;s_life271BgAt.compare_exchange_strong(e,now,std::memory_order_relaxed);}
+ else if(kind==3){s_life271Fg.fetch_add(1,std::memory_order_relaxed);
+   Life271Close(s_life271BgAt,s_life271BgUs,s_life271BgMaxUs);}
+ else if(kind==4)s_life271MemWarn.fetch_add(1,std::memory_order_relaxed);
+}
+static void DiagInputLife271(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Input271Sample cur; cur.downs=s_in271Downs.load(std::memory_order_relaxed);
+ cur.moves=s_in271Moves.load(std::memory_order_relaxed);
+ cur.matched=s_in271Matched.load(std::memory_order_relaxed);
+ cur.unmatched=s_in271Unmatched.load(std::memory_order_relaxed);
+ cur.latUs=s_in271LatUs.load(std::memory_order_relaxed);
+ cur.latMaxUs=s_in271LatMaxUs.load(std::memory_order_relaxed);
+ cur.over50=s_in271Over50.load(std::memory_order_relaxed);
+ cur.over100=s_in271Over100.load(std::memory_order_relaxed);
+ static Input271Sample s_prevIn271; static int s_haveIn271=0;
+ Input271Delta d=Input271Compute(s_haveIn271?&s_prevIn271:nullptr,cur);
+ IOS_DiagNote("input271: map=%s context=%s havePrev=%d reset=%d downs=%llu dDowns=%llu moves=%llu dMoves=%llu matched=%llu dMatched=%llu unmatched=%llu dUnmatched=%llu avgTouchToPresentedMs=%.2f maxMs=%.2f over50=%llu dOver50=%llu over100=%llu dOver100=%llu pending=%d shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=271",
+  mb,cx,d.havePrev,d.reset,(unsigned long long)cur.downs,(unsigned long long)d.dDowns,
+  (unsigned long long)cur.moves,(unsigned long long)d.dMoves,
+  (unsigned long long)cur.matched,(unsigned long long)d.dMatched,
+  (unsigned long long)cur.unmatched,(unsigned long long)d.dUnmatched,d.avgMs,
+  cur.latMaxUs/1000.0,(unsigned long long)cur.over50,(unsigned long long)d.dOver50,
+  (unsigned long long)cur.over100,(unsigned long long)d.dOver100,
+  s_in271PendingAt.load(std::memory_order_relaxed)>0?1:0,d.shape);
+ s_prevIn271=cur; s_haveIn271=1;
+ Life271Sample lc; lc.resign=s_life271Resign.load(std::memory_order_relaxed);
+ lc.become=s_life271Become.load(std::memory_order_relaxed);
+ lc.bg=s_life271Bg.load(std::memory_order_relaxed);
+ lc.fg=s_life271Fg.load(std::memory_order_relaxed);
+ lc.memWarn=s_life271MemWarn.load(std::memory_order_relaxed);
+ lc.inactiveUs=s_life271InactiveUs.load(std::memory_order_relaxed);
+ lc.inactiveMaxUs=s_life271InactiveMaxUs.load(std::memory_order_relaxed);
+ lc.bgUs=s_life271BgUs.load(std::memory_order_relaxed);
+ lc.bgMaxUs=s_life271BgMaxUs.load(std::memory_order_relaxed);
+ lc.inactiveNow=s_life271InactiveAt.load(std::memory_order_relaxed)>0?1:0;
+ lc.bgNow=s_life271BgAt.load(std::memory_order_relaxed)>0?1:0;
+ static Life271Sample s_prevLife271; static int s_haveLife271=0;
+ Life271Delta v=Life271Compute(s_haveLife271?&s_prevLife271:nullptr,lc);
+ IOS_DiagNote("life271: map=%s context=%s havePrev=%d reset=%d resign=%llu dResign=%llu become=%llu dBecome=%llu background=%llu dBackground=%llu foreground=%llu dForeground=%llu memWarn=%llu dMemWarn=%llu inactiveSecWindow=%.2f inactiveMaxSec=%.2f bgSecWindow=%.2f bgMaxSec=%.2f inactiveNow=%d bgNow=%d shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=271",
+  mb,cx,v.havePrev,v.reset,(unsigned long long)lc.resign,(unsigned long long)v.dResign,
+  (unsigned long long)lc.become,(unsigned long long)v.dBecome,
+  (unsigned long long)lc.bg,(unsigned long long)v.dBg,
+  (unsigned long long)lc.fg,(unsigned long long)v.dFg,
+  (unsigned long long)lc.memWarn,(unsigned long long)v.dMemWarn,
+  v.dInactiveSec,lc.inactiveMaxUs/1e6,v.dBgSec,lc.bgMaxUs/1e6,
+  lc.inactiveNow,lc.bgNow,v.shape);
+ s_prevLife271=lc; s_haveLife271=1;
 }
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
@@ -1888,6 +1986,7 @@ void IOS_DiagTick(void) {
                          internalCompressedMB, purgeableMB, residentMB,
                          virtualMB, regionCount); // build 269 log tools
         DiagAudSave270(); // build 270 log tools
+        DiagInputLife271(); // build 271 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >

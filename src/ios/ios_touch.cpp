@@ -401,7 +401,9 @@ static long s_menuSentStartX=0,s_menuSentStartY=0; static float s_menuYawBefore=
 static int s_menuDragActive=0;
 extern "C" void IOS_SentMouseTotals(long*,long*);
 extern float g_iosLastYaw, g_iosLastPitch;
+extern "C" void IOS_Input271Touch(int); // build 271 logging only
 extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, float /*screenH*/) {
+    IOS_Input271Touch(1); // input271 logging only
     if (IOS_MenuViewDrag() && s_viewTouch < 0) {
         s_menuDragActive=1; s_menuDragStartX=x; s_menuDragStartY=y; s_menuDragAccX=0; s_menuDragAccY=0;
         IOS_SentMouseTotals(&s_menuSentStartX,&s_menuSentStartY);
@@ -465,6 +467,7 @@ extern "C" void IOS_TouchDown(int touchId, float x, float y, float screenW, floa
 }
 
 extern "C" void IOS_TouchMove(int touchId, float x, float y) {
+    IOS_Input271Touch(0); // input271 logging only
     if (touchId == s_moveTouch) {
         // Deflection from the centre: fixed centre when visible and
         // grabbed on the base, touch-down point when positional

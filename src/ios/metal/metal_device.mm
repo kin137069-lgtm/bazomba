@@ -5423,8 +5423,10 @@ extern "C" void Metal_Flight267Counts(unsigned *spikes, unsigned *dumps,
     if (suppressed)
         *suppressed = s_flightSuppressed267.load(std::memory_order_relaxed);
 }
+extern "C" void IOS_Input271Presented(void); // build 271 logging only
 void Metal_NoteFramePresented(void)
 {
+    IOS_Input271Presented(); // input271 logging only
     s_presentedFrames.fetch_add(1, std::memory_order_acq_rel);
     double now203 = CFAbsoluteTimeGetCurrent();
     s_lastPresented195.store(now203, std::memory_order_release);

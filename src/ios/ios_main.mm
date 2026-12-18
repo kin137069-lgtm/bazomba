@@ -5150,7 +5150,9 @@ extern "C" int IOS_AppInactive262(void) {
 extern "C" unsigned Metal_Nc262Gated(void);
 
 static CFAbsoluteTime s_bg258EnterTime = 0;
+extern "C" void IOS_Life271Event(int); // build 271 logging only
 - (void)applicationDidEnterBackground:(UIApplication *)application {
+    IOS_Life271Event(2); // life271 logging only
     s_bg258EnterTime = CFAbsoluteTimeGetCurrent();
     // bg258: background-too-long restart. Suspended app keeps its full
     // footprint; iOS jetsam-kills suspended high-footprint apps, so
@@ -5205,6 +5207,7 @@ static CFAbsoluteTime s_bg258EnterTime = 0;
     if (bgTask != UIBackgroundTaskInvalid) { [application endBackgroundTask:bgTask]; bgTask = UIBackgroundTaskInvalid; }
 }
 - (void)applicationWillResignActive:(UIApplication *)application {
+    IOS_Life271Event(0); // life271 logging only
     // Build Q (L3): Notification Center / Control Center pull-down triggers
     // resignActive/becomeActive WITHOUT backgrounding, and there was NO
     // handler for it at all — the frame loop kept running while the system
@@ -5227,6 +5230,7 @@ static CFAbsoluteTime s_bg258EnterTime = 0;
     IOS_DiagNote("lifecycle: resignActive (notif-center/overlay?) isMinimized=0 nc262=gate-on");
 }
 - (void)applicationDidBecomeActive:(UIApplication *)application {
+    IOS_Life271Event(1); // life271 logging only
     s_appInBackground.store(0, std::memory_order_release);
     s_appInactive262.store(0, std::memory_order_release); // nc262 gate off
     IOS_Verdict(186, "nc262", "ARMED",
@@ -5259,6 +5263,7 @@ static CFAbsoluteTime s_bg258EnterTime = 0;
                          (__bridge void *)s_gameView, (__bridge void *)lyr);
 }
 - (void)applicationWillEnterForeground:(UIApplication *)application {
+    IOS_Life271Event(3); // life271 logging only
     (void)application;
     // fix-19 (background crash): re-pin the Metal drawable BEFORE the
     // frame loop resumes. When the app returns from background the layer
@@ -5301,6 +5306,7 @@ static CFAbsoluteTime s_bg258EnterTime = 0;
     IOS_DiagNote("app foregrounded (frame loop resumed)");
 }
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
+    IOS_Life271Event(4); // life271 logging only
     (void)application;
     // fix-29 + fix-30 (memory-warning cleaner): iOS sends this shortly
     // before jetsam-killing a memory-hungry app. Fix-21 only LOGGED it.
