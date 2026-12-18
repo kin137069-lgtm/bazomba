@@ -46,6 +46,9 @@
 #include <sys/socket.h> // build 277 net277 AF_INET, logging only
 #include "clockvm278.h" // build 278 clock/vm windows, logging only
 #include <mach/mach_time.h> // build 278 clock278 continuous, logging only
+#include "fdstall279.h" // build 279 fd/stall windows, logging only
+#include <fcntl.h> // build 279 fd279 F_GETFD, logging only
+#include <errno.h> // build 279 fd279 errno restore, logging only
 #include "ios_geomem.h"
 #include "metal/metal_internal.h" // build Q: Metal_GetFrameIndex (FPS tick)
 extern "C" void Metal_CurrentMapAndContext(char *, size_t, const char **);
@@ -1248,6 +1251,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(211, "net277", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 interfaceCensus10s=1 en0UtunFlipsNoAddresses=1 build=277");
         IOS_Verdict(212, "clock278", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 wallMonoContinuous10s=1 driftJumpSuspend=1 build=278");
         IOS_Verdict(213, "vm278", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 systemVmWindow10s=1 compressionPagingSwapDeltas=1 build=278");
+        IOS_Verdict(214, "fd279", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 openFdCensus10s=1 byTypeGrowthLimit=1 build=279");
+        IOS_Verdict(215, "stall279", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 mainTickGap10s=1 avgMaxOver25Over3Over5Over10=1 build=279");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2040,6 +2045,55 @@ static void DiagClockVm278(void){
   v.shape);
  s_vm278=Vm278Window();
 }
+// FD279+STALL279 (build 279, LOGGING ONLY): sampled on the 2s diag
+// tick, one line each per 10s window. Reads only; no behaviour change.
+static Fd279Window s_fd279; static Stall279Window s_stall279;
+static void SampleFdStall279(void){
+ int savedErrno=errno;
+ int cap=getdtablesize(); if(cap>4096)cap=4096; if(cap<0)cap=0;
+ int total=0,reg=0,dir=0,chr=0,fifo=0,sock=0,other=0,maxFd=-1;
+ for(int fd=0;fd<cap;++fd){
+  if(fcntl(fd,F_GETFD)==-1)continue;
+  ++total; maxFd=fd;
+  struct stat st;
+  if(fstat(fd,&st)!=0){++other;continue;}
+  if(S_ISREG(st.st_mode))++reg;
+  else if(S_ISDIR(st.st_mode))++dir;
+  else if(S_ISCHR(st.st_mode))++chr;
+  else if(S_ISFIFO(st.st_mode))++fifo;
+  else if(S_ISSOCK(st.st_mode))++sock;
+  else ++other;}
+ struct rlimit rl; int limit=0;
+ if(getrlimit(RLIMIT_NOFILE,&rl)==0&&rl.rlim_cur!=RLIM_INFINITY)
+  limit=rl.rlim_cur>2147483647?2147483647:(int)rl.rlim_cur;
+ Fd279Add(s_fd279,total,reg,dir,chr,fifo,sock,other,maxFd,limit,cap);
+ errno=savedErrno;
+ static double s_lastTick279=0;
+ double now=(double)CFAbsoluteTimeGetCurrent();
+ if(s_lastTick279>0)Stall279Add(s_stall279,now-s_lastTick279);
+ s_lastTick279=now;
+}
+static void DiagFdStall279(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Fd279Summary f=Fd279Summarize(s_fd279);
+ IOS_DiagNote("fd279: map=%s context=%s samples=%llu open=%d openMax=%d delta=%d reg=%d dir=%d chr=%d fifo=%d sock=%d other=%d maxFd=%d limit=%d scanCap=%d shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=279",
+  mb,cx,(unsigned long long)s_fd279.samples,s_fd279.lastTotal,
+  s_fd279.maxTotal,f.delta,s_fd279.regLast,s_fd279.dirLast,
+  s_fd279.chrLast,s_fd279.fifoLast,s_fd279.sockLast,
+  s_fd279.otherLast,s_fd279.maxFdLast,s_fd279.limitLast,
+  s_fd279.scanCapLast,f.shape);
+ s_fd279=Fd279Window();
+ Stall279Summary t=Stall279Summarize(s_stall279);
+ IOS_DiagNote("stall279: map=%s context=%s gaps=%llu gapAvgSec=%.2f gapMaxSec=%.2f excessSec=%.2f over2p5=%llu over3=%llu over5=%llu over10=%llu nominalSec=2 shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=279",
+  mb,cx,(unsigned long long)s_stall279.gaps,t.gapAvgSec,
+  s_stall279.gapMaxSec,s_stall279.excessSumSec,
+  (unsigned long long)s_stall279.over25,
+  (unsigned long long)s_stall279.over3,
+  (unsigned long long)s_stall279.over5,
+  (unsigned long long)s_stall279.over10,t.shape);
+ s_stall279=Stall279Window();
+}
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -2314,6 +2368,7 @@ void IOS_DiagTick(void) {
     SampleDiskDisp276(); // build 276 log tools, 2s sample
     SampleProcNet277(); // build 277 log tools, 2s sample
     SampleClockVm278(); // build 278 log tools, 2s sample
+    SampleFdStall279(); // build 279 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -2395,6 +2450,7 @@ void IOS_DiagTick(void) {
         DiagDiskDisp276(); // build 276 log tools
         DiagProcNet277(); // build 277 log tools
         DiagClockVm278(); // build 278 log tools
+        DiagFdStall279(); // build 279 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
