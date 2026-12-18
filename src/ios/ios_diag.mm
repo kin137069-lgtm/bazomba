@@ -58,6 +58,7 @@
 #include "locinput285.h" // build 285 locale/kbmouse windows, logging only
 #include "devapp286.h" // build 286 device/app windows, logging only
 #include "pastenotif287.h" // build 287 paste/notif windows, logging only
+#include "bundledefaults288.h" // build 288 bundle/defaults windows, logging only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
@@ -1281,6 +1282,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(229, "app286", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 appStateCensus10s=1 bgRefreshIdleTimerAltIcon=1 readsOnly=1 build=286");
         IOS_Verdict(230, "paste287", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 pasteboardCensus10s=1 changeCountDeltaHasKindsNoContent=1 readsOnly=1 build=287");
         IOS_Verdict(231, "notif287", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 notifSettingsCensus10s=1 authStatusSettingValuesFlips=1 readsOnlyNoRequest=1 build=287");
+        IOS_Verdict(232, "bundle288", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 bundleCensus10s=1 infoKeysIdentityHashFlipsCountsNoStrings=1 readsOnly=1 build=288");
+        IOS_Verdict(233, "defaults288", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 defaultsCensus10s=1 keyCountKeySetHashFlipsValueClassesNoContent=1 readsOnly=1 build=288");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2727,6 +2730,92 @@ static void DiagPasteNotif287(void){
  s_notif287=Notif287Window();
 }
 
+// BUNDLE288+DEFAULTS288 (build 288, LOGGING ONLY): sampled on the
+// 2s diag tick, one line each per 10s window. Reads only; no
+// bundle strings/paths and no defaults keys/values are logged.
+static Bundle288Window s_bundle288;
+static Defaults288Window s_defaults288;
+static uint32_t Hash288(NSString *v){
+ if(!v)return 0; uint32_t h=2166136261u;
+ const char *c=[v UTF8String]; if(!c)return 0;
+ for(;*c;++c){h^=(uint8_t)*c;h*=16777619u;} return h?h:1;}
+static void SampleBundleDefaults288(void){
+ int savedErrno=errno;
+ @try{
+  NSBundle *b=[NSBundle mainBundle];
+  NSDictionary *info=[b infoDictionary];
+  NSArray *families=[info objectForKey:@"UIDeviceFamily"];
+  NSArray *orients=[info objectForKey:
+   @"UISupportedInterfaceOrientations"];
+  NSArray *bg=[info objectForKey:@"UIBackgroundModes"];
+  NSArray *urls=[info objectForKey:@"CFBundleURLTypes"];
+  Bundle288Add(s_bundle288,(int)[info count],
+   Hash288([info objectForKey:@"CFBundleShortVersionString"]),
+   Hash288([info objectForKey:@"CFBundleVersion"]),
+   Hash288([b bundleIdentifier]),
+   Hash288([b executablePath]),
+   Hash288([info objectForKey:@"MinimumOSVersion"]),
+   (int)[families count],(int)[orients count],(int)[bg count],
+   (int)[urls count],(int)[[b localizations] count],
+   (int)[[b executableArchitectures] count],
+   [b isLoaded]?1:0);
+ }@catch(id e){}
+ @try{
+  NSUserDefaults *ud=[NSUserDefaults standardUserDefaults];
+  NSDictionary *all=[ud dictionaryRepresentation];
+  uint32_t kh=2166136261u; int seen=0,capped=0;
+  int strings=0,numbers=0,data=0,arrays=0,dicts=0,dates=0,other=0;
+  for(NSString *k in all){
+   if(seen>=2000){capped=1;break;}
+   ++seen; kh^=Hash288(k); kh*=16777619u;
+   id v=[all objectForKey:k];
+   if([v isKindOfClass:[NSString class]])++strings;
+   else if([v isKindOfClass:[NSNumber class]])++numbers;
+   else if([v isKindOfClass:[NSData class]])++data;
+   else if([v isKindOfClass:[NSArray class]])++arrays;
+   else if([v isKindOfClass:[NSDictionary class]])++dicts;
+   else if([v isKindOfClass:[NSDate class]])++dates;
+   else ++other;}
+  Defaults288Add(s_defaults288,(int)[all count],kh,
+   (int)[[ud persistentDomainNames] count],
+   (int)[[ud volatileDomainNames] count],
+   strings,numbers,data,arrays,dicts,dates,other,capped);
+ }@catch(id e){}
+ errno=savedErrno;
+}
+static void DiagBundleDefaults288(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Bundle288Summary a=Bundle288Summarize(s_bundle288);
+ IOS_DiagNote("bundle288: map=%s context=%s samples=%llu infoKeys=%d infoKeysMax=%d versionFlips=%llu buildFlips=%llu bundleIdFlips=%llu execFlips=%llu minOsFlips=%llu families=%d orientations=%d bgModes=%d urlSchemes=%d localizations=%d archs=%d loadedSamples=%llu missingVersionSamples=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=288",
+  mb,cx,(unsigned long long)s_bundle288.samples,
+  s_bundle288.infoKeysLast,s_bundle288.infoKeysMax,
+  (unsigned long long)s_bundle288.versionFlips,
+  (unsigned long long)s_bundle288.buildFlips,
+  (unsigned long long)s_bundle288.bundleIdFlips,
+  (unsigned long long)s_bundle288.execFlips,
+  (unsigned long long)s_bundle288.minOsFlips,
+  s_bundle288.familiesLast,s_bundle288.orientationsLast,
+  s_bundle288.bgModesLast,s_bundle288.urlSchemesLast,
+  s_bundle288.localizationsLast,s_bundle288.archsLast,
+  (unsigned long long)s_bundle288.loadedSamples,
+  (unsigned long long)s_bundle288.missingVersionSamples,a.shape);
+ s_bundle288=Bundle288Window();
+ Defaults288Summary q=Defaults288Summarize(s_defaults288);
+ IOS_DiagNote("defaults288: map=%s context=%s samples=%llu keys=%d keysMin=%d keysMax=%d keySetFlips=%llu persistentDomains=%d volatileDomains=%d strings=%d numbers=%d data=%d arrays=%d dicts=%d dates=%d other=%d capped=%d cappedSamples=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=288",
+  mb,cx,(unsigned long long)s_defaults288.samples,
+  s_defaults288.keysLast,s_defaults288.keysMin,
+  s_defaults288.keysMax,
+  (unsigned long long)s_defaults288.keySetFlips,
+  s_defaults288.persistentLast,s_defaults288.volatileLast,
+  s_defaults288.stringsLast,s_defaults288.numbersLast,
+  s_defaults288.dataLast,s_defaults288.arraysLast,
+  s_defaults288.dictsLast,s_defaults288.datesLast,
+  s_defaults288.otherLast,s_defaults288.cappedLast,
+  (unsigned long long)s_defaults288.cappedSamples,q.shape);
+ s_defaults288=Defaults288Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3010,6 +3099,7 @@ void IOS_DiagTick(void) {
     SampleLocInput285(); // build 285 log tools, 2s sample
     SampleDevApp286(); // build 286 log tools, 2s sample
     SamplePasteNotif287(); // build 287 log tools, 2s sample
+    SampleBundleDefaults288(); // build 288 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3100,6 +3190,7 @@ void IOS_DiagTick(void) {
         DiagLocInput285(); // build 285 log tools
         DiagDevApp286(); // build 286 log tools
         DiagPasteNotif287(); // build 287 log tools
+        DiagBundleDefaults288(); // build 288 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
