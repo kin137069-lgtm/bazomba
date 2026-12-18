@@ -60,6 +60,7 @@
 #include "pastenotif287.h" // build 287 paste/notif windows, logging only
 #include "bundledefaults288.h" // build 288 bundle/defaults windows, logging only
 #include "direnv289.h" // build 289 dirs/env windows, logging only
+#include "metallayer290.h" // build 290 metal/layer windows, logging only
 #import <UserNotifications/UserNotifications.h> // build 287 notif287 reads only
 #include <fcntl.h> // build 279 fd279 F_GETFD, logging only
 #include <errno.h> // build 279 fd279 errno restore, logging only
@@ -1287,6 +1288,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(233, "defaults288", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 defaultsCensus10s=1 keyCountKeySetHashFlipsValueClassesNoContent=1 readsOnly=1 build=288");
         IOS_Verdict(234, "dirs289", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 containerDirCensus10s=1 topLevelCountsBo1PresenceNameSetHashNoNames=1 readsOnlyCapped=1 build=289");
         IOS_Verdict(235, "env289", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 processEnvCensus10s=1 envKeySetHashDyldCountArgsCpuMemNoKeysValues=1 readsOnly=1 build=289");
+        IOS_Verdict(236, "metal290", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 metalDeviceCensus10s=1 workingSetFamilyLimitsHashFlipsNoNames=1 readsOnlyExistingDevice=1 build=290");
+        IOS_Verdict(237, "layer290", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 metalLayerCensus10s=1 drawablePoolSyncSizeHiddenConfigFlips=1 readsOnlyCappedWalk=1 build=290");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
       engine blocked unbounded somewhere. Log the counters that prove
@@ -2918,6 +2921,121 @@ static void DiagDirsEnv289(void){
  s_env289=Env289Window();
 }
 
+// METAL290+LAYER290 (build 290, LOGGING ONLY): sampled on the 2s
+// diag tick, one line each per 10s window. Reads only on the
+// existing Metal device and the window layer tree (capped walk);
+// no names, IDs or paths are logged, nothing is created.
+static Metal290Window s_metal290;
+static Layer290Window s_layer290;
+static uint32_t Hash290(NSString *v){
+ if(!v)return 0; uint32_t h=2166136261u;
+ const char *c=[v UTF8String]; if(!c)return 0;
+ for(;*c;++c){h^=(uint8_t)*c;h*=16777619u;} return h?h:1;}
+static void SampleMetalLayer290(void){
+ int savedErrno=errno;
+ @try{
+  id<MTLDevice> d=s_metalDevice;
+  if(!d){Metal290Add(s_metal290,0,0,0,0,0,0,0,0,0,0,0,0,0,0);}
+  else{
+   int apple=0,common=0;
+   for(int f=1;f<=9;++f)
+    if([d supportsFamily:(MTLGPUFamily)(1000+f)])apple=f;
+   for(int f=1;f<=3;++f)
+    if([d supportsFamily:(MTLGPUFamily)(3000+f)])common=f;
+   uint64_t reg=[d registryID];
+   Metal290Add(s_metal290,1,Hash290([d name]),
+    reg*11400714819323198485ull,
+    [d isLowPower]?1:0,[d isHeadless]?1:0,
+    [d isRemovable]?1:0,
+    (uint64_t)([d recommendedMaxWorkingSetSize]/(1024*1024)),
+    (uint64_t)([d maxBufferLength]/(1024*1024)),
+    (uint64_t)([d maxThreadgroupMemoryLength]/1024),
+    apple,common,(int)[d argumentBuffersSupport],
+    [d areProgrammableSamplePositionsSupported]?1:0,
+    [d areRasterOrderGroupsSupported]?1:0);}
+ }@catch(id e){}
+ @try{
+  int layers=0,capped=0,nodes=0;
+  uint32_t cfg=2166136261u;
+  int fmt=0,maxDr=0,dw=0,dh=0,scale=0,fb=0,txn=0,sync=0;
+  int hid=0,trans=0;
+  NSMutableArray *stack=[NSMutableArray array];
+  for(UIWindow *win in [UIApplication sharedApplication].windows)
+   if(win.layer)[stack addObject:win.layer];
+  while([stack count]){
+   if(nodes>=512){capped=1;break;}
+   CALayer *l=[stack lastObject];[stack removeLastObject];
+   ++nodes;
+   if([l isKindOfClass:[CAMetalLayer class]]){
+    CAMetalLayer *m=(CAMetalLayer*)l;++layers;
+    cfg^=(uint32_t)[m pixelFormat];cfg*=16777619u;
+    cfg^=(uint32_t)[m maximumDrawableCount];cfg*=16777619u;
+    cfg^=(uint32_t)[m drawableSize].width;cfg*=16777619u;
+    cfg^=(uint32_t)[m drawableSize].height;cfg*=16777619u;
+    cfg^=[m framebufferOnly]?1u:0u;cfg*=16777619u;
+    cfg^=[m presentsWithTransaction]?1u:0u;cfg*=16777619u;
+    cfg^=[m displaySyncEnabled]?1u:0u;cfg*=16777619u;
+    if(layers==1){
+     fmt=(int)[m pixelFormat];
+     maxDr=(int)[m maximumDrawableCount];
+     dw=(int)[m drawableSize].width;
+     dh=(int)[m drawableSize].height;
+     scale=(int)([m contentsScale]*100.0);
+     fb=[m framebufferOnly]?1:0;
+     txn=[m presentsWithTransaction]?1:0;
+     sync=[m displaySyncEnabled]?1:0;
+     hid=[m isHidden]?1:0;
+     trans=[m opacity]<0.99f?1:0;}}
+   for(CALayer *sub in [l sublayers])[stack addObject:sub];}
+  Layer290Add(s_layer290,layers,capped,cfg,fmt,maxDr,dw,dh,scale,
+   fb,txn,sync,hid,trans);
+ }@catch(id e){}
+ errno=savedErrno;
+}
+static void DiagMetalLayer290(void){
+ char mb[64]="?"; const char*cx="menu";
+ Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+ Metal290Summary a=Metal290Summarize(s_metal290);
+ IOS_DiagNote("metal290: map=%s context=%s samples=%llu presentSamples=%llu missingSamples=%llu nameFlips=%llu registryFlips=%llu lowPowerSamples=%llu headlessSamples=%llu removableSamples=%llu workingSetMB=%llu workingSetMinMB=%llu workingSetMaxMB=%llu maxBufferMB=%llu maxThreadgroupKB=%llu appleFamily=%d commonFamily=%d argBuffers=%d progSampleSamples=%llu rasterOrderSamples=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=290",
+  mb,cx,(unsigned long long)s_metal290.samples,
+  (unsigned long long)s_metal290.presentSamples,
+  (unsigned long long)s_metal290.missingSamples,
+  (unsigned long long)s_metal290.nameFlips,
+  (unsigned long long)s_metal290.registryFlips,
+  (unsigned long long)s_metal290.lowPowerSamples,
+  (unsigned long long)s_metal290.headlessSamples,
+  (unsigned long long)s_metal290.removableSamples,
+  (unsigned long long)s_metal290.workingSetMBLast,
+  (unsigned long long)s_metal290.workingSetMBMin,
+  (unsigned long long)s_metal290.workingSetMBMax,
+  (unsigned long long)s_metal290.maxBufferMBLast,
+  (unsigned long long)s_metal290.maxThreadgroupKBLast,
+  s_metal290.appleFamilyLast,s_metal290.commonFamilyLast,
+  s_metal290.argBuffersLast,
+  (unsigned long long)s_metal290.progSampleSamples,
+  (unsigned long long)s_metal290.rasterOrderSamples,a.shape);
+ s_metal290=Metal290Window();
+ Layer290Summary q=Layer290Summarize(s_layer290);
+ IOS_DiagNote("layer290: map=%s context=%s samples=%llu layers=%d layersMax=%d zeroSamples=%llu multipleSamples=%llu capped=%d cappedSamples=%llu configFlips=%llu pixelFormat=%d maxDrawables=%d drawableW=%d drawableH=%d scaleX100=%d framebufferOnlySamples=%llu presentsTxnSamples=%llu displaySyncSamples=%llu hiddenSamples=%llu zeroSizeSamples=%llu translucentSamples=%llu shape=%s descriptiveNotCause=1 loggingOnly=1 fix=0 build=290",
+  mb,cx,(unsigned long long)s_layer290.samples,
+  s_layer290.layersLast,s_layer290.layersMax,
+  (unsigned long long)s_layer290.zeroSamples,
+  (unsigned long long)s_layer290.multipleSamples,
+  s_layer290.cappedLast,
+  (unsigned long long)s_layer290.cappedSamples,
+  (unsigned long long)s_layer290.configFlips,
+  s_layer290.pixelFormatLast,s_layer290.maxDrawablesLast,
+  s_layer290.drawableWLast,s_layer290.drawableHLast,
+  s_layer290.scaleX100Last,
+  (unsigned long long)s_layer290.framebufferOnlySamples,
+  (unsigned long long)s_layer290.presentsTxnSamples,
+  (unsigned long long)s_layer290.displaySyncSamples,
+  (unsigned long long)s_layer290.hiddenSamples,
+  (unsigned long long)s_layer290.zeroSizeSamples,
+  (unsigned long long)s_layer290.translucentSamples,q.shape);
+ s_layer290=Layer290Window();
+}
+
 void IOS_DiagTick(void) {
     { static CFAbsoluteTime s_lastIdentity = 0; CFAbsoluteTime nowI = CFAbsoluteTimeGetCurrent();
       if (nowI - s_lastIdentity >= 60.0) { s_lastIdentity = nowI;
@@ -3203,6 +3321,7 @@ void IOS_DiagTick(void) {
     SamplePasteNotif287(); // build 287 log tools, 2s sample
     SampleBundleDefaults288(); // build 288 log tools, 2s sample
     SampleDirsEnv289(); // build 289 log tools, 2s sample
+    SampleMetalLayer290(); // build 290 log tools, 2s sample
     IOS_TexMemSummary();
     if ((texTick % 5) == 0)
         IOS_TexMemTop();
@@ -3295,6 +3414,7 @@ void IOS_DiagTick(void) {
         DiagPasteNotif287(); // build 287 log tools
         DiagBundleDefaults288(); // build 288 log tools
         DiagDirsEnv289(); // build 289 log tools
+        DiagMetalLayer290(); // build 290 log tools
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
         // State: movie (Bink playing) > menu (frontend / no map) >
