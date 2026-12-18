@@ -136,6 +136,7 @@ void IOS_SetAimScopeWithFire(int on);
 // IOS_SetAimButtonHeld tracks the physical hold of the AIM/BRAKE button.
 int IOS_CarMode(void);
 void IOS_SetCarMode(int on);
+void IOS_SetMotorMode(int on); /*motor263*/
 void IOS_SetAimButtonHeld(int held);
 int IOS_AimVisualState(void);
 
