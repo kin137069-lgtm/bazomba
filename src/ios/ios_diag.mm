@@ -201,7 +201,7 @@ static double s_t0;
 // metal_device.mm, non-static so rb_fog.cpp's washlog can use it too).
 const char *Metal_TexSumSubst(void);
 extern "C" void Metal_Tex268Counts(unsigned out[8]);
-void Metal_NullSlot313Counts(unsigned out[16]);
+extern "C" void Metal_NullSlot313Counts(unsigned out[16]);
 extern "C" void Metal_TexFp272Counts(uint64_t out[9]);
 // Phase 2: session shader totals, defined in metal_device.mm (the
 // counters live there); emitted by IOS_DiagSessionEnd.
