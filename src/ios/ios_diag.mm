@@ -738,7 +738,9 @@ void IOS_DiagInit(const char *docsDir, const char *gameDir) {
         fflush(stdout);
         IOS_Verdict(36, "device-log", "PASS", "%s", deviceLine);
         IOS_Verdict(189, "motor263", "ARMED",
-                    "base=v1.2.0-build263 analogForwardGas=leftTrigger threshold=0.25 motorOnly=1 carGasBrakeUntouched=1 fireAimNames=1 fixClaimed=0 build=263-motor");
+                    "base=v1.2.0-build263 analogForwardGas=leftTrigger threshold=0.25 motorOnly=1 carGasBrakeUntouched=1 fireAimNames=1 fixClaimed=0 build=263-motorfx");
+        IOS_Verdict(190, "fx263", "ARMED",
+                    "emptyTagAndEffectGuard=skip badFxIdGuard=skip noFxDefGuard=skip validFxUntouched=1 warningsThrottled=1 fixClaimed=0 build=263-motorfx");
         IOS_Verdict(181, "ramcap2300", "ARMED",
                     "capMB=2300 archiveExpansionBudgetMB=320 fixClaimed=0 peakProof=pending-hamza-logs build=258");
     }

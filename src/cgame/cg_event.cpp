@@ -232,6 +232,39 @@ unsigned int __cdecl CG_PlayBoltedEffect(
     }
 }
 
+
+// fx263 detailed skip log (Hamza order): if the empty effect-tag
+// assert class happens again, logs must say exactly where/what.
+// Light: only on skip, throttled 1st + every 100th per reason.
+extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+extern "C" void IOS_DiagMemSnapshot245(unsigned long long*,unsigned long long*,unsigned long long*);
+static void CG_Fx263LogSkip(const char *reason, int localClientNum, centity_s *cent,
+                            int eventParm, int csIndex, const char *tagAndEffect, int fxId)
+{
+    static unsigned s_counts[3];
+    int slot = (reason[0] == 'e') ? 0 : (reason[0] == 'b' ? 1 : 2);
+    unsigned count = ++s_counts[slot];
+    if ( count != 1 && (count % 100) != 0 )
+        return;
+    const char *map = Dvar_GetString("mapname");
+    const char *shown = !tagAndEffect ? "<null>" : (!tagAndEffect[0] ? "<empty>" : tagAndEffect);
+    const char *server = "<unavailable>";
+    unsigned cfg = SV_GetConfigstringConst(csIndex);
+    if ( cfg )
+        server = SL_ConvertToString(cfg, SCRIPTINSTANCE_SERVER);
+    unsigned long long fp = 0, av = 0, cp = 0;
+    IOS_DiagMemSnapshot245(&fp, &av, &cp);
+    Com_PrintWarning(14,
+        "fx263: SKIP reason=%s map=%s localClient=%d eventParm=%d csIndex=%d cent=%d eType=%d tagAndEffect='%s' server='%s' fxId=%d count=%u footprintMB=%llu availMB=%llu compressedMB=%llu build=263-motorfx\n",
+        reason, map ? map : "<null>", localClientNum, eventParm, csIndex,
+        cent ? cent->nextState.number : -1, cent ? (int)cent->nextState.eType : -1,
+        shown, server ? server : "<null>", fxId, count, fp, av, cp);
+    IOS_Verdict(190, "fx263", "PASS",
+        "skipReason=%s,map=%s,csIndex=%d,cent=%d,tagAndEffect=%s,server=%s,fxId=%d,skipCount=%u,footprintMB=%llu,availMB=%llu,crashAvoided=1,fixClaimed=0,build=263-motorfx",
+        reason, map ? map : "<null>", csIndex, cent ? cent->nextState.number : -1,
+        shown, server ? server : "<null>", fxId, count, fp, av);
+}
+
 void __cdecl CG_PlayFxOnTag(int localClientNum, centity_s *cent, int eventParm)
 {
     unsigned int ConfigstringConst; // eax
@@ -250,6 +283,16 @@ void __cdecl CG_PlayFxOnTag(int localClientNum, centity_s *cent, int eventParm)
 
     csIndex = eventParm + 2276;
     tagAndEffect = CL_GetConfigString(eventParm + 2276);
+    // fx263 (outsider, base v1.2.0/build263+motor263): outsider logs
+    // prove empty tagAndEffect hit the assert below and SIGTRAP'd
+    // Kino load (footprint 792MB, not RAM); same site/guard as fx312.
+    // Empty/short configstring names no effect: skip fx, never crash,
+    // valid fx untouched. Warnings throttled (fx314 shape).
+    if ( !tagAndEffect || !tagAndEffect[0] || !tagAndEffect[1] || !tagAndEffect[2] )
+    {
+        CG_Fx263LogSkip("empty-or-short-tag", localClientNum, cent, eventParm, csIndex, tagAndEffect, -1);
+        return;
+    }
     if ( !Demo_IsPlaying() || I_strcmp(tagAndEffect, "") && I_strcmp(tagAndEffect + 1, "") )
     {
         if ( !*tagAndEffect )
@@ -287,20 +330,19 @@ void __cdecl CG_PlayFxOnTag(int localClientNum, centity_s *cent, int eventParm)
         }
         else
         {
-            if ( (fxId <= 0 || fxId >= 196)
-                && !Assert_MyHandler(
-                            "C:\\projects_pc\\cod\\codsrc\\src\\cgame\\cg_event.cpp",
-                            617,
-                            0,
-                            "%s",
-                            "fxId > 0 && fxId < MAX_EFFECT_NAMES") )
+            // fx263: same guard shape -- bad id/def skips, never traps.
+            if ( fxId <= 0 || fxId >= 196 )
             {
-                __debugbreak();
+                CG_Fx263LogSkip("bad-fx-id", localClientNum, cent, eventParm, csIndex, tagAndEffect, fxId);
+                return;
             }
             cgs = CG_GetLocalClientStaticGlobals(localClientNum);
             fxDef = cgs->fxs[fxId];
-            if ( !fxDef && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\cgame\\cg_event.cpp", 622, 0, "%s", "fxDef") )
-                __debugbreak();
+            if ( !fxDef )
+            {
+                CG_Fx263LogSkip("no-fx-def", localClientNum, cent, eventParm, csIndex, tagAndEffect, fxId);
+                return;
+            }
             dobjHandle = cent->nextState.number;
             tagName = SL_GetString((char *)tagAndEffect + 3, 0, SCRIPTINSTANCE_SERVER);
             CG_PlayBoltedEffect(localClientNum, fxDef, dobjHandle, tagName);
