@@ -1077,7 +1077,7 @@ unsigned int __cdecl R_GetLightingAtPoint(
         static int s_lightPickCount = 0;
         static unsigned int s_lightPickLastMs = 0;
         unsigned int nowMs = Sys_Milliseconds();
-        if (s_lightPickCount < 20 || nowMs - s_lightPickLastMs >= 1000)
+        if (s_lightPickCount < 20 || nowMs - s_lightPickLastMs >= 10000)
         {
             ++s_lightPickCount;
             s_lightPickLastMs = nowMs;

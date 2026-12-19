@@ -1586,9 +1586,11 @@ void __cdecl CG_VisionSetApplyToRefdef(int localClientNum, bool isExtracam)
             g_iosVisionChannel = (int)visionChannel;
             g_iosVisionFilmEn = vfe;
             const char *mn = Dvar_GetString("mapname");
+            static int s_vLogMs = 0; int vNow = Sys_Milliseconds();
+            if (vNow - s_vLogMs >= 1000) { s_vLogMs = vNow;
             Com_Printf(14, "visiongate: map=%s name=%s channel=%d filmEn=%d\n",
                        mn ? mn : "?", vn[0] ? vn : "(empty)",
-                       (int)visionChannel, vfe);
+                       (int)visionChannel, vfe); }
         }
     }
 #endif

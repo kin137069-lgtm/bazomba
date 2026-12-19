@@ -2825,7 +2825,7 @@ static void IOS_UpdateButtonVisibility(int force) {
       // frontend/cuba/movie states so next fix is proven, not guessed.
         static double s_diag250Last = 0;
         double diag250Now = CFAbsoluteTimeGetCurrent();
-        if (diag250Now - s_diag250Last >= 1.0
+        if (diag250Now - s_diag250Last >= 10.0 // fix315 diag250/black253 10s
             && (menu || loading || paused || movie
                 || strcmp(map, "frontend") == 0 || strcmp(map, "cuba") == 0)) {
             s_diag250Last = diag250Now;

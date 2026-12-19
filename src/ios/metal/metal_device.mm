@@ -5684,7 +5684,7 @@ void Metal_NoteFramePresented(void)
                           &encDummy245, &encDummy245);
     if (intervalMs > 25.0 && s_lastPres203) {
         unsigned total203 = s_dropTotal203.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (now203 - s_lastLog203 < 0.1) {
+        if (now203 - s_lastLog203 < 1.0) { // fix315: drop log 1/s not 10/s
             s_dropCoalesced203.fetch_add(1, std::memory_order_relaxed);
         } else {
             s_lastLog203 = now203;

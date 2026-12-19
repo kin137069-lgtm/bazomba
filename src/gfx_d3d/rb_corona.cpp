@@ -77,7 +77,7 @@ void __cdecl RB_DrawCoronas(unsigned int localClientNum)
          intensity maxima, brightest vis*intensity product. Stock
          corona drawing unchanged (refuted mechanism, revert rule).*/
       static int s_last=0; int now=Sys_Milliseconds();
-      if(now-s_last>=1000){s_last=now; float sv=0,mr=0,mv=0,mt=0,mi=0,mb2=0; int act=0;
+      if(now-s_last>=10000){s_last=now; float sv=0,mr=0,mv=0,mt=0,mi=0,mb2=0; int act=0;
         for(i=0;i<16;++i) if(state->active[i].inUse){act++;
           sv+=state->active[i].currentVisibility;
           if(state->active[i].currentVisibility>mv)mv=state->active[i].currentVisibility;

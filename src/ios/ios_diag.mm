@@ -1186,6 +1186,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(271, "tex311", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 tex311Line10s=1 fallbackReasonDeltas=1 dangling=1 texmemDelta=1 logThrottle=1 compareprobe300=1 texMemTop30s=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 causeUnproven=1 build=311");
         IOS_Verdict(272, "fx312", "ARMED", "fix=1 emptyTagAndEffectSkip=1 badFxIdDefSkip=1 validFxUntouched=1 delay312NoSyncGameCompile=1 noCachedSourceBgBytecodeCompile=1 tex311Kept=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 build=312");
         IOS_Verdict(273, "fix313", "ARMED", "logVolumeThrottle=1 summary15s=1 crumbDump32=1 flashenv120=1 scriptedanimSummary=1 nullSlotHistogram=1 whiteAuthoredHoldLogged=1 censusRemovedKept=1 motor306Kept=1 fx312Delay312Kept=1 qualityCut=0 build=313");
+        IOS_Verdict(275, "fix315", "ARMED", "video21=1 tex313FormatBugFixed=1 dropLog1PerSec=1 visiongateLog1PerSec=1 oldProbes10s=1 diag25010s=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 build=315");
         IOS_Verdict(274, "fx314", "ARMED", "davechipchromeIssue4SameEmptyTagAssert263=1 fx312GuardKept=1 skipWarningsThrottled=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 build=314");
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
@@ -1593,7 +1594,7 @@ void IOS_DiagTick(void) {
           Metal_NullSlot313Counts(ns313);
           IOS_DiagNote("tex313: tex311 fps311 map=%s context=%s presentFps=%.1f "
             "danglingDelta=%u nullSlotDelta=%u nullSlots=%u,%u,%u,%u,%u,%u,%u,%u nullWhiteDelta=%u "
-            "neverUploadedDelta=%u ",
+            "neverUploadedDelta=%u "
             "noGPUDelta=%u depthNoCopyDelta=%u feedbackDelta=%u "
             "fpTotal=%llu fpTopReason=%llu fpTopFmt=%llu fpTopSize=%llux%llu "
             "texMB=%lld footprintMB=%llu availMB=%llu loggingOnly=1 fix=0 build=313",

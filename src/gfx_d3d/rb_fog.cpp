@@ -69,7 +69,7 @@ void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
     {
         static unsigned int s_washlogLastMs = 0;
         unsigned int nowMs = Sys_Milliseconds();
-        if ( nowMs - s_washlogLastMs >= 1000 )
+        if ( nowMs - s_washlogLastMs >= 10000 )
         {
             const float *origin = viewInfo->cullViewInfo.viewParms.origin;
             const float *fwd = viewInfo->cullViewInfo.viewParms.axis[0];
@@ -166,7 +166,7 @@ void    R_SetFrameFog(GfxCmdBufInput *input, const GfxViewInfo *viewInfo)
                        viewInfo->dof.nearBlur, viewInfo->dof.farBlur);
         }
         s_scopeDofFXPrev = dofFX;
-        if ( nowMs - s_scopelogLastMs >= 1000 )
+        if ( nowMs - s_scopelogLastMs >= 10000 )
         {
             const GfxBloom *bloom = &viewInfo->bloom;
             const GfxFilm *film = &viewInfo->film;

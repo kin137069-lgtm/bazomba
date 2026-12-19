@@ -248,7 +248,7 @@ LABEL_38:
                 static char s_headlogSkip1[64] = "";
                 static char s_headlogSkip2[64] = "";
                 unsigned int nowMs = Sys_Milliseconds();
-                if ( nowMs - s_headlogLastMs >= 1000 )
+                if ( nowMs - s_headlogLastMs >= 10000 )
                 {
                     if ( s_headlogSkipped > 0 )
                     {

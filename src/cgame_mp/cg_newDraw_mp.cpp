@@ -4535,7 +4535,7 @@ LABEL_59:
                 break;
             case 97: // Death quote in the campaign HUD's deadscreen menu.
             {
-                { static int s_last=0; int now=Sys_Milliseconds(); if(now-s_last>=500){s_last=now; const char *q=Dvar_GetString("ui_deadquote"); Com_Printf(14,"deathprobe: stage=owner97 paused=%d cgTime=%d deathQuoteTime=%d elapsed=%d font=%d quote=%s timescale=%.3f verdict=item12-death build=STRINGTAN\n",cl_paused->current.integer,cgameGlob->time,cgameGlob->deathQuoteTime,cgameGlob->deathQuoteTime?cgameGlob->time-cgameGlob->deathQuoteTime:-1,font?1:0,q?q:"(null)",Com_GetTimeScale());} }
+                { static int s_last=0; int now=Sys_Milliseconds(); if(now-s_last>=10000){s_last=now; const char *q=Dvar_GetString("ui_deadquote"); Com_Printf(14,"deathprobe: stage=owner97 paused=%d cgTime=%d deathQuoteTime=%d elapsed=%d font=%d quote=%s timescale=%.3f verdict=item12-death build=STRINGTAN\n",cl_paused->current.integer,cgameGlob->time,cgameGlob->deathQuoteTime,cgameGlob->deathQuoteTime?cgameGlob->time-cgameGlob->deathQuoteTime:-1,font?1:0,q?q:"(null)",Com_GetTimeScale());} }
                 if (cl_paused->current.integer || !cgameGlob->deathQuoteTime
                     || cgameGlob->time <= cgameGlob->deathQuoteTime || !font)
                     break;

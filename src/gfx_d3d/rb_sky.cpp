@@ -575,7 +575,7 @@ void __cdecl RB_DrawSunPostEffects(unsigned int localClientNum, float sunVisibil
     {
         static unsigned int s_sunvisLastMs = 0;
         unsigned int nowMs = Sys_Milliseconds();
-        if ( nowMs - s_sunvisLastMs >= 1000 )
+        if ( nowMs - s_sunvisLastMs >= 10000 )
         {
             s_sunvisLastMs = nowMs;
             Com_Printf(14, "sunvis: lastVis=%.2f drawn=%u/%d glare=%.3f blind=%.3f sunDot=%.2f\n",

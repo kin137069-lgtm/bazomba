@@ -3458,7 +3458,7 @@ void    RB_ApplyDepthOfField(const GfxViewInfo *viewInfo)
     {
         static unsigned int s_scopeDofLastMs = 0;
         unsigned int nowMs = Sys_Milliseconds();
-        if ( nowMs - s_scopeDofLastMs >= 1000 )
+        if ( nowMs - s_scopeDofLastMs >= 10000 )
         {
             s_scopeDofLastMs = nowMs;
             Com_Printf(14, "scopelog: dofApply smallFrac=%.4f mediumFrac=%.4f nearBlur=%.2f farBlur=%.2f\n",
