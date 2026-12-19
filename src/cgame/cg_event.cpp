@@ -302,14 +302,21 @@ void __cdecl CG_PlayFxOnTag(int localClientNum, centity_s *cent, int eventParm)
             // fx312: same guard shape -- bad id/def skips, never traps.
             if ( fxId <= 0 || fxId >= 196 )
             {
-                Com_PrintWarning(14, "fx312: skipped fxId=%d out of range tagAndEffect=%s build=312\n", fxId, tagAndEffect);
+                // fx314: Davechipchrome iPhone12 issue4 logs prove same
+                // empty-tag assert class on released 263; throttle skip
+                // warnings so the guard itself never spams delays.
+                static unsigned s_fx314BadId;
+                if ( ++s_fx314BadId == 1 || (s_fx314BadId % 100) == 0 )
+                    Com_PrintWarning(14, "fx314: skipped fxId=%d out of range tagAndEffect=%s count=%u build=314\n", fxId, tagAndEffect, s_fx314BadId);
                 return;
             }
             cgs = CG_GetLocalClientStaticGlobals(localClientNum);
             fxDef = cgs->fxs[fxId];
             if ( !fxDef )
             {
-                Com_PrintWarning(14, "fx312: skipped fxId=%d no fxDef tagAndEffect=%s build=312\n", fxId, tagAndEffect);
+                static unsigned s_fx314NoDef;
+                if ( ++s_fx314NoDef == 1 || (s_fx314NoDef % 100) == 0 )
+                    Com_PrintWarning(14, "fx314: skipped fxId=%d no fxDef tagAndEffect=%s count=%u build=314\n", fxId, tagAndEffect, s_fx314NoDef);
                 return;
             }
             dobjHandle = cent->nextState.number;
