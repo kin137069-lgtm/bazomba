@@ -232,6 +232,32 @@ unsigned int __cdecl CG_PlayBoltedEffect(
     }
 }
 
+
+// fx316 detailed skip log (merged from outsider fx263, Hamza order):
+// throttled 1st + every 100th per reason, map/event/cent/tag/server.
+extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
+extern "C" void IOS_DiagMemSnapshot245(unsigned long long*,unsigned long long*,unsigned long long*);
+static void CG_Fx316LogSkip(const char *reason, int localClientNum, centity_s *cent,
+                            int eventParm, int csIndex, const char *tagAndEffect, int fxId)
+{
+    static unsigned s_counts[3];
+    int slot = (reason[0] == 'e') ? 0 : (reason[0] == 'b' ? 1 : 2);
+    unsigned count = ++s_counts[slot];
+    if ( count != 1 && (count % 100) != 0 ) return;
+    const char *map = Dvar_GetString("mapname");
+    const char *shown = !tagAndEffect ? "<null>" : (!tagAndEffect[0] ? "<empty>" : tagAndEffect);
+    const char *server = "<unavailable>";
+    unsigned cfg = SV_GetConfigstringConst(csIndex);
+    if ( cfg ) server = SL_ConvertToString(cfg, SCRIPTINSTANCE_SERVER);
+    unsigned long long fp = 0, av = 0, cp = 0;
+    IOS_DiagMemSnapshot245(&fp, &av, &cp);
+    Com_PrintWarning(14, "fx316: SKIP reason=%s map=%s eventParm=%d csIndex=%d cent=%d tagAndEffect='%s' server='%s' fxId=%d count=%u footprintMB=%llu availMB=%llu build=316\n",
+        reason, map ? map : "<null>", eventParm, csIndex,
+        cent ? cent->nextState.number : -1, shown, server ? server : "<null>", fxId, count, fp, av);
+    IOS_Verdict(277, "fx316", "PASS", "skipReason=%s,map=%s,csIndex=%d,cent=%d,tagAndEffect=%s,server=%s,fxId=%d,skipCount=%u,footprintMB=%llu,availMB=%llu,crashAvoided=1,fixClaimed=0,build=316",
+        reason, map ? map : "<null>", csIndex, cent ? cent->nextState.number : -1, shown, server ? server : "<null>", fxId, count, fp, av);
+}
+
 void __cdecl CG_PlayFxOnTag(int localClientNum, centity_s *cent, int eventParm)
 {
     unsigned int ConfigstringConst; // eax
@@ -256,10 +282,7 @@ void __cdecl CG_PlayFxOnTag(int localClientNum, centity_s *cent, int eventParm)
     // effect: skip the fx, never crash, valid fx untouched.
     if ( !tagAndEffect || !tagAndEffect[0] || !tagAndEffect[1] || !tagAndEffect[2] )
     {
-        static unsigned s_fx312Skipped;
-        ++s_fx312Skipped;
-        if ( s_fx312Skipped == 1 || (s_fx312Skipped % 100) == 0 )
-            Com_PrintWarning(14, "fx312: skipped empty/short tagAndEffect csIndex=%d count=%u build=312\n", csIndex, s_fx312Skipped);
+        CG_Fx316LogSkip("empty-or-short-tag", localClientNum, cent, eventParm, csIndex, tagAndEffect, -1);
         return;
     }
     if ( !Demo_IsPlaying() || I_strcmp(tagAndEffect, "") && I_strcmp(tagAndEffect + 1, "") )
@@ -305,18 +328,14 @@ void __cdecl CG_PlayFxOnTag(int localClientNum, centity_s *cent, int eventParm)
                 // fx314: Davechipchrome iPhone12 issue4 logs prove same
                 // empty-tag assert class on released 263; throttle skip
                 // warnings so the guard itself never spams delays.
-                static unsigned s_fx314BadId;
-                if ( ++s_fx314BadId == 1 || (s_fx314BadId % 100) == 0 )
-                    Com_PrintWarning(14, "fx314: skipped fxId=%d out of range tagAndEffect=%s count=%u build=314\n", fxId, tagAndEffect, s_fx314BadId);
+                CG_Fx316LogSkip("bad-fx-id", localClientNum, cent, eventParm, csIndex, tagAndEffect, fxId);
                 return;
             }
             cgs = CG_GetLocalClientStaticGlobals(localClientNum);
             fxDef = cgs->fxs[fxId];
             if ( !fxDef )
             {
-                static unsigned s_fx314NoDef;
-                if ( ++s_fx314NoDef == 1 || (s_fx314NoDef % 100) == 0 )
-                    Com_PrintWarning(14, "fx314: skipped fxId=%d no fxDef tagAndEffect=%s count=%u build=314\n", fxId, tagAndEffect, s_fx314NoDef);
+                CG_Fx316LogSkip("no-fx-def", localClientNum, cent, eventParm, csIndex, tagAndEffect, fxId);
                 return;
             }
             dobjHandle = cent->nextState.number;
