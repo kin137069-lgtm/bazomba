@@ -1579,6 +1579,8 @@ void IOS_DiagTick(void) {
             win310 > 0 ? (double)(lines310 - s_prevLines310) / win310 : 0.0,
             win310);
         // log317: cheap coalesced delay/white/launch summary, 1/30s.
+        char mb[64]="?"; const char *cx="menu"; Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
+        int thermal=(int)[NSProcessInfo processInfo].thermalState;
         IOS_DiagNote("log317: map=%s context=%s thermal=%d footprintMB=%llu availMB=%llu logLinesPerSec=%.1f whiteEpisodesLogged=white-flash-verdict launchLog=launch317 dropLog=dropcause245 build=317",
             mb, cx, thermal,
             (unsigned long long)s_lastFootprintMB,
