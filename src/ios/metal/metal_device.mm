@@ -3627,9 +3627,14 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
             Pres273Add(IOS_AppInBackground() ? 3 : 4); // build 273
             if (IOS_AppInactive262() && !IOS_AppInBackground()) {
                 s_nc262Gated.fetch_add(1, std::memory_order_acq_rel);
-                // nc262: pace dropped frames ~60/s instead of the
-                // 250/s uncapped render seen foreground-inactive.
-                struct timespec ts262{0, 16000000};
+                // nc262: pace dropped frames instead of the uncapped
+                // render seen foreground-inactive. fix320 (build319
+                // logs): 16ms still rendered 56fps presented=0 for
+                // 5s in frontend while inactive, wasting thermal
+                // budget; pace occluded frames to ~10/s. Active
+                // foreground path untouched, NC return latency
+                // bounded by this 100ms.
+                struct timespec ts262{0, 100000000};
                 nanosleep(&ts262, nullptr);
             }
             IOS_BgCounterInc(2);
