@@ -74,6 +74,7 @@ extern "C" void Metal_Dips202Counts(unsigned*,unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Dips203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Drop203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Flight267Counts(unsigned*,unsigned*,unsigned*);
+extern "C" void Metal_Fix318Counts(unsigned*,unsigned*,unsigned*);
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
@@ -1190,7 +1191,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(275, "fix315", "ARMED", "video21=1 tex313FormatBugFixed=1 dropLog1PerSec=1 visiongateLog1PerSec=1 oldProbes10s=1 diag25010s=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 build=315");
         IOS_Verdict(274, "fx314", "ARMED", "davechipchromeIssue4SameEmptyTagAssert263=1 fx312GuardKept=1 skipWarningsThrottled=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 build=314");
         IOS_Verdict(278, "fix317", "ARMED", "video22=1 assetSpamThrottle=1 couldNotLoad19k=1 redundant1888=1 splashMinHold1p5=1 launchFirst3Log=1 whiteBeforePlayLog=1 dropThermalLog=1 logCheapCoalesced=1 censusRemovedKept=1 motor306Kept=1 fps120Kept=1 qualityCut=0 build=317");
-        { unsigned q318=0,d318=0,dr318=0; extern "C" void Metal_Fix318Counts(unsigned*,unsigned*,unsigned*); Metal_Fix318Counts(&q318,&d318,&dr318);
+        { unsigned q318=0,d318=0,dr318=0; Metal_Fix318Counts(&q318,&d318,&dr318);
           IOS_Verdict(279, "fix318", "ARMED", "video23=1 deferredArchiveAdds=1 cap2048 queued=%u done=%u dropped=%u fillInlineKept=1 censusRemovedKept=1 motor306Kept=1 fps120Kept=1 qualityCut=0 build=318", q318, d318, dr318); }
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
