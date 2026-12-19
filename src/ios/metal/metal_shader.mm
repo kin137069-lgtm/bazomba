@@ -1044,6 +1044,23 @@ std::atomic<unsigned> g_archiveDirtyAdds{0};
 // g_shaderMutex so a slow add/serialize never blocks shader compiles
 // or the progress ticker's stats reads.
 std::mutex g_archiveMutex;
+/* FIX318 (Video_23 + 317 logs): archiveAddMs=93077, adds=945,
+   midgameBuilds=467, median29.5fps. addRenderPipelineFunctions ran
+   on the async pipeline lane under g_archiveMutex, occupying one of
+   2 lanes; the pipeline is already created, the add only persists
+   for next launch. Defer adds to a utility worker queue (cap 2048,
+   drop+count beyond), pipeline lane returns immediately. First-
+   launch fill (ArchiveFillActive) keeps inline adds so building
+   all-at-once + serialize durability are unchanged. */
+static std::deque<MTLRenderPipelineDescriptor*> g_deferredAdds318;
+static std::condition_variable g_deferredCv318;
+static bool g_deferredWorker318=false;
+static std::atomic<unsigned> g_deferredQueued318{0},g_deferredDone318{0},g_deferredDropped318{0};
+extern "C" void Metal_Fix318Counts(unsigned*q,unsigned*d,unsigned*dr){
+  *q=g_deferredQueued318.load(std::memory_order_relaxed);
+  *d=g_deferredDone318.load(std::memory_order_relaxed);
+  *dr=g_deferredDropped318.load(std::memory_order_relaxed); }
+static void Metal_DeferredAddWorker318(id<MTLDevice> device);
 // RAMCAP2300 (outsider3, issue #2 logs): prior-archive loading is the
 // proven retained-RAM cause on A14 — 10-11 archives / 89MiB expanded
 // footprint 150->1497MB (compressed 171->1437), frontend ~1950MB,
@@ -2153,6 +2170,23 @@ id<MTLBinaryArchive> Metal_GetShaderArchive(id<MTLDevice> device)
     return Metal_GetArchive(device);
 }
 
+static void Metal_DeferredAddWorker318(id<MTLDevice> device){
+  for(;;){
+    MTLRenderPipelineDescriptor* addDesc=nil;
+    { std::unique_lock<std::mutex> lk(g_archiveMutex);
+      g_deferredCv318.wait(lk,[]{return !g_deferredAdds318.empty();});
+      addDesc=g_deferredAdds318.front(); g_deferredAdds318.pop_front();
+      id<MTLBinaryArchive> target=Metal_GetSessionArchive(device);
+      NSError* aerr=nil;
+      if(target && [target addRenderPipelineFunctionsWithDescriptor:addDesc error:&aerr]){
+        g_pipelineArchiveAdds.fetch_add(1,std::memory_order_acq_rel);
+        g_archiveDirtyAdds.fetch_add(1,std::memory_order_acq_rel);
+        Metal_MaybeSerializeArchive(false);
+      } else g_pipelineArchiveAddFails.fetch_add(1,std::memory_order_acq_rel);
+    }
+    g_deferredDone318.fetch_add(1,std::memory_order_relaxed);
+  }
+}
 // ARCHIVEFIX2: create a render pipeline through the binary archive —
 // the ONLY place pipelines are created (Metal_BuildPipeline calls
 // this one line). When the archive was loaded from disk, creation
@@ -2263,7 +2297,18 @@ static id<MTLRenderPipelineState> Metal_CreateRenderPipelineInner(id<MTLDevice> 
                           desc.vertexFunction.name ? [desc.vertexFunction.name UTF8String] : "?",
                           desc.fragmentFunction.name ? [desc.fragmentFunction.name UTF8String] : "?");
         }
-        if (stageOk && addTarget && [addTarget addRenderPipelineFunctionsWithDescriptor:addDesc error:&aerr]) {
+        if (stageOk && addTarget && !Metal_ArchiveFillActive()) {
+            // FIX318: defer persistence add off pipeline lane.
+            if (g_deferredAdds318.size() < 2048) {
+                g_deferredAdds318.push_back(addDesc);
+                g_deferredQueued318.fetch_add(1, std::memory_order_relaxed);
+                if (!g_deferredWorker318) { g_deferredWorker318=true;
+                    std::thread(Metal_DeferredAddWorker318, device).detach(); }
+                g_deferredCv318.notify_one();
+            } else g_deferredDropped318.fetch_add(1, std::memory_order_relaxed);
+            Metal_NoteArchiveAddMs(std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - missStart).count());
+        } else if (stageOk && addTarget && [addTarget addRenderPipelineFunctionsWithDescriptor:addDesc error:&aerr]) {
             const unsigned adds = g_pipelineArchiveAdds.fetch_add(1, std::memory_order_acq_rel) + 1;
             g_archiveDirtyAdds.fetch_add(1, std::memory_order_acq_rel);
             Metal_NoteArchiveAddMs(std::chrono::duration<double, std::milli>(
