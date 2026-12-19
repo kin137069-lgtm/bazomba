@@ -75,6 +75,7 @@ extern "C" void Metal_Dips203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Drop203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Flight267Counts(unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Fix318Counts(unsigned*,unsigned*,unsigned*);
+extern "C" unsigned Metal_Nc262Gated(void); // fix321 log
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
@@ -1195,6 +1196,7 @@ extern "C" void IOS_FpsLogTick(void) {
           IOS_Verdict(279, "fix318", "ARMED", "video23=1 deferredArchiveAdds=1 cap2048 queued=%u done=%u dropped=%u fillInlineKept=1 censusRemovedKept=1 motor306Kept=1 fps120Kept=1 qualityCut=0 build=318", q318, d318, dr318); }
         IOS_Verdict(280, "fix319", "ARMED", "compileLane4=1 userInitiatedQoS=1 pipeAsyncSkip=%u maxPend=%u maxConc=%u fillFirstLaunchKept=1 censusRemovedKept=1 qualityCut=0 build=319", pipeSkip202, maxPend203, maxConc203);
         IOS_Verdict(281, "fix320", "ARMED", "inactivePace100ms=1 was16msRendered56Presented0=1 fix319KeptMedian37p9=1 censusRemovedKept=1 motor306Kept=1 fps120Kept=1 qualityCut=0 build=320");
+        IOS_Verdict(282, "fix321", "ARMED", "video24=1 memwarnFnTrim1024NotAll=1 pipeTrim3072=1 log321Identity30s=1 whiteBlackSmearedLogged=1 fix319Lane4Kept=1 fix320PaceKept=1 censusRemovedKept=1 motor306Kept=1 fps120Kept=1 qualityCut=0 build=321");
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
@@ -1586,11 +1588,12 @@ void IOS_DiagTick(void) {
         // log317: cheap coalesced delay/white/launch summary, 1/30s.
         char mb[64]="?"; const char *cx="menu"; Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
         int thermal=(int)[NSProcessInfo processInfo].thermalState;
-        IOS_DiagNote("log317: map=%s context=%s thermal=%d footprintMB=%llu availMB=%llu logLinesPerSec=%.1f whiteEpisodesLogged=white-flash-verdict launchLog=launch317 dropLog=dropcause245 build=317",
+        IOS_DiagNote("log317: log321 build321=1 map=%s context=%s thermal=%d footprintMB=%llu availMB=%llu logLinesPerSec=%.1f nc262Gated=%u fix319Lane4=1 fix320Pace100ms=1 fix321MemwarnTrim=1 whiteEpisodesLogged=white-flash-verdict launchLog=launch317 dropLog=dropcause245 build=321",
             mb, cx, thermal,
             (unsigned long long)s_lastFootprintMB,
             (unsigned long long)s_lastAvailMB,
-            win310 > 0 ? (double)(lines310 - s_prevLines310) / win310 : 0.0);
+            win310 > 0 ? (double)(lines310 - s_prevLines310) / win310 : 0.0,
+            Metal_Nc262Gated());
         s_prevLines310 = lines310; s_prevT310 = now310;
     }
     IOS_TexMemSummary();

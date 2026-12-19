@@ -187,7 +187,7 @@ constexpr size_t kConstRingSize = 8 * 1024 * 1024;
 // old cap (~3% of worst observed avail 374 MB), likely ~2-3 MB.
 // Memory warning trims back to 300 (Metal_TrimPipelineCache).
 constexpr unsigned kPipelineCacheCap = 8192; // FPS240 gate caches whole resident map set before gameplay; 2048 evicted gate pipelines
-constexpr unsigned kPipelineCacheTrimCap = 2048; // FPS240 gate set survives memwarn
+constexpr unsigned kPipelineCacheTrimCap = 3072; // fix321: Video_24 distinct2543, trim2048 evicted495 forcing rebuilds
 constexpr unsigned kSamplerCacheCap = 128;
 // D3DVERTEXTEXTURESAMPLER0..3 are stages 257..260 (D3D9 standard; the
 // null backend hardcodes NX_VTX_SAMPLER_STAGE0 = 257). The facade header
