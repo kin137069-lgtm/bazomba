@@ -738,9 +738,10 @@ void IOS_DiagInit(const char *docsDir, const char *gameDir) {
         fflush(stdout);
         IOS_Verdict(36, "device-log", "PASS", "%s", deviceLine);
         IOS_Verdict(189, "motor263", "ARMED",
-                    "base=v1.2.0-build263 analogForwardGas=leftTrigger threshold=0.25 motorOnly=1 carGasBrakeUntouched=1 fireAimNames=1 fixClaimed=0 build=263-motorfx");
+                    "base=v1.2.0-build263 analogForwardGas=leftTrigger threshold=0.25 motorOnly=1 carGasBrakeUntouched=1 fireAimNames=1 fixClaimed=0 build=263-motorfx120");
         IOS_Verdict(190, "fx263", "ARMED",
-                    "emptyTagAndEffectGuard=skip badFxIdGuard=skip noFxDefGuard=skip validFxUntouched=1 warningsThrottled=1 fixClaimed=0 build=263-motorfx");
+                    "emptyTagAndEffectGuard=skip badFxIdGuard=skip noFxDefGuard=skip validFxUntouched=1 warningsThrottled=1 fixClaimed=0 build=263-motorfx120");
+        { int panelMax120=(int)[UIScreen mainScreen].maximumFramesPerSecond; id ca120=[[NSBundle mainBundle] objectForInfoDictionaryKey:@"CADisableMinimumFrameDurationOnPhone"]; int caOn120=ca120?([ca120 boolValue]?1:0):0; IOS_Verdict(191,"fps120","ARMED","panelMaxFps=%d capFps=%d cadisable=%d comMaxfps0=1 displayLink=1 frameRateRange=panel presentPanelBound=1 qualityCut=0 fixClaimed=0 build=263-motorfx120",panelMax120,panelMax120,caOn120); IOS_DiagNote("fps120: panelMaxFps=%d capFps=%d cadisable=%d build=263-motorfx120",panelMax120,panelMax120,caOn120); }
         IOS_Verdict(181, "ramcap2300", "ARMED",
                     "capMB=2300 archiveExpansionBudgetMB=320 fixClaimed=0 peakProof=pending-hamza-logs build=258");
     }
