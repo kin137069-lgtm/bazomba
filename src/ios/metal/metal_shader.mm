@@ -1060,7 +1060,6 @@ extern "C" void Metal_Fix318Counts(unsigned*q,unsigned*d,unsigned*dr){
   *q=g_deferredQueued318.load(std::memory_order_relaxed);
   *d=g_deferredDone318.load(std::memory_order_relaxed);
   *dr=g_deferredDropped318.load(std::memory_order_relaxed); }
-static void Metal_DeferredAddWorker318(id<MTLDevice> device);
 // RAMCAP2300 (outsider3, issue #2 logs): prior-archive loading is the
 // proven retained-RAM cause on A14 — 10-11 archives / 89MiB expanded
 // footprint 150->1497MB (compressed 171->1437), frontend ~1950MB,
