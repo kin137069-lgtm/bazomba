@@ -2175,6 +2175,14 @@ void __cdecl DB_CloneXAssetInternal(const XAsset *from, XAsset *to)
 
 void __cdecl PrintWaitedError(XAssetType type, char *name, int waitedMsec)
 {
+    // fix317: logs prove ~19k repeated Could-not-load lines in one
+    // session; synchronous printing during load/gameplay is delay.
+    // Keep first examples + periodic count, behaviour unchanged.
+    static unsigned s_fix317Waited = 0;
+    if (++s_fix317Waited > 20 && (s_fix317Waited % 1000) != 0)
+        return;
+    if (s_fix317Waited > 20)
+        Com_Printf(10, "fix317: could-not-load suppressed count=%u\n", s_fix317Waited);
     if ( waitedMsec > 100 )
     {
         if ( type == ASSET_TYPE_SOUND )
@@ -3778,9 +3786,13 @@ void DB_PostLoadXZone()
                     // inside vsnprintf on iOS (proven by the 2026-12-10
                     // pre-warm launch crashes). Never print a NULL
                     // string here.
-                    Com_Printf(16, "Redundant asset: '%s','%s'\n",
-                               XAssetTypeName ? XAssetTypeName : "(null)",
-                               XAssetName ? XAssetName : "(null)");
+                    { // fix317: ~1.9k redundant lines/session, throttle print only
+                      static unsigned s_fix317Redundant = 0;
+                      if (++s_fix317Redundant <= 20 || (s_fix317Redundant % 1000) == 0)
+                          Com_Printf(16, "Redundant asset: '%s','%s' fix317count=%u\n",
+                                     XAssetTypeName ? XAssetTypeName : "(null)",
+                                     XAssetName ? XAssetName : "(null)", s_fix317Redundant);
+                    }
                     DB_LinkXAssetEntry(g_copyInfo[i], 1);
                 }
                 g_copyInfoCount = 0;

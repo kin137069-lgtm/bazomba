@@ -1189,6 +1189,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(273, "fix313", "ARMED", "logVolumeThrottle=1 summary15s=1 crumbDump32=1 flashenv120=1 scriptedanimSummary=1 nullSlotHistogram=1 whiteAuthoredHoldLogged=1 censusRemovedKept=1 motor306Kept=1 fx312Delay312Kept=1 qualityCut=0 build=313");
         IOS_Verdict(275, "fix315", "ARMED", "video21=1 tex313FormatBugFixed=1 dropLog1PerSec=1 visiongateLog1PerSec=1 oldProbes10s=1 diag25010s=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 build=315");
         IOS_Verdict(274, "fx314", "ARMED", "davechipchromeIssue4SameEmptyTagAssert263=1 fx312GuardKept=1 skipWarningsThrottled=1 censusRemovedKept=1 motor306Kept=1 qualityCut=0 build=314");
+        IOS_Verdict(278, "fix317", "ARMED", "video22=1 assetSpamThrottle=1 couldNotLoad19k=1 redundant1888=1 splashMinHold1p5=1 launchFirst3Log=1 whiteBeforePlayLog=1 dropThermalLog=1 logCheapCoalesced=1 censusRemovedKept=1 motor306Kept=1 fps120Kept=1 qualityCut=0 build=317");
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =
@@ -1577,6 +1578,12 @@ void IOS_DiagTick(void) {
             lines310 - s_prevLines310,
             win310 > 0 ? (double)(lines310 - s_prevLines310) / win310 : 0.0,
             win310);
+        // log317: cheap coalesced delay/white/launch summary, 1/30s.
+        IOS_DiagNote("log317: map=%s context=%s thermal=%d footprintMB=%llu availMB=%llu logLinesPerSec=%.1f whiteEpisodesLogged=white-flash-verdict launchLog=launch317 dropLog=dropcause245 build=317",
+            mb, cx, thermal,
+            (unsigned long long)s_lastFootprintMB,
+            (unsigned long long)s_lastAvailMB,
+            win310 > 0 ? (double)(lines310 - s_prevLines310) / win310 : 0.0);
         s_prevLines310 = lines310; s_prevT310 = now310;
     }
     IOS_TexMemSummary();

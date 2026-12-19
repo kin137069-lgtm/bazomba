@@ -4807,8 +4807,8 @@ static void BO1UpdateHideButton(void) {
         __block NSDate *splashStart256 = [NSDate date];
         __block NSTimer *splashTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *tm) {
             double held256 = -[splashStart256 timeIntervalSinceNow];
-            if ((IOS_LaunchFirstPresented202() > 0 && held256 > 4.0) || held256 > 12.0) {
-                printf("launch256: splashHeldSec=%.2f firstPresented=%.3f build=256\n", held256, IOS_LaunchFirstPresented202()); fflush(stdout);
+            if ((IOS_LaunchFirstPresented202() > 0 && held256 > 1.5) || held256 > 12.0) {
+                printf("launch317: splashHeldSec=%.2f firstPresented=%.3f minHoldSec=1.5 build=317\n", held256, IOS_LaunchFirstPresented202()); fflush(stdout);
                 [splash removeFromSuperview];
                 [tm invalidate];
                 splashTimer = nil;
