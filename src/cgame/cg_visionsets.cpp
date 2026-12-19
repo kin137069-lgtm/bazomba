@@ -28,6 +28,7 @@ extern "C" int g_iosVisionChannel = -1, g_iosVisionFilmEn = 0;
 extern "C" int g_iosXpoLoaded;
 extern "C" char g_iosXpoMap[64];
 const char *Dvar_GetString(const char *name); // VIDFIX3 visiongate
+int Sys_Milliseconds(); // fix315 visiongate log throttle
 #endif
 #ifdef KISAK_SP
 #include <ui/ui_main.h>
