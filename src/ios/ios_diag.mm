@@ -1193,6 +1193,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(278, "fix317", "ARMED", "video22=1 assetSpamThrottle=1 couldNotLoad19k=1 redundant1888=1 splashMinHold1p5=1 launchFirst3Log=1 whiteBeforePlayLog=1 dropThermalLog=1 logCheapCoalesced=1 censusRemovedKept=1 motor306Kept=1 fps120Kept=1 qualityCut=0 build=317");
         { unsigned q318=0,d318=0,dr318=0; Metal_Fix318Counts(&q318,&d318,&dr318);
           IOS_Verdict(279, "fix318", "ARMED", "video23=1 deferredArchiveAdds=1 cap2048 queued=%u done=%u dropped=%u fillInlineKept=1 censusRemovedKept=1 motor306Kept=1 fps120Kept=1 qualityCut=0 build=318", q318, d318, dr318); }
+        IOS_Verdict(280, "fix319", "ARMED", "compileLane4=1 userInitiatedQoS=1 pipeAsyncSkip=%u maxPend=%u maxConc=%u fillFirstLaunchKept=1 censusRemovedKept=1 qualityCut=0 build=319", pipeSkip202, maxPend203, maxConc203);
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =

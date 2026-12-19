@@ -1886,7 +1886,10 @@ static std::atomic<unsigned> s_pipeDoneCount240{0}; // FPS240/FPS258 drain gate
 // as long as replay had tuples, on any device. Nothing that can
 // compile may run on the engine/render thread in game context now.
 static dispatch_semaphore_t Metal_CompileLane239(void) {
-    static dispatch_semaphore_t sem = dispatch_semaphore_create(2);
+    // FIX319: lane 2->4 + user-initiated QoS below. Build318 log:
+    // 156 midgame builds 100-170ms each, maxPend174, 35246 skipped
+    // draws behind 2 utility lanes; archiveAddMs already fixed 318.
+    static dispatch_semaphore_t sem = dispatch_semaphore_create(4);
     return sem;
 }
 static std::atomic<unsigned> s_replayPending239{0}, s_replayBuilt239{0},
@@ -2117,9 +2120,9 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
     while (pend203 > prevPend203 &&
            !s_pipeMaxPend203.compare_exchange_weak(prevPend203, pend203)) {}
     s_pipeAsyncSkip202.fetch_add(1, std::memory_order_relaxed);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            // DIPS203: at most 2 concurrent compiles at utility QoS
+            // FIX319: at most 4 concurrent compiles, user-initiated QoS
             // so a new-area burst cannot steal frame CPU (FPS252).
             dispatch_semaphore_wait(Metal_CompileLane239(), DISPATCH_TIME_FOREVER);
             unsigned conc203 = s_pipeConc203.fetch_add(1, std::memory_order_relaxed) + 1;
