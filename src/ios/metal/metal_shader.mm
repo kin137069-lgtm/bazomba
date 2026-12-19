@@ -2303,7 +2303,7 @@ static id<MTLRenderPipelineState> Metal_CreateRenderPipelineInner(id<MTLDevice> 
                 g_deferredAdds318.push_back(addDesc);
                 g_deferredQueued318.fetch_add(1, std::memory_order_relaxed);
                 if (!g_deferredWorker318) { g_deferredWorker318=true;
-                    std::thread(Metal_DeferredAddWorker318, device).detach(); }
+                    std::thread([device]{ Metal_DeferredAddWorker318(device); }).detach(); }
                 g_deferredCv318.notify_one();
             } else g_deferredDropped318.fetch_add(1, std::memory_order_relaxed);
             Metal_NoteArchiveAddMs(std::chrono::duration<double, std::milli>(
