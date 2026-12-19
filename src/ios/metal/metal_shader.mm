@@ -1587,7 +1587,15 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
                     (long double)ents[i].bytes / (long double)lastBytes);
                 if (scaled > predictedMB) predictedMB = scaled;
             }
-            if (g_archiveExpansionMB + predictedMB > kRamCap2300ArchiveBudgetMB ||
+            // FPS120: outsider 11GB device loaded only 4 priors
+            // (cumExpansion574 from primary+split, footprint714)
+            // then paid compile-on-use in map (shaderMs57ms drops,
+            // hundreds oneSyncCompile). Budget320 starves built
+            // shaders when footprint is low. Allow past budget
+            // while footprint <1200MB; cap2300 + fp1400 hard gate
+            // unchanged, A14 frontend protection kept.
+            if ((g_archiveExpansionMB + predictedMB > kRamCap2300ArchiveBudgetMB &&
+                 fpBefore >= 1200) ||
                 fpBefore >= 1400) {
                 Metal_Log("ramcap2300: prior archive load gated footprintMB=%llu cumExpansionMB=%llu predictedMB=%llu budgetMB=%llu loaded=%zu remaining=%zu capMB=2300 build=258",
                           fpBefore, g_archiveExpansionMB, predictedMB,

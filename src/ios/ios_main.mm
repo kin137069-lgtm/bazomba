@@ -13,6 +13,7 @@
 extern "C" void *objc_autoreleasePoolPush(void); extern "C" void objc_autoreleasePoolPop(void *); /*MEMFIX ARC pool*/
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/QuartzCore.h> // FPS120 CAFrameRateRange
 #import <AVFoundation/AVFoundation.h> // build Q: AVAudioSessionInterruptionNotification
 #include <stdio.h>
 #include <atomic>
@@ -3931,6 +3932,42 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
 }
 @end
 
+
+// FPS120 (outsider iPhone19,4 logs): panelMaxFps=120 cadisable=1
+// comMaxfps=0 yet presentFps locked 59.9, frameMs exactly 16.7,
+// presentWaitMs ~743ms/s = display pacing at 60, not frame cost.
+// No CADisplayLink existed (displayLink=none in logs), so iOS kept
+// the ProMotion panel at 60. A display link requesting the panel
+// rate range unlocks 120; on 60Hz panels range is 60/60/60, no
+// behaviour change. Tick is a no-op: engine presents via Metal.
+@interface BO1Fps120Target : NSObject
+- (void)fps120Tick:(CADisplayLink *)link;
+@end
+@implementation BO1Fps120Target
+- (void)fps120Tick:(CADisplayLink *)link { (void)link; }
+@end
+static CADisplayLink *s_fps120Link = nil;
+static BO1Fps120Target *s_fps120Target = nil;
+static void BO1StartFps120DisplayLink(void) {
+    if (s_fps120Link) return;
+    float panelMax = (float)[UIScreen mainScreen].maximumFramesPerSecond;
+    if (panelMax < 60.0f) panelMax = 60.0f;
+    s_fps120Target = [[BO1Fps120Target alloc] init];
+    s_fps120Link = [CADisplayLink displayLinkWithTarget:s_fps120Target
+                                               selector:@selector(fps120Tick:)];
+    if (@available(iOS 15.0, *)) {
+        float minRate = panelMax > 60.0f ? 80.0f : panelMax;
+        s_fps120Link.preferredFrameRateRange =
+            CAFrameRateRangeMake(minRate, panelMax, panelMax);
+    } else {
+        s_fps120Link.preferredFramesPerSecond = (NSInteger)panelMax;
+    }
+    [s_fps120Link addToRunLoop:[NSRunLoop mainRunLoop]
+                       forMode:NSRunLoopCommonModes];
+    printf("fps120: displayLink started panelMaxFps=%.0f build=263-motorfx120\n", panelMax);
+    fflush(stdout);
+}
+
 @implementation BO1AppDelegate
 // fix-10 (edit mode): the EDIT/DONE toggle and the opacity slider call
 // back here. Toggling flips edit mode (buttons draggable + pinchable,
@@ -4154,6 +4191,7 @@ static void BO1UpdateHideButton(void) {
     // view's bounds, so the drawable becomes 812x375 once landscape lands.
     gameView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     s_gameView = gameView;
+    BO1StartFps120DisplayLink(); // FPS120 unlock ProMotion pacing
     [root addSubview:gameView];
     // fix-11: controls, all 110 pt by default (the user said they are
     // too little). Positions are landscape targets on the 812x375
