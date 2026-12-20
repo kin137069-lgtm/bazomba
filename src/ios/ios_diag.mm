@@ -43,7 +43,6 @@ extern "C" void Metal_Freeze194Info(int*,double*,unsigned*);
 extern "C" void Metal_Freeze194Stacks(void);
 extern "C" double Metal_PresentStale195(void);
 extern "C" void Metal_Const195Counts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*);
-extern "C" void Metal_Fps263Counts(unsigned*,unsigned*,unsigned long long*);
 extern "C" void Glass_Freeze197Counts(unsigned*,unsigned*,unsigned*);
 extern "C" void Glass_Freeze200Counts(unsigned*);
 extern "C" void Metal_Serialize200Counts(uint64_t*,unsigned*,unsigned*);
@@ -975,18 +974,6 @@ extern "C" void IOS_FpsLogTick(void) {
     unsigned cSet=0,cSame=0,cUp=0,cKB=0,cReuse=0; Metal_Const195Counts(&cSet,&cSame,&cUp,&cKB,&cReuse);
     unsigned dCSet=cSet-s_cSet,dCSame=cSame-s_cSame,dCUp=cUp-s_cUp,dCKB=cKB-s_cKB,dCReuse=cReuse-s_cReuse;
     s_cSet=cSet; s_cSame=cSame; s_cUp=cUp; s_cKB=cKB; s_cReuse=cReuse;
-    static unsigned s_f263Hit=0,s_f263Miss=0; static unsigned long long s_f263Saved=0;
-    unsigned f263Hit=0,f263Miss=0; unsigned long long f263Saved=0;
-    Metal_Fps263Counts(&f263Hit,&f263Miss,&f263Saved);
-    unsigned dF263Hit=f263Hit-s_f263Hit,dF263Miss=f263Miss-s_f263Miss;
-    unsigned long long dF263SavedKB=(f263Saved-s_f263Saved)/1024;
-    s_f263Hit=f263Hit; s_f263Miss=f263Miss; s_f263Saved=f263Saved;
-    { static unsigned s_f263Tick=0;
-      if (++s_f263Tick % 10 == 0) {
-        IOS_Verdict(290,"fps263","ARMED",
-          "cacheHit=%u cacheMiss=%u bytesSaved=%llu hitDelta10s=see-fps1s presentFps=%.1f pace263=1 build=263-motorfx120-issue5o-fps263",
-          f263Hit, f263Miss, f263Saved, presentFps);
-      } }
     unsigned g197=0,g197s=0,g197sh=0; Glass_Freeze197Counts(&g197,&g197s,&g197sh);
     unsigned g200budget=0; Glass_Freeze200Counts(&g200budget);
     uint64_t serBgUs=0; unsigned serQ=0,serActive=0;
@@ -1105,7 +1092,7 @@ extern "C" void IOS_FpsLogTick(void) {
     Metal_Dips203Counts(&maxConc203,&maxPend203);
     Metal_Drop203Counts(&dropTotal203,&dropCoal203);
     IOS_Jump201Counts(&jumpPress201,&jumpExec201,&jumpBlocked201);
-    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u glass200=%u serBgMs=%.1f serQ=%u connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u replayIdx=%u/%u replaySlices=%u worstFrameMs=%.1f panelMaxFps=%d comMaxfps=%d cadisable=%d jumpPressSprint=%u jumpExecuted=%u jumpBlocked=%d pipeAsyncQ=%u pipeAsyncReady=%u pipeAsyncSkip=%u pipeAsyncPend=%u pipeMaxConc203=%u pipeMaxPend203=%u dropTotal203=%u dropCoalesced203=%u dc245Slot=%u dc245Drawable=%u dc245Pipe=%u dc245Shader=%u dc245Serialize=%u dc245Unexplained=%u dc245Total=%u dc245WorstUnexplainedMs=%.1f fps263Hit=%u fps263Miss=%u fps263BytesSavedKB=%llu loggingOnly=1 fix=0 build=245",
+    IOS_DiagNote("fps1s: presentFps=%.1f frameFps=%.1f frameMs=%.1f presentMs=%.1f presented=%u rendered=%u dropped=%u draws=%u dHit=%u dMiss=%u dEvict=%u dDistinct=%u pipeSize=%u pipeCap=%u pipeBuildMs=%.1f serializeMs=%.1f presentWaitMs=%.1f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu lowPower=%d thermal=%d res=%d maxFps=%d map=%s context=%s lagCause=%s texHit=%u sampHit=%u declHit=%u presentLag=%u passes=%u blitEnc=%u blitOps=%u blitReuse=%u passReuse=%u readbacks=%u rsSkip=%u stage194=%d stageAge=%.1f skip194=%u stale195=%.1f constSet=%u constSame=%u constUp=%u constKB=%u constReuse=%u glass197=%u glass198=%u glass200=%u serBgMs=%.1f serQ=%u connstate=%d snapSeq=%u serverStarted=%u startServerSignaled=%d replayActive=%u replayIdx=%u/%u replaySlices=%u worstFrameMs=%.1f panelMaxFps=%d comMaxfps=%d cadisable=%d jumpPressSprint=%u jumpExecuted=%u jumpBlocked=%d pipeAsyncQ=%u pipeAsyncReady=%u pipeAsyncSkip=%u pipeAsyncPend=%u pipeMaxConc203=%u pipeMaxPend203=%u dropTotal203=%u dropCoalesced203=%u dc245Slot=%u dc245Drawable=%u dc245Pipe=%u dc245Shader=%u dc245Serialize=%u dc245Unexplained=%u dc245Total=%u dc245WorstUnexplainedMs=%.1f loggingOnly=1 fix=0 build=245",
         presentFps, frameFps, frameMs, presentMs, presentedDelta, frameDelta,
         droppedDelta, draws, dHit, dMiss, dEvict, dDistinct, size, cap,
         pipeBuildMs, serializeMs, presentWaitMs,
@@ -1113,7 +1100,7 @@ extern "C" void IOS_FpsLogTick(void) {
         (unsigned long long)s_lastInternalMB, (unsigned long long)s_lastCompressedMB,
         (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
         lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191(),
-        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201, maxFps, Dvar_GetInt("com_maxfps"), cadisable201, jumpPress201, jumpExec201, jumpBlocked201, pipeQ202, pipeReady202, pipeSkip202, pipePend202, maxConc203, maxPend203, dropTotal203, dropCoal203, dDc245[0], dDc245[1], dDc245[2], dDc245[3], dDc245[4], dDc245[5], dcTotal245, dcWorst245, dF263Hit, dF263Miss, dF263SavedKB);
+        dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201, maxFps, Dvar_GetInt("com_maxfps"), cadisable201, jumpPress201, jumpExec201, jumpBlocked201, pipeQ202, pipeReady202, pipeSkip202, pipePend202, maxConc203, maxPend203, dropTotal203, dropCoal203, dDc245[0], dDc245[1], dDc245[2], dDc245[3], dDc245[4], dDc245[5], dcTotal245, dcWorst245);
     { // GLITCHLOG263: detailed cheap episode log system, logging only.
       // Correlates Hamza video 0c10ffbd path launch-intro-TV-Zombies:
       // every episode carries tSec, map/context, menu stack, phase.
@@ -1176,7 +1163,7 @@ extern "C" void IOS_FpsLogTick(void) {
         if(scWait>best){root="present-drawable-wait";best=scWait;}
         CGSize scr=[UIScreen mainScreen].bounds.size; double scale=[UIScreen mainScreen].scale;
         IOS_Verdict(286,"glitchlog263","FAIL",
-          "episode=%u tSec=%.1f videoPath=launch-intro-TV-Zombies phase=%s map=%s context=%s stack=[%s] blackout=%d briefing=%d showLoad=%d likelyRoot=%s score=%d rank=filmGrade:%d,exposure:%d,pipeline:%d,presentWait:%d,frameCost:%d,texture:%d presentFps=%.1f minFps5s=%.1f frameMs=%.1f dropped5s=%u draws=%u dMiss5s=%u dEvict5s=%u pipeSize=%u pipeBuildMs5s=%.1f presentWaitMs5s=%.1f waitMax1s=%.1f waitSecs=%u waitPerPresMs=%.2f corrBoth=%u corrWaitOnly=%u corrFilmOnly=%u pres5s=%u rend5s=%u lagCause=%s cs=(%.3f,%.3f,%.3f) csDelta=%.3f bp=%.3f filmEn=%d gradeLatched=%d gradeApplied=%d flips5s=%u contrast=%.2f sat=%.2f temp=%.0f darkRB=%.2f midRB=%.2f lightRB=%.2f vision=%s channel=%d exposure=%.3f expTarget=%.3f expDev=%.3f remapMul=%.4f lift=%.3f bp3=(%.3f,%.3f,%.3f) bloomDx=%.3f bloomDy=%.3f bloomOffPx=(%.0f,%.0f) liftXbloom=%.4f gradeFrames=%u gradeAppliedFrames=%u seq=%u syncMenuBuilds5s=%u syncMenuBuildMs5s=%.1f syncMenuMaxMs=%u syncGameBuilds5s=%u whiteBlackProxy=exposure-film-no-readback blurProxy=stack-briefing drawable=%.0fx%.0f scale=%.1f panelMaxFps=%d texMaterialSlotFormat=unavailable263 texTrueFallback=unknown-not-guessed footprintMB=%llu availMB=%llu thermal=%d lowPower=%d loggingOnly=1 fix=0 picsGovern=1 build=263-motorfx120-issue5o-fps263 expSnap263=1 gradeRampUndone=1 bloomFrontZeroUndone=1 asyncMenuUndone=1 deepLog=4 syncMenuLog=1 waitFilmLog=1 pace263=1 fps263=1",
+          "episode=%u tSec=%.1f videoPath=launch-intro-TV-Zombies phase=%s map=%s context=%s stack=[%s] blackout=%d briefing=%d showLoad=%d likelyRoot=%s score=%d rank=filmGrade:%d,exposure:%d,pipeline:%d,presentWait:%d,frameCost:%d,texture:%d presentFps=%.1f minFps5s=%.1f frameMs=%.1f dropped5s=%u draws=%u dMiss5s=%u dEvict5s=%u pipeSize=%u pipeBuildMs5s=%.1f presentWaitMs5s=%.1f waitMax1s=%.1f waitSecs=%u waitPerPresMs=%.2f corrBoth=%u corrWaitOnly=%u corrFilmOnly=%u pres5s=%u rend5s=%u lagCause=%s cs=(%.3f,%.3f,%.3f) csDelta=%.3f bp=%.3f filmEn=%d gradeLatched=%d gradeApplied=%d flips5s=%u contrast=%.2f sat=%.2f temp=%.0f darkRB=%.2f midRB=%.2f lightRB=%.2f vision=%s channel=%d exposure=%.3f expTarget=%.3f expDev=%.3f remapMul=%.4f lift=%.3f bp3=(%.3f,%.3f,%.3f) bloomDx=%.3f bloomDy=%.3f bloomOffPx=(%.0f,%.0f) liftXbloom=%.4f gradeFrames=%u gradeAppliedFrames=%u seq=%u syncMenuBuilds5s=%u syncMenuBuildMs5s=%.1f syncMenuMaxMs=%u syncGameBuilds5s=%u whiteBlackProxy=exposure-film-no-readback blurProxy=stack-briefing drawable=%.0fx%.0f scale=%.1f panelMaxFps=%d texMaterialSlotFormat=unavailable263 texTrueFallback=unknown-not-guessed footprintMB=%llu availMB=%llu thermal=%d lowPower=%d loggingOnly=1 fix=0 picsGovern=1 build=263-motorfx120-issue5p-pace2 expSnap263=1 gradeRampUndone=1 bloomFrontZeroUndone=1 asyncMenuUndone=1 deepLog=4 syncMenuLog=1 waitFilmLog=1 pace2=1 fps263Undone=1",
           s_epN,tSec,phase263,mb,cx,stack263,b263,br263,sl263,root,best,scFilm,scExp,scPipe,scWait,scCost,scTex,
           presentFps,s_wMinFps>1e8?0:s_wMinFps,frameMs,s_wDrop,draws,s_wMiss,s_wEvict,size,s_wPipeMs,s_wWaitMs,s_wWaitMax1s,s_wWaitSecs,s_wPres?s_wWaitMs/(double)s_wPres:0,s_wCorrBoth,s_wCorrWaitOnly,s_wCorrFilmOnly,s_wPres,s_wRend,cause,
           g_glitch263Cs[0],g_glitch263Cs[1],g_glitch263Cs[2],s_wCsDelta,g_glitch263Bp,g_glitch263FilmEn,g_glitch263Latched,g_glitch263GradeApplied,s_wFlips,
@@ -1188,7 +1175,7 @@ extern "C" void IOS_FpsLogTick(void) {
       }
       if(now-s_gLastSum>=30.0){ s_gLastSum=now;
         IOS_Verdict(287,"glitchsum263","ARMED",
-          "identity30s=1 tSec=%.1f episodes=%u rootTotals=filmGrade:%u,exposure:%u,pipeline:%u,presentWait:%u,frameCost:%u,texture:%u map=%s context=%s phase=%s stack=[%s] cs=(%.3f,%.3f,%.3f) filmEn=%d gradeLatched=%d gradeApplied=%d exposure=%.3f expTarget=%.3f presentFps=%.1f footprintMB=%llu availMB=%llu loggingOnly=1 fix=0 picsGovern=1 build=263-motorfx120-issue5o-fps263 expSnap263=1 gradeRampUndone=1 bloomFrontZeroUndone=1 asyncMenuUndone=1 deepLog=4 syncMenuLog=1 waitFilmLog=1 pace263=1 fps263=1",
+          "identity30s=1 tSec=%.1f episodes=%u rootTotals=filmGrade:%u,exposure:%u,pipeline:%u,presentWait:%u,frameCost:%u,texture:%u map=%s context=%s phase=%s stack=[%s] cs=(%.3f,%.3f,%.3f) filmEn=%d gradeLatched=%d gradeApplied=%d exposure=%.3f expTarget=%.3f presentFps=%.1f footprintMB=%llu availMB=%llu loggingOnly=1 fix=0 picsGovern=1 build=263-motorfx120-issue5p-pace2 expSnap263=1 gradeRampUndone=1 bloomFrontZeroUndone=1 asyncMenuUndone=1 deepLog=4 syncMenuLog=1 waitFilmLog=1 pace2=1 fps263Undone=1",
           tSec,s_epN,s_totFilm,s_totExp,s_totPipe,s_totWait,s_totCost,s_totTex,mb,cx,phase263,stack263,
           g_glitch263Cs[0],g_glitch263Cs[1],g_glitch263Cs[2],g_glitch263FilmEn,g_glitch263Latched,g_glitch263GradeApplied,
           g_iosExposure,g_iosExposureTarget,presentFps,

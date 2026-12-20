@@ -2814,64 +2814,6 @@ extern "C" void Metal_Const195Counts(unsigned *set,unsigned *same,unsigned *up,u
     *kb=(unsigned)(s_constBytes195.load(std::memory_order_relaxed)/1024);
     *reuse=s_constReuse195.load(std::memory_order_relaxed);
 }
-// FPS263 (issue5o): constant snapshot cache. Temple pace263 logs:
-// presentFps 51.9-55.1, frameMs 18.2-18.9, draws ~3606/frame,
-// constUp 110-122k/s, constKB 59-64 MB/s, constReuse 267-289k/s,
-// dMiss=0, thermal 0 then 1: encode/constant-upload cost is the
-// proven frame cost, not pipeline compiles. The register file is
-// rewritten between draws even when the resulting [0,curMax]
-// snapshot is byte-identical to one already uploaded this frame
-// epoch (same material/light constants across objects), and the
-// version/dirty check above cannot see that. So hash [0,curMax]
-// and, on a hash hit, exact-compare against the ring snapshot:
-// identical bytes re-bind the existing ring offset with no memcpy
-// and no new upload. Exact compare means a hash collision can
-// only cost a miss, never bind wrong constants. Entries are
-// epoch-bound (ring offsets are only immutable within their
-// epoch; the cursor only appends) and the table is bounded
-// direct-mapped 4096, shared VS/PS because identical bytes are
-// identical regardless of stage. No quality/resolution/FPS-cap
-// change; pace263 and all prior fixes untouched. If Hamza's test
-// is not faster, undo fps263 exactly (red line).
-struct MetalConstSnap263 {
-    uint64_t hash = 0;
-    unsigned epoch = ~0u;
-    unsigned maxConst = 0;
-    NSUInteger offset = 0;
-    __strong id<MTLBuffer> buf = nil;
-};
-static MetalConstSnap263 s_constSnap263[4096];
-static std::atomic<unsigned> s_fps263Hit{0}, s_fps263Miss{0};
-static std::atomic<unsigned long long> s_fps263BytesSaved{0};
-extern "C" void Metal_Fps263Counts(unsigned *hit,unsigned *miss,unsigned long long *bytesSaved){
-    *hit=s_fps263Hit.load(std::memory_order_relaxed);
-    *miss=s_fps263Miss.load(std::memory_order_relaxed);
-    *bytesSaved=s_fps263BytesSaved.load(std::memory_order_relaxed);
-}
-static uint64_t Metal_ConstHash263(const uint8_t *p, size_t bytes){
-    // 4-lane rotate/xor over 8-byte words (bytes is a multiple of
-    // 16), fmix64 avalanche at the end. Cheap per word; exact
-    // compare on hit carries correctness, hash only finds candidates.
-    uint64_t a0=0x243F6A8885A308D3ULL^(uint64_t)bytes;
-    uint64_t a1=0x13198A2E03707344ULL, a2=0xA4093822299F31D0ULL, a3=0x082EFA98EC4E6C89ULL;
-    const size_t words=bytes/8;
-    size_t i=0;
-    for(;i+4<=words;i+=4){
-        uint64_t w0,w1,w2,w3;
-        std::memcpy(&w0,p+(i+0)*8,8); std::memcpy(&w1,p+(i+1)*8,8);
-        std::memcpy(&w2,p+(i+2)*8,8); std::memcpy(&w3,p+(i+3)*8,8);
-        a0=((a0<<27)|(a0>>37))^w0; a1=((a1<<31)|(a1>>33))^w1;
-        a2=((a2<<37)|(a2>>27))^w2; a3=((a3<<41)|(a3>>23))^w3;
-    }
-    for(;i<words;++i){
-        uint64_t w; std::memcpy(&w,p+i*8,8);
-        a0=((a0<<27)|(a0>>37))^w;
-    }
-    uint64_t h=a0^((a1<<17)|(a1>>47))^((a2<<34)|(a2>>30))^((a3<<51)|(a3>>13));
-    h^=h>>33; h*=0xff51afd7ed558ccdULL; h^=h>>33;
-    h*=0xc4ceb9fe1a85ec53ULL; h^=h>>33;
-    return h;
-}
 void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
 {
     id<MTLRenderCommandEncoder> enc = state->encoder;
@@ -2912,42 +2854,8 @@ void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
         bind(lastBuf, lastOffset);
         return;
     }
-    // FPS263: identical snapshot already in the ring this epoch?
-    const size_t bytes = (size_t)(curMax + 1) * 16;
-    const uint64_t hash263 = Metal_ConstHash263((const uint8_t *)&consts[0][0], bytes);
-    MetalConstSnap263 &snap263 = s_constSnap263[hash263 & 4095];
-    if (snap263.buf && snap263.epoch == s_constEpoch &&
-        snap263.hash == hash263 && snap263.maxConst == curMax &&
-        std::memcmp((const uint8_t *)[snap263.buf contents] + snap263.offset,
-                    &consts[0][0], bytes) == 0) {
-        s_fps263Hit.fetch_add(1,std::memory_order_relaxed);
-        s_fps263BytesSaved.fetch_add(bytes,std::memory_order_relaxed);
-        s_constReuse195.fetch_add(1,std::memory_order_relaxed);
-        bind(snap263.buf, snap263.offset);
-        lastBuf = snap263.buf;
-        lastOffset = snap263.offset;
-        lastMaxConst = curMax;
-        offsetValid = true;
-        offsetEpoch = s_constEpoch;
-        if (isVS)
-            state->vsConstUploadedVersion = version;
-        else
-            state->psConstUploadedVersion = version;
-        dirtyMin = 256;
-        dirtyMax = 0;
-        return;
-    }
-    s_fps263Miss.fetch_add(1,std::memory_order_relaxed);
-    {
-        static std::atomic<bool> s_fps263Armed{false};
-        bool expected=false;
-        if (s_fps263Armed.compare_exchange_strong(expected,true,std::memory_order_relaxed)) {
-            IOS_Verdict(290, "fps263", "ARMED",
-                "fps263=1 cacheEntries=4096 epochBound=1 exactCompare=1 "
-                "pace263=1 build=263-motorfx120-issue5o-fps263");
-        }
-    }
     // Upload [0, curMax] from the persistent register file.
+    const size_t bytes = (size_t)(curMax + 1) * 16;
     s_constUp195.fetch_add(1,std::memory_order_relaxed);
     s_constBytes195.fetch_add(bytes,std::memory_order_relaxed);
     size_t cursor = (s_constRingCursor[s_constRingSlot] + 15) & ~(size_t)15;
@@ -2968,8 +2876,6 @@ void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
         // so it can be re-bound like a ring offset within this frame.
         offsetValid = true;
         offsetEpoch = s_constEpoch;
-        snap263.hash = hash263; snap263.epoch = s_constEpoch;
-        snap263.maxConst = curMax; snap263.offset = 0; snap263.buf = tmp;
     } else {
         if (!s_constRing[s_constRingSlot]) {
             s_constRing[s_constRingSlot] = [state->device newBufferWithLength:kConstRingSize
@@ -2989,9 +2895,6 @@ void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
         lastMaxConst = curMax;
         offsetValid = true;
         offsetEpoch = s_constEpoch;
-        snap263.hash = hash263; snap263.epoch = s_constEpoch;
-        snap263.maxConst = curMax; snap263.offset = cursor;
-        snap263.buf = s_constRing[s_constRingSlot];
         s_constRingCursor[s_constRingSlot] = cursor + bytes;
     }
     if (isVS)
@@ -3599,30 +3502,50 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     // PACE263 (undo5m logs + Hamza video): frontend presentLag=6,
     // presentWait 511-640ms/s, corrWaitOnly=4 corrFilmOnly=0,
     // filmEn=0 gradeApplied=0 -- CPU queues stale menu frames ahead
-    // of the compositor, seen as double/ghost menu text. Frontend
-    // only: bounded pace until presented lag <=2 before acquiring
-    // the next drawable. Gameplay/loading untouched, 120/60 panel
-    // pacing unchanged (bound is 50ms, sleep 0.5ms).
+    // of the compositor, seen as the seated-guy picture ghosting.
+    // PACE2 (issue5p, fps263 logs): pace263 lag<=2 bound50ms fixed
+    // the glitch (Hamza confirmed) but serialized the menu to
+    // frameMs=50.0 presentFps=20, pace waitMs=40.8 lag3->2, while
+    // presentWaitMs was only 0.8/s. FREEZE195: lag baseline is 3-7
+    // even healthy. So pace only when the queue is deep (lag>=4),
+    // target lag<=3, bound one vsync (17ms), then proceed anyway
+    // (non-blocking): never sleep a whole frame away. Frontend
+    // only; gameplay/loading/pool/semaphore/panel untouched.
+    // If the seated-guy glitch returns, undo pace2 exactly and
+    // restore pace263 (red line).
     {
         char paceMap[64]; const char *paceCtx = "";
         Metal_CurrentMapAndContext(paceMap, sizeof(paceMap), &paceCtx);
         if (paceCtx && std::strcmp(paceCtx, "menu") == 0) {
-            double paceT0 = CFAbsoluteTimeGetCurrent();
             unsigned paceLag0 = Metal_PresentLag191();
-            while (Metal_PresentLag191() > 2 &&
-                   CFAbsoluteTimeGetCurrent() - paceT0 < 0.050) {
-                struct timespec ts263{0, 500000};
-                nanosleep(&ts263, nullptr);
-            }
-            static std::atomic<unsigned> s_pace263{0};
-            unsigned paceN = s_pace263.fetch_add(1, std::memory_order_acq_rel) + 1;
-            if (paceLag0 > 2 && (paceN % 300) == 1) {
-                IOS_Verdict(289, "pace263", "ARMED",
-                    "pace263=1 frontendOnly=1 lagBefore=%u lagAfter=%u "
-                    "waitMs=%.1f boundMs=50 targetLag=2 picsGovern=1 "
-                    "build=263-motorfx120-issue5o-fps263",
-                    paceLag0, Metal_PresentLag191(),
-                    (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0);
+            if (paceLag0 >= 4) {
+                double paceT0 = CFAbsoluteTimeGetCurrent();
+                while (Metal_PresentLag191() > 3 &&
+                       CFAbsoluteTimeGetCurrent() - paceT0 < 0.017) {
+                    struct timespec ts263{0, 500000};
+                    nanosleep(&ts263, nullptr);
+                }
+                static std::atomic<unsigned> s_pace2{0};
+                static std::atomic<unsigned long long> s_pace2WaitUs{0};
+                double paceWaitMs =
+                    (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0;
+                unsigned paceN =
+                    s_pace2.fetch_add(1, std::memory_order_acq_rel) + 1;
+                unsigned long long paceWaitTotUs = s_pace2WaitUs.fetch_add(
+                    (unsigned long long)(paceWaitMs * 1000.0),
+                    std::memory_order_acq_rel) +
+                    (unsigned long long)(paceWaitMs * 1000.0);
+                if ((paceN % 100) == 1) {
+                    IOS_Verdict(289, "pace2", "ARMED",
+                        "pace2=1 pace263Guarded=1 frontendOnly=1 "
+                        "lagBefore=%u lagAfter=%u waitMs=%.1f "
+                        "boundMs=17 triggerLag=4 targetLag=3 "
+                        "paceFrames=%u paceWaitTotMs=%llu "
+                        "fps263Undone=1 picsGovern=1 "
+                        "build=263-motorfx120-issue5p-pace2",
+                        paceLag0, Metal_PresentLag191(), paceWaitMs,
+                        paceN, paceWaitTotUs / 1000);
+                }
             }
         }
     }
