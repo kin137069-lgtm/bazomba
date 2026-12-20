@@ -3658,7 +3658,16 @@ void __cdecl R_UpdateExposureValue(refdef_s *refdef)
         v1 = lerpSpeed;
     else
         v1 = 1.0f;
-    refdef->exposure = (float)((float)((float)(v1 - 1.0) * refdef->exposure) + targetExposure) / v1;
+    // EXPSNAP263 (issue5c glitchlog263 episode3, frontend main_lockout:
+    // exposure=0.068 target=0.700 dev=0.902 likelyRoot=exposure):
+    // refdef exposure starts at 0 and this update only runs on 3D scene
+    // renders, so stock 1/20 lerp leaves intro/frontend washed/dark for
+    // seconds at low FPS. Fresh exposure snaps straight to target on
+    // first update; stock lerp unchanged after that for volumes.
+    if ( refdef->exposure <= 0.001f )
+        refdef->exposure = targetExposure;
+    else
+        refdef->exposure = (float)((float)((float)(v1 - 1.0) * refdef->exposure) + targetExposure) / v1;
 #ifdef KISAK_IOS
     // VIDFIX3 exposure probe stash (colour2 s6b), log-only.
     {
