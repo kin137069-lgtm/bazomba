@@ -1495,6 +1495,16 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
         int wasLatched = g_iosGradeLatched;
         if (!frontend) g_iosGradeLatched = 0;
         else if (qualifies) g_iosGradeLatched = 1;
+        // MENULATCH263 (issue5d logs): latch held lift0.06 applied in
+        // main menu at cs=(2.119,1.754,1.769) filmEn=0 gradeApplied=1
+        // t36-55s, long after zombies vision (cs0.295) ended: wash in
+        // main. Hysteresis: unlatch only when cs settled back >1.0 all
+        // channels (main vision), so blend frames keep latch, main does not.
+        else if (g_iosGradeLatched
+            && viewInfo->bloom.bloomColorScale[0] > 1.0f
+            && viewInfo->bloom.bloomColorScale[1] > 1.0f
+            && viewInfo->bloom.bloomColorScale[2] > 1.0f)
+            g_iosGradeLatched = 0;
         if (wasLatched != g_iosGradeLatched) {
             const char *gm = Dvar_GetString("mapname");
             Com_Printf(14, "gradegate: map=%s frontend=%d cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f) qualifies=%d latched=%d\n",

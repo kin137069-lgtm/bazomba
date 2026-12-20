@@ -2184,7 +2184,7 @@ void StartBackgroundPrecompile() {
     std::thread([hashes, device]() {
         pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
         const unsigned t0 = Sys_Milliseconds();
-        unsigned done = 0, failed = 0, pauses = 0;
+        unsigned done = 0, failed = 0, pauses = 0, exceptions = 0;
         for (const auto &entry : hashes) {
             // RAMTRICKS5: pace background precompile by footprint; it
             // races the frontend load on the skip path. Wait (max
@@ -2200,16 +2200,32 @@ void StartBackgroundPrecompile() {
                     Metal_Log("ramtricks5: precompile paused footprintMB=%llu pauses=%u done=%u build=RAMTRICKS5",
                               IOS_RamCapCleanNow("precompile"), pauses, done);
             }
-            @autoreleasepool {
-                if (Metal_PrecompileShaderHash(entry.first, entry.second, device))
-                    ++done;
-                else
-                    ++failed;
+            // PRECOMPILE263: crash-report SIGABRT in this thread via
+            // Metal_PrecompileShaderHash runtime_error (frontend,
+            // footprint581/770MB). Guard: exception = failed hash,
+            // compiles on demand, worker continues. Log first+count.
+            try {
+                @autoreleasepool {
+                    if (Metal_PrecompileShaderHash(entry.first, entry.second, device))
+                        ++done;
+                    else
+                        ++failed;
+                }
+            } catch (const std::exception &e) {
+                ++failed; ++exceptions;
+                if (exceptions == 1)
+                    Metal_Log("precompile263: exception guarded hash=%016llx what=%s build=263-motorfx120-issue5e",
+                              (unsigned long long)entry.first, e.what());
+            } catch (...) {
+                ++failed; ++exceptions;
+                if (exceptions == 1)
+                    Metal_Log("precompile263: unknown exception guarded hash=%016llx build=263-motorfx120-issue5e",
+                              (unsigned long long)entry.first);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        Metal_Log("precompile: background worker done done=%u failed=%u seconds=%.1f",
-                  done, failed, (double)(Sys_Milliseconds() - t0) / 1000.0);
+        Metal_Log("precompile: background worker done done=%u failed=%u exceptions=%u seconds=%.1f build=263-motorfx120-issue5e",
+                  done, failed, exceptions, (double)(Sys_Milliseconds() - t0) / 1000.0);
     }).detach();
 }
 
