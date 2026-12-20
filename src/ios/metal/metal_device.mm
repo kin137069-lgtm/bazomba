@@ -3316,9 +3316,14 @@ extern "C" unsigned Metal_PresentLag191(void)
     unsigned p = s_presentedFrames.load(std::memory_order_acquire);
     return c > p ? c - p : 0;
 }
-extern "C" void Metal_NotePresentCommit191(void)
+extern "C" unsigned Metal_NotePresentCommit191(void)
 {
-    s_presentCommits191.fetch_add(1, std::memory_order_acq_rel);
+    // PACE3 (issue5q, pace2 logs): return this present's sequence.
+    // Lag reached 21-23 with a 3-drawable pool: coalesced/dropped
+    // presents never fire their presented handler, so counting
+    // handlers leaks lag forever and pace2 then slept 17ms every
+    // menu frame after quit (paceFrames=901, lag never drained).
+    return s_presentCommits191.fetch_add(1, std::memory_order_acq_rel) + 1;
 }
 // FREEZE191: bounded replacement for waitUntilCompleted. A GPU buffer
 // that never completes must not freeze the engine thread forever;
@@ -3516,12 +3521,14 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     {
         char paceMap[64]; const char *paceCtx = "";
         Metal_CurrentMapAndContext(paceMap, sizeof(paceMap), &paceCtx);
-        if (paceCtx && std::strcmp(paceCtx, "menu") == 0) {
+        bool paceMenu = paceCtx && std::strcmp(paceCtx, "menu") == 0;
+        bool paceGame = paceCtx && std::strcmp(paceCtx, "game") == 0;
+        if (paceMenu || paceGame) {
             unsigned paceLag0 = Metal_PresentLag191();
             if (paceLag0 >= 4) {
                 double paceT0 = CFAbsoluteTimeGetCurrent();
                 while (Metal_PresentLag191() > 3 &&
-                       CFAbsoluteTimeGetCurrent() - paceT0 < 0.017) {
+                       CFAbsoluteTimeGetCurrent() - paceT0 < (paceMenu ? 0.017 : 0.008)) {
                     struct timespec ts263{0, 500000};
                     nanosleep(&ts263, nullptr);
                 }
@@ -3536,14 +3543,14 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                     std::memory_order_acq_rel) +
                     (unsigned long long)(paceWaitMs * 1000.0);
                 if ((paceN % 100) == 1) {
-                    IOS_Verdict(289, "pace2", "ARMED",
-                        "pace2=1 pace263Guarded=1 frontendOnly=1 "
+                    IOS_Verdict(289, "pace3", "ARMED",
+                        "pace3=1 pace2Guarded=1 menuGame=1 ctx=%s "
                         "lagBefore=%u lagAfter=%u waitMs=%.1f "
-                        "boundMs=17 triggerLag=4 targetLag=3 "
+                        "boundMs=%d triggerLag=4 targetLag=3 seqLag=1 "
                         "paceFrames=%u paceWaitTotMs=%llu "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue5p-pace2",
-                        paceLag0, Metal_PresentLag191(), paceWaitMs,
+                        "build=263-motorfx120-issue5q-pace3",
+                        paceCtx, paceLag0, Metal_PresentLag191(), paceWaitMs, paceMenu ? 17 : 8,
                         paceN, paceWaitTotUs / 1000);
                 }
             }
@@ -5444,9 +5451,18 @@ extern "C" void Metal_Drop203Counts(unsigned *total, unsigned *coalesced) {
     if (total) *total = s_dropTotal203.load(std::memory_order_relaxed);
     if (coalesced) *coalesced = s_dropCoalesced203.load(std::memory_order_relaxed);
 }
-void Metal_NoteFramePresented(void)
+void Metal_NoteFramePresentedSeq(unsigned seq)
 {
-    s_presentedFrames.fetch_add(1, std::memory_order_acq_rel);
+    // PACE3: a later presented handler proves every earlier present
+    // was taken or coalesced by the compositor; advance to its
+    // sequence so lost handlers cannot leak lag across game->menu.
+    unsigned cur = s_presentedFrames.load(std::memory_order_acquire);
+    while (seq > cur &&
+           !s_presentedFrames.compare_exchange_weak(cur, seq,
+               std::memory_order_acq_rel)) {
+    }
+    if (seq == 0)
+        s_presentedFrames.fetch_add(1, std::memory_order_acq_rel);
     double now203 = CFAbsoluteTimeGetCurrent();
     s_lastPresented195.store(now203, std::memory_order_release);
     // DROPLOG203 (Hamza: log every drop frame and why): presented
