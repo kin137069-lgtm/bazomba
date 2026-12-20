@@ -108,6 +108,59 @@ static void RB_Red254FlushMissileCensus()
     s_red254MatOverflow = 0;
 }
 
+
+// GUYVIS263 (issue5u, logging only): seated-guy picture glitch is
+// still there with pace running and presentWait ~0, so pace is not
+// root. Name what the frontend MAIN view actually draws (seated
+// guy/chair/TVs materials by name, batches/surfs), pointer table,
+// bounded 96, flush every 120 frontend main frames, max 20 flushes
+// per frontend entry, reset on entry. No behaviour change.
+struct GuyVisMat { const Material *mat; const char *name; unsigned batches; unsigned surfs; };
+static GuyVisMat s_guyMats[96];
+static unsigned s_guyMatCount = 0, s_guyMatOverflow = 0;
+static unsigned s_guyFrames = 0, s_guyFlushes = 0;
+static void RB_GuyVisNoteMaterial(const Material *mat, unsigned surfs)
+{
+    if (s_red254MissileView || !s_red254Frontend || !mat)
+        return;
+    for (unsigned i = 0; i < s_guyMatCount; ++i) {
+        if (s_guyMats[i].mat == mat) {
+            ++s_guyMats[i].batches;
+            s_guyMats[i].surfs += surfs;
+            return;
+        }
+    }
+    if (s_guyMatCount >= 96) { ++s_guyMatOverflow; return; }
+    GuyVisMat &e = s_guyMats[s_guyMatCount++];
+    e.mat = mat;
+    e.name = mat->info.name ? mat->info.name : "?";
+    e.batches = 1;
+    e.surfs = surfs;
+}
+static void RB_GuyVisFlushCensus()
+{
+    if (!s_red254Frontend || s_guyFlushes >= 20)
+        return;
+    if (++s_guyFrames < 120)
+        return;
+    s_guyFrames = 0;
+    ++s_guyFlushes;
+    char buf[1536] = {}; int off = 0; unsigned shown = 0;
+    for (unsigned i = 0; i < s_guyMatCount; ++i) {
+        int n = snprintf(buf + off, sizeof(buf) - off,
+            "%s%s:%u/%u", i ? "," : "", s_guyMats[i].name,
+            s_guyMats[i].batches, s_guyMats[i].surfs);
+        if (n < 0 || off + n >= (int)sizeof(buf) - 1)
+            break;
+        off += n;
+        ++shown;
+    }
+    IOS_DiagNote("guyvis263: matCensus frontend=1 mainView=1 flush=%u mats=%u shown=%u overflow=%u batches/surfs=[%s] loggingOnly=1 fix=0 build=263-motorfx120-issue5u-undo5t-guyvis",
+        s_guyFlushes, s_guyMatCount, shown, s_guyMatOverflow, buf);
+    s_guyMatCount = 0;
+    s_guyMatOverflow = 0;
+}
+
 int g_msgTime;
 bool assets_released;
 bool g_showCursor;
@@ -2057,6 +2110,7 @@ unsigned int __cdecl R_RenderDrawSurfListMaterial(const GfxDrawSurfListArgs *lis
         if ( prepassContext.state )
             R_EndPixMaterial(prepassContext.state);
         RB_Red254NoteMaterial(listArgs->context.state->material, subListCount);
+        RB_GuyVisNoteMaterial(listArgs->context.state->material, subListCount); // GUYVIS263 logging only
         return subListCount;
     }
     else
@@ -5707,6 +5761,8 @@ static void RB_ProbeNoteView(const GfxViewInfo *viewInfo)
         if (fe253 && !s_red254Frontend) {
             s_red254MatCount = 0; s_red254MatOverflow = 0;
             s_red254MissileFrames = 0; s_red254Flushes = 0;
+            s_guyMatCount = 0; s_guyMatOverflow = 0;
+            s_guyFrames = 0; s_guyFlushes = 0; // GUYVIS263
         }
         s_red254Frontend = fe253;
     }
@@ -5799,6 +5855,8 @@ void __cdecl RB_Draw3D()
     }
     if (s_vsHadMissile)
         RB_Red254FlushMissileCensus();
+    if (s_vsHadMain)
+        RB_GuyVisFlushCensus(); // GUYVIS263 logging only
     s_vsHadMain = 0;
     s_vsHadMissile = 0;
 }

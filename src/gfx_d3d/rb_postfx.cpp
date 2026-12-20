@@ -3260,6 +3260,93 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
           ms.savedMean[0], ms.savedMean[1], ms.savedMean[2], ms.savedMax);
   }
 #endif
+#ifdef KISAK_IOS
+  // GUYVIS263 (issue5u, logging only): seated-guy glitch persists
+  // with pace lag3->2 and presentWait 15-63ms/5s corr0, so pace is
+  // not root. Frontend 1/s: which postfx branches actually run
+  // (blur/DOF/doubleVision/saveScreen/generic/poison/flame...),
+  // render-target identity/size/cleared for scene/resolved/bloom/
+  // pingpong/post/ui3d/saved/composite, bloom cs/bp/dx/dy and film
+  // state in the same line, so next logs separate material vs
+  // render-target vs bloom vs film. No behaviour change.
+  if (IOS_IsFrontendMap()) {
+      int gfPasses263 = 0; char gfMats263[256] = ""; int gfOff263 = 0;
+      for (int f = 0; f < 3; ++f) for (int pp = 0; pp < 16; ++pp) {
+          if (!viewInfo->genericFilter.passEnabled[f][pp]) continue;
+          ++gfPasses263;
+          const Material *gm = viewInfo->genericFilter.passMaterial[f][pp];
+          if (gfOff263 < 200)
+              gfOff263 += snprintf(gfMats263 + gfOff263, sizeof(gfMats263) - gfOff263,
+                  "%d/%d:%s:q%d;", f, pp,
+                  (gm && gm->info.name) ? gm->info.name : "(null)",
+                  viewInfo->genericFilter.passQuads[f][pp]);
+      }
+      IOS_DiagSummary("guyvis263",
+        "guyvis263: postfx using=%d blur=%d blurRadius=%.3f dof=%d dofNear=%.0f-%.0f dofFar=%.0f-%.0f dofVm=%.0f-%.0f dblVis=%.3f poison=%.3f flame=%d electr=%d transport=%d water=%d revive=%d generic=%d gfPasses=%d gfMats=%s saveMode=%d saveBlur=%d saveFlash=%d colorManip=%d merged=%d filmEn=%d filmLut=%.1f latched=%d gradeApplied=%d lift=%.3f cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f) bloomDx=%.3f bloomDy=%.3f postFxColorMat=%s rtId=%d sceneVp=(%d,%d %dx%d) rtScene=%ux%u/clr%d/%p rtResolved=%ux%u/clr%d/%p rtFb=%ux%u/clr%d/%p rtPing0=%ux%u/clr%d/%p rtPing1=%ux%u/clr%d/%p rtPost0=%ux%u/clr%d/%p rtPost1=%ux%u/clr%d/%p rtUi3d=%ux%u/clr%d/%p rtSaved=%ux%u/clr%d/%p rtComposite=%ux%u/clr%d/%p rtBloomMip1=%ux%u/clr%d/%p rtBloomMip2=%ux%u/clr%d/%p rtBloomMip3=%ux%u/clr%d/%p rtBloomStreak=%ux%u/clr%d/%p rtBloomApplied=%ux%u/clr%d/%p loggingOnly=1 fix=0 build=263-motorfx120-issue5u-undo5t-guyvis",
+        RB_UsingPostEffects(viewInfo) ? 1 : 0,
+        RB_UsingBlur(viewInfo) ? 1 : 0, viewInfo->blurRadius,
+        RB_UsingDepthOfFieldFX(viewInfo) ? 1 : 0,
+        viewInfo->dof.nearStart, viewInfo->dof.nearEnd,
+        viewInfo->dof.farStart, viewInfo->dof.farEnd,
+        viewInfo->dof.viewModelStart, viewInfo->dof.viewModelEnd,
+        viewInfo->doubleVision.cur, viewInfo->poisonFx.curAmount,
+        RB_UsingFlameFX(viewInfo) ? 1 : 0,
+        RB_UsingElectrifiedFX(viewInfo) ? 1 : 0,
+        RB_UsingTransportedFX(viewInfo) ? 1 : 0,
+        RB_UsingWaterSheetingFX(viewInfo) ? 1 : 0,
+        RB_UsingReviveFX(viewInfo) ? 1 : 0,
+        RB_UsingGenericFilter(viewInfo) ? 1 : 0, gfPasses263,
+        gfMats263[0] ? gfMats263 : "(none)",
+        (int)viewInfo->saveScreenFx.saveScreenParam.mode,
+        viewInfo->saveScreenFx.blendBlurredParam.enabled ? 1 : 0,
+        viewInfo->saveScreenFx.blendFlashedParam.enabled ? 1 : 0,
+        RB_UsingColorManipulation(viewInfo) ? 1 : 0,
+        RB_UsingMergedPostEffects(viewInfo) ? 1 : 0,
+        viewInfo->film.enabled ? 1 : 0, viewInfo->film.filmLut,
+        g_iosGradeLatched, g_iosGradeApplied, g_glitch263Lift,
+        viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1],
+        viewInfo->bloom.bloomColorScale[2],
+        viewInfo->bloom.bloomCurveBreakpoint[0],
+        viewInfo->bloom.bloomCurveBreakpoint[1],
+        viewInfo->bloom.bloomCurveBreakpoint[2],
+        g_glitch263BloomDx, g_glitch263BloomDy,
+        (rgp.postFxColorMaterial && rgp.postFxColorMaterial->info.name)
+            ? rgp.postFxColorMaterial->info.name : "(null)",
+        (int)gfxCmdBufState.renderTargetId,
+        gfxCmdBufSourceState.sceneViewport.x, gfxCmdBufSourceState.sceneViewport.y,
+        gfxCmdBufSourceState.sceneViewport.width, gfxCmdBufSourceState.sceneViewport.height,
+        gfxRenderTargets[R_RENDERTARGET_SCENE].width, gfxRenderTargets[R_RENDERTARGET_SCENE].height,
+        gfxRenderTargets[R_RENDERTARGET_SCENE].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_SCENE].image,
+        gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].width, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].height,
+        gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image,
+        gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].width, gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].height,
+        gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].image,
+        gfxRenderTargets[R_RENDERTARGET_PINGPONG_0].width, gfxRenderTargets[R_RENDERTARGET_PINGPONG_0].height,
+        gfxRenderTargets[R_RENDERTARGET_PINGPONG_0].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_PINGPONG_0].image,
+        gfxRenderTargets[R_RENDERTARGET_PINGPONG_1].width, gfxRenderTargets[R_RENDERTARGET_PINGPONG_1].height,
+        gfxRenderTargets[R_RENDERTARGET_PINGPONG_1].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_PINGPONG_1].image,
+        gfxRenderTargets[R_RENDERTARGET_POST_EFFECT_0].width, gfxRenderTargets[R_RENDERTARGET_POST_EFFECT_0].height,
+        gfxRenderTargets[R_RENDERTARGET_POST_EFFECT_0].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_POST_EFFECT_0].image,
+        gfxRenderTargets[R_RENDERTARGET_POST_EFFECT_1].width, gfxRenderTargets[R_RENDERTARGET_POST_EFFECT_1].height,
+        gfxRenderTargets[R_RENDERTARGET_POST_EFFECT_1].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_POST_EFFECT_1].image,
+        gfxRenderTargets[R_RENDERTARGET_UI3D].width, gfxRenderTargets[R_RENDERTARGET_UI3D].height,
+        gfxRenderTargets[R_RENDERTARGET_UI3D].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_UI3D].image,
+        gfxRenderTargets[R_RENDERTARGET_SAVED_SCREEN].width, gfxRenderTargets[R_RENDERTARGET_SAVED_SCREEN].height,
+        gfxRenderTargets[R_RENDERTARGET_SAVED_SCREEN].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_SAVED_SCREEN].image,
+        gfxRenderTargets[R_RENDERTARGET_COMPOSITE].width, gfxRenderTargets[R_RENDERTARGET_COMPOSITE].height,
+        gfxRenderTargets[R_RENDERTARGET_COMPOSITE].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_COMPOSITE].image,
+        gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].width, gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].height,
+        gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP1].image,
+        gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP2].width, gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP2].height,
+        gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP2].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP2].image,
+        gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].width, gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].height,
+        gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_BLOOM_MIP3].image,
+        gfxRenderTargets[R_RENDERTARGET_BLOOM_STREAK].width, gfxRenderTargets[R_RENDERTARGET_BLOOM_STREAK].height,
+        gfxRenderTargets[R_RENDERTARGET_BLOOM_STREAK].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_BLOOM_STREAK].image,
+        gfxRenderTargets[R_RENDERTARGET_BLOOM_APPLIED].width, gfxRenderTargets[R_RENDERTARGET_BLOOM_APPLIED].height,
+        gfxRenderTargets[R_RENDERTARGET_BLOOM_APPLIED].cleared ? 1 : 0, (void*)gfxRenderTargets[R_RENDERTARGET_BLOOM_APPLIED].image);
+  }
+#endif
   RB_GetResolvedScene();
   bool renderBloomToTexture = false;
 #ifdef KISAK_NX
