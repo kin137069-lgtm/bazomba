@@ -40,9 +40,9 @@ void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffe
 bool Metal_FrameSlotWaited();
 void Metal_PresentPassSetup(MetalDeviceState *state);
 void Metal_EndFrameBookkeeping(MetalDeviceState *state);
-void Metal_NoteFramePresented(void); // BGRETURN (metal_device.mm)
+void Metal_NoteFramePresentedSeq(unsigned); // LAGSEQLOG (metal_device.mm)
 extern "C" unsigned Metal_PresentLag191(void);
-extern "C" void Metal_NotePresentCommit191(void);
+extern "C" unsigned Metal_NotePresentCommit191(void);
 extern "C" void Metal_Stage194(int);
 extern "C" void IOS_Crumb200(int,int);
 extern "C" void Metal_NotePresentSkip194(void);
@@ -248,11 +248,11 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
         // whole game falls to 1 FPS. Restore exact build193 present:
         // always presentDrawable, never skip, never wait. Freeze
         // diagnosis stays via stage/stale counters + safe stacks.
-        Metal_NotePresentCommit191();
+        unsigned lagSeq = Metal_NotePresentCommit191();
         [state->drawable addPresentedHandler:^(id<MTLDrawable> d) {
             (void)d;
             IOS_Crumb200(2, 0);
-            Metal_NoteFramePresented();
+            Metal_NoteFramePresentedSeq(lagSeq);
         }];
         IOS_Crumb200(1, 0);
         [state->cmdBuf presentDrawable:state->drawable];

@@ -3316,9 +3316,32 @@ extern "C" unsigned Metal_PresentLag191(void)
     unsigned p = s_presentedFrames.load(std::memory_order_acquire);
     return c > p ? c - p : 0;
 }
-extern "C" void Metal_NotePresentCommit191(void)
+// LAGSEQLOG (issue5r-undo5q, logging only): pace3 sequence
+// accounting made glitches return at start (presentWait3754
+// corrWaitOnly5), so it is undone exactly and pace2 behaviour
+// restored. These counters only observe the sequence: commit
+// seq, handler seq, coalesced gaps, out-of-order handlers.
+// Presented count still increments by one per handler exactly
+// as pace2; no pacing, present, or visual behaviour changes.
+static std::atomic<unsigned> s_lagSeqLastHandler{0};
+static std::atomic<unsigned> s_lagSeqHandlers{0};
+static std::atomic<unsigned> s_lagSeqCoalesced{0};
+static std::atomic<unsigned> s_lagSeqMaxGap{0};
+static std::atomic<unsigned> s_lagSeqOutOfOrder{0};
+extern "C" void Metal_LagSeqLogCounts(unsigned *commits,
+    unsigned *handlers, unsigned *lastHandler, unsigned *coalesced,
+    unsigned *maxGap, unsigned *outOfOrder)
 {
-    s_presentCommits191.fetch_add(1, std::memory_order_acq_rel);
+    if (commits) *commits = s_presentCommits191.load(std::memory_order_acquire);
+    if (handlers) *handlers = s_lagSeqHandlers.load(std::memory_order_acquire);
+    if (lastHandler) *lastHandler = s_lagSeqLastHandler.load(std::memory_order_acquire);
+    if (coalesced) *coalesced = s_lagSeqCoalesced.load(std::memory_order_acquire);
+    if (maxGap) *maxGap = s_lagSeqMaxGap.load(std::memory_order_acquire);
+    if (outOfOrder) *outOfOrder = s_lagSeqOutOfOrder.load(std::memory_order_acquire);
+}
+extern "C" unsigned Metal_NotePresentCommit191(void)
+{
+    return s_presentCommits191.fetch_add(1, std::memory_order_acq_rel) + 1;
 }
 // FREEZE191: bounded replacement for waitUntilCompleted. A GPU buffer
 // that never completes must not freeze the engine thread forever;
@@ -3541,8 +3564,9 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "lagBefore=%u lagAfter=%u waitMs=%.1f "
                         "boundMs=17 triggerLag=4 targetLag=3 "
                         "paceFrames=%u paceWaitTotMs=%llu "
+                        "lagSeqLog=1 pace3Undone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue5p-pace2",
+                        "build=263-motorfx120-issue5r-undo5q",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -5444,8 +5468,28 @@ extern "C" void Metal_Drop203Counts(unsigned *total, unsigned *coalesced) {
     if (total) *total = s_dropTotal203.load(std::memory_order_relaxed);
     if (coalesced) *coalesced = s_dropCoalesced203.load(std::memory_order_relaxed);
 }
-void Metal_NoteFramePresented(void)
+void Metal_NoteFramePresentedSeq(unsigned seq)
 {
+    // LAGSEQLOG only: record gap, then pace2 counting exactly.
+    unsigned prev = s_lagSeqLastHandler.load(std::memory_order_acquire);
+    while (seq > prev &&
+           !s_lagSeqLastHandler.compare_exchange_weak(prev, seq,
+               std::memory_order_acq_rel)) {
+    }
+    if (seq > prev) {
+        unsigned gap = seq - prev - 1;
+        if (gap) {
+            s_lagSeqCoalesced.fetch_add(gap, std::memory_order_acq_rel);
+            unsigned mg = s_lagSeqMaxGap.load(std::memory_order_acquire);
+            while (gap > mg &&
+                   !s_lagSeqMaxGap.compare_exchange_weak(mg, gap,
+                       std::memory_order_acq_rel)) {
+            }
+        }
+    } else if (seq != 0) {
+        s_lagSeqOutOfOrder.fetch_add(1, std::memory_order_acq_rel);
+    }
+    s_lagSeqHandlers.fetch_add(1, std::memory_order_acq_rel);
     s_presentedFrames.fetch_add(1, std::memory_order_acq_rel);
     double now203 = CFAbsoluteTimeGetCurrent();
     s_lastPresented195.store(now203, std::memory_order_release);
