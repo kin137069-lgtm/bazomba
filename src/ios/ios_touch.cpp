@@ -257,7 +257,6 @@ static float s_runX = 0, s_runY = 0, s_runW = 0, s_runH = 0;
 // longer matters. Clear: raw moveY<0.5 after forward seen, move
 // touch-up, RUN released with stick neutral, or stale 2s no-forward.
 static int s_sprintLatched = 0, s_latchSawForward = 0;
-static int s_run328ButtonOwner = 0; /*run328: button-touch owner latch, release only*/
 static unsigned s_sprintLatchMs = 0;
 static const char *s_sprintLatchSource = "none";
 static float s_latchEnterMoveY = 0, s_latchRadius = 0, s_latchCenterX = 0, s_latchCenterY = 0;
@@ -273,17 +272,9 @@ extern "C" void IOS_SetButtonRun(int held) {
                (held || s_runZoneActive) ? 1 : 0);
         fflush(stdout);
     }
-    int run328WasHeld = s_buttonRunHeld;
     s_buttonRunHeld = held ? 1 : 0;
-    if (held) {s_run328ButtonOwner = 1; IOS_AimUntoggle("run"); IOS_StandUp("run-press"); IOS_LatchSprint("run-press");}
-    else if (run328WasHeld) { /*run328 Hamza: never cancel till finger off RUN button.
-             Button-owner latch clears ONLY here, on release, whatever
-             stick/zone state. Zone latch re-arms if move finger is
-             still in RUN zone so Cuba zone path is guarded. */
-        s_run328ButtonOwner = 0;
-        IOS_ClearSprintLatch("run-release328");
-        if (s_runZoneActive) IOS_LatchSprint("zone-enter");
-    }
+    if (held) {IOS_AimUntoggle("run"); IOS_StandUp("run-press"); IOS_LatchSprint("run-press");}
+    else if (s_rawMoveY < 0.5f && !s_runZoneActive) IOS_ClearSprintLatch("run-release-neutral");
 }
 extern "C" int IOS_RunButtonHeld(void) { return s_buttonRunHeld; }
 
@@ -323,7 +314,7 @@ extern "C" int IOS_SprintHeld(void) {
     /*glitch323: run322 pulse removal undone exactly (did not fix).
       SHARE1 RUN pulse restored: drop bit1 150ms at latch+450ms
       and every 3s after to clear sprintButtonUpRequired.*/
-    if (s_sprintLatched && !s_buttonRunHeld) { unsigned age=Sys_Milliseconds()-s_sprintLatchMs; /*run328 no pulse cancel while finger on RUN*/
+    if (s_sprintLatched) { unsigned age=Sys_Milliseconds()-s_sprintLatchMs;
       if ((age>=450&&age<600)||(age>=3450&&((age-3450)%3000)<150)) return 0; }
     return (s_sprintLatched || s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
 }
@@ -366,10 +357,6 @@ static void IOS_LatchSprint(const char *source) {
 }
 static void IOS_ClearSprintLatch(const char *reason) {
     if (!s_sprintLatched) return;
-    /*run328: moveY/touch-up/stale must not cancel a button-owner
-      latch while finger stays on RUN; release path clears owner
-      first (reason run-release328). Zone latch unchanged (Cuba).*/
-    if (s_run328ButtonOwner && s_buttonRunHeld) return;
     s_sprintLatched = 0; s_latchSawForward = 0;
     printf("bazomba diag: RUN latch clear reason=%s heldMs=%u\n",
            reason, Sys_Milliseconds() - s_sprintLatchMs);
