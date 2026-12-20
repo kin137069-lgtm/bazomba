@@ -2017,8 +2017,14 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
         // dx -0.018->-0.024 (little right), dy 0->+0.030 (down).
         // Frontend GLOWSHIFT3 unchanged. Pic judges; if worse,
         // revert to dx=-0.018 dy=0 exactly, no stacking.
-        const float dx = g_iosGlowShiftOn ? -0.025f : -0.024f; // SHARE1 strings avoided, STRINGSHIFT test reverted exact
-        const float dy = g_iosGlowShiftOn ? 0.053f : 0.030f;
+        // ISSUE5I bloomFrontZero263: issue5h deep logs episode5 tv-menu
+        // filmGrade130 cs0.404 filmEn1 gradeLatched1 applied1 flips3
+        // lift0.060 bloomDx-0.025 bloomDy0.053 exposureDev0 — frontend
+        // bloom offset + grade lift = detached ghost copy in menu.
+        // Zero offset FRONTEND ONLY; gameplay offset unchanged exactly
+        // (issue5f zeroed all maps and fucked other things, undone).
+        const float dx = g_iosGlowShiftOn ? 0.0f : -0.024f;
+        const float dy = g_iosGlowShiftOn ? 0.0f : 0.030f;
         g_glitch263BloomDx=dx; g_glitch263BloomDy=dy; // GLITCHLOG263 deep, logging only
         static char s_gsMap[64] = ""; static int s_gsOn = -1;
         const char *gsMap = Dvar_GetString("mapname"); if (!gsMap) gsMap = "?";
