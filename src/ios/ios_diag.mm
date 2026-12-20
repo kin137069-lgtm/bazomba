@@ -1205,6 +1205,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(290, "run328", "FAIL", "undone329=1 glitchesBackHamza=1 run328RemovedExact=1 build=329");
         IOS_Verdict(291, "glitch328", "FAIL", "undone329=1 glitchesBackHamza=1 glitch328LoggingRemovedExact=1 build=329");
         IOS_Verdict(292, "undo329", "ARMED", "build328UndoneWholeExact=1 behaviorBackTo327=1 pace327Kept=1 ramPredFixKept=1 expSnapKept=1 zombie261Guarded=1 runGuarded327=1 motor306Kept=1 fps120Kept=1 censusRemoved=1 qualityCut=0 build=329");
+        IOS_Verdict(293, "glitch330", "ARMED", "loggingOnly=1 behaviorChange=0 darkPatches329=1 texDanglingFeedbackDepthNever0=1 filmGradeOffExposureOnTarget=1 presentLag568CumulativeDroppedPresents=1 pace327Wait17EveryFrontendFrame=1 discriminateQueueVsDropped=1 pace327Kept=1 zombie261Guarded=1 runGuarded=1 motor306Kept=1 ramPredFixKept=1 expSnapKept=1 censusRemoved=1 qualityCut=0 build=330");
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
     /*FREEZE191 watchdog: rendered=0 for 3 straight seconds in game =

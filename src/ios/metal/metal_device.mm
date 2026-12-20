@@ -3478,6 +3478,65 @@ extern "C" void Metal_NotePresentCommit191(void)
 {
     s_presentCommits191.fetch_add(1, std::memory_order_acq_rel);
 }
+// GLITCH330 logging only, no behavior change. Build329 logs: dark
+// patches still present (=327), tex dangling/feedback/depthNoCopy/
+// neverUploaded deltas 0, film gradeApplied=0, exposure on target,
+// but presentLag stuck 568-569 after 568 presentDrawable commits
+// whose presented handlers never fired (cinematic/loading + game
+// dropped-present episodes), so pace327 waits 17ms every frontend
+// frame forever. Discriminate real queue vs cumulative dropped
+// presents: aggregate present outcomes, handler delay, nextDrawable
+// wait/nil/bg-skip, summary 1/10s with map/context and lag delta.
+static std::atomic<unsigned> s_g330PresentCall{0}, s_g330BgSkip{0},
+    s_g330NoDrawable{0}, s_g330Handler{0}, s_g330NdNil{0};
+static std::atomic<unsigned long long> s_g330HandlerUs{0}, s_g330NdUs{0};
+static std::atomic<unsigned> s_g330HandlerMaxUs{0}, s_g330NdMaxUs{0};
+static void G330Max(std::atomic<unsigned> &a, unsigned v){
+    unsigned cur=a.load(std::memory_order_relaxed);
+    while(v>cur && !a.compare_exchange_weak(cur,v,std::memory_order_relaxed)){}
+}
+extern "C" void Metal_Glitch330NotePresent(int outcome){
+    if(outcome==0) s_g330PresentCall.fetch_add(1,std::memory_order_relaxed);
+    else if(outcome==1) s_g330BgSkip.fetch_add(1,std::memory_order_relaxed);
+    else s_g330NoDrawable.fetch_add(1,std::memory_order_relaxed);
+}
+extern "C" void Metal_Glitch330NoteHandler(double commitTime){
+    double ms=(CFAbsoluteTimeGetCurrent()-commitTime)*1000.0;
+    if(ms<0) ms=0;
+    unsigned us=(unsigned)(ms*1000.0);
+    s_g330Handler.fetch_add(1,std::memory_order_relaxed);
+    s_g330HandlerUs.fetch_add(us,std::memory_order_relaxed);
+    G330Max(s_g330HandlerMaxUs,us);
+}
+static void G330NoteNd(double ms,bool nilDrawable){
+    unsigned us=(unsigned)(ms*1000.0);
+    s_g330NdUs.fetch_add(us,std::memory_order_relaxed);
+    G330Max(s_g330NdMaxUs,us);
+    if(nilDrawable) s_g330NdNil.fetch_add(1,std::memory_order_relaxed);
+}
+static void G330SummaryMaybe(){
+    static double s_last=0; static unsigned s_lastLag=0,s_lastCall=0,s_lastHandler=0;
+    double now=CFAbsoluteTimeGetCurrent();
+    if(s_last && now-s_last<10.0) return;
+    char map[64]; const char *ctx="";
+    Metal_CurrentMapAndContext(map,sizeof(map),&ctx);
+    unsigned lag=Metal_PresentLag191();
+    unsigned call=s_g330PresentCall.load(std::memory_order_relaxed);
+    unsigned handler=s_g330Handler.load(std::memory_order_relaxed);
+    unsigned long long hus=s_g330HandlerUs.exchange(0,std::memory_order_relaxed);
+    unsigned hmax=s_g330HandlerMaxUs.exchange(0,std::memory_order_relaxed);
+    unsigned long long ndus=s_g330NdUs.exchange(0,std::memory_order_relaxed);
+    unsigned ndmax=s_g330NdMaxUs.exchange(0,std::memory_order_relaxed);
+    unsigned hd=handler-s_lastHandler;
+    Metal_Log("glitch330: map=%s context=%s lag=%u lagDelta10s=%d presentCallDelta=%u handlerDelta=%u handlerAvgMs=%.2f handlerMaxMs=%.1f ndWaitTotMs=%.1f ndMaxMs=%.1f ndNil=%u bgSkip=%u noDrawable=%u stale195=%.2f loggingOnly=1 fix=0 build=330",
+        map,ctx?ctx:"?",lag,(int)lag-(int)s_lastLag,call-s_lastCall,hd,
+        hd?(double)hus/hd/1000.0:0.0,hmax/1000.0,ndus/1000.0,ndmax/1000.0,
+        s_g330NdNil.load(std::memory_order_relaxed),
+        s_g330BgSkip.load(std::memory_order_relaxed),
+        s_g330NoDrawable.load(std::memory_order_relaxed),
+        Metal_PresentStale195());
+    s_last=now; s_lastLag=lag; s_lastCall=call; s_lastHandler=handler;
+}
 // FREEZE191: bounded replacement for waitUntilCompleted. A GPU buffer
 // that never completes must not freeze the engine thread forever;
 // log item77 and return so the frame can proceed/drop.
@@ -3617,6 +3676,7 @@ bool Metal_FrameSlotWaited()
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
 {
     Pres273Add(0); // build 273 logging only
+    G330SummaryMaybe(); // glitch330 logging only
     if (!state || !state->layer) { Pres273Add(1); return nil; }
     // BGRETURN (2026-12-11): never acquire/present while backgrounded.
     // An in-flight frame hitting background used to call nextDrawable
@@ -3717,6 +3777,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     id<CAMetalDrawable> drawable = [state->layer nextDrawable];
     IOS_Crumb200(4, drawable ? 1 : 0);
     double ndMs = (CFAbsoluteTimeGetCurrent() - ndStart) * 1000.0;
+    G330NoteNd(ndMs, drawable==nil); // glitch330 logging only
     g_logPresentWaitUs.fetch_add((uint64_t)(ndMs * 1000.0),
                                  std::memory_order_relaxed); // LOGSYS
     g_logDrawableWaitUs245.fetch_add((uint64_t)(ndMs * 1000.0),

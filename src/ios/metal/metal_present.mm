@@ -43,6 +43,8 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state);
 void Metal_NoteFramePresented(void); // BGRETURN (metal_device.mm)
 extern "C" unsigned Metal_PresentLag191(void);
 extern "C" void Metal_NotePresentCommit191(void);
+extern "C" void Metal_Glitch330NotePresent(int);
+extern "C" void Metal_Glitch330NoteHandler(double);
 extern "C" void Metal_Stage194(int);
 extern "C" void IOS_Crumb200(int,int);
 extern "C" void Metal_NotePresentSkip194(void);
@@ -177,6 +179,7 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
             std::chrono::steady_clock::now() - ensureStart).count());
     const bool waited = Metal_FrameSlotWaited();
     if (!drawableTex || !state->drawable) {
+        Metal_Glitch330NotePresent(2); // glitch330 logging only
         // No drawable: commit any encoded work so the frame-slot wait
         // is balanced by its completion handler, then give up the frame.
         if (state->cmdBuf) {
@@ -230,6 +233,7 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
     // without present; the completion handler still signals the
     // frame slot, so pacing stays balanced.
     if (IOS_AppInBackground() || IOS_AppInactive262()) { // nc262 never present occluded
+        Metal_Glitch330NotePresent(1); // glitch330 logging only
         { IOS_BgCounterInc(3); }
         static bool s_bgPresentLogged = false;
         if (!s_bgPresentLogged) {
@@ -250,9 +254,12 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
         // always presentDrawable, never skip, never wait. Freeze
         // diagnosis stays via stage/stale counters + safe stacks.
         Metal_NotePresentCommit191();
+        Metal_Glitch330NotePresent(0); // glitch330 logging only
+        const double g330CommitTime = CFAbsoluteTimeGetCurrent();
         [state->drawable addPresentedHandler:^(id<MTLDrawable> d) {
             (void)d;
             IOS_Crumb200(2, 0);
+            Metal_Glitch330NoteHandler(g330CommitTime);
             Metal_NoteFramePresented();
         }];
         IOS_Crumb200(1, 0);
