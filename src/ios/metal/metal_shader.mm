@@ -1539,6 +1539,8 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             fclose(qf);
         }
         unsigned long long lastDeltaMB = 0; long long lastBytes = 0;
+        // RAMGATE263 predFix: cumulative prior-archive-only basis.
+        unsigned long long priorDeltaMB = 0; long long priorBytesLoaded = 0;
         for (size_t i = 0; i < ents.size(); ++i) {
             if (g_priorSessionArchives.size() >= kLoad && i < kKeep) continue;
             if (i >= kKeep) {
@@ -1578,16 +1580,28 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
                           ents[i].bytes, totalBytes, fpBefore);
                 continue;
             }
-            // RAMCAP2300: predict this load from the previous load's
-            // measured expansion rate; break BEFORE paying it when
-            // cumulative expansion would exceed budget. First load
-            // predicts file bytes (overshoot bounded by one archive).
+            // RAMCAP2300: predict this load from measured expansion;
+            // break BEFORE paying it when cumulative expansion would
+            // exceed budget. First load predicts file bytes.
+            // RAMGATE263 predFix (Hamza logs 2026-12-20): scaling ONE
+            // previous archive's delta by file-size ratio starved
+            // priors — a tiny archive with 5-13MB footprint noise
+            // predicted 832-1332MB for the next file, gate stopped
+            // at 3-4/128 priors, built shaders unused, compile
+            // glitches/lag. Predict from CUMULATIVE prior-archive-
+            // only delta/bytes rate instead, sane-capped at 128MB:
+            // one noisy sample can never block the whole set, loads
+            // continue while MEASURED cumExpansion is within the
+            // scaled budget, and on expanding phones (Dave A14
+            // ~14x) the measured cum still stops loading before it
+            // passes budget (overshoot bounded by one archive).
             unsigned long long predictedMB = (unsigned long long)(ents[i].bytes >> 20);
-            if (lastBytes > 0 && lastDeltaMB > 0) {
-                unsigned long long scaled = (unsigned long long)((long double)lastDeltaMB *
-                    (long double)ents[i].bytes / (long double)lastBytes);
+            if (priorBytesLoaded >= 262144 && priorDeltaMB > 0) {
+                unsigned long long scaled = (unsigned long long)((long double)priorDeltaMB *
+                    (long double)ents[i].bytes / (long double)priorBytesLoaded);
                 if (scaled > predictedMB) predictedMB = scaled;
             }
+            if (predictedMB > 128) predictedMB = 128;
             // FPS120: outsider 11GB device loaded only 4 priors
             // (cumExpansion574 from primary+split, footprint714)
             // then paid compile-on-use in map (shaderMs57ms drops,
@@ -1628,17 +1642,18 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             if (fpBefore >= 1400 || ramGateOverBudget) {
                 unsigned long long availMB =
                     (unsigned long long)(os_proc_available_memory() >> 20);
-                Metal_Log("ramgate263: prior archive load gated reason=%s deviceRamMB=%llu largeRam=%d footprintMB=%llu availMB=%llu cumExpansionMB=%llu predictedMB=%llu budgetMB=%llu loaded=%zu skipped=%zu capMB=2300 build=263-motorfx120-issue5",
+                Metal_Log("ramgate263: prior archive load gated reason=%s deviceRamMB=%llu largeRam=%d footprintMB=%llu availMB=%llu cumExpansionMB=%llu predictedMB=%llu budgetMB=%llu loaded=%zu skipped=%zu capMB=2300 build=263-motorfx120-issue5b",
                           fpBefore >= 1400 ? "footprint1400" : "budget-scaled",
                           ramGateDeviceMB, ramGateDeviceMB >= 6000 ? 1 : 0,
                           fpBefore, availMB, g_archiveExpansionMB, predictedMB,
                           ramGateBudgetMB,
                           g_priorSessionArchives.size(), ents.size() - i);
                 IOS_Verdict(280, "ramgate263", "ARMED",
-                            "gate=1,reason=%s,tier=%s,deviceRamMB=%llu,largeRam=%d,footprintMB=%llu,availMB=%llu,cumExpansionMB=%llu,predictedMB=%llu,budgetMB=%llu,loadedPriors=%zu,skippedPriors=%zu,capMB=2300,fixClaimed=0,build=263-motorfx120-issue5",
+                            "gate=1,reason=%s,tier=%s,deviceRamMB=%llu,largeRam=%d,footprintMB=%llu,availMB=%llu,cumExpansionMB=%llu,predictedMB=%llu,predFix=1,predCapMB=128,priorDeltaMB=%llu,priorBytes=%lld,budgetMB=%llu,loadedPriors=%zu,skippedPriors=%zu,capMB=2300,fixClaimed=0,build=263-motorfx120-issue5b",
                             fpBefore >= 1400 ? "footprint1400" : "budget-scaled",
                             ramGateTier, ramGateDeviceMB, ramGateDeviceMB >= 6000 ? 1 : 0,
                             fpBefore, availMB, g_archiveExpansionMB, predictedMB,
+                            priorDeltaMB, priorBytesLoaded,
                             ramGateBudgetMB,
                             g_priorSessionArchives.size(), ents.size() - i);
                 break;
@@ -1665,6 +1680,8 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             if (a) {
                 lastDeltaMB = fpAfter > fpBefore ? fpAfter - fpBefore : 0;
                 lastBytes = ents[i].bytes;
+                priorDeltaMB += lastDeltaMB;
+                priorBytesLoaded += ents[i].bytes;
                 RamCap2300AccountArchiveLoad(fpBefore, fpAfter, "prior", ents[i].bytes);
             }
             if (a) {
@@ -1694,12 +1711,12 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             unsigned long long devMB =
                 (unsigned long long)([[NSProcessInfo processInfo] physicalMemory] >> 20);
             IOS_Verdict(280, "ramgate263", "ARMED",
-                        "gate=summary,tier=%s,deviceRamMB=%llu,largeRam=%d,budgetMB=%llu,cumExpansionMB=%llu,loadedPriors=%zu,totalPriors=%zu,loadedBytes=%lld,footprintMB=%llu,availMB=%llu,capMB=2300,fixClaimed=0,build=263-motorfx120-issue5",
+                        "gate=summary,tier=%s,deviceRamMB=%llu,largeRam=%d,budgetMB=%llu,cumExpansionMB=%llu,predFix=1,priorDeltaMB=%llu,priorBytes=%lld,loadedPriors=%zu,totalPriors=%zu,loadedBytes=%lld,footprintMB=%llu,availMB=%llu,capMB=2300,fixClaimed=0,build=263-motorfx120-issue5b",
                         devMB >= 8000 ? "high" : (devMB >= 5000 ? "mid" : "low"),
                         devMB, devMB >= 6000 ? 1 : 0,
                         devMB / 16 < kRamCap2300ArchiveBudgetMB ? kRamCap2300ArchiveBudgetMB
                             : (devMB / 16 > 1280 ? 1280 : devMB / 16),
-                        g_archiveExpansionMB,
+                        g_archiveExpansionMB, priorDeltaMB, priorBytesLoaded,
                         g_priorSessionArchives.size(), ents.size(), totalBytes,
                         IOS_RamCapCleanNow("archive-load"),
                         (unsigned long long)(os_proc_available_memory() >> 20));
