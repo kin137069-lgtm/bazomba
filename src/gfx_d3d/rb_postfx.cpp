@@ -166,6 +166,11 @@ extern "C" char g_iosVisionName[64];
 extern "C" int g_iosVisionChannel, g_iosVisionFilmEn;
 extern "C" void IOS_Verdict(int,const char*,const char*,const char*,...);
 unsigned g_iosGradeFrontendFrames=0, g_iosGradeFrontendApplied=0;
+// GLITCHLOG263 (logging only): latest film/grade snapshot for ios_diag
+// episode ranking. Written here, read once/sec; no renderer change.
+extern "C" float g_glitch263Cs[3]={0,0,0}, g_glitch263Bp=0, g_glitch263Contrast=0, g_glitch263Sat=0, g_glitch263Temp=0, g_glitch263DarkRB=0, g_glitch263MidRB=0, g_glitch263LightRB=0, g_glitch263Remap=0;
+extern "C" int g_glitch263FilmEn=-1, g_glitch263Latched=0, g_glitch263GradeApplied=0;
+extern "C" unsigned g_glitch263Seq=0;
 void RB_GetBloomDiagConsts2(float *c130,float *c135,float *c136){
   for(int i=0;i<4;i++){ if(c130)c130[i]=s_bloomDiagC130[i]; if(c135)c135[i]=s_bloomDiagC135[i]; if(c136)c136[i]=s_bloomDiagC136[i]; } }
 
@@ -1530,6 +1535,23 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
         if ( !s_menudarkLogged ) { s_menudarkLogged = true;
             Com_Printf(14, "menudark: contrastCap=stock lift=0.06 build=ZOMCOLOUR grade=(1.00,1.00,1.00) cs=(%.3f,%.3f,%.3f)\n",
                 viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1], viewInfo->bloom.bloomColorScale[2]); }
+    }
+    { // GLITCHLOG263 snapshot (logging only)
+        g_glitch263Cs[0]=viewInfo->bloom.bloomColorScale[0];
+        g_glitch263Cs[1]=viewInfo->bloom.bloomColorScale[1];
+        g_glitch263Cs[2]=viewInfo->bloom.bloomColorScale[2];
+        g_glitch263Bp=viewInfo->bloom.bloomCurveBreakpoint[0];
+        g_glitch263Contrast=viewInfo->film.filmContrast[0];
+        g_glitch263Sat=viewInfo->film.filmSaturation[0];
+        g_glitch263Temp=viewInfo->film.filmColorTemp[0];
+        g_glitch263DarkRB=viewInfo->film.filmDarkTint[2]?viewInfo->film.filmDarkTint[0]/viewInfo->film.filmDarkTint[2]:0;
+        g_glitch263MidRB=viewInfo->film.filmMidTint[2]?viewInfo->film.filmMidTint[0]/viewInfo->film.filmMidTint[2]:0;
+        g_glitch263LightRB=viewInfo->film.filmLightTint[2]?viewInfo->film.filmLightTint[0]/viewInfo->film.filmLightTint[2]:0;
+        g_glitch263Remap=viewInfo->exposureRemap.remapMul[0];
+        g_glitch263FilmEn=viewInfo->film.enabled?1:0;
+        g_glitch263Latched=g_iosGradeLatched;
+        g_glitch263GradeApplied=g_iosGradeApplied;
+        ++g_glitch263Seq;
     }
     if (r_filmTweakRangeDebug->current.enabled)
     {

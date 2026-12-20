@@ -57,6 +57,12 @@ extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,in
 extern "C" void IOS_Server201Stats(unsigned*,int*);
 extern "C" void IOS_Jump201Counts(unsigned*,unsigned*,int*);
 int Dvar_GetInt(const char *);
+extern "C" float g_glitch263Cs[3], g_glitch263Bp, g_glitch263Contrast, g_glitch263Sat, g_glitch263Temp, g_glitch263DarkRB, g_glitch263MidRB, g_glitch263LightRB, g_glitch263Remap;
+extern "C" int g_glitch263FilmEn, g_glitch263Latched, g_glitch263GradeApplied;
+extern "C" unsigned g_glitch263Seq;
+extern "C" float g_iosExposure, g_iosExposureTarget;
+extern "C" char g_iosVisionName[64];
+extern "C" int g_iosVisionChannel;
 /*FREEZE200/LAUNCH200 (Hamza 2026-12-14 12:10-12:13 UTC: "make logs
   tell you more about freezing" + 3s black screen at launch): cheap
   breadcrumb ring (in-memory only, dump on stall), watchdog heartbeat
@@ -1092,6 +1098,74 @@ extern "C" void IOS_FpsLogTick(void) {
         (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
         lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191(),
         dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201, maxFps, Dvar_GetInt("com_maxfps"), cadisable201, jumpPress201, jumpExec201, jumpBlocked201, pipeQ202, pipeReady202, pipeSkip202, pipePend202, maxConc203, maxPend203, dropTotal203, dropCoal203, dDc245[0], dDc245[1], dDc245[2], dDc245[3], dDc245[4], dDc245[5], dcTotal245, dcWorst245);
+    { // GLITCHLOG263: detailed cheap episode log system, logging only.
+      // Correlates Hamza video 0c10ffbd path launch-intro-TV-Zombies:
+      // every episode carries tSec, map/context, menu stack, phase.
+      // Root ranking from measured deltas only; pics govern.
+      static CFAbsoluteTime s_gStart=0,s_gLastEp=0,s_gLastSum=0;
+      static float s_pCs[3]={0,0,0}; static int s_pFilm=-1,s_pGrade=-1,s_pLatch=-1;
+      static char s_pMap[64]="",s_pStack[128]="";
+      static unsigned s_epN=0,s_totFilm=0,s_totExp=0,s_totPipe=0,s_totWait=0,s_totCost=0,s_totTex=0;
+      static double s_wMinFps=1e9,s_wPipeMs=0,s_wWaitMs=0,s_wCsDelta=0,s_wExpDev=0;
+      static unsigned s_wMiss=0,s_wEvict=0,s_wDrop=0,s_wFlips=0,s_wSecs=0;
+      if(!s_gStart)s_gStart=now;
+      double tSec=now-s_gStart;
+      char stack263[128]=""; int o263=0,b263=0,bt263=0,br263=0,sl263=0,fs263=0; unsigned sq263=0,age263=0;
+      IOS_BlackTransMenuSnapshot(stack263,(int)sizeof(stack263),&o263,&b263,&bt263,&br263,&sl263,&fs263,&sq263,&age263);
+      const char *phase263 = strcmp(mb,"frontend")!=0 ? "gameplay" :
+        (strstr(stack263,"zombie")||strstr(stack263,"Zombie") ? "zombies-menu" :
+         (tSec<15 ? "launch-intro" : "tv-menu"));
+      float csD=0; for(int i=0;i<3;i++){float d=fabsf(g_glitch263Cs[i]-s_pCs[i]); if(d>csD)csD=d;}
+      int flips=0;
+      if(s_pFilm>=0&&g_glitch263FilmEn!=s_pFilm)flips++;
+      if(s_pGrade>=0&&g_glitch263GradeApplied!=s_pGrade)flips++;
+      if(s_pLatch>=0&&g_glitch263Latched!=s_pLatch)flips++;
+      int mapCh=(s_pMap[0]&&strcmp(s_pMap,mb)!=0)?1:0;
+      int stackCh=(s_pStack[0]&&strcmp(s_pStack,stack263)!=0)?1:0;
+      double expDev=g_iosExposureTarget>0.001?fabs((double)g_iosExposure-g_iosExposureTarget)/g_iosExposureTarget:0;
+      if(presentFps>0&&presentFps<s_wMinFps)s_wMinFps=presentFps;
+      s_wPipeMs+=pipeBuildMs; s_wWaitMs+=presentWaitMs; s_wMiss+=dMiss; s_wEvict+=dEvict;
+      s_wDrop+=droppedDelta; s_wFlips+=flips; if(csD>s_wCsDelta)s_wCsDelta=csD;
+      if(expDev>s_wExpDev)s_wExpDev=expDev; s_wSecs++;
+      int trigger=(presentFps>0&&presentFps<50)||droppedDelta>=5||dMiss>0||flips>0||csD>0.05||expDev>0.10||mapCh||stackCh;
+      if(trigger&&now-s_gLastEp>=5.0){
+        s_gLastEp=now; ++s_epN;
+        int scFilm=(s_wFlips*30)+(s_wCsDelta>0.05?40:0)+((strcmp(mb,"frontend")==0&&!g_glitch263GradeApplied&&g_glitch263Cs[0]>0.55)?25:0);
+        int scExp=s_wExpDev>0.10?60:(s_wExpDev>0.03?25:0);
+        int scPipe=(s_wMiss>0?35:0)+(s_wEvict>0?25:0)+(s_wPipeMs>150?30:0);
+        int scWait=s_wWaitMs>300?50:(s_wWaitMs>150?25:0);
+        int scCost=(s_wMinFps<30?50:(s_wMinFps<50?30:0))+(s_wDrop>=5?20:0);
+        int scTex=0; // no true-fallback counters in 263 base; unknown, not guessed
+        s_totFilm+=scFilm;s_totExp+=scExp;s_totPipe+=scPipe;s_totWait+=scWait;s_totCost+=scCost;
+        const char *root="frame-cost"; int best=scCost;
+        if(scFilm>best){root="film-grade-latch";best=scFilm;}
+        if(scExp>best){root="exposure";best=scExp;}
+        if(scPipe>best){root="pipeline-compile";best=scPipe;}
+        if(scWait>best){root="present-drawable-wait";best=scWait;}
+        CGSize scr=[UIScreen mainScreen].bounds.size; double scale=[UIScreen mainScreen].scale;
+        IOS_Verdict(286,"glitchlog263","FAIL",
+          "episode=%u tSec=%.1f videoPath=launch-intro-TV-Zombies phase=%s map=%s context=%s stack=[%s] blackout=%d briefing=%d showLoad=%d likelyRoot=%s score=%d rank=filmGrade:%d,exposure:%d,pipeline:%d,presentWait:%d,frameCost:%d,texture:%d presentFps=%.1f minFps5s=%.1f frameMs=%.1f dropped5s=%u draws=%u dMiss5s=%u dEvict5s=%u pipeSize=%u pipeBuildMs5s=%.1f presentWaitMs5s=%.1f lagCause=%s cs=(%.3f,%.3f,%.3f) csDelta=%.3f bp=%.3f filmEn=%d gradeLatched=%d gradeApplied=%d flips5s=%u contrast=%.2f sat=%.2f temp=%.0f darkRB=%.2f midRB=%.2f lightRB=%.2f vision=%s channel=%d exposure=%.3f expTarget=%.3f expDev=%.3f remapMul=%.4f whiteBlackProxy=exposure-film-no-readback blurProxy=stack-briefing drawable=%.0fx%.0f scale=%.1f panelMaxFps=%d texMaterialSlotFormat=unavailable263 texTrueFallback=unknown-not-guessed footprintMB=%llu availMB=%llu thermal=%d lowPower=%d loggingOnly=1 fix=0 picsGovern=1 build=263-motorfx120-issue5c",
+          s_epN,tSec,phase263,mb,cx,stack263,b263,br263,sl263,root,best,scFilm,scExp,scPipe,scWait,scCost,scTex,
+          presentFps,s_wMinFps>1e8?0:s_wMinFps,frameMs,s_wDrop,draws,s_wMiss,s_wEvict,size,s_wPipeMs,s_wWaitMs,cause,
+          g_glitch263Cs[0],g_glitch263Cs[1],g_glitch263Cs[2],s_wCsDelta,g_glitch263Bp,g_glitch263FilmEn,g_glitch263Latched,g_glitch263GradeApplied,s_wFlips,
+          g_glitch263Contrast,g_glitch263Sat,g_glitch263Temp,g_glitch263DarkRB,g_glitch263MidRB,g_glitch263LightRB,
+          g_iosVisionName[0]?g_iosVisionName:"(none)",g_iosVisionChannel,g_iosExposure,g_iosExposureTarget,s_wExpDev,g_glitch263Remap,
+          scr.width*scale,scr.height*scale,scale,maxFps,
+          (unsigned long long)s_lastFootprintMB,(unsigned long long)s_lastAvailMB,thermal,lowPower);
+        s_wMinFps=1e9;s_wPipeMs=0;s_wWaitMs=0;s_wMiss=0;s_wEvict=0;s_wDrop=0;s_wFlips=0;s_wCsDelta=0;s_wExpDev=0;s_wSecs=0;
+      }
+      if(now-s_gLastSum>=30.0){ s_gLastSum=now;
+        IOS_Verdict(287,"glitchsum263","ARMED",
+          "identity30s=1 tSec=%.1f episodes=%u rootTotals=filmGrade:%u,exposure:%u,pipeline:%u,presentWait:%u,frameCost:%u,texture:%u map=%s context=%s phase=%s stack=[%s] cs=(%.3f,%.3f,%.3f) filmEn=%d gradeLatched=%d gradeApplied=%d exposure=%.3f expTarget=%.3f presentFps=%.1f footprintMB=%llu availMB=%llu loggingOnly=1 fix=0 picsGovern=1 build=263-motorfx120-issue5c",
+          tSec,s_epN,s_totFilm,s_totExp,s_totPipe,s_totWait,s_totCost,s_totTex,mb,cx,phase263,stack263,
+          g_glitch263Cs[0],g_glitch263Cs[1],g_glitch263Cs[2],g_glitch263FilmEn,g_glitch263Latched,g_glitch263GradeApplied,
+          g_iosExposure,g_iosExposureTarget,presentFps,
+          (unsigned long long)s_lastFootprintMB,(unsigned long long)s_lastAvailMB);
+      }
+      s_pCs[0]=g_glitch263Cs[0];s_pCs[1]=g_glitch263Cs[1];s_pCs[2]=g_glitch263Cs[2];
+      s_pFilm=g_glitch263FilmEn;s_pGrade=g_glitch263GradeApplied;s_pLatch=g_glitch263Latched;
+      snprintf(s_pMap,sizeof(s_pMap),"%s",mb); snprintf(s_pStack,sizeof(s_pStack),"%s",stack263);
+    }
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
