@@ -171,6 +171,8 @@ unsigned g_iosGradeFrontendFrames=0, g_iosGradeFrontendApplied=0;
 extern "C" float g_glitch263Cs[3]={0,0,0}, g_glitch263Bp=0, g_glitch263Contrast=0, g_glitch263Sat=0, g_glitch263Temp=0, g_glitch263DarkRB=0, g_glitch263MidRB=0, g_glitch263LightRB=0, g_glitch263Remap=0;
 extern "C" int g_glitch263FilmEn=-1, g_glitch263Latched=0, g_glitch263GradeApplied=0;
 extern "C" unsigned g_glitch263Seq=0;
+extern "C" float g_glitch263Lift=0,g_glitch263BloomDx=0,g_glitch263BloomDy=0,g_glitch263Bp3[3]={0,0,0};
+extern "C" unsigned g_glitch263GradeFrames=0,g_glitch263GradeAppliedFrames=0;
 void RB_GetBloomDiagConsts2(float *c130,float *c135,float *c136){
   for(int i=0;i<4;i++){ if(c130)c130[i]=s_bloomDiagC130[i]; if(c135)c135[i]=s_bloomDiagC135[i]; if(c136)c136[i]=s_bloomDiagC136[i]; } }
 
@@ -1513,29 +1515,6 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     // REGRESSFIX (logs-0203): grade leaked into Cuba gameplay
     // (filmsum gradeApplied=1 in cuba, green-teal pic). cs gate alone
     // matches gameplay vision. Frontend map only, hard gate.
-    // gradeRamp263 (undo5f logs sess1797740558): episodes film-grade-latch
-    // score65-95, cs 2.119->0.781 delta0.549, filmEn 0->1 flips1,
-    // gradeLatched/gradeApplied 0, exposure dev0; filmsum then latched=1
-    // gradeApplied=1 at cs0.506. The latch instantly added filmLift 0.06
-    // mid vision-blend = visible pop. Ramp lift continuously as csMax
-    // falls 0.85->0.55 so latch moment is continuous; once latched hold
-    // full lift until leaving frontend exactly as before. NOT ghost263
-    // bloom offset, NOT menuLatch263 unlatch, NOT precompile263 (undone).
-    if ( !g_iosGradeLatched && IOS_IsFrontendMap()
-         && viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f )
-    {
-        float csMax = viewInfo->bloom.bloomColorScale[0];
-        if (viewInfo->bloom.bloomColorScale[1] > csMax) csMax = viewInfo->bloom.bloomColorScale[1];
-        if (viewInfo->bloom.bloomColorScale[2] > csMax) csMax = viewInfo->bloom.bloomColorScale[2];
-        if (csMax < 0.85f) {
-            float ramp = (0.85f - csMax) / 0.30f;
-            if (ramp > 1.0f) ramp = 1.0f;
-            filmLift = 0.06f * ramp;
-            static bool s_gradeRampLogged = false;
-            if ( !s_gradeRampLogged && filmLift > 0.0f ) { s_gradeRampLogged = true;
-                Com_Printf(14, "gradeRamp263: lift ramp start csMax=%.3f lift=%.4f build=263-motorfx120-issue5g\n", csMax, filmLift); }
-        }
-    }
     if ( g_iosGradeLatched )
     {
         // ZOMCOLOUR (2026-12-12 pics/logs-1624-metal vs 1633-old):
@@ -1574,6 +1553,8 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
         g_glitch263FilmEn=viewInfo->film.enabled?1:0;
         g_glitch263Latched=g_iosGradeLatched;
         g_glitch263GradeApplied=g_iosGradeApplied;
+        g_glitch263Lift=filmLift; g_glitch263Bp3[0]=viewInfo->bloom.bloomCurveBreakpoint[0]; g_glitch263Bp3[1]=viewInfo->bloom.bloomCurveBreakpoint[1]; g_glitch263Bp3[2]=viewInfo->bloom.bloomCurveBreakpoint[2];
+        g_glitch263GradeFrames=g_iosGradeFrames; g_glitch263GradeAppliedFrames=g_iosGradeAppliedFrames;
         ++g_glitch263Seq;
     }
     if (r_filmTweakRangeDebug->current.enabled)
@@ -2038,6 +2019,7 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
         // revert to dx=-0.018 dy=0 exactly, no stacking.
         const float dx = g_iosGlowShiftOn ? -0.025f : -0.024f; // SHARE1 strings avoided, STRINGSHIFT test reverted exact
         const float dy = g_iosGlowShiftOn ? 0.053f : 0.030f;
+        g_glitch263BloomDx=dx; g_glitch263BloomDy=dy; // GLITCHLOG263 deep, logging only
         static char s_gsMap[64] = ""; static int s_gsOn = -1;
         const char *gsMap = Dvar_GetString("mapname"); if (!gsMap) gsMap = "?";
         if (strcmp(s_gsMap, gsMap) || s_gsOn != g_iosGlowShiftOn) {
