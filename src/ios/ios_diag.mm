@@ -1110,6 +1110,9 @@ extern "C" void IOS_FpsLogTick(void) {
       static char s_pMap[64]="",s_pStack[128]="";
       static unsigned s_epN=0,s_totFilm=0,s_totExp=0,s_totPipe=0,s_totWait=0,s_totCost=0,s_totTex=0;
       static double s_wMinFps=1e9,s_wPipeMs=0,s_wWaitMs=0,s_wCsDelta=0,s_wExpDev=0;
+      // WAITFILM263 logging only: per-second correlation separating
+      // present/drawable wait from film/grade events in same window.
+      static double s_wWaitMax1s=0; static unsigned s_wWaitSecs=0,s_wCorrBoth=0,s_wCorrWaitOnly=0,s_wCorrFilmOnly=0,s_wPres=0,s_wRend=0;
       static unsigned s_wMiss=0,s_wEvict=0,s_wDrop=0,s_wFlips=0,s_wSecs=0;
       static unsigned s_pSyncMenu=0,s_pSyncGame=0; static double s_pSyncMenuMs=0;
       unsigned syncMenu263=0,syncGame263=0,syncMenuMax263=0; double syncMenuMs263=0;
@@ -1136,6 +1139,11 @@ extern "C" void IOS_FpsLogTick(void) {
       double expDev=g_iosExposureTarget>0.001?fabs((double)g_iosExposure-g_iosExposureTarget)/g_iosExposureTarget:0;
       if(presentFps>0&&presentFps<s_wMinFps)s_wMinFps=presentFps;
       s_wPipeMs+=pipeBuildMs; s_wWaitMs+=presentWaitMs; s_wMiss+=dMiss; s_wEvict+=dEvict;
+      { int waitHi263=presentWaitMs>150.0?1:0; int filmEv263=(flips>0||csD>0.05f)?1:0;
+        if(presentWaitMs>s_wWaitMax1s)s_wWaitMax1s=presentWaitMs;
+        if(waitHi263)s_wWaitSecs++;
+        if(waitHi263&&filmEv263)s_wCorrBoth++; else if(waitHi263)s_wCorrWaitOnly++; else if(filmEv263)s_wCorrFilmOnly++;
+        s_wPres+=presentedDelta; s_wRend+=frameDelta; }
       s_wDrop+=droppedDelta; s_wFlips+=flips; if(csD>s_wCsDelta)s_wCsDelta=csD;
       if(expDev>s_wExpDev)s_wExpDev=expDev; s_wSecs++;
       int trigger=(presentFps>0&&presentFps<50)||droppedDelta>=5||dMiss>0||flips>0||csD>0.05||expDev>0.10||mapCh||stackCh;
@@ -1155,19 +1163,19 @@ extern "C" void IOS_FpsLogTick(void) {
         if(scWait>best){root="present-drawable-wait";best=scWait;}
         CGSize scr=[UIScreen mainScreen].bounds.size; double scale=[UIScreen mainScreen].scale;
         IOS_Verdict(286,"glitchlog263","FAIL",
-          "episode=%u tSec=%.1f videoPath=launch-intro-TV-Zombies phase=%s map=%s context=%s stack=[%s] blackout=%d briefing=%d showLoad=%d likelyRoot=%s score=%d rank=filmGrade:%d,exposure:%d,pipeline:%d,presentWait:%d,frameCost:%d,texture:%d presentFps=%.1f minFps5s=%.1f frameMs=%.1f dropped5s=%u draws=%u dMiss5s=%u syncMenuBuilds5s=%u syncMenuBuildMs5s=%.1f syncMenuMaxMs=%u syncGameBuilds5s=%u dEvict5s=%u pipeSize=%u pipeBuildMs5s=%.1f presentWaitMs5s=%.1f lagCause=%s cs=(%.3f,%.3f,%.3f) csDelta=%.3f bp=%.3f filmEn=%d gradeLatched=%d gradeApplied=%d flips5s=%u contrast=%.2f sat=%.2f temp=%.0f darkRB=%.2f midRB=%.2f lightRB=%.2f vision=%s channel=%d exposure=%.3f expTarget=%.3f expDev=%.3f remapMul=%.4f lift=%.3f bp3=(%.3f,%.3f,%.3f) bloomDx=%.3f bloomDy=%.3f bloomOffPx=(%.0f,%.0f) liftXbloom=%.4f gradeFrames=%u gradeAppliedFrames=%u seq=%u whiteBlackProxy=exposure-film-no-readback blurProxy=stack-briefing drawable=%.0fx%.0f scale=%.1f panelMaxFps=%d texMaterialSlotFormat=unavailable263 texTrueFallback=unknown-not-guessed footprintMB=%llu availMB=%llu thermal=%d lowPower=%d loggingOnly=0 fix=asyncMenu263 picsGovern=1 build=263-motorfx120-issue5l-asyncMenu expSnap263=1 gradeRampUndone=1 bloomFrontZeroUndone=1 deepLog=3 syncMenuLog=1 asyncMenu263=1",
+          "episode=%u tSec=%.1f videoPath=launch-intro-TV-Zombies phase=%s map=%s context=%s stack=[%s] blackout=%d briefing=%d showLoad=%d likelyRoot=%s score=%d rank=filmGrade:%d,exposure:%d,pipeline:%d,presentWait:%d,frameCost:%d,texture:%d presentFps=%.1f minFps5s=%.1f frameMs=%.1f dropped5s=%u draws=%u dMiss5s=%u dEvict5s=%u pipeSize=%u pipeBuildMs5s=%.1f presentWaitMs5s=%.1f waitMax1s=%.1f waitSecs=%u waitPerPresMs=%.2f corrBoth=%u corrWaitOnly=%u corrFilmOnly=%u pres5s=%u rend5s=%u lagCause=%s cs=(%.3f,%.3f,%.3f) csDelta=%.3f bp=%.3f filmEn=%d gradeLatched=%d gradeApplied=%d flips5s=%u contrast=%.2f sat=%.2f temp=%.0f darkRB=%.2f midRB=%.2f lightRB=%.2f vision=%s channel=%d exposure=%.3f expTarget=%.3f expDev=%.3f remapMul=%.4f lift=%.3f bp3=(%.3f,%.3f,%.3f) bloomDx=%.3f bloomDy=%.3f bloomOffPx=(%.0f,%.0f) liftXbloom=%.4f gradeFrames=%u gradeAppliedFrames=%u seq=%u syncMenuBuilds5s=%u syncMenuBuildMs5s=%.1f syncMenuMaxMs=%u syncGameBuilds5s=%u whiteBlackProxy=exposure-film-no-readback blurProxy=stack-briefing drawable=%.0fx%.0f scale=%.1f panelMaxFps=%d texMaterialSlotFormat=unavailable263 texTrueFallback=unknown-not-guessed footprintMB=%llu availMB=%llu thermal=%d lowPower=%d loggingOnly=1 fix=0 picsGovern=1 build=263-motorfx120-issue5m-undo5l expSnap263=1 gradeRampUndone=1 bloomFrontZeroUndone=1 asyncMenuUndone=1 deepLog=4 syncMenuLog=1 waitFilmLog=1",
           s_epN,tSec,phase263,mb,cx,stack263,b263,br263,sl263,root,best,scFilm,scExp,scPipe,scWait,scCost,scTex,
-          presentFps,s_wMinFps>1e8?0:s_wMinFps,frameMs,s_wDrop,draws,s_wMiss,s_wSyncMenu,s_wSyncMenuMs,syncMenuMax263,s_wSyncGame,s_wEvict,size,s_wPipeMs,s_wWaitMs,cause,
+          presentFps,s_wMinFps>1e8?0:s_wMinFps,frameMs,s_wDrop,draws,s_wMiss,s_wEvict,size,s_wPipeMs,s_wWaitMs,s_wWaitMax1s,s_wWaitSecs,s_wPres?s_wWaitMs/(double)s_wPres:0,s_wCorrBoth,s_wCorrWaitOnly,s_wCorrFilmOnly,s_wPres,s_wRend,cause,
           g_glitch263Cs[0],g_glitch263Cs[1],g_glitch263Cs[2],s_wCsDelta,g_glitch263Bp,g_glitch263FilmEn,g_glitch263Latched,g_glitch263GradeApplied,s_wFlips,
           g_glitch263Contrast,g_glitch263Sat,g_glitch263Temp,g_glitch263DarkRB,g_glitch263MidRB,g_glitch263LightRB,
-          g_iosVisionName[0]?g_iosVisionName:"(none)",g_iosVisionChannel,g_iosExposure,g_iosExposureTarget,s_wExpDev,g_glitch263Remap,g_glitch263Lift,g_glitch263Bp3[0],g_glitch263Bp3[1],g_glitch263Bp3[2],g_glitch263BloomDx,g_glitch263BloomDy,g_glitch263BloomDx*scr.width*scale,g_glitch263BloomDy*scr.height*scale,g_glitch263Lift*(fabsf(g_glitch263BloomDx)+fabsf(g_glitch263BloomDy)),g_glitch263GradeFrames,g_glitch263GradeAppliedFrames,g_glitch263Seq,
+          g_iosVisionName[0]?g_iosVisionName:"(none)",g_iosVisionChannel,g_iosExposure,g_iosExposureTarget,s_wExpDev,g_glitch263Remap,g_glitch263Lift,g_glitch263Bp3[0],g_glitch263Bp3[1],g_glitch263Bp3[2],g_glitch263BloomDx,g_glitch263BloomDy,g_glitch263BloomDx*scr.width*scale,g_glitch263BloomDy*scr.height*scale,g_glitch263Lift*(fabsf(g_glitch263BloomDx)+fabsf(g_glitch263BloomDy)),g_glitch263GradeFrames,g_glitch263GradeAppliedFrames,g_glitch263Seq,s_wSyncMenu,s_wSyncMenuMs,syncMenuMax263,s_wSyncGame,
           scr.width*scale,scr.height*scale,scale,maxFps,
           (unsigned long long)s_lastFootprintMB,(unsigned long long)s_lastAvailMB,thermal,lowPower);
-        s_wMinFps=1e9;s_wPipeMs=0;s_wWaitMs=0;s_wMiss=0;s_wEvict=0;s_wDrop=0;s_wFlips=0;s_wCsDelta=0;s_wExpDev=0;s_wSecs=0;s_wSyncMenu=0;s_wSyncGame=0;s_wSyncMenuMs=0;
+        s_wMinFps=1e9;s_wPipeMs=0;s_wWaitMs=0;s_wMiss=0;s_wEvict=0;s_wDrop=0;s_wFlips=0;s_wCsDelta=0;s_wExpDev=0;s_wSecs=0;s_wSyncMenu=0;s_wSyncGame=0;s_wSyncMenuMs=0;s_wWaitMax1s=0;s_wWaitSecs=0;s_wCorrBoth=0;s_wCorrWaitOnly=0;s_wCorrFilmOnly=0;s_wPres=0;s_wRend=0;
       }
       if(now-s_gLastSum>=30.0){ s_gLastSum=now;
         IOS_Verdict(287,"glitchsum263","ARMED",
-          "identity30s=1 tSec=%.1f episodes=%u rootTotals=filmGrade:%u,exposure:%u,pipeline:%u,presentWait:%u,frameCost:%u,texture:%u map=%s context=%s phase=%s stack=[%s] cs=(%.3f,%.3f,%.3f) filmEn=%d gradeLatched=%d gradeApplied=%d exposure=%.3f expTarget=%.3f presentFps=%.1f footprintMB=%llu availMB=%llu loggingOnly=0 fix=asyncMenu263 picsGovern=1 build=263-motorfx120-issue5l-asyncMenu expSnap263=1 gradeRampUndone=1 bloomFrontZeroUndone=1 deepLog=3 syncMenuLog=1 asyncMenu263=1",
+          "identity30s=1 tSec=%.1f episodes=%u rootTotals=filmGrade:%u,exposure:%u,pipeline:%u,presentWait:%u,frameCost:%u,texture:%u map=%s context=%s phase=%s stack=[%s] cs=(%.3f,%.3f,%.3f) filmEn=%d gradeLatched=%d gradeApplied=%d exposure=%.3f expTarget=%.3f presentFps=%.1f footprintMB=%llu availMB=%llu loggingOnly=1 fix=0 picsGovern=1 build=263-motorfx120-issue5m-undo5l expSnap263=1 gradeRampUndone=1 bloomFrontZeroUndone=1 asyncMenuUndone=1 deepLog=4 syncMenuLog=1 waitFilmLog=1",
           tSec,s_epN,s_totFilm,s_totExp,s_totPipe,s_totWait,s_totCost,s_totTex,mb,cx,phase263,stack263,
           g_glitch263Cs[0],g_glitch263Cs[1],g_glitch263Cs[2],g_glitch263FilmEn,g_glitch263Latched,g_glitch263GradeApplied,
           g_iosExposure,g_iosExposureTarget,presentFps,

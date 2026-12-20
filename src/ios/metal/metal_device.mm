@@ -1975,8 +1975,7 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
             // synchronous fallback (one build ~100ms = one 10fps frame).
             char qmap[64]; const char *qctx = "menu";
             Metal_CurrentMapAndContext(qmap, sizeof(qmap), &qctx);
-            if (!Metal_ArchiveFillActive() &&
-                (strcmp(qctx, "game") == 0 || strcmp(qmap, "frontend") == 0)) {
+            if (strcmp(qctx, "game") == 0 && !Metal_ArchiveFillActive()) {
                 s_pipeAsyncSkip202.fetch_add(1, std::memory_order_relaxed);
                 return 0;
             }
@@ -2001,24 +2000,8 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
                 "missAsync=%u,map=%s,skipForever=0,verdictSpam=0,building=firstLaunchOnly,build=243", n243, map);
         }
     }
-    // ASYNCMENU263: deepLog3 proved 301 sync pipeline misses at
-    // frontend menu entry (pipeBuildMs93, presentWait1988, FPS42)
-    // while game misses already build async. Frontend menu now
-    // uses the same bounded async lane; loading/archive-fill and
-    // every other context keep synchronous build exactly, no
-    // background map compile, first-launch building untouched.
-    const bool asyncMenu263 = strcmp(map, "frontend") == 0 &&
-                              strcmp(context, "game") != 0;
-    if ((strcmp(context, "game") != 0 && !asyncMenu263) ||
-        Metal_ArchiveFillActive())
+    if (strcmp(context, "game") != 0 || Metal_ArchiveFillActive())
         return -1;
-    if (asyncMenu263) {
-        static std::atomic<unsigned> s_asyncMenu263{0};
-        const unsigned n263 = s_asyncMenu263.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (n263 == 1 || (n263 % 100) == 0)
-            IOS_Verdict(288, "asyncMenu263", "ARMED",
-                "asyncMenu=%u,map=frontend,syncMenuCompile=0,building=firstLaunchOnly,build=263-motorfx120-issue5l-asyncMenu", n263);
-    }
     MetalPipeJob202 job;
     if (!Metal_MakePipeJob202(state, job)) {
         // Bad shader/decl: cache nil synchronously exactly as before.
