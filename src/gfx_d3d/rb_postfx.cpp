@@ -2023,8 +2023,13 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
         // dx -0.018->-0.024 (little right), dy 0->+0.030 (down).
         // Frontend GLOWSHIFT3 unchanged. Pic judges; if worse,
         // revert to dx=-0.018 dy=0 exactly, no stacking.
-        const float dx = g_iosGlowShiftOn ? -0.025f : -0.024f; // SHARE1 strings avoided, STRINGSHIFT test reverted exact
-        const float dy = g_iosGlowShiftOn ? 0.053f : 0.030f;
+        // GHOST263 (video07): frontend dx=-0.025 dy=0.053 shifted bloom
+        // copy ~61x60px at 2436x1125 = ghost/double TV menu text and
+        // red/cyan CLASSIFIED ghost. Stock zero sampling all maps.
+        // Undo exactly to -0.025/0.053 frontend, -0.024/0.030 gameplay
+        // if Hamza pic says white strings/glow worse.
+        const float dx = 0.0f; // GHOST263 build=263-motorfx120-issue5f
+        const float dy = 0.0f;
         static char s_gsMap[64] = ""; static int s_gsOn = -1;
         const char *gsMap = Dvar_GetString("mapname"); if (!gsMap) gsMap = "?";
         if (strcmp(s_gsMap, gsMap) || s_gsOn != g_iosGlowShiftOn) {
