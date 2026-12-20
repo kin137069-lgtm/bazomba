@@ -187,7 +187,7 @@ constexpr size_t kConstRingSize = 8 * 1024 * 1024;
 // old cap (~3% of worst observed avail 374 MB), likely ~2-3 MB.
 // Memory warning trims back to 300 (Metal_TrimPipelineCache).
 constexpr unsigned kPipelineCacheCap = 8192; // FPS240 gate caches whole resident map set before gameplay; 2048 evicted gate pipelines
-constexpr unsigned kPipelineCacheTrimCap = 3072; // fix321: Video_24 distinct2543, trim2048 evicted495 forcing rebuilds
+constexpr unsigned kPipelineCacheTrimCap = 2048; // glitch323: fix321 3072 undone exactly
 constexpr unsigned kSamplerCacheCap = 128;
 // D3DVERTEXTEXTURESAMPLER0..3 are stages 257..260 (D3D9 standard; the
 // null backend hardcodes NX_VTX_SAMPLER_STAGE0 = 257). The facade header
@@ -760,6 +760,7 @@ struct FlashEpisode {
     int phase = 0; // 0 ramp, 1 hold, 2 decay/spent
     unsigned consecWhite = 0, maxConsecWhite = 0, frames = 0;
     char map[64] = "?"; char ctx[16] = "?"; char readWhy[32] = "none"; char readRt[16] = "none";
+    char mat323[64] = "?"; unsigned frame323 = 0; // glitch323 logging only
 };
 FlashEpisode s_flash;
 void Metal_FlashEmitVerdict(const char *endReason) {
@@ -782,6 +783,8 @@ void Metal_FlashEmitVerdict(const char *endReason) {
         s_flash.presSamples, s_flash.presMeanFirst, s_flash.presMeanMax,
         s_flash.presJumpMax,
         endReason, s_flash.readRt, s_flash.readOk ? 1 : 0, s_flash.readWhy);
+    IOS_DiagNote("glitch323: kind=white-black-smear map=%s context=%s mat=%s cine=%d target=%.3f presented=%.3f coverage=%.3f authoredHoldMs=%.0f fullWhiteMs=%.0f presFirst=%.3f presMax=%.3f presJumpMax=%.3f maxWhiteFrac=%.3f frame=%u end=%s readRt=%s readOk=%d build=323",
+        s_flash.map, s_flash.ctx, s_flash.mat323, s_flash.cine?1:0, s_flash.target, s_flash.presented, s_flash.coverage, s_flash.authoredHoldMs, s_flash.fullWhiteMs, s_flash.presMeanFirst, s_flash.presMeanMax, s_flash.presJumpMax, s_flash.maxWhiteFrac, s_flash.frame323, endReason, s_flash.readRt, s_flash.readOk?1:0);
     s_flash = FlashEpisode();
 }
 unsigned s_replayBuildsTotal = 0; double s_replayMsTotal = 0;
@@ -7299,6 +7302,7 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
         s_flash = FlashEpisode();
         s_flash.active = true; s_flash.cine = isCine;
         s_flash.start = now; s_flash.lastUpdate = now;
+        snprintf(s_flash.mat323, sizeof(s_flash.mat323), "%s", g_metalCurrentMaterialName ? g_metalCurrentMaterialName : "?"); s_flash.frame323 = s_frameIndex;
         const char *ctx = "menu";
         Metal_CurrentMapAndContext(s_flash.map, sizeof(s_flash.map), &ctx);
         snprintf(s_flash.ctx, sizeof(s_flash.ctx), "%s", ctx);

@@ -2050,20 +2050,14 @@ void Metal_LogShaderWarnings(uint64_t hash, MetalShader *sh, const MslShaderInfo
 
 // --- ONBUILD dedup cache helpers (caller holds g_shaderMutex) -------------
 void Metal_FnCacheClearLocked(const char *why) {
-    // fix321 (Video_24 logs): memwarn evicted ALL 2048 fn entries +
-    // 495 pipelines near quit, forcing rebuild delays next map.
-    // Trim LRU to 1024 instead of wiping; RAM cap unchanged.
-    if (g_fnCache.size() <= 1024) return;
-    unsigned trimmed321 = 0;
-    while (g_fnCache.size() > 1024 && !g_fnCacheLru.empty()) {
-        const uint64_t victim = g_fnCacheLru.back();
-        g_fnCacheLru.pop_back();
-        g_fnCache.erase(victim);
-        ++g_fnCacheEvicts; ++trimmed321;
-        g_metalMemFnCacheCount.fetch_sub(1, std::memory_order_relaxed);
-    }
-    Metal_Log("fncache: fix321 memwarn trim evicted %u, %zu remain (%s; hits=%u evicts=%u)",
-              trimmed321, g_fnCache.size(), why, g_fnCacheHits, g_fnCacheEvicts);
+    // glitch323: fix321 trim undone exactly (Hamza: did not fix).
+    if (g_fnCache.empty()) return;
+    g_fnCacheEvicts += (unsigned)g_fnCache.size();
+    Metal_Log("fncache: evicted all %zu entries (%s; hits=%u evicts=%u)",
+              g_fnCache.size(), why, g_fnCacheHits, g_fnCacheEvicts);
+    g_fnCache.clear();
+    g_fnCacheLru.clear();
+    g_metalMemFnCacheCount.store(0, std::memory_order_relaxed); // P8
 }
 
 // A memory warning that arrived while the compile mutex was busy defers

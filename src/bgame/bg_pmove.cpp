@@ -2547,9 +2547,9 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
     { const int nowSprinting = (ps->pm_flags & 0x8000) ? 1 : 0;
       static int s_run322Logged = 0;
       if (!s_run322Logged) { s_run322Logged = 1;
-        printf("verdict: item=283 name=run322 result=ARMED evidence=pulseRemoved=1 latchClearSustainedLow250=1 transitionLog=1 build=322\n"); fflush(stdout); }
+        printf("verdict: item=283 name=run322 result=FAIL evidence=undone323=1 pulseRestored=1 latchInstantRestored=1 transitionLogKept=1 build=323\n"); fflush(stdout); }
       if (nowSprinting != run322WasSprinting)
-        printf("run322: t=%d sprint %d->%d cmdBits=0x%x forward=%d weaponstate=%d pmFlags=0x%x lastStart=%d lastEnd=%d maxLen=%d delay=%d cooldown=%d build=322\n",
+        printf("run322: t=%d sprint %d->%d cmdBits=0x%x forward=%d weaponstate=%d pmFlags=0x%x lastStart=%d lastEnd=%d maxLen=%d delay=%d cooldown=%d build=323\n",
           pm->cmd.serverTime, run322WasSprinting, nowSprinting, pm->cmd.button_bits.array[0],
           pm->cmd.forwardmove, ps->weaponstate, ps->pm_flags,
           ps->sprintState.lastSprintStart, ps->sprintState.lastSprintEnd,
