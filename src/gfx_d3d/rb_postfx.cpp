@@ -1508,6 +1508,26 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     // REGRESSFIX (logs-0203): grade leaked into Cuba gameplay
     // (filmsum gradeApplied=1 in cuba, green-teal pic). cs gate alone
     // matches gameplay vision. Frontend map only, hard gate.
+    // gradeRamp325 (issue5g gradeRamp263 merged onto build324): latch
+    // instantly added filmLift 0.06 mid vision-blend = visible pop.
+    // Ramp lift continuously as csMax falls 0.85->0.55 so latch moment
+    // is continuous; once latched hold full lift until leaving frontend.
+    // NOT ghost263 bloom, NOT menuLatch263, NOT precompile263 (undone).
+    if ( !g_iosGradeLatched && IOS_IsFrontendMap()
+         && viewInfo->bloom.bloomCurveBreakpoint[0] >= 1.0f )
+    {
+        float csMax = viewInfo->bloom.bloomColorScale[0];
+        if (viewInfo->bloom.bloomColorScale[1] > csMax) csMax = viewInfo->bloom.bloomColorScale[1];
+        if (viewInfo->bloom.bloomColorScale[2] > csMax) csMax = viewInfo->bloom.bloomColorScale[2];
+        if (csMax < 0.85f) {
+            float ramp = (0.85f - csMax) / 0.30f;
+            if (ramp > 1.0f) ramp = 1.0f;
+            filmLift = 0.06f * ramp;
+            static bool s_gradeRampLogged = false;
+            if ( !s_gradeRampLogged && filmLift > 0.0f ) { s_gradeRampLogged = true;
+                Com_Printf(14, "gradeRamp325: lift ramp start csMax=%.3f lift=%.4f build=325\n", csMax, filmLift); }
+        }
+    }
     if ( g_iosGradeLatched )
     {
         // ZOMCOLOUR (2026-12-12 pics/logs-1624-metal vs 1633-old):
