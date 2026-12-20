@@ -3323,9 +3323,8 @@ extern "C" unsigned Metal_PresentLag191(void)
     return c > p ? c - p : 0;
 }
 // SEQLAG counters: commit/handler sequence, coalesced gaps,
-// out-of-order handlers. Menu pace2 exact (trigger>=4 target<=3
-// bound17 frontend only); NO game pacing (pace3 added that and
-// glitches returned at start, undone).
+// out-of-order handlers. Pace263 bound lag<=2 on seq accounting
+// (issue5t); NO game pacing (pace3 added that, undone).
 static std::atomic<unsigned> s_lagSeqLastHandler{0};
 static std::atomic<unsigned> s_lagSeqHandlers{0};
 static std::atomic<unsigned> s_lagSeqCoalesced{0};
@@ -3529,50 +3528,50 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     // presentWait 511-640ms/s, corrWaitOnly=4 corrFilmOnly=0,
     // filmEn=0 gradeApplied=0 -- CPU queues stale menu frames ahead
     // of the compositor, seen as the seated-guy picture ghosting.
-    // PACE2 (issue5p, fps263 logs): pace263 lag<=2 bound50ms fixed
-    // the glitch (Hamza confirmed) but serialized the menu to
-    // frameMs=50.0 presentFps=20, pace waitMs=40.8 lag3->2, while
-    // presentWaitMs was only 0.8/s. FREEZE195: lag baseline is 3-7
-    // even healthy. So pace only when the queue is deep (lag>=4),
-    // target lag<=3, bound one vsync (17ms), then proceed anyway
-    // (non-blocking): never sleep a whole frame away. Frontend
-    // only; gameplay/loading/pool/semaphore/panel untouched.
-    // If the seated-guy glitch returns, undo pace2 exactly and
-    // restore pace263 (red line).
+    // PACE263SEQ (issue5t, seqLag logs): seqLag accounting works
+    // (coalesced=2, presentLagNow=3, no leak) but glitch back at
+    // start: lag3 is below pace2 trigger>=4 so pacing never ran,
+    // presentWaitMs5s=2191 corrWaitOnly=4. Pace2 trigger undone;
+    // pace263 exact bound restored (lag<=2, bound50ms, frontend
+    // only) -- the form Hamza confirmed fixed the seated guy.
+    // Menu20 under pace263 was leaked handler-count lag (wait40.8
+    // every frame); with seq accounting lag is true/small and a
+    // coalesced handler drains it, so no leak, no serialization.
+    // Gameplay/loading/pool/semaphore/panel untouched, no game
+    // pacing. Undo pace263seq exactly if glitch/FPS worse.
     {
         char paceMap[64]; const char *paceCtx = "";
         Metal_CurrentMapAndContext(paceMap, sizeof(paceMap), &paceCtx);
         if (paceCtx && std::strcmp(paceCtx, "menu") == 0) {
+            double paceT0 = CFAbsoluteTimeGetCurrent();
             unsigned paceLag0 = Metal_PresentLag191();
-            if (paceLag0 >= 4) {
-                double paceT0 = CFAbsoluteTimeGetCurrent();
-                while (Metal_PresentLag191() > 3 &&
-                       CFAbsoluteTimeGetCurrent() - paceT0 < 0.017) {
-                    struct timespec ts263{0, 500000};
-                    nanosleep(&ts263, nullptr);
-                }
-                static std::atomic<unsigned> s_pace2{0};
-                static std::atomic<unsigned long long> s_pace2WaitUs{0};
-                double paceWaitMs =
-                    (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0;
-                unsigned paceN =
-                    s_pace2.fetch_add(1, std::memory_order_acq_rel) + 1;
-                unsigned long long paceWaitTotUs = s_pace2WaitUs.fetch_add(
+            while (Metal_PresentLag191() > 2 &&
+                   CFAbsoluteTimeGetCurrent() - paceT0 < 0.050) {
+                struct timespec ts263{0, 500000};
+                nanosleep(&ts263, nullptr);
+            }
+            static std::atomic<unsigned> s_pace263seq{0};
+            static std::atomic<unsigned long long> s_pace263seqWaitUs{0};
+            double paceWaitMs =
+                (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0;
+            unsigned paceN =
+                s_pace263seq.fetch_add(1, std::memory_order_acq_rel) + 1;
+            unsigned long long paceWaitTotUs =
+                s_pace263seqWaitUs.fetch_add(
                     (unsigned long long)(paceWaitMs * 1000.0),
                     std::memory_order_acq_rel) +
-                    (unsigned long long)(paceWaitMs * 1000.0);
-                if ((paceN % 100) == 1) {
-                    IOS_Verdict(289, "pace2", "ARMED",
-                        "pace2=1 pace263Guarded=1 frontendOnly=1 "
-                        "lagBefore=%u lagAfter=%u waitMs=%.1f "
-                        "boundMs=17 triggerLag=4 targetLag=3 "
-                        "paceFrames=%u paceWaitTotMs=%llu "
-                        "seqLag=1 lagSeqLog=1 pace3Undone=1 gamePace=0 "
-                        "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue5s-seqLag",
-                        paceLag0, Metal_PresentLag191(), paceWaitMs,
-                        paceN, paceWaitTotUs / 1000);
-                }
+                (unsigned long long)(paceWaitMs * 1000.0);
+            if (paceLag0 > 2 && (paceN % 100) == 1) {
+                IOS_Verdict(289, "pace263seq", "ARMED",
+                    "pace263seq=1 pace263=1 seqLag=1 pace2Undone=1 "
+                    "frontendOnly=1 lagBefore=%u lagAfter=%u "
+                    "waitMs=%.1f boundMs=50 targetLag=2 "
+                    "paceFrames=%u paceWaitTotMs=%llu "
+                    "lagSeqLog=1 pace3Undone=1 gamePace=0 "
+                    "fps263Undone=1 picsGovern=1 "
+                    "build=263-motorfx120-issue5t-pace263seq",
+                    paceLag0, Metal_PresentLag191(), paceWaitMs,
+                    paceN, paceWaitTotUs / 1000);
             }
         }
     }
