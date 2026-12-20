@@ -1294,6 +1294,17 @@ std::atomic<bool> s_archiveFillActive{false};
 // compile to first pipeline use; building/fill stays eager.
 std::atomic<unsigned> s_lazyDeferred{0}, s_compiledOnUse{0}, s_eagerCompiled{0};
 std::atomic<unsigned> s_midgameBuilds{0};
+// DEEPLOG263: synchronous pipeline builds by context (menu misses
+// build on frame thread; game misses async). Logging only.
+std::atomic<unsigned> s_syncMenuBuilds263{0}, s_syncGameBuilds263{0};
+std::atomic<uint64_t> s_syncMenuBuildUs263{0};
+std::atomic<unsigned> s_syncMenuMaxMs263{0};
+extern "C" void Metal_SyncBuild263Counts(unsigned *menu, unsigned *game, double *menuMs, unsigned *menuMaxMs){
+  if(menu)*menu=s_syncMenuBuilds263.load(std::memory_order_relaxed);
+  if(game)*game=s_syncGameBuilds263.load(std::memory_order_relaxed);
+  if(menuMs)*menuMs=s_syncMenuBuildUs263.load(std::memory_order_relaxed)/1000.0;
+  if(menuMaxMs)*menuMaxMs=s_syncMenuMaxMs263.load(std::memory_order_relaxed);
+}
 // DROP245: last midgamebuild material (rare; small mutex, log only).
 static std::mutex s_lastMidMat245Mutex;
 static char s_lastMidMat245[96] = "none";
@@ -2216,6 +2227,16 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
     IOS_Crumb200(7, (int)(key & 0xffff));
     id<MTLRenderPipelineState> pipeline = Metal_BuildPipeline(state, key);
     IOS_Crumb200(8, (int)((CFAbsoluteTimeGetCurrent() - buildT0) * 1000.0));
+    { // DEEPLOG263 sync-build context counters, logging only
+      char smap[64]; const char *sctx="menu";
+      Metal_CurrentMapAndContext(smap,sizeof(smap),&sctx);
+      double sms=(CFAbsoluteTimeGetCurrent()-buildT0)*1000.0;
+      if (strcmp(sctx,"game")==0) s_syncGameBuilds263.fetch_add(1,std::memory_order_relaxed);
+      else { s_syncMenuBuilds263.fetch_add(1,std::memory_order_relaxed);
+             s_syncMenuBuildUs263.fetch_add((uint64_t)(sms*1000.0),std::memory_order_relaxed);
+             unsigned cur=(unsigned)sms, prev=s_syncMenuMaxMs263.load(std::memory_order_relaxed);
+             while(cur>prev && !s_syncMenuMaxMs263.compare_exchange_weak(prev,cur)){} }
+    }
     g_logPipeBuildUs.fetch_add(
         (uint64_t)((CFAbsoluteTimeGetCurrent() - buildT0) * 1000000.0),
         std::memory_order_relaxed);
