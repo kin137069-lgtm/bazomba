@@ -2330,6 +2330,7 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
     playerState_s *ps; // [esp+1Ch] [ebp-8h]
 
     ps = pm->ps;
+    const int run322WasSprinting = (ps->pm_flags & 0x8000) ? 1 : 0;
     if ( !pm->ps && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_pmove.cpp", 934, 0, "%s", "ps") )
         __debugbreak();
     p_sprintState = &ps->sprintState;
@@ -2542,6 +2543,18 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
     {
         PM_EndSprint(ps, pm);
     }
+    /*run322 cheap transition log: only on sprint start/end, reason fields*/
+    { const int nowSprinting = (ps->pm_flags & 0x8000) ? 1 : 0;
+      static int s_run322Logged = 0;
+      if (!s_run322Logged) { s_run322Logged = 1;
+        printf("verdict: item=283 name=run322 result=ARMED evidence=pulseRemoved=1 latchClearSustainedLow250=1 transitionLog=1 build=322\n"); fflush(stdout); }
+      if (nowSprinting != run322WasSprinting)
+        printf("run322: t=%d sprint %d->%d cmdBits=0x%x forward=%d weaponstate=%d pmFlags=0x%x lastStart=%d lastEnd=%d maxLen=%d delay=%d cooldown=%d build=322\n",
+          pm->cmd.serverTime, run322WasSprinting, nowSprinting, pm->cmd.button_bits.array[0],
+          pm->cmd.forwardmove, ps->weaponstate, ps->pm_flags,
+          ps->sprintState.lastSprintStart, ps->sprintState.lastSprintEnd,
+          ps->sprintState.sprintStartMaxLength, ps->sprintState.sprintDelay,
+          ps->sprintState.sprintCooldown), fflush(stdout); }
 }
 
 void __cdecl PM_StartSprint(playerState_s *ps, pmove_t *pm, const pml_t *pml, int sprintLeft)

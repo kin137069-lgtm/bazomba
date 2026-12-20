@@ -311,12 +311,10 @@ extern "C" int IOS_SprintHeld(void) {
     if (s_sprintLatched && !s_latchSawForward && !s_buttonRunHeld && !s_runZoneActive
         && Sys_Milliseconds() - s_sprintLatchMs > 2000)
         IOS_ClearSprintLatch("stale-no-forward");
-    /*SHARE1 RUN pulse: PM_EndSprint sets sprintButtonUpRequired while
-      bit1 held; latch never went up, so sprint never restarted (logs2051
-      kb30/cmd/forward126, sprintBit0). Drop bit1 150ms at latch+450ms
-      and every 3s after to clear it, then reassert. Latch/floor kept.*/
-    if (s_sprintLatched) { unsigned age=Sys_Milliseconds()-s_sprintLatchMs;
-      if ((age>=450&&age<600)||(age>=3450&&((age-3450)%3000)<150)) return 0; }
+    /*run322: SHARE1 pulse removed. It dropped bit1 150ms at latch+450ms
+      and every 3s, literally cutting RUN and delaying restart after
+      stamina/fire/reload ends. BUILD180 pmove clears
+      sprintButtonUpRequired at sprint start, so pulse is redundant.*/
     return (s_sprintLatched || s_buttonRunHeld || s_runZoneActive) ? 1 : 0;
 }
 extern "C" void IOS_SprintLatchInfo(unsigned *latchMs, int *latched, const char **source,
@@ -531,8 +529,20 @@ extern "C" void IOS_TouchMove(int touchId, float x, float y) {
         }
         s_rawMoveY = s_moveY;
         if (s_sprintLatched) {
-            if (s_rawMoveY >= 0.5f) s_latchSawForward = 1;
-            else if (s_latchSawForward) IOS_ClearSprintLatch("moveY<0.5");
+            /*run322: instant moveY<0.5 clear chattered (Video_24 logs:
+              36 latch clears, held 167-1218ms, steering dips cut RUN
+              then zone re-enter brought it back). Clear only on
+              sustained low forward: rawMoveY<0.35 for 250ms. Touch-up
+              and RUN-release clears unchanged.*/
+            static unsigned s_run322LowSince = 0;
+            if (s_rawMoveY >= 0.5f) { s_latchSawForward = 1; s_run322LowSince = 0; }
+            else if (s_latchSawForward && s_rawMoveY < 0.35f) {
+                if (!s_run322LowSince) s_run322LowSince = Sys_Milliseconds();
+                else if (Sys_Milliseconds() - s_run322LowSince >= 250) {
+                    s_run322LowSince = 0;
+                    IOS_ClearSprintLatch("moveY<0.35-sustained250");
+                }
+            } else s_run322LowSince = 0;
         }
         // Run zone: the move finger inside the Run button's frame holds
         // sprint (L3). Leaving the frame releases it (walk again).
