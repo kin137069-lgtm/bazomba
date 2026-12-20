@@ -3662,33 +3662,49 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     if (state->layer.maximumDrawableCount < 3)
         state->layer.maximumDrawableCount = 3;
     IOS_Crumb200(5, 0);
-    // PACE326 (pace263 proven seated-guy fix, undo5m logs + Hamza video): frontend presentLag=6,
-    // presentWait 511-640ms/s, corrWaitOnly=4 corrFilmOnly=0,
-    // filmEn=0 gradeApplied=0 -- CPU queues stale menu frames ahead
-    // of the compositor, seen as double/ghost menu text. Frontend
-    // only: bounded pace until presented lag <=2 before acquiring
-    // the next drawable. Gameplay/loading untouched, 120/60 panel
-    // pacing unchanged (bound is 50ms, sleep 0.5ms).
+    // PACE327 (pace2 proven v1.2.4, issue5p): pace263 lag<=2
+    // bound50ms fixed the seated-guy glitch (Hamza confirmed) but
+    // serialized the menu to frameMs=50.0 presentFps=20, pace wait
+    // 40.8ms lag3->2, presentWait only 0.8/s. Lag baseline is 3-7
+    // even healthy. So pace only when queue deep (lag>=4), target
+    // lag<=3, bound one vsync (17ms), then proceed anyway
+    // (non-blocking): never sleep a whole frame away. Frontend
+    // only; gameplay/loading/pool/semaphore/panel untouched.
+    // fps263 constant cache undone/absent, gradeRamp absent.
+    // If seated-guy glitch returns, undo pace327 exactly (red line).
     {
         char paceMap[64]; const char *paceCtx = "";
         Metal_CurrentMapAndContext(paceMap, sizeof(paceMap), &paceCtx);
         if (paceCtx && std::strcmp(paceCtx, "menu") == 0) {
-            double paceT0 = CFAbsoluteTimeGetCurrent();
             unsigned paceLag0 = Metal_PresentLag191();
-            while (Metal_PresentLag191() > 2 &&
-                   CFAbsoluteTimeGetCurrent() - paceT0 < 0.050) {
-                struct timespec ts326{0, 500000};
-                nanosleep(&ts326, nullptr);
-            }
-            static std::atomic<unsigned> s_pace326{0};
-            unsigned paceN = s_pace326.fetch_add(1, std::memory_order_acq_rel) + 1;
-            if (paceLag0 > 2 && (paceN % 300) == 1) {
-                IOS_Verdict(288, "pace326", "ARMED",
-                    "pace326=1 pace263Proven=1 frontendOnly=1 lagBefore=%u lagAfter=%u "
-                    "waitMs=%.1f boundMs=50 targetLag=2 picsGovern=1 "
-                    "build=326",
-                    paceLag0, Metal_PresentLag191(),
-                    (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0);
+            if (paceLag0 >= 4) {
+                double paceT0 = CFAbsoluteTimeGetCurrent();
+                while (Metal_PresentLag191() > 3 &&
+                       CFAbsoluteTimeGetCurrent() - paceT0 < 0.017) {
+                    struct timespec ts327{0, 500000};
+                    nanosleep(&ts327, nullptr);
+                }
+                static std::atomic<unsigned> s_pace327{0};
+                static std::atomic<unsigned long long> s_pace327WaitUs{0};
+                double paceWaitMs =
+                    (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0;
+                unsigned paceN =
+                    s_pace327.fetch_add(1, std::memory_order_acq_rel) + 1;
+                unsigned long long paceWaitTotUs = s_pace327WaitUs.fetch_add(
+                    (unsigned long long)(paceWaitMs * 1000.0),
+                    std::memory_order_acq_rel) +
+                    (unsigned long long)(paceWaitMs * 1000.0);
+                if ((paceN % 100) == 1) {
+                    IOS_Verdict(289, "pace327", "ARMED",
+                        "pace327=1 pace2ProvenV124=1 frontendOnly=1 "
+                        "lagBefore=%u lagAfter=%u waitMs=%.1f "
+                        "boundMs=17 triggerLag=4 targetLag=3 "
+                        "paceFrames=%u paceWaitTotMs=%llu "
+                        "fps263Absent=1 gradeRampAbsent=1 picsGovern=1 "
+                        "build=327",
+                        paceLag0, Metal_PresentLag191(), paceWaitMs,
+                        paceN, paceWaitTotUs / 1000);
+                }
             }
         }
     }
