@@ -2446,6 +2446,17 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
             unlimited_sprint = player_sprintUnlimited->current.enabled;
             if ( PM_HasUnlimitedSprintPerk(ps) )
                 unlimited_sprint = 1;
+            /*run328 (Hamza build327 logs: sprint cut exactly at
+              sprintStartMaxLength 4000/2619/1012ms while RUN held
+              forward=126 speed283->188, stamina expiry, latch still
+              held): while RUN bit+forward held, stamina never ends
+              sprint. Ending buttons still end it (fresh jump/fire/
+              reload-use/crouch-stance/lean/water/forward-low), start
+              interfering still blocks, ADS bit11 rule above kept,
+              jump bit10 untouched. Release RUN = normal stamina.*/
+            if ( pm->cmd.button_bits.testBit(1u)
+                && pm->cmd.forwardmove > player_sprintForwardMinimum->current.integer )
+                unlimited_sprint = 1;
             if ( unlimited_sprint
                 || pm->cmd.serverTime - ps->sprintState.lastSprintStart < ps->sprintState.sprintStartMaxLength )
             {
@@ -2533,6 +2544,12 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
                 {
                     p_sprintState->sprintButtonUpRequired = 0; // BUILD180
                     sprintLeft = PM_GetSprintLeft(ps, pm->cmd.serverTime);
+                    /*run328: held RUN restarts full after reload/jump/
+                      steering end, never waits recharge while finger
+                      stays on RUN. Interfering checks above unchanged.*/
+                    if ( pm->cmd.forwardmove > player_sprintForwardMinimum->current.integer
+                        && sprintLeft < BG_GetMaxSprintTime(ps) )
+                        sprintLeft = BG_GetMaxSprintTime(ps);
                     if ( (float)sprintLeft > (float)(player_sprintMinTime->current.value * 1000.0) )
                         PM_StartSprint(ps, pm, pml, sprintLeft);
                 }
@@ -2547,9 +2564,10 @@ void __cdecl PM_UpdateSprint(pmove_t *pm, const pml_t *pml)
     { const int nowSprinting = (ps->pm_flags & 0x8000) ? 1 : 0;
       static int s_run322Logged = 0;
       if (!s_run322Logged) { s_run322Logged = 1;
-        printf("verdict: item=283 name=run322 result=FAIL evidence=undone323=1 pulseRestored=1 latchInstantRestored=1 transitionLogKept=1 build=323\n"); fflush(stdout); }
+        printf("verdict: item=283 name=run322 result=FAIL evidence=undone323=1 pulseRestored=1 latchInstantRestored=1 transitionLogKept=1 build=323\n");
+        printf("verdict: item=290 name=run328 result=ARMED evidence=staminaExpiryProven327=1 maxLen4000_2619_1012CutWhileHeld=1 unlimitedWhileRunBitForward=1 refillOnHeldRestart=1 buttonOwnerReleaseOnly=1 pulseSkippedButtonHeld=1 endingButtonsKept=1 reloadJumpCrouchAimGuarded=1 zoneLatchCubaKept=1 build=328\n"); fflush(stdout); }
       if (nowSprinting != run322WasSprinting)
-        printf("run322: t=%d sprint %d->%d cmdBits=0x%x forward=%d weaponstate=%d pmFlags=0x%x lastStart=%d lastEnd=%d maxLen=%d delay=%d cooldown=%d build=323\n",
+        printf("run322: t=%d sprint %d->%d cmdBits=0x%x forward=%d weaponstate=%d pmFlags=0x%x lastStart=%d lastEnd=%d maxLen=%d delay=%d cooldown=%d build=328\n",
           pm->cmd.serverTime, run322WasSprinting, nowSprinting, pm->cmd.button_bits.array[0],
           pm->cmd.forwardmove, ps->weaponstate, ps->pm_flags,
           ps->sprintState.lastSprintStart, ps->sprintState.lastSprintEnd,

@@ -3704,6 +3704,16 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "build=327",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
+                    /*glitch328 cheap: lag still >=8 after bound17 pace
+                      (327 logs lag15-16 frontend) correlates glitch
+                      with undrained present queue. Logging only.*/
+                    if (Metal_PresentLag191() >= 8)
+                        IOS_Verdict(291, "glitch328", "ARMED",
+                            "glitch328=1 loggingOnly=1 map=%s lagBefore=%u "
+                            "lagAfter=%u waitMs=%.1f paceFrames=%u "
+                            "pace327Kept=1 causeUnprovenNoGuess=1 build=328",
+                            paceMap, paceLag0, Metal_PresentLag191(),
+                            paceWaitMs, paceN);
                 }
             }
         }
