@@ -1197,6 +1197,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(280, "fix319", "ARMED", "compileLane4=1 userInitiatedQoS=1 pipeAsyncSkip=%u maxPend=%u maxConc=%u fillFirstLaunchKept=1 censusRemovedKept=1 qualityCut=0 build=319", pipeSkip202, maxPend203, maxConc203);
         IOS_Verdict(281, "fix320", "ARMED", "inactivePace100ms=1 was16msRendered56Presented0=1 fix319KeptMedian37p9=1 censusRemovedKept=1 motor306Kept=1 fps120Kept=1 qualityCut=0 build=320");
         IOS_Verdict(282, "fix321", "FAIL", "undone323=1 fncacheClearAllRestored=1 pipeTrim2048Restored=1 identityLogKept=1 build=323");
+        IOS_Verdict(286, "fix324", "ARMED", "allFixes=1 ramgate263predFix=1 expSnap263=1 ghost263Undone=1 menuLatch263Undone=1 precompile263Undone=1 fix321fncacheAbsent=1 fix322runAbsent=1 glitch323LoggingKept=1 merge316fps120=1 fix317=1 fix318=1 fix319lane4=1 fix320pace100ms=1 zombie261Guarded=1 censusRemoved=1 qualityCut=0 build=324");
         IOS_Verdict(284, "glitch323", "ARMED", "loggingOnly=1 behaviorChange=0 undo321_322=1 whiteBlackSmearMatAuthoredDrawableRunReason=1 texDeltas0Video25=1 censusRemovedKept=1 motor306Kept=1 fps120Kept=1 qualityCut=0 build=323");
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }
@@ -1589,7 +1590,7 @@ void IOS_DiagTick(void) {
         // log317: cheap coalesced delay/white/launch summary, 1/30s.
         char mb[64]="?"; const char *cx="menu"; Metal_CurrentMapAndContext(mb,sizeof(mb),&cx);
         int thermal=(int)[NSProcessInfo processInfo].thermalState;
-        IOS_DiagNote("log317: glitch323 build323=1 map=%s context=%s thermal=%d footprintMB=%llu availMB=%llu logLinesPerSec=%.1f nc262Gated=%u fix319Lane4=1 fix320Pace100ms=1 undo321_322=1 whiteEpisodesLogged=glitch323 launchLog=launch317 dropLog=dropcause245 build=323",
+        IOS_DiagNote("log317: glitch323 build323=1 map=%s context=%s thermal=%d footprintMB=%llu availMB=%llu logLinesPerSec=%.1f nc262Gated=%u fix319Lane4=1 fix320Pace100ms=1 undo321_322=1 whiteEpisodesLogged=glitch323 launchLog=launch317 dropLog=dropcause245 build=324",
             mb, cx, thermal,
             (unsigned long long)s_lastFootprintMB,
             (unsigned long long)s_lastAvailMB,

@@ -1658,14 +1658,14 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             if (fpBefore >= 1400 || ramGateOverBudget) {
                 unsigned long long availMB =
                     (unsigned long long)(os_proc_available_memory() >> 20);
-                Metal_Log("ramgate263: prior archive load gated reason=%s deviceRamMB=%llu largeRam=%d footprintMB=%llu availMB=%llu cumExpansionMB=%llu predictedMB=%llu budgetMB=%llu loaded=%zu skipped=%zu capMB=2300 build=263-motorfx120-issue5b",
+                Metal_Log("ramgate263: prior archive load gated reason=%s deviceRamMB=%llu largeRam=%d footprintMB=%llu availMB=%llu cumExpansionMB=%llu predictedMB=%llu budgetMB=%llu loaded=%zu skipped=%zu capMB=2300 build=324",
                           fpBefore >= 1400 ? "footprint1400" : "budget-scaled",
                           ramGateDeviceMB, ramGateDeviceMB >= 6000 ? 1 : 0,
                           fpBefore, availMB, g_archiveExpansionMB, predictedMB,
                           ramGateBudgetMB,
                           g_priorSessionArchives.size(), ents.size() - i);
-                IOS_Verdict(280, "ramgate263", "ARMED",
-                            "gate=1,reason=%s,tier=%s,deviceRamMB=%llu,largeRam=%d,footprintMB=%llu,availMB=%llu,cumExpansionMB=%llu,predictedMB=%llu,predFix=1,predCapMB=128,priorDeltaMB=%llu,priorBytes=%lld,budgetMB=%llu,loadedPriors=%zu,skippedPriors=%zu,capMB=2300,fixClaimed=0,build=263-motorfx120-issue5b",
+                IOS_Verdict(285, "ramgate263", "ARMED",
+                            "gate=1,reason=%s,tier=%s,deviceRamMB=%llu,largeRam=%d,footprintMB=%llu,availMB=%llu,cumExpansionMB=%llu,predictedMB=%llu,predFix=1,predCapMB=128,priorDeltaMB=%llu,priorBytes=%lld,budgetMB=%llu,loadedPriors=%zu,skippedPriors=%zu,capMB=2300,fixClaimed=0,build=324",
                             fpBefore >= 1400 ? "footprint1400" : "budget-scaled",
                             ramGateTier, ramGateDeviceMB, ramGateDeviceMB >= 6000 ? 1 : 0,
                             fpBefore, availMB, g_archiveExpansionMB, predictedMB,
@@ -1726,8 +1726,8 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
         { // RAMGATE263 summary: gate outcome every launch
             unsigned long long devMB =
                 (unsigned long long)([[NSProcessInfo processInfo] physicalMemory] >> 20);
-            IOS_Verdict(280, "ramgate263", "ARMED",
-                        "gate=summary,tier=%s,deviceRamMB=%llu,largeRam=%d,budgetMB=%llu,cumExpansionMB=%llu,predFix=1,priorDeltaMB=%llu,priorBytes=%lld,loadedPriors=%zu,totalPriors=%zu,loadedBytes=%lld,footprintMB=%llu,availMB=%llu,capMB=2300,fixClaimed=0,build=263-motorfx120-issue5b",
+            IOS_Verdict(285, "ramgate263", "ARMED",
+                        "gate=summary,tier=%s,deviceRamMB=%llu,largeRam=%d,budgetMB=%llu,cumExpansionMB=%llu,predFix=1,priorDeltaMB=%llu,priorBytes=%lld,loadedPriors=%zu,totalPriors=%zu,loadedBytes=%lld,footprintMB=%llu,availMB=%llu,capMB=2300,fixClaimed=0,build=324",
                         devMB >= 8000 ? "high" : (devMB >= 5000 ? "mid" : "low"),
                         devMB, devMB >= 6000 ? 1 : 0,
                         devMB / 16 < kRamCap2300ArchiveBudgetMB ? kRamCap2300ArchiveBudgetMB
