@@ -3499,6 +3499,36 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     if (state->layer.maximumDrawableCount < 3)
         state->layer.maximumDrawableCount = 3;
     IOS_Crumb200(5, 0);
+    // PACE263 (undo5m logs + Hamza video): frontend presentLag=6,
+    // presentWait 511-640ms/s, corrWaitOnly=4 corrFilmOnly=0,
+    // filmEn=0 gradeApplied=0 -- CPU queues stale menu frames ahead
+    // of the compositor, seen as double/ghost menu text. Frontend
+    // only: bounded pace until presented lag <=2 before acquiring
+    // the next drawable. Gameplay/loading untouched, 120/60 panel
+    // pacing unchanged (bound is 50ms, sleep 0.5ms).
+    {
+        char paceMap[64]; const char *paceCtx = "";
+        Metal_CurrentMapAndContext(paceMap, sizeof(paceMap), &paceCtx);
+        if (paceCtx && std::strcmp(paceCtx, "menu") == 0) {
+            double paceT0 = CFAbsoluteTimeGetCurrent();
+            unsigned paceLag0 = Metal_PresentLag191();
+            while (Metal_PresentLag191() > 2 &&
+                   CFAbsoluteTimeGetCurrent() - paceT0 < 0.050) {
+                struct timespec ts263{0, 500000};
+                nanosleep(&ts263, nullptr);
+            }
+            static std::atomic<unsigned> s_pace263{0};
+            unsigned paceN = s_pace263.fetch_add(1, std::memory_order_acq_rel) + 1;
+            if (paceLag0 > 2 && (paceN % 300) == 1) {
+                IOS_Verdict(289, "pace263", "ARMED",
+                    "pace263=1 frontendOnly=1 lagBefore=%u lagAfter=%u "
+                    "waitMs=%.1f boundMs=50 targetLag=2 picsGovern=1 "
+                    "build=263-motorfx120-issue5n-pace263",
+                    paceLag0, Metal_PresentLag191(),
+                    (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0);
+            }
+        }
+    }
     Metal_Stage194(3); Metal_WaitForFrameSlot(state); Metal_Stage194(4);
     IOS_Crumb200(6, 0); IOS_Crumb200(3, 0);
     // 1FPS proof (FINDINGS-20261211-1fps-stall): time drawable acquisition;
