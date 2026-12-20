@@ -3310,19 +3310,22 @@ extern "C" double Metal_PresentStale195(void){
     double t=s_lastPresented195.load(std::memory_order_acquire);
     return t>0 ? CFAbsoluteTimeGetCurrent()-t : 0;
 }
+// SEQLAG (issue5s): lag is commits minus last presented SEQUENCE,
+// not handler count. Undo5q logs: lag235, coalesced233, maxGap140,
+// pace waited 17ms every menu frame. A later handler proves earlier
+// presents were coalesced/taken. s_presentedFrames stays handler
+// count exact for present FPS; only lag accounting changes.
+static std::atomic<unsigned> s_presentedSeq191{0};
 extern "C" unsigned Metal_PresentLag191(void)
 {
     unsigned c = s_presentCommits191.load(std::memory_order_acquire);
-    unsigned p = s_presentedFrames.load(std::memory_order_acquire);
+    unsigned p = s_presentedSeq191.load(std::memory_order_acquire);
     return c > p ? c - p : 0;
 }
-// LAGSEQLOG (issue5r-undo5q, logging only): pace3 sequence
-// accounting made glitches return at start (presentWait3754
-// corrWaitOnly5), so it is undone exactly and pace2 behaviour
-// restored. These counters only observe the sequence: commit
-// seq, handler seq, coalesced gaps, out-of-order handlers.
-// Presented count still increments by one per handler exactly
-// as pace2; no pacing, present, or visual behaviour changes.
+// SEQLAG counters: commit/handler sequence, coalesced gaps,
+// out-of-order handlers. Menu pace2 exact (trigger>=4 target<=3
+// bound17 frontend only); NO game pacing (pace3 added that and
+// glitches returned at start, undone).
 static std::atomic<unsigned> s_lagSeqLastHandler{0};
 static std::atomic<unsigned> s_lagSeqHandlers{0};
 static std::atomic<unsigned> s_lagSeqCoalesced{0};
@@ -3564,9 +3567,9 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "lagBefore=%u lagAfter=%u waitMs=%.1f "
                         "boundMs=17 triggerLag=4 targetLag=3 "
                         "paceFrames=%u paceWaitTotMs=%llu "
-                        "lagSeqLog=1 pace3Undone=1 "
+                        "seqLag=1 lagSeqLog=1 pace3Undone=1 gamePace=0 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue5r-undo5q",
+                        "build=263-motorfx120-issue5s-seqLag",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -5470,7 +5473,12 @@ extern "C" void Metal_Drop203Counts(unsigned *total, unsigned *coalesced) {
 }
 void Metal_NoteFramePresentedSeq(unsigned seq)
 {
-    // LAGSEQLOG only: record gap, then pace2 counting exactly.
+    // SEQLAG: advance presented sequence to this handler's seq.
+    unsigned curSeq = s_presentedSeq191.load(std::memory_order_acquire);
+    while (seq > curSeq &&
+           !s_presentedSeq191.compare_exchange_weak(curSeq, seq,
+               std::memory_order_acq_rel)) {
+    }
     unsigned prev = s_lagSeqLastHandler.load(std::memory_order_acquire);
     while (seq > prev &&
            !s_lagSeqLastHandler.compare_exchange_weak(prev, seq,
