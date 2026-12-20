@@ -139,6 +139,7 @@ extern "C" void IOS_Crumb200(int,int);
 #include <cstring>
 #include <list>
 #include <malloc/malloc.h> // RAMCAP2300 relief after prior-archive release
+#include <os/proc.h> // RAMGATE263 availMB in gate verdict
 #include <map>
 #include <mutex>
 #include <set>
@@ -1610,13 +1611,52 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
             // shaders when footprint is low. Allow past budget
             // while footprint <1200MB; cap2300 + fp1400 hard gate
             // unchanged, A14 frontend protection kept.
-            if ((g_archiveExpansionMB + predictedMB > kRamCap2300ArchiveBudgetMB &&
-                 fpBefore >= 1200) ||
-                fpBefore >= 1400) {
-                Metal_Log("ramcap2300: prior archive load gated footprintMB=%llu cumExpansionMB=%llu predictedMB=%llu budgetMB=%llu loaded=%zu remaining=%zu capMB=2300 build=258",
-                          fpBefore, g_archiveExpansionMB, predictedMB,
-                          kRamCap2300ArchiveBudgetMB,
+            // RAMGATE263 (issue #5, Davechipchrome iPhone 12 A14
+            // 3.6GB, build318/v1.2.2): that allowance is NOT safe
+            // on low-RAM phones — 19 priors expanded cumExpansion
+            // 1194-1224MB past budget320, footprint 1356MB before
+            // map load, foreground jetsam Moon/Kino peak
+            // 2030-2088MB avail 9-67MB, fx guard held, no assert.
+            // Gate past-budget allowance by device headroom: only
+            // ramMB>=6000 may pass budget while footprint<1200;
+            // <=4GB devices enforce measured budget320 strictly,
+            // predicted from previous load's delta, checked BEFORE
+            // each prior. Files stay on disk, source/journal cover
+            // misses, building never skipped, cap2300 unchanged.
+            // Universal scaled budget for every phone, not one
+            // reporter: measured expansion budget = deviceRam/16
+            // clamped 320..1280MB (4GB->320 strict, 6GB->384,
+            // 8GB->512, 11GB->720 keeps priors+120 benefit),
+            // enforced measured for all tiers, fp1400 hard gate
+            // for all. Lazy-archive phones (Hamza A13 delta~0)
+            // load every prior exactly as before, FPS unchanged,
+            // no quality cut for anyone.
+            static const unsigned long long ramGateDeviceMB =
+                (unsigned long long)([[NSProcessInfo processInfo] physicalMemory] >> 20);
+            static const unsigned long long ramGateBudgetMB =
+                ramGateDeviceMB / 16 < kRamCap2300ArchiveBudgetMB
+                    ? kRamCap2300ArchiveBudgetMB
+                    : (ramGateDeviceMB / 16 > 1280 ? 1280 : ramGateDeviceMB / 16);
+            const char *ramGateTier = ramGateDeviceMB >= 8000 ? "high" :
+                                      (ramGateDeviceMB >= 5000 ? "mid" : "low");
+            const bool ramGateOverBudget =
+                g_archiveExpansionMB + predictedMB > ramGateBudgetMB;
+            if (fpBefore >= 1400 || ramGateOverBudget) {
+                unsigned long long availMB =
+                    (unsigned long long)(os_proc_available_memory() >> 20);
+                Metal_Log("ramgate263: prior archive load gated reason=%s deviceRamMB=%llu largeRam=%d footprintMB=%llu availMB=%llu cumExpansionMB=%llu predictedMB=%llu budgetMB=%llu loaded=%zu skipped=%zu capMB=2300 build=263-motorfx120-issue5",
+                          fpBefore >= 1400 ? "footprint1400" : "budget-scaled",
+                          ramGateDeviceMB, ramGateDeviceMB >= 6000 ? 1 : 0,
+                          fpBefore, availMB, g_archiveExpansionMB, predictedMB,
+                          ramGateBudgetMB,
                           g_priorSessionArchives.size(), ents.size() - i);
+                IOS_Verdict(280, "ramgate263", "ARMED",
+                            "gate=1,reason=%s,tier=%s,deviceRamMB=%llu,largeRam=%d,footprintMB=%llu,availMB=%llu,cumExpansionMB=%llu,predictedMB=%llu,budgetMB=%llu,loadedPriors=%zu,skippedPriors=%zu,capMB=2300,fixClaimed=0,build=263-motorfx120-issue5",
+                            fpBefore >= 1400 ? "footprint1400" : "budget-scaled",
+                            ramGateTier, ramGateDeviceMB, ramGateDeviceMB >= 6000 ? 1 : 0,
+                            fpBefore, availMB, g_archiveExpansionMB, predictedMB,
+                            ramGateBudgetMB,
+                            g_priorSessionArchives.size(), ents.size() - i);
                 break;
             }
             // BLACKARCHIVE quarantine marker (see above): if this
@@ -1666,6 +1706,20 @@ id<MTLBinaryArchive> Metal_GetSessionArchive(id<MTLDevice> device) {
                     kRamCap2300ArchiveBudgetMB, g_archiveExpansionMB,
                     g_priorSessionArchives.size(), totalBytes,
                     IOS_RamCapCleanNow("archive-load"));
+        { // RAMGATE263 summary: gate outcome every launch
+            unsigned long long devMB =
+                (unsigned long long)([[NSProcessInfo processInfo] physicalMemory] >> 20);
+            IOS_Verdict(280, "ramgate263", "ARMED",
+                        "gate=summary,tier=%s,deviceRamMB=%llu,largeRam=%d,budgetMB=%llu,cumExpansionMB=%llu,loadedPriors=%zu,totalPriors=%zu,loadedBytes=%lld,footprintMB=%llu,availMB=%llu,capMB=2300,fixClaimed=0,build=263-motorfx120-issue5",
+                        devMB >= 8000 ? "high" : (devMB >= 5000 ? "mid" : "low"),
+                        devMB, devMB >= 6000 ? 1 : 0,
+                        devMB / 16 < kRamCap2300ArchiveBudgetMB ? kRamCap2300ArchiveBudgetMB
+                            : (devMB / 16 > 1280 ? 1280 : devMB / 16),
+                        g_archiveExpansionMB,
+                        g_priorSessionArchives.size(), ents.size(), totalBytes,
+                        IOS_RamCapCleanNow("archive-load"),
+                        (unsigned long long)(os_proc_available_memory() >> 20));
+        }
         { // FIXALL item8 prev-launch identity verdict
             char mp[1200]; snprintf(mp,sizeof(mp),"%s/session-archive-marker.txt",dir);
             FILE *mf=fopen(mp,"rb"); char prevName[256]={0}; long long prevBytes=0; unsigned prevAdds=0;
