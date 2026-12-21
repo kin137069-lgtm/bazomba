@@ -460,71 +460,10 @@ unsigned s_upScratchCap = 0; // bytes
 
 // Pending Clear() — applied by the next BeginRenderPass whose targets
 // match the ones recorded here, or by Present if no draw follows.
-// clearQ263 (issue5w): pending clears queue PER RT. rtClear263 logs
-// refuted the DS-mismatch theory (dsMismatch=0 colorOnly=0) but proved
-// the single slot overwrites: overwritten=1580 in 63s, consumed=22800.
-// A Clear() for RT-A issued before RT-B's pass consumed its clear was
-// dropped, leaving A's stale contents to reappear after a delay (the
-// seated-guy glitch gone first, back with time). Each queued entry
-// holds refs; consumption keeps the exact pre-rtClear RT+DS match.
-// A re-Clear of the same RT+DS before any draw replaces that entry
-// (latest clear wins, nothing drawn between, no loss). Overflow drops
-// the oldest entry and counts it; maxDepth proves the bound holds.
-struct MetalPendingClear {
-    MetalClearParams params;
-    IDirect3DSurface9 *rt = nullptr;
-    IDirect3DSurface9 *ds = nullptr;
-};
-constexpr int kPendingClearCap = 128;
-MetalPendingClear s_pendingClears[kPendingClearCap];
-int s_pendingClearCount = 0;
-std::atomic<unsigned> s_clearQQueued{0};
-std::atomic<unsigned> s_clearQConsumed{0};
-std::atomic<unsigned> s_clearQPresentApplied{0};
-std::atomic<unsigned> s_clearQSameRtReplaced{0};
-std::atomic<unsigned> s_clearQOverflowDropped{0};
-std::atomic<unsigned> s_clearQMaxDepth{0};
-void Metal_ClearQ263Log(const char *site)
-{
-    unsigned consumed = s_clearQConsumed.load(std::memory_order_relaxed);
-    if (!(consumed == 1 || (consumed % 600) == 0))
-        return;
-    IOS_Verdict(290, "clearQ263", "ARMED",
-        "clearQ263=1 site=%s queued=%u consumed=%u presentApplied=%u "
-        "sameRtReplaced=%u overflowDropped=%u maxDepth=%u depthNow=%d "
-        "perRtQueue=1 rtClearUndone=1 guyvis263=1 pace2=1 "
-        "build=263-motorfx120-issue5w-clearQ",
-        site,
-        s_clearQQueued.load(std::memory_order_relaxed), consumed,
-        s_clearQPresentApplied.load(std::memory_order_relaxed),
-        s_clearQSameRtReplaced.load(std::memory_order_relaxed),
-        s_clearQOverflowDropped.load(std::memory_order_relaxed),
-        s_clearQMaxDepth.load(std::memory_order_relaxed),
-        s_pendingClearCount);
-}
-int Metal_PendingClearFind(IDirect3DSurface9 *rt, IDirect3DSurface9 *ds)
-{
-    if (rt == nullptr)
-        return -1;
-    for (int i = 0; i < s_pendingClearCount; ++i)
-        if (s_pendingClears[i].rt == rt && s_pendingClears[i].ds == ds)
-            return i;
-    return -1;
-}
-void Metal_PendingClearRemoveAt(int idx)
-{
-    IDirect3DSurface9 *rt = s_pendingClears[idx].rt;
-    IDirect3DSurface9 *ds = s_pendingClears[idx].ds;
-    for (int i = idx + 1; i < s_pendingClearCount; ++i)
-        s_pendingClears[i - 1] = s_pendingClears[i];
-    --s_pendingClearCount;
-    s_pendingClears[s_pendingClearCount].rt = nullptr;
-    s_pendingClears[s_pendingClearCount].ds = nullptr;
-    if (rt)
-        rt->Release();
-    if (ds)
-        ds->Release();
-}
+bool s_pendingClearValid = false;
+MetalClearParams s_pendingClearParams;
+IDirect3DSurface9 *s_pendingClearRT = nullptr;
+IDirect3DSurface9 *s_pendingClearDS = nullptr;
 
 // BOUNDFIX (FINDINGS-20261211-1332 §6 + 1602 §2.2): every facade-pointer
 // bound-state slot holds an owning ref (AddRef on bind, Release on
@@ -561,8 +500,15 @@ void Metal_BindSlot(T *&slot, T *next)
 // Reset and Clear-overwrite call it for the replaced pair.
 void Metal_ClearPendingClear()
 {
-    while (s_pendingClearCount > 0)
-        Metal_PendingClearRemoveAt(0);
+    IDirect3DSurface9 *rt = s_pendingClearRT;
+    IDirect3DSurface9 *ds = s_pendingClearDS;
+    s_pendingClearValid = false;
+    s_pendingClearRT = nullptr;
+    s_pendingClearDS = nullptr;
+    if (rt)
+        rt->Release();
+    if (ds)
+        ds->Release();
 }
 
 // Frame bookkeeping (diag log every 60 frames).
@@ -3620,7 +3566,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "paceFrames=%u paceWaitTotMs=%llu "
                         "lagSeqLog=1 pace3Undone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue5w-clearQ",
+                        "build=263-motorfx120-issue5u-undo5t-guyvis",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -3758,23 +3704,21 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
     // and the line survives. Require a non-null stored RT; genuine
     // backbuffer clears issued with null RT are still covered because
     // the synthesis fires black (SCR_ClearScreen is black).
-    int presentClearIdx = Metal_PendingClearFind(state->renderTarget,
-                                                  state->depthStencil);
-    if (presentClearIdx >= 0) {
-        MetalClearParams params = s_pendingClears[presentClearIdx].params;
+    if (s_pendingClearValid && s_pendingClearRT != nullptr &&
+        s_pendingClearRT == state->renderTarget &&
+        s_pendingClearDS == state->depthStencil) {
+        MetalClearParams params = s_pendingClearParams;
         MetalSurface *bb = Metal_BackbufferSurface(state);
         if (!state->renderTarget ||
             (state->renderTarget && Metal_Unwrap<MetalSurface>(state->renderTarget) == bb)) {
             if (!Metal_EnsureDrawableTexture(state)) {
-                Metal_PendingClearRemoveAt(presentClearIdx);
+                Metal_ClearPendingClear(); // BOUNDFIX: dropped clear drops refs
                 return;
             }
         }
         Metal_BeginRenderPass(state, &params);
         Metal_EndRenderPass(state);
-        Metal_PendingClearRemoveAt(presentClearIdx);
-        s_clearQConsumed.fetch_add(1, std::memory_order_relaxed);
-        Metal_ClearQ263Log("present");
+        Metal_ClearPendingClear(); // BOUNDFIX: release after Begin+End
         s_frameHadPass = true;
         return;
     }
@@ -3785,28 +3729,23 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
     // backbuffer would otherwise leave the scene RT's last row/col
     // stale (the bottom line). Temporarily switch to the stored RT/DS,
     // begin+end a pass, restore.
-    // clearQ263: apply EVERY queued clear to its stored RT/DS, oldest
-    // first, so no RT clear is stranded past Present.
-    while (s_pendingClearCount > 0) {
-        MetalPendingClear entry = s_pendingClears[0];
-        if (entry.rt == nullptr) {
-            Metal_PendingClearRemoveAt(0); // ambiguous null RT: drop
-            continue;
-        }
-        MetalClearParams params = entry.params;
+    if (s_pendingClearValid && s_pendingClearRT != nullptr) {
+        MetalClearParams params = s_pendingClearParams;
         IDirect3DSurface9 *savedRT = state->renderTarget;
         IDirect3DSurface9 *savedDS = state->depthStencil;
-        state->renderTarget = entry.rt;
-        state->depthStencil = entry.ds;
+        // BOUNDFIX (1602 §2.2c): direct swap, NOT BindSlot — the slot
+        // refs stay with savedRT/savedDS; the pending-clear refs cover
+        // the temporary targets until released after Begin+End below.
+        state->renderTarget = s_pendingClearRT;
+        state->depthStencil = s_pendingClearDS;
         Metal_BeginRenderPass(state, &params);
         Metal_EndRenderPass(state);
         state->renderTarget = savedRT;
         state->depthStencil = savedDS;
-        Metal_PendingClearRemoveAt(0);
-        s_clearQConsumed.fetch_add(1, std::memory_order_relaxed);
-        s_clearQPresentApplied.fetch_add(1, std::memory_order_relaxed);
-        Metal_ClearQ263Log("presentStored");
+        Metal_ClearPendingClear();
         s_frameHadPass = true;
+        // Fall through: the black-drawable synthesis below still runs if
+        // no backbuffer pass happened this frame.
     }
     // Build Q (linefix3): gate on the BACKBUFFER pass, not any pass.
     // s_frameHadPass is set by any pass including offscreen ones, so on
@@ -4627,7 +4566,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                       state ? state->backBufferWidth : 0, state ? state->backBufferHeight : 0,
                       layerW, layerH, layerScale,
                       s_lastHalfPixelX, s_lastHalfPixelY,
-                      s_frameDraws, (int)s_frameHadPass, (int)s_frameHadBackbufferPass, (s_pendingClearCount > 0 ? 1 : 0),
+                      s_frameDraws, (int)s_frameHadPass, (int)s_frameHadBackbufferPass, (int)s_pendingClearValid,
                       state ? (int)state->scissor.left : 0, state ? (int)state->scissor.top : 0,
                       state ? (int)(state->scissor.right - state->scissor.left) : 0,
                       state ? (int)(state->scissor.bottom - state->scissor.top) : 0);
@@ -5437,7 +5376,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     s_snapBB = s_frameDrawsBackbuffer;
     s_snapOff = s_frameDrawsOffscreen;
     s_snapHadBBPass = s_frameHadBackbufferPass ? 1 : 0;
-    s_snapPendClear = s_pendingClearCount > 0 ? 1 : 0;
+    s_snapPendClear = s_pendingClearValid ? 1 : 0;
     s_snapMainViewDraws = s_frameMainViewDraws;
     s_snapMissileViewDraws = s_frameMissileViewDraws;
     s_snapPostfxDraws = s_framePostfxDraws;
@@ -5877,8 +5816,9 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
         if (!curColor && state->drawable)
             curColor = state->drawable.texture;
         id<MTLTexture> curDepth = curDS ? curDS->tex : nil;
-        bool pendingClearHere = Metal_PendingClearFind(
-            state->renderTarget, state->depthStencil) >= 0;
+        bool pendingClearHere = s_pendingClearValid &&
+            s_pendingClearRT == state->renderTarget &&
+            s_pendingClearDS == state->depthStencil;
         if (!pendingClearHere &&
             state->encoderRT == state->renderTarget &&
             state->encoderDS == state->depthStencil &&
@@ -5922,21 +5862,20 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
     // ambiguous and must not match (the backbuffer's renderTarget is
     // also null, so null == null would apply a scene-RT clear to the
     // backbuffer pass and suppress the black synthesis).
-    int pendingIdx = Metal_PendingClearFind(state->renderTarget,
-                                             state->depthStencil);
-    if (pendingIdx >= 0) {
-        params = s_pendingClears[pendingIdx].params;
+    bool pendingMatched = false;
+    if (s_pendingClearValid && s_pendingClearRT != nullptr &&
+        s_pendingClearRT == state->renderTarget &&
+        s_pendingClearDS == state->depthStencil) {
+        params = s_pendingClearParams;
         clear = &params;
+        pendingMatched = true;
     }
     Metal_BeginRenderPass(state, clear);
     // BOUNDFIX: release only now — Begin has taken the attachment
     // textures into the descriptor (or failed trying; clear is spent
     // either way, matching the old valid=false-before-Begin drop).
-    if (pendingIdx >= 0) {
-        Metal_PendingClearRemoveAt(pendingIdx);
-        s_clearQConsumed.fetch_add(1, std::memory_order_relaxed);
-        Metal_ClearQ263Log("ensurePass");
-    }
+    if (pendingMatched)
+        Metal_ClearPendingClear();
     if (!state->encoder)
         return false;
     s_frameHadPass = true;
@@ -6839,45 +6778,29 @@ HRESULT IDirect3DDevice9::Clear(DWORD count, const D3DRECT *rects, DWORD flags, 
     // the ones current here (see Metal_EnsureRenderPass); if no draw
     // follows before Present, Present applies it. The current encoder
     // is ended so the next pass starts clean.
-    MetalClearParams clearParams;
-    clearParams.clearColor = (flags & D3DCLEAR_TARGET) != 0;
-    clearParams.clearColorValue[0] = ((color >> 16) & 0xFF) / 255.0f; // R
-    clearParams.clearColorValue[1] = ((color >> 8) & 0xFF) / 255.0f;  // G
-    clearParams.clearColorValue[2] = (color & 0xFF) / 255.0f;         // B
-    clearParams.clearColorValue[3] = ((color >> 24) & 0xFF) / 255.0f; // A
-    clearParams.clearDepth = (flags & D3DCLEAR_ZBUFFER) != 0;
-    clearParams.clearDepthValue = z;
-    clearParams.clearStencil = (flags & D3DCLEAR_STENCIL) != 0;
-    clearParams.clearStencilValue = stencil;
-    // clearQ263: queue per RT instead of overwriting the single slot.
+    s_pendingClearParams.clearColor = (flags & D3DCLEAR_TARGET) != 0;
+    s_pendingClearParams.clearColorValue[0] = ((color >> 16) & 0xFF) / 255.0f; // R
+    s_pendingClearParams.clearColorValue[1] = ((color >> 8) & 0xFF) / 255.0f;  // G
+    s_pendingClearParams.clearColorValue[2] = (color & 0xFF) / 255.0f;         // B
+    s_pendingClearParams.clearColorValue[3] = ((color >> 24) & 0xFF) / 255.0f; // A
+    s_pendingClearParams.clearDepth = (flags & D3DCLEAR_ZBUFFER) != 0;
+    s_pendingClearParams.clearDepthValue = z;
+    s_pendingClearParams.clearStencil = (flags & D3DCLEAR_STENCIL) != 0;
+    s_pendingClearParams.clearStencilValue = stencil;
+    // BOUNDFIX: pending pair holds refs. AddRef the new pair BEFORE
+    // releasing the replaced unconsumed pair (same-pointer re-Clear
+    // must not transiently drop to the slot ref alone... it would be
+    // safe, but this order is safe unconditionally).
     IDirect3DSurface9 *newRT = state->renderTarget;
     IDirect3DSurface9 *newDS = state->depthStencil;
-    int existing = Metal_PendingClearFind(newRT, newDS);
-    if (existing >= 0) {
-        // Same RT+DS re-clear before any draw: latest wins, no loss.
-        s_pendingClears[existing].params = clearParams;
-        s_clearQSameRtReplaced.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        if (s_pendingClearCount >= kPendingClearCap) {
-            Metal_PendingClearRemoveAt(0); // oldest, counted
-            s_clearQOverflowDropped.fetch_add(1, std::memory_order_relaxed);
-        }
-        if (newRT)
-            newRT->AddRef();
-        if (newDS)
-            newDS->AddRef();
-        MetalPendingClear &entry = s_pendingClears[s_pendingClearCount++];
-        entry.params = clearParams;
-        entry.rt = newRT;
-        entry.ds = newDS;
-        s_clearQQueued.fetch_add(1, std::memory_order_relaxed);
-        unsigned depth = (unsigned)s_pendingClearCount;
-        unsigned prevMax = s_clearQMaxDepth.load(std::memory_order_relaxed);
-        while (depth > prevMax &&
-               !s_clearQMaxDepth.compare_exchange_weak(
-                   prevMax, depth, std::memory_order_relaxed)) {
-        }
-    }
+    if (newRT)
+        newRT->AddRef();
+    if (newDS)
+        newDS->AddRef();
+    Metal_ClearPendingClear();
+    s_pendingClearRT = newRT;
+    s_pendingClearDS = newDS;
+    s_pendingClearValid = true;
     Metal_EndRenderPass(state);
     return D3D_OK;
 }
