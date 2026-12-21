@@ -3614,7 +3614,7 @@ static void G330SummaryMaybe(){
       Metal_Log("cine335: map=%s context=%s movie=%d cineDrawDelta=%u cineMatDelta=%u quadFull=%d quad=%.0fx%.0f lastCineAgeSec=%.1f lag=%u presentPerSec=%.1f loggingOnly=1 dfounderWhiteCutscene=1 build=335",
         map,ctx?ctx:"?",movie335,cineNow-s_lastCine335,cine245-s_lastCine245,
         g_iosCineQuadFull,g_iosCineQuadW,g_iosCineQuadH,
-        lastDraw>0?now-lastDraw:-1.0,lag,cd/10.0);
+        lastDraw>0?now-lastDraw:-1.0,lag,(call-s_lastCall)/10.0);
       s_lastCine335=cineNow; s_lastCine245=cine245; }
     s_last=now; s_lastLag=lag; s_lastCall=call; s_lastHandler=handler;
 }
