@@ -31,6 +31,7 @@
 #include <dispatch/dispatch.h>
 
 #include "metal_internal.h"
+#include <ios/ios_log10.h> // LOG10 ten systems
 extern "C" void IOS_BgCounterInc(int);
 
 // Draws agent (defined in metal_device.mm).
@@ -272,9 +273,14 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
 // per-frame autoreleased temporaries here.
 HRESULT Metal_Present(MetalDeviceState *state)
 {
+    IOS_Log10PresentBegin(); // LOG10d/e
+    HRESULT hr;
     @autoreleasepool {
-        return Metal_PresentInner(state);
+        hr = Metal_PresentInner(state);
     }
+    IOS_Log10PresentEnd(); // LOG10e
+    IOS_Log10EmitIfDue(); // LOG10 ten-system emit, 5 s cadence
+    return hr;
 }
 
 namespace kisak_d3d9 {

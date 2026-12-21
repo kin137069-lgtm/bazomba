@@ -66,7 +66,8 @@ extern "C" void IOS_Crumb200(int,int);
 #include "metal_internal.h"
 #include "dropcause245.h" // build 245 cause logging only
 extern "C" void Metal_Encode192Counts(unsigned*,unsigned*,unsigned*,unsigned*,unsigned*,unsigned*); // DROP245
-#include <ios/ios_diag.h> // Phase 2: IOS_DiagSummary (both-log 1/s summaries)
+#include <ios/ios_diag.h>
+#include <ios/ios_log10.h> // LOG10 ten systems // Phase 2: IOS_DiagSummary (both-log 1/s summaries)
 
 #include <gfx_d3d/r_rendertarget.h> // gfxRenderTargets (bloomdiag MIP3 dump)
 unsigned int Sys_Milliseconds(); // ZOMTRANS pres timestamp (win_shared.h decl, C++ linkage)
@@ -481,6 +482,7 @@ void Metal_BindSlot(T *&slot, T *next)
 {
     if (slot == next) {
         s_boundSame.fetch_add(1, std::memory_order_relaxed);
+        IOS_Log10RtSet(renderTarget, 1); // LOG10g
         return; // sound: the slot's own ref keeps the address un-reused
     }
     if (next)
@@ -488,6 +490,7 @@ void Metal_BindSlot(T *&slot, T *next)
     T *old = slot;
     slot = next;
     s_boundReplace.fetch_add(1, std::memory_order_relaxed);
+    IOS_Log10RtSet(renderTarget, 0); // LOG10g
     if (old)
         old->Release(); // after the store; may nxDestroy the old native
 }
@@ -2212,6 +2215,7 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
         return false;
     }
     ++s_pipeMisses;
+    IOS_Log10PipeMiss(); // LOG10f
     s_currentBuildReason =
         s_seenPipeKeys.count(key) ? "evicted-repeat" : "new-key";
     // DIPS202: game-context miss builds in background, draw skips
@@ -2231,6 +2235,7 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
       char smap[64]; const char *sctx="menu";
       Metal_CurrentMapAndContext(smap,sizeof(smap),&sctx);
       double sms=(CFAbsoluteTimeGetCurrent()-buildT0)*1000.0;
+      IOS_Log10PipeBuild(sms); // LOG10f
       if (strcmp(sctx,"game")==0) s_syncGameBuilds263.fetch_add(1,std::memory_order_relaxed);
       else { s_syncMenuBuilds263.fetch_add(1,std::memory_order_relaxed);
              s_syncMenuBuildUs263.fetch_add((uint64_t)(sms*1000.0),std::memory_order_relaxed);
@@ -3566,7 +3571,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "paceFrames=%u paceWaitTotMs=%llu "
                         "lagSeqLog=1 pace3Undone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue6a-undo5z-fbhash",
+                        "build=263-motorfx120-issue6c-undo6b-log10",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -5152,7 +5157,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             float mxRS=0, mxSF=0;
             float dRS = (rOk && sOk) ? gridDiff(gRes, gScn, mxRS) : -1.0f;
             float dSF = (sOk && fOk) ? gridDiff(gScn, gFb, mxSF) : -1.0f;
-            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6a-undo5z-fbhash",
+            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6c-undo6b-log10",
                 s_frameIndex, fbMap,
                 rOk?1:0, rW, rH, rHash, rR, rG, rB, rWhy,
                 sOk?1:0, sW, sH, sHash, sR, sG, sB, sWhy,
@@ -5160,7 +5165,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 dRS, mxRS, dSF, mxSF,
                 rOk ? shiftDiff(gRes) : -1.0f, sOk ? shiftDiff(gScn) : -1.0f);
             IOS_Verdict(293, "fbhash263", "ARMED",
-                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6a-undo5z-fbhash",
+                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6c-undo6b-log10",
                 rOk?1:0, sOk?1:0, fOk?1:0, dRS, dSF);
         }
     }
@@ -6875,6 +6880,7 @@ HRESULT IDirect3DDevice9::SetViewport(const D3DVIEWPORT9 *viewport)
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
+    IOS_Log10Viewport((int)viewport->X, (int)viewport->Y, (unsigned)viewport->Width, (unsigned)viewport->Height); // LOG10g
     state->viewport = *viewport;
     state->viewportSet = true;
     return D3D_OK;
@@ -6949,6 +6955,7 @@ HRESULT IDirect3DDevice9::SetTexture(DWORD stage, IDirect3DBaseTexture9 *texture
         return D3DERR_INVALIDCALL;
     const unsigned slot = Metal_TextureSlot(stage);
     if (slot < 20) {
+        IOS_Log10TexBind(texture, slot); // LOG10a
         Metal_BindSlot(s->boundTexture[slot], texture); // BOUNDFIX
         return D3D_OK;
     }
@@ -6986,6 +6993,7 @@ HRESULT IDirect3DDevice9::SetScissorRect(const RECT *rect)
     MetalDeviceState *s = Metal_DeviceState(this);
     if (!s)
         return D3DERR_INVALIDCALL;
+    IOS_Log10Scissor((unsigned)(rect->right-rect->left), (unsigned)(rect->bottom-rect->top)); // LOG10g
     s->scissor = *rect;
     return D3D_OK;
 }
@@ -6999,6 +7007,7 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
     if (!state)
         return D3DERR_INVALIDCALL;
     ++s_frameDrawPrimCalls; // diag: calls reaching the backend (before any early return)
+    IOS_Log10Draw(primitiveCount, 0); // LOG10h
     if (type != D3DPT_TRIANGLEFAN) {
         static bool logged = false;
         if (!logged) {
@@ -7443,6 +7452,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
     if (!state)
         return D3DERR_INVALIDCALL;
     ++s_frameDipCalls; // diag: calls reaching the backend (before any early return)
+    IOS_Log10Draw(primCount, 1); // LOG10h
     if (type != D3DPT_TRIANGLELIST) {
         static bool logged = false;
         if (!logged) {
