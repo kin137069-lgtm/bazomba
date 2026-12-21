@@ -2854,12 +2854,14 @@ void Metal_UploadConstants(MetalDeviceState *state, bool isVS)
     if (offsetValid && offsetEpoch == s_constEpoch && curMax <= lastMaxConst &&
         (version == uploadedVersion || dirtyMin > curMax)) {
         s_constReuse195.fetch_add(1,std::memory_order_relaxed);
+        IOS_Log12Const(0, 1); // LOG12d
         bind(lastBuf, lastOffset);
         return;
     }
     // Upload [0, curMax] from the persistent register file.
     const size_t bytes = (size_t)(curMax + 1) * 16;
     s_constUp195.fetch_add(1,std::memory_order_relaxed);
+    IOS_Log12Const(bytes, 0); // LOG12d
     s_constBytes195.fetch_add(bytes,std::memory_order_relaxed);
     size_t cursor = (s_constRingCursor[s_constRingSlot] + 15) & ~(size_t)15;
     if (cursor + bytes > kConstRingSize) {
@@ -3349,7 +3351,15 @@ extern "C" unsigned Metal_NotePresentCommit191(void)
 // FREEZE191: bounded replacement for waitUntilCompleted. A GPU buffer
 // that never completes must not freeze the engine thread forever;
 // log item77 and return so the frame can proceed/drop.
+static bool Metal_WaitCompletedBounded191Inner(id<MTLCommandBuffer> cb, const char *what);
 bool Metal_WaitCompletedBounded191(id<MTLCommandBuffer> cb, const char *what)
+{
+    const double wT0 = CFAbsoluteTimeGetCurrent();
+    const bool wOk = Metal_WaitCompletedBounded191Inner(cb, what);
+    IOS_Log12GpuWait((CFAbsoluteTimeGetCurrent() - wT0) * 1000.0, wOk ? 0 : 1); // LOG12g
+    return wOk;
+}
+static bool Metal_WaitCompletedBounded191Inner(id<MTLCommandBuffer> cb, const char *what)
 {
     if (!cb) return false;
     if (cb.status == MTLCommandBufferStatusCompleted) return true;
@@ -3569,7 +3579,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "paceFrames=%u paceWaitTotMs=%llu "
                         "lagSeqLog=1 pace3Undone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue6d-upcache-log11",
+                        "build=263-motorfx120-issue6e-undo6d-volDirty-log12",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -5155,7 +5165,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             float mxRS=0, mxSF=0;
             float dRS = (rOk && sOk) ? gridDiff(gRes, gScn, mxRS) : -1.0f;
             float dSF = (sOk && fOk) ? gridDiff(gScn, gFb, mxSF) : -1.0f;
-            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6d-upcache-log11",
+            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6e-undo6d-volDirty-log12",
                 s_frameIndex, fbMap,
                 rOk?1:0, rW, rH, rHash, rR, rG, rB, rWhy,
                 sOk?1:0, sW, sH, sHash, sR, sG, sB, sWhy,
@@ -5163,7 +5173,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 dRS, mxRS, dSF, mxSF,
                 rOk ? shiftDiff(gRes) : -1.0f, sOk ? shiftDiff(gScn) : -1.0f);
             IOS_Verdict(293, "fbhash263", "ARMED",
-                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6d-upcache-log11",
+                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6e-undo6d-volDirty-log12",
                 rOk?1:0, sOk?1:0, fOk?1:0, dRS, dSF);
         }
     }
@@ -6454,6 +6464,7 @@ HRESULT IDirect3DDevice9::CreateVertexBuffer(UINT length, DWORD usage, DWORD fvf
     native->format = D3DFMT_VERTEXDATA;
     native->dynamic = (usage & D3DUSAGE_DYNAMIC) != 0;
     native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
+    IOS_Log12BufCreate(0, length, native->dynamic ? 1 : 0); // LOG12f
     return Metal_Wrap(native, vb);
 }
 
@@ -6471,6 +6482,7 @@ HRESULT IDirect3DDevice9::CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT 
     native->format = format;
     native->dynamic = (usage & D3DUSAGE_DYNAMIC) != 0;
     native->device = Metal_DeviceState(this) ? Metal_DeviceState(this)->device : nil;
+    IOS_Log12BufCreate(1, length, native->dynamic ? 1 : 0); // LOG12f
     return Metal_Wrap(native, ib);
 }
 
@@ -6832,6 +6844,7 @@ HRESULT IDirect3DDevice9::EndScene()
 
 HRESULT IDirect3DDevice9::Clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
 {
+    IOS_Log12Clear((unsigned)flags, (unsigned)count); // LOG12e
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
@@ -6958,7 +6971,14 @@ HRESULT IDirect3DDevice9::SetTexture(DWORD stage, IDirect3DBaseTexture9 *texture
     const unsigned slot = Metal_TextureSlot(stage);
     if (slot < 20) {
         IOS_Log10TexBind(texture, slot); // LOG10a
-        IOS_Log11BindSlot(texture, slot); // LOG11g
+        if (texture) { // LOG12h
+            MetalTexture *mt263 = Metal_Unwrap<MetalTexture>(texture);
+            if (mt263) IOS_Log12BindFmt(
+                Metal_FormatIsCompressed(mt263->format) ? 0u :
+                Metal_FormatIsDepth(mt263->format) ? 1u :
+                mt263->isRenderTarget ? 2u : 3u,
+                mt263->width, mt263->height);
+        }
         Metal_BindSlot(s->boundTexture[slot], texture); // BOUNDFIX
         return D3D_OK;
     }
@@ -7029,6 +7049,7 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
     // i = 1..primitiveCount, i.e. primitiveCount*3 indices.
     const unsigned indexCount = primitiveCount * 3;
     if (indexCount > s_fanIndexCap) {
+        IOS_Log12UpAlloc((unsigned long long)indexCount * 2); // LOG12i
         id<MTLBuffer> buf = [state->device newBufferWithLength:(NSUInteger)indexCount * 2
                                                        options:MTLResourceStorageModeShared];
         if (!buf)
@@ -7258,6 +7279,7 @@ static void Metal_FlashEnvelopePrepare(MetalDeviceState *state, INT baseVertexIn
     static unsigned s_scratchIdx = 0;
     unsigned slot = (s_scratchIdx++) & 3;
     if (!s_scratch[slot] || s_scratchCap[slot] < bytes) {
+        IOS_Log12UpAlloc(bytes); // LOG12i
         id<MTLBuffer> buf = [state->device newBufferWithLength:bytes
                                                        options:MTLResourceStorageModeShared];
         if (!buf) return;
@@ -7793,6 +7815,7 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveC
     const unsigned vertexCount = (type == D3DPT_TRIANGLESTRIP) ? primitiveCount + 2 : primitiveCount;
     const size_t bytes = (size_t)vertexCount * vertexStreamStride;
     if (bytes > s_upScratchCap) {
+        IOS_Log12UpAlloc(bytes); // LOG12i
         id<MTLBuffer> buf = [state->device newBufferWithLength:bytes
                                                        options:MTLResourceStorageModeShared];
         if (!buf)

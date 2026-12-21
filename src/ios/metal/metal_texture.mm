@@ -53,6 +53,7 @@
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "metal_internal.h"
 #include <ios/ios_log10.h> // LOG10 ten systems
@@ -609,13 +610,14 @@ const void *Metal_PrepareSliceBytes(D3DFORMAT fmt, const void *src, unsigned w, 
 // CPU-uploaded in the hot path).
 static bool Metal_UploadRegionInner(MetalTexture *tex, unsigned level, unsigned slice,
                         unsigned w, unsigned h, unsigned z, unsigned depth,
-                        const void *bytes, unsigned rowPitch, size_t bytesPerImage)
+                        const void *bytes, unsigned rowPitch, size_t bytesPerImage,
+                        unsigned ox = 0, unsigned oy = 0)
 {
     id<MTLTexture> dst = tex->tex;
     if (!dst || !bytes)
         return false;
     if (dst.storageMode == MTLStorageModeShared) {
-        [dst replaceRegion:MTLRegionMake3D(0, 0, z, w, h, depth)
+        [dst replaceRegion:MTLRegionMake3D(ox, oy, z, w, h, depth)
              mipmapLevel:level
                    slice:slice
                withBytes:bytes
@@ -659,7 +661,7 @@ static bool Metal_UploadRegionInner(MetalTexture *tex, unsigned level, unsigned 
                 toTexture:dst
          destinationSlice:slice
          destinationLevel:level
-        destinationOrigin:MTLOriginMake(0, 0, z)];
+        destinationOrigin:MTLOriginMake(ox, oy, z)];
     [blit endEncoding];
     [cmdBuf commit];
     Metal_WaitCompletedBounded191(cmdBuf, "upload");
@@ -673,6 +675,17 @@ bool Metal_UploadRegion(MetalTexture *tex, unsigned level, unsigned slice,
     const double t0 = CFAbsoluteTimeGetCurrent();
     const bool ok = Metal_UploadRegionInner(tex, level, slice, w, h, z, depth, bytes, rowPitch, bytesPerImage);
     IOS_Log10TexUpload(bytesPerImage, (CFAbsoluteTimeGetCurrent() - t0) * 1000.0, ok ? 1 : 0); // LOG10c
+    return ok;
+}
+// VOLDIRTY263 (issue6e): sub-region upload for changed volume blocks.
+static bool Metal_UploadRegionXY(MetalTexture *tex, unsigned level,
+                        unsigned ox, unsigned oy, unsigned w, unsigned h, unsigned z,
+                        const void *bytes, unsigned rowPitch, size_t bytesPerImage)
+{
+    const double t0 = CFAbsoluteTimeGetCurrent();
+    const bool ok = Metal_UploadRegionInner(tex, level, 0, w, h, z, 1, bytes, rowPitch, bytesPerImage, ox, oy);
+    IOS_Log10TexUpload(bytesPerImage, (CFAbsoluteTimeGetCurrent() - t0) * 1000.0, ok ? 1 : 0); // LOG10c
+    IOS_Log12UploadSource(3, bytesPerImage); // LOG12b volume
     return ok;
 }
 
@@ -759,12 +772,17 @@ bool Metal_UploadSlice(MetalTexture *tex, unsigned level, unsigned face,
     unsigned pitch = 0;
     size_t bytesPerImage = 0;
     void *temp = nullptr;
+    const double decT0 = CFAbsoluteTimeGetCurrent();
     const void *bytes = Metal_PrepareSliceBytes(tex->format, stagingBytes, w, h, stagingPitch,
                                                 &pitch, &bytesPerImage, &temp);
+    const size_t stagingN = Metal_FormatIsCompressed(tex->format)
+        ? (size_t)stagingPitch * std::max(1u, (h + 3) / 4) : (size_t)stagingPitch * h;
+    IOS_Log12Decode(stagingN, bytesPerImage, (CFAbsoluteTimeGetCurrent() - decT0) * 1000.0); // LOG12c
     if (!bytes) {
         std::free(temp);
         return false;
     }
+    IOS_Log12UploadSource(0, bytesPerImage); // LOG12b slice
     const bool ok = Metal_UploadRegion(tex, level, face, w, h, 0, 1, bytes, pitch, bytesPerImage);
     if (ok) UpCacheRecord(tok); // UPCACHE263
     std::free(temp);
@@ -906,9 +924,9 @@ void Metal_SurfaceUpload(MetalSurface *surf, void *bits, unsigned pitch)
             std::free(temp);
             return;
         }
-        if (Metal_UploadRegion(parent, surf->parentLevel, surf->parentFace, w, h, 0, 1,
-                           bytes, upPitch, bytesPerImage))
-            UpCacheRecord(tok); // UPCACHE263
+        IOS_Log12UploadSource(1, bytesPerImage); // LOG12b surfParent
+        Metal_UploadRegion(parent, surf->parentLevel, surf->parentFace, w, h, 0, 1,
+                           bytes, upPitch, bytesPerImage);
         std::free(temp);
         return;
     }
@@ -921,6 +939,7 @@ void Metal_SurfaceUpload(MetalSurface *surf, void *bits, unsigned pitch)
         tmp.format = surf->format;
         tmp.device = surf->device;
         tmp.isRenderTarget = true;
+        IOS_Log12UploadSource(2, (size_t)pitch * surf->height); // LOG12b standalone
         Metal_UploadRegion(&tmp, 0, 0, surf->width, surf->height, 0, 1,
                            bits, pitch, (size_t)pitch * surf->height);
     }
@@ -1286,6 +1305,11 @@ HRESULT IDirect3DVolumeTexture9::LockBox(UINT level, D3DLOCKED_BOX *lockedBox, c
     return D3D_OK;
 }
 
+// VOLDIRTY263 last-uploaded volume shadows (render-thread UnlockBox).
+struct VolPrev263 { const void *gpu = nullptr; unsigned level=0,w=0,h=0,d=0,fmt=0;
+                    std::vector<uint8_t> bytes; };
+static std::mutex s_volMu263;
+static std::unordered_map<const void *, VolPrev263> s_volPrev263;
 HRESULT IDirect3DVolumeTexture9::UnlockBox(UINT level)
 {
     MetalTexture *tex = Metal_Unwrap<MetalTexture>(this);
@@ -1323,6 +1347,83 @@ HRESULT IDirect3DVolumeTexture9::UnlockBox(UINT level)
     } else {
         slicePitch = rowPitch * h;
     }
+    // VOLDIRTY263 (issue6e): logs proved the model-lighting volume
+    // (256x256x4 A8R8G8B8 = 1 MB) re-uploaded WHOLE every frame
+    // (4 slices x 256 KB, ~880 uploads/220 MB per 5 s in gameplay,
+    // zero tex locks) while RB_PatchModelLighting writes only
+    // 4x4x4 blocks. Keep the last-uploaded shadow; upload only
+    // changed 4x4 blocks, coalesced into horizontal runs per slice.
+    // Full upload on first unlock / GPU texture change / RT /
+    // compressed / prepare-converting formats. Exact undo if worse.
+    const unsigned bpp263 = Metal_BytesPerPixel(tex->format);
+    const bool dirtyEligible = !Metal_FormatIsCompressed(tex->format) && bpp263 > 0 &&
+        !tex->isRenderTarget && !(tex->usage & D3DUSAGE_RENDERTARGET) &&
+        tex->format != D3DFMT_R8G8B8 && tex->format != D3DFMT_L8 &&
+        tex->format != D3DFMT_A8L8 && tex->format != D3DFMT_G16R16 &&
+        tex->format != D3DFMT_G16R16F && !Metal_IsDXTFormat(tex->format);
+    if (dirtyEligible) {
+        const size_t totalBytes = (size_t)slicePitch * d;
+        std::lock_guard<std::mutex> lk(s_volMu263);
+        auto it = s_volPrev263.find(tex);
+        const bool havePrev = it != s_volPrev263.end() &&
+            it->second.gpu == (__bridge const void *)tex->tex &&
+            it->second.level == level && it->second.w == w &&
+            it->second.h == h && it->second.d == d &&
+            it->second.fmt == (unsigned)tex->format &&
+            it->second.bytes.size() == totalBytes;
+        const unsigned bw = (w + 3) / 4, bh = (h + 3) / 4;
+        const unsigned long long totalBlocks = (unsigned long long)bw * bh * d;
+        if (havePrev) {
+            const double cmpT0 = CFAbsoluteTimeGetCurrent();
+            const uint8_t *cur = (const uint8_t *)staging;
+            const uint8_t *prev = it->second.bytes.data();
+            unsigned long long dirtyBlocks = 0, runs = 0, upBytes = 0;
+            bool ok = true;
+            for (unsigned z = 0; z < d && ok; ++z) {
+                for (unsigned by = 0; by < bh && ok; ++by) {
+                    unsigned bx = 0;
+                    while (bx < bw && ok) {
+                        auto blockDirty = [&](unsigned bxx) {
+                            const unsigned x0 = bxx * 4, y0 = by * 4;
+                            const unsigned cw = std::min(4u, w - x0);
+                            const unsigned ch = std::min(4u, h - y0);
+                            for (unsigned yy = 0; yy < ch; ++yy) {
+                                const size_t off = (size_t)z * slicePitch +
+                                    (size_t)(y0 + yy) * rowPitch + (size_t)x0 * bpp263;
+                                if (std::memcmp(cur + off, prev + off, (size_t)cw * bpp263) != 0)
+                                    return true;
+                            }
+                            return false;
+                        };
+                        if (!blockDirty(bx)) { ++bx; continue; }
+                        const unsigned runStart = bx;
+                        while (bx < bw && blockDirty(bx)) ++bx;
+                        dirtyBlocks += bx - runStart;
+                        const unsigned x0 = runStart * 4, y0 = by * 4;
+                        const unsigned rw = std::min(w, bx * 4) - x0;
+                        const unsigned rh = std::min(4u, h - y0);
+                        const uint8_t *src = cur + (size_t)z * slicePitch +
+                            (size_t)y0 * rowPitch + (size_t)x0 * bpp263;
+                        const size_t runBytes = (size_t)rowPitch * rh;
+                        ok = Metal_UploadRegionXY(tex, level, x0, y0, rw, rh, z,
+                                                  src, rowPitch, runBytes);
+                        ++runs; upBytes += runBytes;
+                    }
+                }
+            }
+            const double cmpMs = (CFAbsoluteTimeGetCurrent() - cmpT0) * 1000.0;
+            if (ok) {
+                std::memcpy(it->second.bytes.data(), staging, totalBytes);
+            } else {
+                s_volPrev263.erase(it); // force full upload next unlock
+            }
+            IOS_Log12VolDirty(0, dirtyBlocks, totalBlocks, runs, upBytes,
+                totalBytes > upBytes ? totalBytes - upBytes : 0, cmpMs); // LOG12a
+            if (!isShadow) std::free(staging);
+            return ok ? D3D_OK : D3DERR_INVALIDCALL;
+        }
+        // No valid prev: fall through to full upload; record after loop.
+    }
     // Upload slice by slice (z = slice, depth = 1): DXT volumes decode
     // per slice, and the blit path wants per-slice regions anyway.
     bool ok = true;
@@ -1338,8 +1439,21 @@ HRESULT IDirect3DVolumeTexture9::UnlockBox(UINT level)
             ok = false;
             break;
         }
+        IOS_Log12UploadSource(3, bytesPerImage); // LOG12b volume full
         ok = Metal_UploadRegion(tex, level, 0, w, h, z, 1, bytes, pitch, bytesPerImage);
         std::free(temp);
+    }
+    // VOLDIRTY263 record: full upload done; snapshot shadow as prev.
+    if (ok && dirtyEligible) {
+        std::lock_guard<std::mutex> lk(s_volMu263);
+        VolPrev263 &vp = s_volPrev263[tex];
+        vp.gpu = (__bridge const void *)tex->tex;
+        vp.level = level; vp.w = w; vp.h = h; vp.d = d;
+        vp.fmt = (unsigned)tex->format;
+        vp.bytes.assign((const uint8_t *)staging,
+                        (const uint8_t *)staging + (size_t)slicePitch * d);
+        IOS_Log12VolDirty(1, 0, (unsigned long long)((w + 3) / 4) * ((h + 3) / 4) * d,
+                          d, (unsigned long long)slicePitch * d, 0, 0); // LOG12a full
     }
     // s11diag (2026-12-09): log the live s11 volume's texel histogram
     // so the real VALUES are visible even though the rendered s11 is

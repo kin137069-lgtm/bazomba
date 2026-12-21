@@ -172,101 +172,7 @@ extern "C" void IOS_Log10Draw(unsigned prims, int indexed) {
 }
 extern "C" void IOS_Log10Postfx(void) { g_postfx.fetch_add(1, std::memory_order_relaxed); }
 
-
-// ---- LOG11 (issue6d) ten NEW systems ----
-namespace {
-std::atomic<unsigned long long> g11_cacheHit{0},g11_cacheMiss{0},g11_skipBytes{0},g11_hashBytes{0},g11_hashUs{0};
-std::atomic<unsigned long long> g11_upHist[6]={};
-std::atomic<unsigned long long> g11_texLock{0},g11_texUnlock{0},g11_surfLock{0},g11_stageBytes{0};
-std::atomic<unsigned long long> g11_bufLock{0},g11_bufUnlock{0},g11_bufDyn{0},g11_bufBytes{0},g11_bufDiscard{0};
-std::atomic<unsigned long long> g11_rsSet{0},g11_rsChange{0},g11_rsPipe{0},g11_rsDs{0};
-std::atomic<unsigned long long> g11_sampSet{0},g11_sampChange{0},g11_sampType[32]={};
-std::atomic<unsigned long long> g11_slotBind[20]={},g11_slotNull[20]={};
-std::atomic<unsigned long long> g11_drawHist[6]={};
-double g11_lastPres=0; std::atomic<unsigned long long> g11_jitN{0},g11_jitUs{0},g11_jitSq{0},g11_dropV{0};
-std::atomic<unsigned> g11_jitMaxUs{0},g11_jitMinUs{0xffffffffu};
-std::atomic<unsigned long long> g11_thermFrames[4]={};
-unsigned long long p11[40]={}; unsigned g11_maskAll=0;
-void BumpMin(std::atomic<unsigned>&m,unsigned v){unsigned q=m.load(std::memory_order_relaxed);while(v<q&&!m.compare_exchange_weak(q,v,std::memory_order_relaxed)){}}
-} // namespace
-extern "C" void IOS_Log11UpCache(int hit,unsigned long long bytes,double hashMs){
- if(hit){g11_cacheHit.fetch_add(1,std::memory_order_relaxed);g11_skipBytes.fetch_add(bytes,std::memory_order_relaxed);}
- else g11_cacheMiss.fetch_add(1,std::memory_order_relaxed);
- g11_hashBytes.fetch_add(bytes,std::memory_order_relaxed);
- g11_hashUs.fetch_add((unsigned long long)(hashMs*1000.0),std::memory_order_relaxed);}
-extern "C" void IOS_Log11UpSize(unsigned long long b){int i=b<16384?0:b<65536?1:b<262144?2:b<1048576?3:b<4194304?4:5;g11_upHist[i].fetch_add(1,std::memory_order_relaxed);}
-extern "C" void IOS_Log11TexLock(int unlock,int surface,unsigned long long bytes){
- if(surface&&!unlock)g11_surfLock.fetch_add(1,std::memory_order_relaxed);
- if(unlock)g11_texUnlock.fetch_add(1,std::memory_order_relaxed);
- else{g11_texLock.fetch_add(1,std::memory_order_relaxed);g11_stageBytes.fetch_add(bytes,std::memory_order_relaxed);}}
-extern "C" void IOS_Log11BufLock(int unlock,int dynamic,unsigned long long bytes,unsigned flags){
- if(unlock){g11_bufUnlock.fetch_add(1,std::memory_order_relaxed);return;}
- g11_bufLock.fetch_add(1,std::memory_order_relaxed);g11_bufBytes.fetch_add(bytes,std::memory_order_relaxed);
- if(dynamic)g11_bufDyn.fetch_add(1,std::memory_order_relaxed);
- if(flags&0x2000u)g11_bufDiscard.fetch_add(1,std::memory_order_relaxed);}
-extern "C" void IOS_Log11RenderState(int changed,int pipe,int ds){
- g11_rsSet.fetch_add(1,std::memory_order_relaxed);
- if(changed){g11_rsChange.fetch_add(1,std::memory_order_relaxed);
-  if(pipe)g11_rsPipe.fetch_add(1,std::memory_order_relaxed);
-  if(ds)g11_rsDs.fetch_add(1,std::memory_order_relaxed);}}
-extern "C" void IOS_Log11Sampler(unsigned slot,unsigned type,int changed){
- (void)slot;g11_sampSet.fetch_add(1,std::memory_order_relaxed);
- if(changed){g11_sampChange.fetch_add(1,std::memory_order_relaxed);
-  if(type<32)g11_sampType[type].fetch_add(1,std::memory_order_relaxed);}}
-extern "C" void IOS_Log11BindSlot(const void *ptr,unsigned slot){
- if(slot>=20)return;
- if(ptr)g11_slotBind[slot].fetch_add(1,std::memory_order_relaxed);
- else g11_slotNull[slot].fetch_add(1,std::memory_order_relaxed);}
-extern "C" void IOS_Log11DrawSize(unsigned prims){
- int i=prims<10?0:prims<100?1:prims<1000?2:prims<10000?3:prims<100000?4:5;
- g11_drawHist[i].fetch_add(1,std::memory_order_relaxed);}
-extern "C" void IOS_Log11Present(void){
- double now=NowSec();
- int th=(int)[NSProcessInfo processInfo].thermalState; if(th<0)th=0; if(th>3)th=3;
- g11_thermFrames[th].fetch_add(1,std::memory_order_relaxed);
- if(g11_lastPres>0){double ms=(now-g11_lastPres)*1000.0;
-  if(ms>1.0&&ms<1000.0){unsigned us=(unsigned)(ms*1000.0);
-   g11_jitN.fetch_add(1,std::memory_order_relaxed);
-   g11_jitUs.fetch_add(us,std::memory_order_relaxed);
-   g11_jitSq.fetch_add((unsigned long long)(ms*ms*1000.0),std::memory_order_relaxed);
-   BumpMax(g11_jitMaxUs,us);BumpMin(g11_jitMinUs,us);
-   if(ms>25.0)g11_dropV.fetch_add(1,std::memory_order_relaxed);}}
- g11_lastPres=now;}
-namespace {
-void IOS_Log11Emit(double win,const char *B){
- unsigned long long cur[40]={Ld(g11_cacheHit),Ld(g11_cacheMiss),Ld(g11_skipBytes),Ld(g11_hashBytes),
-  Ld(g11_texLock),Ld(g11_texUnlock),Ld(g11_surfLock),Ld(g11_stageBytes),
-  Ld(g11_bufLock),Ld(g11_bufUnlock),Ld(g11_bufDyn),Ld(g11_bufBytes),Ld(g11_bufDiscard),
-  Ld(g11_rsSet),Ld(g11_rsChange),Ld(g11_rsPipe),Ld(g11_rsDs),
-  Ld(g11_sampSet),Ld(g11_sampChange),Ld(g11_jitN),Ld(g11_dropV),
-  Ld(g11_thermFrames[0]),Ld(g11_thermFrames[1]),Ld(g11_thermFrames[2]),Ld(g11_thermFrames[3]),
-  Ld(g11_hashUs),Ld(g11_jitUs),Ld(g11_jitSq)};
- unsigned long long d[40]; for(int i=0;i<28;i++){d[i]=cur[i]-p11[i];p11[i]=cur[i];}
- unsigned mask=0;
- if(d[0]||d[1])mask|=1u<<0; mask|=1u<<1; if(d[4]||d[5])mask|=1u<<2;
- if(d[8])mask|=1u<<3; if(d[13])mask|=1u<<4; if(d[17])mask|=1u<<5;
- mask|=1u<<6; mask|=1u<<7; if(d[19])mask|=1u<<8; mask|=1u<<9;
- g11_maskAll|=mask;
- unsigned topSlot=0; unsigned long long topBind=0,nullTot=0;
- for(int i=0;i<20;i++){unsigned long long v=Ld(g11_slotBind[i]);nullTot+=Ld(g11_slotNull[i]);if(v>topBind){topBind=v;topSlot=i;}}
- unsigned topType=0; unsigned long long topTypeN=0;
- for(int i=0;i<32;i++){unsigned long long v=Ld(g11_sampType[i]);if(v>topTypeN){topTypeN=v;topType=i;}}
- double meanMs=d[19]?(d[26]/1000.0)/(double)d[19]:0;
- double varMs=d[19]?((d[27]/1000.0)/(double)d[19]-meanMs*meanMs):0; if(varMs<0)varMs=0;
- IOS_DiagNote("log11a-upcache: win=%.1fs hit=%llu miss=%llu skipMB=%.2f hashMB=%.2f hashMs=%.2f upcache263=1 log11=1 fix=1 build=%s",win,d[0],d[1],d[2]/1048576.0,d[3]/1048576.0,d[25]/1000.0,B);
- IOS_DiagNote("log11b-upsize: win=%.1fs hist16k/64k/256k/1m/4m+=%llu/%llu/%llu/%llu/%llu/%llu log11=1 fix=1 build=%s",win,Ld(g11_upHist[0]),Ld(g11_upHist[1]),Ld(g11_upHist[2]),Ld(g11_upHist[3]),Ld(g11_upHist[4]),Ld(g11_upHist[5]),B);
- IOS_DiagNote("log11c-texlock: win=%.1fs locks=%llu unlocks=%llu surfLocks=%llu stagingMB=%.2f log11=1 fix=1 build=%s",win,d[4],d[5],d[6],d[7]/1048576.0,B);
- IOS_DiagNote("log11d-buflock: win=%.1fs locks=%llu unlocks=%llu dynamic=%llu discard=%llu lockMB=%.2f log11=1 fix=1 build=%s",win,d[8],d[9],d[10],d[12],d[11]/1048576.0,B);
- IOS_DiagNote("log11e-renderstate: win=%.1fs sets=%llu changes=%llu pipeInv=%llu dsInv=%llu log11=1 fix=1 build=%s",win,d[13],d[14],d[15],d[16],B);
- IOS_DiagNote("log11f-sampler: win=%.1fs sets=%llu changes=%llu topType=%u topTypeChanges=%llu log11=1 fix=1 build=%s",win,d[17],d[18],topType,topTypeN,B);
- IOS_DiagNote("log11g-slotheat: win=%.1fs topSlot=%u topBinds=%llu nullBindsTotal=%llu log11=1 fix=1 build=%s",win,topSlot,topBind,nullTot,B);
- IOS_DiagNote("log11h-drawsize: win=%.1fs hist10/100/1k/10k/100k+=%llu/%llu/%llu/%llu/%llu/%llu log11=1 fix=1 build=%s",win,Ld(g11_drawHist[0]),Ld(g11_drawHist[1]),Ld(g11_drawHist[2]),Ld(g11_drawHist[3]),Ld(g11_drawHist[4]),Ld(g11_drawHist[5]),B);
- IOS_DiagNote("log11i-jitter: win=%.1fs frames=%llu meanMs=%.2f stdMs=%.2f minMs=%.2f maxMs=%.2f dropVsync=%llu log11=1 fix=1 build=%s",win,d[19],meanMs,sqrt(varMs),g11_jitMinUs.load(std::memory_order_relaxed)==0xffffffffu?0:g11_jitMinUs.load(std::memory_order_relaxed)/1000.0,g11_jitMaxUs.load(std::memory_order_relaxed)/1000.0,d[20],B);
- IOS_DiagNote("log11j-thermalframes: win=%.1fs framesT0=%llu framesT1=%llu framesT2=%llu framesT3=%llu fps=%.1f log11=1 fix=1 build=%s",win,d[21],d[22],d[23],d[24],d[19]/win,B);
- IOS_Verdict(296,"log11-manifest","ARMED","log11=1 systems=10 firedMaskWin=0x%x firedMaskAll=0x%x a=upcache b=upsize c=texlock d=buflock e=renderstate f=sampler g=slotheat h=drawsize i=jitter j=thermalframes upcache263=1 fix=1 build=%s",mask,g11_maskAll,B);
-}
-} // namespace
-
+namespace { void IOS_Log12Emit(double win, const char *B); }
 extern "C" void IOS_Log10EmitIfDue(void) {
     double now = NowSec();
     if (g_lastEmit == 0) { g_lastEmit = now; return; }
@@ -302,7 +208,8 @@ extern "C" void IOS_Log10EmitIfDue(void) {
     IOS_DiagMemSnapshot245(&fp, &av, &comp);
     int thermal = (int)[NSProcessInfo processInfo].thermalState;
     int low = [NSProcessInfo processInfo].lowPowerModeEnabled ? 1 : 0;
-    const char *B = "263-motorfx120-issue6d-upcache-log11";
+    const char *B = "263-motorfx120-issue6e-undo6d-volDirty-log12";
+    IOS_Log12Emit(win, B);
     IOS_DiagNote("log10a-texbind: win=%.1fs binds=%llu null=%llu changes=%llu firstBind=%llu late500=%llu late2s=%llu maxLateMs=%u log10=1 loggingOnly=1 fix=0 build=%s",
         win, d[20], d[21], d[15], d[0], d[1], Ld(g_veryLateBind),
         g_maxLateMs.load(std::memory_order_relaxed), B);
@@ -342,3 +249,98 @@ extern "C" void IOS_Log10EmitIfDue(void) {
         "log10=1 systems=10 firedMaskWin=0x%x firedMaskAll=0x%x a=texbind b=texres c=texupload d=pacing e=present f=pipeline g=rtaudit h=drawchurn i=postfx j=memthermal vpResetUndone=1 loggingOnly=1 fix=0 build=%s",
         mask, g_firedMask, B);
 }
+
+// ---- LOG12 (issue6e) ten NEW systems ----
+namespace {
+std::atomic<unsigned long long> g12_volFull{0},g12_volDirtyU{0},g12_dirtyBlk{0},g12_totalBlk{0},
+ g12_runs{0},g12_volUp{0},g12_volSaved{0},g12_cmpUs{0};
+std::atomic<unsigned long long> g12_srcN[4]={},g12_srcB[4]={};
+std::atomic<unsigned long long> g12_decN{0},g12_decIn{0},g12_decOut{0},g12_decUs{0};
+std::atomic<unsigned long long> g12_constN{0},g12_constB{0},g12_constReuse{0};
+std::atomic<unsigned long long> g12_clearN{0},g12_clearT{0},g12_clearZ{0},g12_clearS{0},g12_clearRect{0};
+std::atomic<unsigned long long> g12_bufN{0},g12_bufIdx{0},g12_bufDyn{0},g12_bufB{0};
+std::atomic<unsigned long long> g12_waitN{0},g12_waitUs{0},g12_waitTimeout{0};
+std::atomic<unsigned> g12_waitMaxUs{0};
+std::atomic<unsigned long long> g12_bindFmt[8]={},g12_bindBig{0},g12_bindSmall{0};
+std::atomic<unsigned long long> g12_upAllocN{0},g12_upAllocB{0};
+unsigned long long p12[40]={}; unsigned g12_maskAll=0;
+long long g12_lastFp=-1;
+} // namespace
+extern "C" void IOS_Log12VolDirty(int full,unsigned long long db,unsigned long long tb,
+  unsigned long long runs,unsigned long long up,unsigned long long saved,double cmpMs){
+ if(full)g12_volFull.fetch_add(1,std::memory_order_relaxed);
+ else g12_volDirtyU.fetch_add(1,std::memory_order_relaxed);
+ g12_dirtyBlk.fetch_add(db,std::memory_order_relaxed);
+ g12_totalBlk.fetch_add(tb,std::memory_order_relaxed);
+ g12_runs.fetch_add(runs,std::memory_order_relaxed);
+ g12_volUp.fetch_add(up,std::memory_order_relaxed);
+ g12_volSaved.fetch_add(saved,std::memory_order_relaxed);
+ g12_cmpUs.fetch_add((unsigned long long)(cmpMs*1000.0),std::memory_order_relaxed);}
+extern "C" void IOS_Log12UploadSource(unsigned kind,unsigned long long bytes){
+ if(kind<4){g12_srcN[kind].fetch_add(1,std::memory_order_relaxed);
+  g12_srcB[kind].fetch_add(bytes,std::memory_order_relaxed);}}
+extern "C" void IOS_Log12Decode(unsigned long long in,unsigned long long out,double ms){
+ g12_decN.fetch_add(1,std::memory_order_relaxed);
+ g12_decIn.fetch_add(in,std::memory_order_relaxed);
+ g12_decOut.fetch_add(out,std::memory_order_relaxed);
+ g12_decUs.fetch_add((unsigned long long)(ms*1000.0),std::memory_order_relaxed);}
+extern "C" void IOS_Log12Const(unsigned long long bytes,int reuse){
+ if(reuse){g12_constReuse.fetch_add(1,std::memory_order_relaxed);return;}
+ g12_constN.fetch_add(1,std::memory_order_relaxed);
+ g12_constB.fetch_add(bytes,std::memory_order_relaxed);}
+extern "C" void IOS_Log12Clear(unsigned flags,unsigned rects){
+ g12_clearN.fetch_add(1,std::memory_order_relaxed);
+ if(flags&1u)g12_clearT.fetch_add(1,std::memory_order_relaxed);
+ if(flags&2u)g12_clearZ.fetch_add(1,std::memory_order_relaxed);
+ if(flags&4u)g12_clearS.fetch_add(1,std::memory_order_relaxed);
+ g12_clearRect.fetch_add(rects,std::memory_order_relaxed);}
+extern "C" void IOS_Log12BufCreate(int index,unsigned long long bytes,int dynamic){
+ g12_bufN.fetch_add(1,std::memory_order_relaxed);
+ if(index)g12_bufIdx.fetch_add(1,std::memory_order_relaxed);
+ if(dynamic)g12_bufDyn.fetch_add(1,std::memory_order_relaxed);
+ g12_bufB.fetch_add(bytes,std::memory_order_relaxed);}
+extern "C" void IOS_Log12GpuWait(double ms,int timeout){
+ g12_waitN.fetch_add(1,std::memory_order_relaxed);
+ g12_waitUs.fetch_add((unsigned long long)(ms*1000.0),std::memory_order_relaxed);
+ BumpMax(g12_waitMaxUs,(unsigned)(ms*1000.0));
+ if(timeout)g12_waitTimeout.fetch_add(1,std::memory_order_relaxed);}
+extern "C" void IOS_Log12BindFmt(unsigned fmt,unsigned w,unsigned h){
+ unsigned b=fmt<8?fmt:7; g12_bindFmt[b].fetch_add(1,std::memory_order_relaxed);
+ if(w>=1024||h>=1024)g12_bindBig.fetch_add(1,std::memory_order_relaxed);
+ else g12_bindSmall.fetch_add(1,std::memory_order_relaxed);}
+extern "C" void IOS_Log12UpAlloc(unsigned long long bytes){
+ g12_upAllocN.fetch_add(1,std::memory_order_relaxed);
+ g12_upAllocB.fetch_add(bytes,std::memory_order_relaxed);}
+namespace {
+void IOS_Log12Emit(double win,const char *B){
+ unsigned long long cur[40]={Ld(g12_volFull),Ld(g12_volDirtyU),Ld(g12_dirtyBlk),Ld(g12_totalBlk),
+  Ld(g12_runs),Ld(g12_volUp),Ld(g12_volSaved),Ld(g12_cmpUs),
+  Ld(g12_srcN[0]),Ld(g12_srcN[1]),Ld(g12_srcN[2]),Ld(g12_srcN[3]),
+  Ld(g12_srcB[0]),Ld(g12_srcB[1]),Ld(g12_srcB[2]),Ld(g12_srcB[3]),
+  Ld(g12_decN),Ld(g12_decIn),Ld(g12_decOut),Ld(g12_decUs),
+  Ld(g12_constN),Ld(g12_constB),Ld(g12_constReuse),
+  Ld(g12_clearN),Ld(g12_clearT),Ld(g12_clearZ),Ld(g12_clearS),Ld(g12_clearRect),
+  Ld(g12_bufN),Ld(g12_bufIdx),Ld(g12_bufDyn),Ld(g12_bufB),
+  Ld(g12_waitN),Ld(g12_waitUs),Ld(g12_waitTimeout),
+  Ld(g12_bindBig),Ld(g12_bindSmall),Ld(g12_upAllocN),Ld(g12_upAllocB)};
+ unsigned long long d[40]; for(int i=0;i<39;i++){d[i]=cur[i]-p12[i];p12[i]=cur[i];}
+ unsigned mask=0;
+ if(d[0]||d[1])mask|=1u<<0; if(d[8]||d[9]||d[10]||d[11])mask|=1u<<1;
+ if(d[16])mask|=1u<<2; if(d[20]||d[22])mask|=1u<<3; if(d[23])mask|=1u<<4;
+ mask|=1u<<5; if(d[32])mask|=1u<<6; if(d[35]||d[36])mask|=1u<<7;
+ mask|=1u<<8; mask|=1u<<9; g12_maskAll|=mask;
+ unsigned long long fp=0,av=0,comp=0; IOS_DiagMemSnapshot245(&fp,&av,&comp);
+ long long fpDelta=g12_lastFp<0?0:(long long)fp-g12_lastFp; g12_lastFp=(long long)fp;
+ IOS_DiagNote("log12a-voldirty: win=%.1fs full=%llu dirtyUnlocks=%llu dirtyBlocks=%llu totalBlocks=%llu runs=%llu upMB=%.2f savedMB=%.2f cmpMs=%.2f volDirty263=1 upcacheUndone=1 log12=1 fix=1 build=%s",win,d[0],d[1],d[2],d[3],d[4],d[5]/1048576.0,d[6]/1048576.0,d[7]/1000.0,B);
+ IOS_DiagNote("log12b-upsource: win=%.1fs slice=%llu/%.1fMB surfParent=%llu/%.1fMB standalone=%llu/%.1fMB volume=%llu/%.1fMB log12=1 fix=1 build=%s",win,d[8],d[12]/1048576.0,d[9],d[13]/1048576.0,d[10],d[14]/1048576.0,d[11],d[15]/1048576.0,B);
+ IOS_DiagNote("log12c-decode: win=%.1fs n=%llu inMB=%.2f outMB=%.2f expand=%.2fx ms=%.2f log12=1 fix=1 build=%s",win,d[16],d[17]/1048576.0,d[18]/1048576.0,d[17]?(double)d[18]/(double)d[17]:0.0,d[19]/1000.0,B);
+ IOS_DiagNote("log12d-const: win=%.1fs uploads=%llu MB=%.2f reuse=%llu log12=1 fix=1 build=%s",win,d[20],d[21]/1048576.0,d[22],B);
+ IOS_DiagNote("log12e-clear: win=%.1fs clears=%llu target=%llu depth=%llu stencil=%llu rects=%llu log12=1 fix=1 build=%s",win,d[23],d[24],d[25],d[26],d[27],B);
+ IOS_DiagNote("log12f-bufcreate: win=%.1fs creates=%llu index=%llu dynamic=%llu MB=%.2f log12=1 fix=1 build=%s",win,d[28],d[29],d[30],d[31]/1048576.0,B);
+ IOS_DiagNote("log12g-gpuwait: win=%.1fs waits=%llu avgMs=%.3f maxMs=%.2f timeouts=%llu log12=1 fix=1 build=%s",win,d[32],d[32]?(d[33]/1000.0)/(double)d[32]:0.0,g12_waitMaxUs.load(std::memory_order_relaxed)/1000.0,d[34],B);
+ IOS_DiagNote("log12h-bindfmt: win=%.1fs fmtHist=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu big=%llu small=%llu log12=1 fix=1 build=%s",win,Ld(g12_bindFmt[0]),Ld(g12_bindFmt[1]),Ld(g12_bindFmt[2]),Ld(g12_bindFmt[3]),Ld(g12_bindFmt[4]),Ld(g12_bindFmt[5]),Ld(g12_bindFmt[6]),Ld(g12_bindFmt[7]),d[35],d[36],B);
+ IOS_DiagNote("log12i-upalloc: win=%.1fs allocs=%llu MB=%.2f log12=1 fix=1 build=%s",win,d[37],d[38]/1048576.0,B);
+ IOS_DiagNote("log12j-fpdelta: win=%.1fs footprintMB=%llu deltaMB=%lld availMB=%llu compressedMB=%llu log12=1 fix=1 build=%s",win,fp,fpDelta,av,comp,B);
+ IOS_Verdict(297,"log12-manifest","ARMED","log12=1 systems=10 firedMaskWin=0x%x firedMaskAll=0x%x a=voldirty b=upsource c=decode d=const e=clear f=bufcreate g=gpuwait h=bindfmt i=upalloc j=fpdelta volDirty263=1 upcacheUndone=1 fix=1 build=%s",mask,g12_maskAll,B);
+}
+} // namespace

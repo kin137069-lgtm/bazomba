@@ -32,19 +32,20 @@ void IOS_Log10Postfx(void);
 // j: memory / thermal correlation (sampled at emit).
 // Emit all ten + manifest if >=5 s since last emit. Present thread.
 void IOS_Log10EmitIfDue(void);
-// LOG11 (issue6d): ten NEW systems, distinct from log10a-j.
-// a upload-cache, b upload-size hist, c tex lock churn, d buffer lock
-// churn, e renderstate churn, f sampler churn, g bind-slot heat,
-// h draw-size hist, i frame jitter, j thermal-frame correlation.
-void IOS_Log11UpCache(int hit, unsigned long long bytes, double hashMs);
-void IOS_Log11UpSize(unsigned long long bytes);
-void IOS_Log11TexLock(int unlock, int surface, unsigned long long bytes);
-void IOS_Log11BufLock(int unlock, int dynamic, unsigned long long bytes, unsigned flags);
-void IOS_Log11RenderState(int changed, int pipe, int ds);
-void IOS_Log11Sampler(unsigned slot, unsigned type, int changed);
-void IOS_Log11BindSlot(const void *ptr, unsigned slot);
-void IOS_Log11DrawSize(unsigned prims);
-void IOS_Log11Present(void);
+// LOG12 (issue6e): ten NEW systems, distinct from log10/log11.
+// a volDirty, b upload-source split, c decode expansion, d const upload,
+// e clear ops, f buffer creates, g GPU wait, h bind format/size,
+// i UP temp-buffer allocs, j footprint delta sampled at emit.
+void IOS_Log12VolDirty(int full, unsigned long long dirtyBlocks, unsigned long long totalBlocks,
+                       unsigned long long runs, unsigned long long upBytes, unsigned long long savedBytes, double cmpMs);
+void IOS_Log12UploadSource(unsigned kind, unsigned long long bytes);
+void IOS_Log12Decode(unsigned long long stagingBytes, unsigned long long decodedBytes, double ms);
+void IOS_Log12Const(unsigned long long bytes, int reuse);
+void IOS_Log12Clear(unsigned flags, unsigned rects);
+void IOS_Log12BufCreate(int index, unsigned long long bytes, int dynamic);
+void IOS_Log12GpuWait(double ms, int timeout);
+void IOS_Log12BindFmt(unsigned fmt, unsigned w, unsigned h);
+void IOS_Log12UpAlloc(unsigned long long bytes);
 #ifdef __cplusplus
 }
 #endif
