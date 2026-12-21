@@ -1534,11 +1534,13 @@ static void BO1DeleteMultiplayer235(const char *gameDir) {
                 files, bytes, fails, markerOk, spOkAfter ? 1 : 0);
 }
 
+extern "C" int IOS_Convert336IfNeeded(void);
 extern "C" void IOS_DataInventoryGate(const char *gameDir) {
     int waitedSec = 0;
     for (;;) {
         BO1SelectDataRoot();
         gameDir = s_gameDir;
+        IOS_Convert336IfNeeded(); // 336: OG ff -> kbz before kbz gate, resumable
         char missing[1024];
         int miss = BO1DataInventoryCheck(gameDir, missing, sizeof(missing));
         if (miss == 0) {
