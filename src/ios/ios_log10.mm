@@ -200,7 +200,7 @@ extern "C" void IOS_Log10Draw(unsigned prims, int indexed) {
 }
 extern "C" void IOS_Log10Postfx(void) { g_postfx.fetch_add(1, std::memory_order_relaxed); }
 
-namespace { void IOS_Log12Emit(double win, const char *B); void IOS_Log11Emit(double win, const char *B); void IOS_Log13Emit(double win, const char *B); void IOS_Log14Emit(double win, const char *B); void IOS_Log15Emit(double win, const char *B); }
+namespace { void IOS_Log12Emit(double win, const char *B); void IOS_Log11Emit(double win, const char *B); void IOS_Log13Emit(double win, const char *B); void IOS_Log14Emit(double win, const char *B); void IOS_Log15Emit(double win, const char *B); void IOS_Log16Emit(double win, const char *B); }
 extern "C" void IOS_Log10EmitIfDue(void) {
     g14_n[0].fetch_add(1,std::memory_order_relaxed); // LOG14a emit calls (Present + diag tick)
     std::unique_lock<std::mutex> emitLk(g_emitMu, std::try_to_lock);
@@ -241,7 +241,7 @@ extern "C" void IOS_Log10EmitIfDue(void) {
     IOS_DiagMemSnapshot245(&fp, &av, &comp);
     int thermal = (int)[NSProcessInfo processInfo].thermalState;
     int low = [NSProcessInfo processInfo].lowPowerModeEnabled ? 1 : 0;
-    const char *B = "263-motorfx120-issue6h-tvlink-log15";
+    const char *B = "263-motorfx120-issue6i-undo6h-ncresume-log16";
     IOS_Log12Emit(win, B);
     IOS_DiagNote("log10a-texbind: win=%.1fs binds=%llu null=%llu changes=%llu firstBind=%llu late500=%llu late2s=%llu maxLateMs=%u log10=1 loggingOnly=1 fix=0 build=%s",
         win, d[20], d[21], d[15], d[0], d[1], Ld(g_veryLateBind),
@@ -281,6 +281,7 @@ extern "C" void IOS_Log10EmitIfDue(void) {
     IOS_Log13Emit(win, B);
     IOS_Log14Emit(win, B);
     IOS_Log15Emit(win, B);
+    IOS_Log16Emit(win, B);
     IOS_Verdict(295, "log10-manifest", "ARMED",
         "log10=1 systems=10 firedMaskWin=0x%x firedMaskAll=0x%x a=texbind b=texres c=texupload d=pacing e=present f=pipeline g=rtaudit h=drawchurn i=postfx j=memthermal vpResetUndone=1 loggingOnly=1 fix=0 build=%s",
         mask, g_firedMask, B);
@@ -546,8 +547,8 @@ void IOS_Log14Emit(double win,const char *B){
 // ---- LOG15 (issue6h) ten NEW systems: TV/missile RT texture link ----
 // a rtlink b orphanprevented c drawableblocked d missilebind e ui3dbind
 // f feedbackguard g passrtclass h clearoverwrite i clearconsumed
-// j surftexmismatch. tvLink263 fix: RT surface always resolves to its
-// parent image texture, never an orphan, never the drawable.
+// j surftexmismatch. issue6i: tvLink263 behaviour undone exactly
+// (a/b/c/f/j zero, glitch unchanged); hooks remain audit-only.
 namespace {
 std::atomic<unsigned long long> g15_n[10]={}, g15_sum[10]={};
 unsigned long long p15[10]={}; unsigned g15_maskAll=0;
@@ -565,10 +566,51 @@ void IOS_Log15Emit(double win,const char *B){
    unsigned long long cur=g15_n[i].load(std::memory_order_relaxed);
    unsigned long long d=cur-p15[i]; p15[i]=cur;
    if(d) mask|=1u<<i;
-   IOS_DiagNote("log15%c-%s: win=%.1fs n=%llu sum=%llu log15=1 tvLink263=1 build=%s",
+   IOS_DiagNote("log15%c-%s: win=%.1fs n=%llu sum=%llu log15=1 tvLink263=0 tvLinkUndone=1 ncResume263=1 log16=1 build=%s",
      'a'+i,g15_names[i],win,d,g15_sum[i].load(std::memory_order_relaxed),B);
  }
  g15_maskAll|=mask;
- IOS_Verdict(300,"log15-manifest","ARMED","log15=1 systems=10 firedMaskWin=0x%x firedMaskAll=0x%x a=rtlink b=orphanprevented c=drawableblocked d=missilebind e=ui3dbind f=feedbackguard g=passrtclass h=clearoverwrite i=clearconsumed j=surftexmismatch tvLink263=1 build=%s",mask,g15_maskAll,B);
+ IOS_Verdict(300,"log15-manifest","ARMED","log15=1 systems=10 firedMaskWin=0x%x firedMaskAll=0x%x a=rtlink b=orphanprevented c=drawableblocked d=missilebind e=ui3dbind f=feedbackguard g=passrtclass h=clearoverwrite i=clearconsumed j=surftexmismatch tvLink263=0 tvLinkUndone=1 ncResume263=1 log16=1 build=%s",mask,g15_maskAll,B);
+}
+} // namespace
+
+// ---- LOG16 (issue6i) ten NEW systems: NC/CC lifecycle resume ----
+// a lifecycleedges(sum:1 resign 2 become 3 bg 4 fg) b gatedframes
+// (sum=gated ms) c drawableinvalidate(sum=hadDrawable) d lagrebase
+// (sum=stale lag removed) e pacesleepafterresume(sum=wait ms x10,
+// first 120 acquires) f frameintervalafterresume(sum=interval ms,
+// buckets <20/20-33/33-50/50-100/100+ in manifest line via hist)
+// g commitwhileinactive(sum=hadDrawable dropped) h presentedhandlergap
+// (sum=coalesced gap) i audiopauseresume(sum:1 pause 2 resume)
+// j crashriskguards(sum=guard code). Cheap relaxed atomics, 5 s emit.
+namespace {
+std::atomic<unsigned long long> g16_n[10]={}, g16_sum[10]={}, g16_max[10]={};
+std::atomic<unsigned long long> g16_hist[5]={};
+unsigned long long p16[10]={}, p16h[5]={}; unsigned g16_maskAll=0;
+const char *g16_names[10]={"lifecycleedges","gatedframes","drawableinvalidate","lagrebase","pacesleepafterresume","frameintervalafterresume","commitwhileinactive","presentedhandlergap","audiopauseresume","crashriskguards"};
+} // namespace
+extern "C" void IOS_Log16Event(unsigned idx, unsigned long long v){
+ if(idx>9) return;
+ g16_n[idx].fetch_add(1,std::memory_order_relaxed);
+ g16_sum[idx].fetch_add(v,std::memory_order_relaxed);
+ unsigned long long m=g16_max[idx].load(std::memory_order_relaxed);
+ while(v>m && !g16_max[idx].compare_exchange_weak(m,v,std::memory_order_relaxed)){}
+ if(idx==5){ unsigned b=v<20?0:v<33?1:v<50?2:v<100?3:4; g16_hist[b].fetch_add(1,std::memory_order_relaxed); }
+}
+namespace {
+void IOS_Log16Emit(double win,const char *B){
+ unsigned mask=0;
+ for(int i=0;i<10;i++){
+   unsigned long long cur=g16_n[i].load(std::memory_order_relaxed);
+   unsigned long long d=cur-p16[i]; p16[i]=cur;
+   if(d) mask|=1u<<i;
+   IOS_DiagNote("log16%c-%s: win=%.1fs n=%llu sum=%llu max=%llu log16=1 ncResume263=1 tvLinkUndone=1 build=%s",
+     'a'+i,g16_names[i],win,d,g16_sum[i].load(std::memory_order_relaxed),
+     g16_max[i].load(std::memory_order_relaxed),B);
+ }
+ unsigned long long h[5];
+ for(int i=0;i<5;i++){ unsigned long long cur=g16_hist[i].load(std::memory_order_relaxed); h[i]=cur-p16h[i]; p16h[i]=cur; }
+ g16_maskAll|=mask;
+ IOS_Verdict(301,"log16-manifest","ARMED","log16=1 systems=10 firedMaskWin=0x%x firedMaskAll=0x%x a=lifecycleedges b=gatedframes c=drawableinvalidate d=lagrebase e=pacesleepafterresume f=frameintervalafterresume buckets20/33/50/100plus=%llu/%llu/%llu/%llu/%llu g=commitwhileinactive h=presentedhandlergap i=audiopauseresume j=crashriskguards ncResume263=1 tvLink263=0 tvLinkUndone=1 log15=1 build=%s",mask,g16_maskAll,h[0],h[1],h[2],h[3],h[4],B);
 }
 } // namespace

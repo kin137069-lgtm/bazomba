@@ -47,8 +47,15 @@ void IOS_Log13Event(unsigned idx, unsigned long long v);
 // encCacheFix263 undone exactly (glitch unchanged on issue6f test).
 void IOS_Log14Event(unsigned idx, unsigned long long v);
 void IOS_Log14RtShape(unsigned w, unsigned h, unsigned fmt);
-// LOG15 (issue6h) ten NEW systems: TV/missile RT link audit.
+// LOG15 (issue6h) ten systems: TV/missile RT link audit (issue6i:
+// tvLink behaviour undone exactly, hooks audit-only).
 void IOS_Log15Event(unsigned idx, unsigned long long v);
+// LOG16 (issue6i) ten NEW systems: NC/CC lifecycle resume.
+// a lifecycleedges b gatedframes c drawableinvalidate d lagrebase
+// e pacesleepafterresume f frameintervalafterresume(buckets)
+// g commitwhileinactive h presentedhandlergap i audiopauseresume
+// j crashriskguards. Manifest verdict 301.
+void IOS_Log16Event(unsigned idx, unsigned long long v);
 // LOG12 (issue6e): ten NEW systems, distinct from log10/log11.
 // a volDirty, b upload-source split, c decode expansion, d const upload,
 // e clear ops, f buffer creates, g GPU wait, h bind format/size,

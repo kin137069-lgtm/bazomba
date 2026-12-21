@@ -188,6 +188,7 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
                         Metal_SignalFrameSlot(state);
                     }];
                 } else {
+                    IOS_Log16Event(9, 2); // LOG16j guard: no handler after commit
                     Metal_SignalFrameSlot(state);
                 }
             }
@@ -196,6 +197,16 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
             state->cmdBuf = nil;
         } else if (waited) {
             Metal_SignalFrameSlot(state);
+        }
+        // ncResume263: gated commit while inactive/background. A
+        // drawable acquired before resignActive was held occluded
+        // through every gated frame (this path never nil'd it) and
+        // then presented stale on resume. Drop it once here, render
+        // thread, encoder ended, cmdBuf committed; frame slot already
+        // balanced above. Fresh foreground drawables never reach here.
+        if (IOS_AppInBackground() || IOS_AppInactive262()) {
+            IOS_Log16Event(6, state->drawable ? 1 : 0); // LOG16g commit while inactive
+            if (state->drawable) state->drawable = nil;
         }
         Metal_EndFrameBookkeeping(state);
         return D3D_OK;
@@ -221,6 +232,7 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
                 Metal_SignalFrameSlot(state);
             }];
         } else {
+            IOS_Log16Event(9, 2); // LOG16j guard: no handler after commit
             Metal_SignalFrameSlot(state);
         }
     }
@@ -231,6 +243,8 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
     // frame slot, so pacing stays balanced.
     if (IOS_AppInBackground() || IOS_AppInactive262()) { // nc262 never present occluded
         { IOS_BgCounterInc(3); }
+        IOS_Log16Event(6, state->drawable ? 1 : 0); // LOG16g commit while inactive
+        IOS_Log16Event(9, 3); // LOG16j guard: occluded present skipped
         static bool s_bgPresentLogged = false;
         if (!s_bgPresentLogged) {
             s_bgPresentLogged = true;

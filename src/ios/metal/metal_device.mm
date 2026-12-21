@@ -894,6 +894,25 @@ unsigned s_phase190Recoveries = 0, s_phase190Consumed = 0;
 std::atomic<unsigned> s_presentCommits191{0};
 std::atomic<unsigned> s_nc262Gated{0}; // nc262
 extern "C" unsigned Metal_Nc262Gated(void){ return s_nc262Gated.load(std::memory_order_acquire); }
+// ncResume263 (issue6i): becomeActive after NC/CC. Logs proved
+// presentLag 13-16 is stale accounting, not a real queue: lagSeq
+// commits=6493 lastHandlerSeq=6493 (true in-flight 0) but handler
+// count=6480, 13 coalesced handlers never counted, so pace2 slept
+// its full 17ms bound every menu frame (lagBefore=16 lagAfter=15
+// waitMs=17.1, menu 17-18fps after resume). Fix is scoped: on
+// becomeActive set a pending flag (UIKit thread, no drawable race);
+// the render thread consumes it at the Present frame boundary
+// (Metal_EndFrameBookkeeping): drops any held stale drawable and
+// rebases pace lag by the coalesced stale count only, keeping true
+// in-flight (commits-lastHandlerSeq). pace2 trigger/target/bound,
+// motor/fx/fps120/ramgate/expSnap and all visuals untouched.
+static std::atomic<int> s_ncResumePending263{0};
+static std::atomic<unsigned> s_lagRebase263{0};
+static std::atomic<int> s_framesSinceResume263{-1};
+static std::atomic<double> s_resumeTime263{0};
+extern "C" void Metal_NcResume263(void){
+    s_ncResumePending263.store(1, std::memory_order_release);
+}
 std::atomic<unsigned> s_freeze191Recoveries{0};
 // scopelog (M): last halfPixel uniform written by
 // Metal_BindShaderUniforms (expect 0,0 after the half-pixel fix).
@@ -3358,6 +3377,13 @@ extern "C" unsigned Metal_PresentLag191(void)
     unsigned p = s_presentedFrames.load(std::memory_order_acquire);
     return c > p ? c - p : 0;
 }
+// ncResume263: pace lag with coalesced-handler stale removed.
+static unsigned Metal_PaceLag263(void)
+{
+    unsigned lag = Metal_PresentLag191();
+    unsigned reb = s_lagRebase263.load(std::memory_order_acquire);
+    return lag > reb ? lag - reb : 0;
+}
 // LAGSEQLOG (issue5r-undo5q, logging only): pace3 sequence
 // accounting made glitches return at start (presentWait3754
 // corrWaitOnly5), so it is undone exactly and pace2 behaviour
@@ -3548,6 +3574,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                 // 250/s uncapped render seen foreground-inactive.
                 struct timespec ts262{0, 16000000};
                 nanosleep(&ts262, nullptr);
+                IOS_Log16Event(1, 16); // LOG16b gated frame + gated ms
             }
             IOS_BgCounterInc(2);
             if (!s_bgGateLogged) {
@@ -3566,6 +3593,19 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
         state->drawable = nil;
     if (state->drawable)
         return state->drawable.texture;
+    // LOG16f: acquire interval for first 120 acquires after resume.
+    {
+        int fsr = s_framesSinceResume263.load(std::memory_order_acquire);
+        if (fsr >= 0 && fsr < 120) {
+            static double s_lastAcquire263 = 0;
+            double nowA = CFAbsoluteTimeGetCurrent();
+            double base = (fsr == 0) ? s_resumeTime263.load(std::memory_order_acquire)
+                                     : s_lastAcquire263;
+            if (base > 0) IOS_Log16Event(5, (unsigned long long)((nowA - base) * 1000.0));
+            s_lastAcquire263 = nowA;
+            s_framesSinceResume263.store(fsr + 1, std::memory_order_release);
+        }
+    }
     // FREEZE191: never let nextDrawable block unbounded on an empty pool.
     if (!state->layer.allowsNextDrawableTimeout)
         state->layer.allowsNextDrawableTimeout = YES;
@@ -3590,10 +3630,10 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
         char paceMap[64]; const char *paceCtx = "";
         Metal_CurrentMapAndContext(paceMap, sizeof(paceMap), &paceCtx);
         if (paceCtx && std::strcmp(paceCtx, "menu") == 0) {
-            unsigned paceLag0 = Metal_PresentLag191();
+            unsigned paceLag0 = Metal_PaceLag263(); // ncResume263 rebased
             if (paceLag0 >= 4) {
                 double paceT0 = CFAbsoluteTimeGetCurrent();
-                while (Metal_PresentLag191() > 3 &&
+                while (Metal_PaceLag263() > 3 &&
                        CFAbsoluteTimeGetCurrent() - paceT0 < 0.017) {
                     struct timespec ts263{0, 500000};
                     nanosleep(&ts263, nullptr);
@@ -3602,6 +3642,9 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                 static std::atomic<unsigned long long> s_pace2WaitUs{0};
                 double paceWaitMs =
                     (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0;
+                { int fsr = s_framesSinceResume263.load(std::memory_order_acquire);
+                  if (fsr >= 0 && fsr < 120)
+                      IOS_Log16Event(4, (unsigned long long)(paceWaitMs * 10.0)); } // LOG16e
                 unsigned paceN =
                     s_pace2.fetch_add(1, std::memory_order_acq_rel) + 1;
                 unsigned long long paceWaitTotUs = s_pace2WaitUs.fetch_add(
@@ -3614,11 +3657,14 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "lagBefore=%u lagAfter=%u waitMs=%.1f "
                         "boundMs=17 triggerLag=4 targetLag=3 "
                         "paceFrames=%u paceWaitTotMs=%llu "
-                        "lagSeqLog=1 pace3Undone=1 "
+                        "lagSeqLog=1 pace3Undone=1 ncResume263=1 "
+                        "lagRaw=%u lagRebase=%u tvLinkUndone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue6h-tvlink-log15",
-                        paceLag0, Metal_PresentLag191(), paceWaitMs,
-                        paceN, paceWaitTotUs / 1000);
+                        "build=263-motorfx120-issue6i-undo6h-ncresume-log16",
+                        paceLag0, Metal_PaceLag263(), paceWaitMs,
+                        paceN, paceWaitTotUs / 1000,
+                        Metal_PresentLag191(),
+                        s_lagRebase263.load(std::memory_order_acquire));
                 }
             }
         }
@@ -3650,6 +3696,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     if (!drawable) {
         // Build Q: throttled (1/sec) instead of once-only, so repeat resume
         // failures show up in the log instead of going silent.
+        IOS_Log16Event(9, 1); // LOG16j guard: nextDrawable nil
         static double s_lastNilLog = 0;
         double now = CFAbsoluteTimeGetCurrent();
         if (now - s_lastNilLog >= 1.0) {
@@ -4556,6 +4603,36 @@ static bool Metal_ProbeMeanMaxRT(MetalDeviceState *state, int rtId,
 
 void Metal_EndFrameBookkeeping(MetalDeviceState *state)
 {
+    // ncResume263 consume: render thread, Present frame boundary,
+    // encoder ended and cmdBuf committed by every caller path. No
+    // cross-thread drawable nil (BGRETURN), no present-skip of a
+    // fresh drawable (REVERT196): only a drawable held across the
+    // occlusion is dropped, once, here.
+    if (s_ncResumePending263.exchange(0, std::memory_order_acq_rel)) {
+        unsigned lagBefore = Metal_PresentLag191();
+        unsigned commits = s_presentCommits191.load(std::memory_order_acquire);
+        unsigned lastSeq = s_lagSeqLastHandler.load(std::memory_order_acquire);
+        unsigned trueLag = commits > lastSeq ? commits - lastSeq : 0;
+        unsigned paceBefore = Metal_PaceLag263();
+        unsigned stale = paceBefore > trueLag ? paceBefore - trueLag : 0;
+        if (stale) s_lagRebase263.fetch_add(stale, std::memory_order_acq_rel);
+        int hadDrawable = (state && state->drawable) ? 1 : 0;
+        if (hadDrawable && state->encoder) {
+            IOS_Log16Event(9, 4); // LOG16j guard: encoder open, keep drawable
+            hadDrawable = 0;
+        } else if (hadDrawable) {
+            state->drawable = nil; // stale occluded drawable dropped
+        }
+        s_resumeTime263.store(CFAbsoluteTimeGetCurrent(), std::memory_order_release);
+        s_framesSinceResume263.store(0, std::memory_order_release);
+        IOS_Log16Event(2, (unsigned long long)hadDrawable); // LOG16c
+        IOS_Log16Event(3, stale); // LOG16d lag rebase
+        IOS_Verdict(302, "ncResume263", "ARMED",
+            "ncResume263=1 lagBefore=%u paceLagBefore=%u trueLag=%u staleRemoved=%u lagAfter=%u lagRebase=%u hadDrawable=%d gatedFrames=%u tvLink263=0 tvLinkUndone=1 log16=1 build=263-motorfx120-issue6i-undo6h-ncresume-log16",
+            lagBefore, paceBefore, trueLag, stale, Metal_PaceLag263(),
+            s_lagRebase263.load(std::memory_order_acquire), hadDrawable,
+            s_nc262Gated.load(std::memory_order_acquire));
+    }
     s_constRingSlot = (s_constRingSlot + 1) % kConstRingSlots;
     s_constRingCursor[s_constRingSlot] = 0;
     ++s_constEpoch; // invalidates all ring offsets from the old slot
@@ -5202,7 +5279,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             float mxRS=0, mxSF=0;
             float dRS = (rOk && sOk) ? gridDiff(gRes, gScn, mxRS) : -1.0f;
             float dSF = (sOk && fOk) ? gridDiff(gScn, gFb, mxSF) : -1.0f;
-            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6h-tvlink-log15",
+            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6i-undo6h-ncresume-log16",
                 s_frameIndex, fbMap,
                 rOk?1:0, rW, rH, rHash, rR, rG, rB, rWhy,
                 sOk?1:0, sW, sH, sHash, sR, sG, sB, sWhy,
@@ -5210,7 +5287,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 dRS, mxRS, dSF, mxSF,
                 rOk ? shiftDiff(gRes) : -1.0f, sOk ? shiftDiff(gScn) : -1.0f);
             IOS_Verdict(293, "fbhash263", "ARMED",
-                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6h-tvlink-log15",
+                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6i-undo6h-ncresume-log16",
                 rOk?1:0, sOk?1:0, fOk?1:0, dRS, dSF);
         }
     }
@@ -5592,6 +5669,7 @@ void Metal_NoteFramePresentedSeq(unsigned seq)
     if (seq > prev) {
         unsigned gap = seq - prev - 1;
         if (gap) {
+            IOS_Log16Event(7, gap); // LOG16h presented handler gap/coalesced
             s_lagSeqCoalesced.fetch_add(gap, std::memory_order_acq_rel);
             unsigned mg = s_lagSeqMaxGap.load(std::memory_order_acquire);
             while (gap > mg &&
@@ -5947,12 +6025,8 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
     if (state->renderTarget) {
         MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
         if (rt && rt != bb && rt->parentTexture && rt->parentLevel == 0 &&
-            (!rt->tex || (rt->parentTexture->tex && rt->tex != rt->parentTexture->tex))) {
-            // tvLink263: link to parent image texture, never orphan.
-            IOS_Log15Event(1, 1); // LOG15b orphan prevented
-            if (Metal_TextureEnsureGPU(rt->parentTexture) && rt->parentTexture->tex)
-                rt->tex = rt->parentTexture->tex;
-        }
+            (!rt->tex || (rt->parentTexture->tex && rt->tex != rt->parentTexture->tex)))
+            IOS_Log15Event(1, 1); // LOG15b audit only, tvLinkUndone
         if (rt && rt != bb && !rt->tex) {
             Metal_InitSurfaceTexture(rt, state->device);
             if (!rt->tex) {
@@ -5967,11 +6041,8 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
     if (state->depthStencil) {
         MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);
         if (ds && ds->parentTexture && ds->parentLevel == 0 &&
-            (!ds->tex || (ds->parentTexture->tex && ds->tex != ds->parentTexture->tex))) {
-            IOS_Log15Event(1, 1); // LOG15b
-            if (Metal_TextureEnsureGPU(ds->parentTexture) && ds->parentTexture->tex)
-                ds->tex = ds->parentTexture->tex;
-        }
+            (!ds->tex || (ds->parentTexture->tex && ds->tex != ds->parentTexture->tex)))
+            IOS_Log15Event(1, 1); // LOG15b audit only, tvLinkUndone
         if (ds && !ds->tex)
             Metal_InitSurfaceTexture(ds, state->device);
     }
@@ -6791,11 +6862,10 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD renderTargetIndex, IDirect3DSurf
     if (renderTarget) {
         MetalSurface *surf = Metal_Unwrap<MetalSurface>(renderTarget);
         if (surf && surf->parentTexture && surf->parentLevel == 0 &&
-            (!surf->tex || (surf->parentTexture->tex && surf->tex != surf->parentTexture->tex))) {
-            IOS_Log15Event(0, 1); // LOG15a rtlink
-            if (Metal_TextureEnsureGPU(surf->parentTexture) && surf->parentTexture->tex)
-                surf->tex = surf->parentTexture->tex;
-        }
+            surf->parentTexture->tex && surf->tex != surf->parentTexture->tex)
+            IOS_Log15Event(0, 1); // LOG15a audit only, tvLinkUndone
+        if (surf && surf->parentTexture && !surf->tex)
+            Metal_TextureEnsureGPU(surf->parentTexture); // pre-6h exactly
     }
     // BOUNDFIX: AddRef new, store, end pass, invalidate, Release old
     // LAST (old must outlive EndRenderPass; not the plain BindSlot).
@@ -6841,11 +6911,10 @@ HRESULT IDirect3DDevice9::SetDepthStencilSurface(IDirect3DSurface9 *depthStencil
     if (depthStencil) {
         MetalSurface *surf = Metal_Unwrap<MetalSurface>(depthStencil);
         if (surf && surf->parentTexture && surf->parentLevel == 0 &&
-            (!surf->tex || (surf->parentTexture->tex && surf->tex != surf->parentTexture->tex))) {
-            IOS_Log15Event(0, 1); // LOG15a rtlink
-            if (Metal_TextureEnsureGPU(surf->parentTexture) && surf->parentTexture->tex)
-                surf->tex = surf->parentTexture->tex;
-        }
+            surf->parentTexture->tex && surf->tex != surf->parentTexture->tex)
+            IOS_Log15Event(0, 1); // LOG15a audit only, tvLinkUndone
+        if (surf && surf->parentTexture && !surf->tex)
+            Metal_TextureEnsureGPU(surf->parentTexture); // pre-6h exactly
     }
     if (depthStencil)
         depthStencil->AddRef(); // BOUNDFIX: release old after EndRenderPass

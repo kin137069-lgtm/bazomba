@@ -37,6 +37,8 @@ extern "C" void *objc_autoreleasePoolPush(void); extern "C" void objc_autoreleas
 #include "ios_diag.h"
 #include "ios_display.h" // fix-16: IOS_SetRenderSize (Sharp render size)
 #include "metal/metal_internal.h" // build Q: Metal_SetDrawableSize / Metal_GetCurrentDeviceState / Metal_InvalidateDrawable
+#include <ios/ios_log10.h> // LOG16 lifecycle
+extern "C" void Metal_NcResume263(void); // ncResume263 issue6i
 #include <client_mp/cl_input_mp.h> // 6h round: kbutton_t (playersKb) for the runbind log
 #include <qcommon/msg_mp.h> // 6h round: usercmd_s for the runbind log
 
@@ -5202,6 +5204,7 @@ static CFAbsoluteTime s_bg258EnterTime = 0;
         if (bgTask != UIBackgroundTaskInvalid) { [application endBackgroundTask:bgTask]; bgTask = UIBackgroundTaskInvalid; }
     }];
     s_appInBackground.store(1, std::memory_order_release);
+    IOS_Log16Event(0, 3); // LOG16a background
     s_appInactive262.store(1, std::memory_order_release); // nc262
     void VID_AppActivate(unsigned int activeState, int minimize);
     VID_AppActivate(0, 1); // inactive + minimized: the frame loop pauses
@@ -5263,14 +5266,17 @@ static CFAbsoluteTime s_bg258EnterTime = 0;
     // paused (Notification Center is transient; pausing would pop the
     // pause menu on every pull-down).
     IOS_SndPause();
+    IOS_Log16Event(0, 1); IOS_Log16Event(8, 1); // LOG16a resign / LOG16i audio pause
     s_appInactive262.store(1, std::memory_order_release); // nc262 gate presents
-    IOS_DiagNote("lifecycle: resignActive (notif-center/overlay?) isMinimized=0 nc262=gate-on");
+    IOS_DiagNote("lifecycle: resignActive (notif-center/overlay?) isMinimized=0 nc262=gate-on ncResume263=armed tvLinkUndone=1 build=263-motorfx120-issue6i-undo6h-ncresume-log16");
 }
 - (void)applicationDidBecomeActive:(UIApplication *)application {
     s_appInBackground.store(0, std::memory_order_release);
     s_appInactive262.store(0, std::memory_order_release); // nc262 gate off
+    IOS_Log16Event(0, 2); IOS_Log16Event(8, 2); // LOG16a become / LOG16i audio resume
+    Metal_NcResume263(); // pending flag only; render thread consumes at Present boundary
     IOS_Verdict(186, "nc262", "ARMED",
-                "event=becomeActive gatedFrames=%u fixClaimed=0 build=262",
+                "event=becomeActive gatedFrames=%u ncResume263=pending tvLinkUndone=1 build=263-motorfx120-issue6i-undo6h-ncresume-log16",
                 Metal_Nc262Gated());
     // Build Q (L3): run the same re-pin sequence as
     // applicationWillEnterForeground — layoutIfNeeded, drop any stale
@@ -5318,6 +5324,7 @@ static CFAbsoluteTime s_bg258EnterTime = 0;
     }
     // Build Q: drop any stale drawable and resume audio, as in becomeActive.
     Metal_InvalidateDrawable();
+    IOS_Log16Event(0, 4); IOS_Log16Event(8, 2); // LOG16a foreground / LOG16i audio resume
     IOS_DiagMarkForeground(); // LOGSYS bgtimeline
     IOS_SndResume();
     {

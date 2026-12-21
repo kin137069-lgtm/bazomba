@@ -68,7 +68,7 @@ extern "C" void Metal_Log13PassBegin263(void *encPtr); // LOG13a/14e logging onl
 extern "C" void IOS_Log13Event(unsigned idx, unsigned long long v); // LOG13
 extern "C" void IOS_Log14RtShape(unsigned,unsigned,unsigned); // LOG14f
 #include <windows.h>
-#include <ios/ios_log10.h> // LOG15 tvLink audit
+#include <ios/ios_log10.h> // LOG15 audit only (tvLinkUndone)
 
 #include <algorithm>
 #include <cstdlib>
@@ -212,20 +212,12 @@ id<MTLTexture> Metal_ResolveSurfaceTexture(MetalDeviceState *state, MetalSurface
 {
     if (!surf)
         return nil;
-    // tvLink263 (issue6h): a parent-linked RT surface must ALWAYS
-    // resolve to the parent image texture the engine samples (TV /
-    // missile-cam / UI3D). A stale or orphan surf->tex means draws
-    // land in a texture nobody samples and TVs cycle stale sky/
-    // static/white. Repair the link instead of trusting it.
-    if (surf->parentTexture && surf->parentLevel == 0) {
-        if (Metal_TextureEnsureGPU(surf->parentTexture) && surf->parentTexture->tex) {
-            if (surf->tex != surf->parentTexture->tex) {
-                IOS_Log15Event(surf->tex ? 9 : 0, 1); // LOG15j mismatch / LOG15a link
-                surf->tex = surf->parentTexture->tex;
-            }
-            return surf->tex;
-        }
-    }
+    // tvLinkUndone (issue6i): issue6h tvLink263 repair undone exactly
+    // (log15a/b/c/f/j all zero, glitch unchanged). Audit only: count a
+    // parent/surface mismatch, never assign, original resolve below.
+    if (surf->parentTexture && surf->parentLevel == 0 &&
+        surf->parentTexture->tex && surf->tex != surf->parentTexture->tex)
+        IOS_Log15Event(surf->tex ? 9 : 0, 1); // LOG15j/15a audit only
     if (surf->tex)
         return surf->tex;
     if (surf->parentTexture) {
@@ -355,23 +347,15 @@ void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clea
         state->cmdBuf.label = @"MetalFrame";
     }
     id<MTLTexture> colorTex = nil;
-    bool realRT = false;
     if (state->renderTarget) {
         MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
-        if (rt && rt != Metal_BackbufferSurface(state)) {
-            realRT = true;
-            colorTex = Metal_ResolveSurfaceTexture(state, rt); // tvLink263
-            IOS_Log15Event(6, colorTex ? (unsigned long long)colorTex.width : 0); // LOG15g
-        } else if (rt) {
-            colorTex = rt->tex;
+        if (rt) {
+            colorTex = rt->tex; // tvLinkUndone: pre-6h behaviour exactly
+            if (rt != Metal_BackbufferSurface(state)) {
+                IOS_Log15Event(6, colorTex ? (unsigned long long)colorTex.width : 0); // LOG15g audit
+                if (!colorTex) IOS_Log15Event(2, 1); // LOG15c audit: drawable fallback taken
+            }
         }
-    }
-    if (!colorTex && realRT) {
-        // tvLink263: never paint a real RT pass into the drawable;
-        // that both corrupts the frame and starves the sampled RT.
-        IOS_Log15Event(2, 1); // LOG15c drawable fallback blocked
-        Metal_Log("Metal_BeginRenderPass: real RT unresolved, refusing drawable fallback");
-        return;
     }
     if (!colorTex && state->drawable)
         colorTex = state->drawable.texture;
@@ -427,8 +411,7 @@ void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clea
     desc.colorAttachments[0].storeAction = MTLStoreActionStore;
     if (state->depthStencil) {
         MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);
-        if (ds && !ds->tex)
-            Metal_ResolveSurfaceTexture(state, ds); // tvLink263
+        if (ds && !ds->tex) IOS_Log15Event(1, 1); // LOG15b audit only, tvLinkUndone
         if (ds && ds->tex) {
             desc.depthAttachment.texture = ds->tex;
             desc.depthAttachment.loadAction = (clear && clear->clearDepth) ? MTLLoadActionClear : MTLLoadActionLoad;
