@@ -156,7 +156,6 @@ static float s_bloomDiagC130[4]={0,0,0,0}, s_bloomDiagC135[4]={0,0,0,0}, s_bloom
 int g_iosGradeApplied = 0; unsigned g_iosGradeFrames=0, g_iosGradeAppliedFrames=0;
 // VIDFIX1: grade latch + frontend-only counters; glow gate state for verdicts.
 int g_iosGradeLatched = 0, g_iosGlowShiftOn = 0, g_iosGlowTuneOn = 0;
-static unsigned s_bloomRampFrames263 = 0; // BLOOMRAMP263 shared edge reset
 // VIDFIX3 exposure probe (FINDINGS-0302-colour2 s6b): stashed by
 // R_UpdateExposureValue (r_scene.cpp) + CG_InitExposure
 // (cg_visionsets.cpp), read by filmsum + item26 verdict.
@@ -2022,13 +2021,14 @@ static void RB_BloomLDR(const GfxViewInfo *viewInfo, bool renderBloomToTexture)
         // in one frame before menu while postfx all0; ramp frontend
         // offset in over 120 bloom frames, gameplay exact, never zeroed
         // permanently (bloomFrontZero harm not repeated).
-        if (g_iosGlowShiftOn) { if (s_bloomRampFrames263 < 120) s_bloomRampFrames263++; }
-        else s_bloomRampFrames263 = 0;
-        const float ramp = g_iosGlowShiftOn ? (float)s_bloomRampFrames263 / 120.0f : 1.0f;
+        static unsigned s_bloomRampFrames = 0;
+        if (g_iosGlowShiftOn) { if (s_bloomRampFrames < 120) s_bloomRampFrames++; }
+        else s_bloomRampFrames = 0;
+        const float ramp = g_iosGlowShiftOn ? (float)s_bloomRampFrames / 120.0f : 1.0f;
         const float dx = (g_iosGlowShiftOn ? -0.025f : -0.024f) * ramp;
         const float dy = (g_iosGlowShiftOn ? 0.053f : 0.030f) * ramp;
-        if (g_iosGlowShiftOn && (s_bloomRampFrames263 == 1 || s_bloomRampFrames263 == 60 || s_bloomRampFrames263 == 120))
-            IOS_Verdict(292, "bloomRamp263", "ARMED", "bloomRamp263=1 frontendOnly=1 rampFrames=%u ramp=%.3f dx=%.4f dy=%.4f targetDx=-0.025 targetDy=0.053 gameplayExact=1 bloomFrontZero=0 build=263-motorfx120-issue5z-bloomRamp", s_bloomRampFrames263, ramp, dx, dy);
+        if (g_iosGlowShiftOn && (s_bloomRampFrames == 1 || s_bloomRampFrames == 60 || s_bloomRampFrames == 120))
+            IOS_Verdict(292, "bloomRamp263", "ARMED", "bloomRamp263=1 frontendOnly=1 rampFrames=%u ramp=%.3f dx=%.4f dy=%.4f targetDx=-0.025 targetDy=0.053 gameplayExact=1 bloomFrontZero=0 build=263-motorfx120-issue5z-bloomRamp", s_bloomRampFrames, ramp, dx, dy);
         g_glitch263BloomDx=dx; g_glitch263BloomDy=dy; // GLITCHLOG263 deep, logging only
         static char s_gsMap[64] = ""; static int s_gsOn = -1;
         const char *gsMap = Dvar_GetString("mapname"); if (!gsMap) gsMap = "?";
@@ -3230,7 +3230,7 @@ static void RB_TransLog263(const GfxViewInfo *viewInfo)
     if (edge || mapEdge) {
         char stack[128] = ""; int o=0,b=0,bt=0,br=0,sl=0,fs=0; unsigned sq=0,age=0;
         IOS_BlackTransMenuSnapshot(stack,(int)sizeof(stack),&o,&b,&bt,&br,&sl,&fs,&sq,&age);
-        ++s_edges; s_transFrame = s_frame; s_transMs = nowMs; if (frontend) s_bloomRampFrames263 = 0; // BLOOMRAMP263 edge reset incl quit-to-menu
+        ++s_edges; s_transFrame = s_frame; s_transMs = nowMs;
         IOS_DiagNote("translog263: edge=%s map=%s->%s frontend=%d->%d stack=[%s] briefing=%d showLoad=%d rtId=%d prevRtId=%d assertRisk=%d cs=(%.3f,%.3f,%.3f) filmEn=%d gradeLatched=%d gradeApplied=%d exposure=%.3f expTarget=%.3f bloomDx=%.3f bloomDy=%.3f frame=%u edges=%u transResetUndone=1 transLog263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue5z-bloomRamp",
             edge ? (frontend ? "game->frontend" : "frontend->game") : "map-change",
             s_prevMap, map, s_prevFrontend, frontend, stack, br, sl,
