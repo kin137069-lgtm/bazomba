@@ -676,11 +676,86 @@ bool Metal_UploadRegion(MetalTexture *tex, unsigned level, unsigned slice,
     return ok;
 }
 
+
+// UPCACHE263 (issue6d): dirty-content cache. Log10 proved ~880 MB/5 s
+// re-uploaded in frontend with live textures unchanged (created/destroyed
+// ~0). Hash staging bytes (pre-decode) per tex/level/slice; identical
+// content already on GPU -> skip decode+replaceRegion. Non-RT only:
+// an RT texture can be GPU-written between unlocks, so it never skips.
+// Recorded only after a successful upload.
+struct UpCacheKey {
+    const void *tex; const void *gpu; unsigned level, slice, w, h, pitch, fmt;
+    size_t bytes;
+    bool operator==(const UpCacheKey &o) const {
+        return tex==o.tex && gpu==o.gpu && level==o.level && slice==o.slice &&
+               w==o.w && h==o.h && pitch==o.pitch && fmt==o.fmt && bytes==o.bytes;
+    }
+};
+struct UpCacheKeyHash {
+    size_t operator()(const UpCacheKey &k) const {
+        size_t x = (size_t)k.tex ^ ((size_t)k.gpu << 1) ^ (k.level * 1315423911u) ^
+                   (k.slice * 2654435761u) ^ (k.bytes << 3) ^ k.fmt;
+        return x ^ (x >> 16);
+    }
+};
+struct UpCacheTok { bool active=false; UpCacheKey key{}; uint64_t h1=0,h2=0; };
+std::mutex s_upCacheMu;
+std::unordered_map<UpCacheKey, std::pair<uint64_t,uint64_t>, UpCacheKeyHash> s_upCache;
+static void UpCacheHash(const void *bytes, size_t n, uint64_t *o1, uint64_t *o2) {
+    const uint8_t *p = (const uint8_t *)bytes;
+    uint64_t a = 1469598103934665603ull ^ n, b = 1099511628211ull ^ (n << 1);
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        uint64_t v0,v1,v2,v3;
+        std::memcpy(&v0,p+i,8); std::memcpy(&v1,p+i+8,8);
+        std::memcpy(&v2,p+i+16,8); std::memcpy(&v3,p+i+24,8);
+        a = (a ^ v0) * 1099511628211ull; a = (a ^ v2) * 1099511628211ull;
+        b = (b ^ v1) * 14029467366897019727ull; b = (b ^ v3) * 14029467366897019727ull;
+        a ^= a >> 29; b ^= b >> 31;
+    }
+    for (; i < n; ++i) { a = (a ^ p[i]) * 1099511628211ull; b = (b ^ (p[i] + 0x9e37u)) * 14029467366897019727ull; }
+    *o1 = a; *o2 = b;
+}
+// Returns true on identical-content hit (skip upload). On miss fills tok;
+// caller records via UpCacheRecord only after upload succeeds.
+static bool UpCacheCheck(MetalTexture *tex, unsigned level, unsigned slice,
+                         unsigned w, unsigned h, const void *bytes,
+                         unsigned pitch, size_t n, UpCacheTok *tok) {
+    IOS_Log11UpSize(n); // LOG11b
+    if (!tex || tex->isRenderTarget || (tex->usage & D3DUSAGE_RENDERTARGET) || !tex->tex || !bytes || n == 0)
+        return false;
+    const double t0 = CFAbsoluteTimeGetCurrent();
+    uint64_t h1, h2; UpCacheHash(bytes, n, &h1, &h2);
+    const double ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
+    UpCacheKey key{tex, (__bridge const void *)tex->tex, level, slice, w, h, pitch, (unsigned)tex->format, n};
+    bool hit = false;
+    {
+        std::lock_guard<std::mutex> lk(s_upCacheMu);
+        auto it = s_upCache.find(key);
+        hit = it != s_upCache.end() && it->second.first == h1 && it->second.second == h2;
+    }
+    IOS_Log11UpCache(hit ? 1 : 0, n, ms); // LOG11a
+    if (!hit && tok) { tok->active = true; tok->key = key; tok->h1 = h1; tok->h2 = h2; }
+    return hit;
+}
+static void UpCacheRecord(const UpCacheTok &tok) {
+    if (!tok.active) return;
+    std::lock_guard<std::mutex> lk(s_upCacheMu);
+    if (s_upCache.size() < 16384 || s_upCache.count(tok.key))
+        s_upCache[tok.key] = {tok.h1, tok.h2};
+}
+
 // Upload one locked 2D/cube level (or one z-slice of a volume level) from
 // staging bytes. Handles DXT decode / R8G8B8 expansion internally.
 bool Metal_UploadSlice(MetalTexture *tex, unsigned level, unsigned face,
                        unsigned w, unsigned h, const void *stagingBytes, unsigned stagingPitch)
 {
+    const size_t stagingBytesN = Metal_FormatIsCompressed(tex->format)
+        ? (size_t)stagingPitch * std::max(1u, (h + 3) / 4)
+        : (size_t)stagingPitch * h;
+    UpCacheTok tok;
+    if (UpCacheCheck(tex, level, face, w, h, stagingBytes, stagingPitch, stagingBytesN, &tok))
+        return true; // UPCACHE263 identical content already on GPU
     unsigned pitch = 0;
     size_t bytesPerImage = 0;
     void *temp = nullptr;
@@ -691,6 +766,7 @@ bool Metal_UploadSlice(MetalTexture *tex, unsigned level, unsigned face,
         return false;
     }
     const bool ok = Metal_UploadRegion(tex, level, face, w, h, 0, 1, bytes, pitch, bytesPerImage);
+    if (ok) UpCacheRecord(tok); // UPCACHE263
     std::free(temp);
     return ok;
 }
@@ -723,6 +799,7 @@ HRESULT Metal_TextureLock(MetalTexture *tex, unsigned level, unsigned face, unsi
     if (!bits)
         return E_OUTOFMEMORY;
     g_metalMemStagingBytes.fetch_add(size, std::memory_order_relaxed); // P8
+    IOS_Log11TexLock(0, 0, size); // LOG11c
     tex->staging = bits;
     tex->stagingLevel = level;
     tex->stagingFace = face;
@@ -739,6 +816,7 @@ HRESULT Metal_TextureLock(MetalTexture *tex, unsigned level, unsigned face, unsi
 // locked after an unlock attempt.
 HRESULT Metal_TextureUnlock(MetalTexture *tex)
 {
+    IOS_Log11TexLock(1, 0, 0); // LOG11c
     const unsigned level = tex->stagingLevel;
     const unsigned face = tex->stagingFace;
     const unsigned w = std::max(1u, tex->width >> level);
@@ -814,6 +892,11 @@ void Metal_SurfaceUpload(MetalSurface *surf, void *bits, unsigned pitch)
             return;
         const unsigned w = surf->width;
         const unsigned h = surf->height;
+        const size_t surfBytesN = Metal_FormatIsCompressed(parent->format)
+            ? (size_t)pitch * std::max(1u, (h + 3) / 4) : (size_t)pitch * h;
+        UpCacheTok tok;
+        if (UpCacheCheck(parent, surf->parentLevel, surf->parentFace, w, h, bits, pitch, surfBytesN, &tok))
+            return; // UPCACHE263
         unsigned upPitch = 0;
         size_t bytesPerImage = 0;
         void *temp = nullptr;
@@ -823,8 +906,9 @@ void Metal_SurfaceUpload(MetalSurface *surf, void *bits, unsigned pitch)
             std::free(temp);
             return;
         }
-        Metal_UploadRegion(parent, surf->parentLevel, surf->parentFace, w, h, 0, 1,
-                           bytes, upPitch, bytesPerImage);
+        if (Metal_UploadRegion(parent, surf->parentLevel, surf->parentFace, w, h, 0, 1,
+                           bytes, upPitch, bytesPerImage))
+            UpCacheRecord(tok); // UPCACHE263
         std::free(temp);
         return;
     }
@@ -853,6 +937,7 @@ HRESULT IDirect3DSurface9::LockRect(D3DLOCKED_RECT *lockedRect, const RECT *rect
     MetalSurface *surf = Metal_Unwrap<MetalSurface>(this);
     if (!surf || !lockedRect)
         return D3DERR_INVALIDCALL;
+    IOS_Log11TexLock(0, 1, 0); // LOG11c
     std::lock_guard<std::mutex> lock(s_surfaceLocksMutex);
     if (s_surfaceLocks.count(surf))
         return D3DERR_INVALIDCALL; // already locked

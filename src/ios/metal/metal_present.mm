@@ -274,6 +274,7 @@ static HRESULT Metal_PresentInner(MetalDeviceState *state)
 HRESULT Metal_Present(MetalDeviceState *state)
 {
     IOS_Log10PresentBegin(); // LOG10d/e
+    IOS_Log11Present(); // LOG11i/j
     HRESULT hr;
     @autoreleasepool {
         hr = Metal_PresentInner(state);

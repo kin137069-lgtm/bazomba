@@ -32,6 +32,19 @@ void IOS_Log10Postfx(void);
 // j: memory / thermal correlation (sampled at emit).
 // Emit all ten + manifest if >=5 s since last emit. Present thread.
 void IOS_Log10EmitIfDue(void);
+// LOG11 (issue6d): ten NEW systems, distinct from log10a-j.
+// a upload-cache, b upload-size hist, c tex lock churn, d buffer lock
+// churn, e renderstate churn, f sampler churn, g bind-slot heat,
+// h draw-size hist, i frame jitter, j thermal-frame correlation.
+void IOS_Log11UpCache(int hit, unsigned long long bytes, double hashMs);
+void IOS_Log11UpSize(unsigned long long bytes);
+void IOS_Log11TexLock(int unlock, int surface, unsigned long long bytes);
+void IOS_Log11BufLock(int unlock, int dynamic, unsigned long long bytes, unsigned flags);
+void IOS_Log11RenderState(int changed, int pipe, int ds);
+void IOS_Log11Sampler(unsigned slot, unsigned type, int changed);
+void IOS_Log11BindSlot(const void *ptr, unsigned slot);
+void IOS_Log11DrawSize(unsigned prims);
+void IOS_Log11Present(void);
 #ifdef __cplusplus
 }
 #endif
