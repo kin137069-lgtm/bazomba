@@ -13,6 +13,7 @@ extern "C" {
 // are ready (converted or already present), 0 when required MP .ff
 // files are missing -- caller must then stay in SP (no black screen).
 int IOS_MpConvertIfNeeded(void);
+int IOS_Convert336IfNeeded(void); // build336 all non-MP zones
 #ifdef __cplusplus
 }
 #endif
