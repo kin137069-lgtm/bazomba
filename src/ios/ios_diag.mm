@@ -75,6 +75,7 @@ extern "C" void Metal_Dips203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Drop203Counts(unsigned*,unsigned*);
 extern "C" void Metal_Flight267Counts(unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Fix318Counts(unsigned*,unsigned*,unsigned*);
+extern "C" void Metal_Log331Counts(unsigned long long*);
 extern "C" unsigned Metal_Nc262Gated(void); // fix321 log
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Metal_CineDraw245(unsigned*, double*);
@@ -1148,6 +1149,11 @@ extern "C" void IOS_FpsLogTick(void) {
         (unsigned long long)s_lastExternalMB, (unsigned long long)s_lastMetalMB,
         lowPower, thermal, resChoice, maxFps, mb, cx, cause, d189Tex, d189Samp, d189Decl, Metal_PresentLag191(),
         dEncPass, dEncBlit, dEncOps, dEncReuse, dEncPassReuse, dEncRead, dRsSkip, st194, age194, sk194, Metal_PresentStale195(), dCSet, dCSame, dCUp, dCKB, dCReuse, g197, g197, g200budget, serBgMs, serQ, conn201, snapSeq201, srvStarted201, srvSignaled201, rpActive201, rpIdx201, rpTotal201, rpSlices201, worstFrameMs201, maxFps, Dvar_GetInt("com_maxfps"), cadisable201, jumpPress201, jumpExec201, jumpBlocked201, pipeQ202, pipeReady202, pipeSkip202, pipePend202, maxConc203, maxPend203, dropTotal203, dropCoal203, dDc245[0], dDc245[1], dDc245[2], dDc245[3], dDc245[4], dDc245[5], dcTotal245, dcWorst245);
+    { static unsigned s331=0; static unsigned long long prev331[10]={};
+      if((++s331%10)==0){ unsigned long long c331[10]={}; Metal_Log331Counts(c331);
+        IOS_DiagNote("log331: aMutexWaitMs=%.1f bMutexWaitMaxMs=%.1f cAddMs=%.1f dAddMaxMs=%.1f eDefQueue=%llu fCreateWaitMs=%.1f gHitDelta=%llu hMissDelta=%llu iSerQueue=%llu jDefDoneDelta=%llu map=%s context=%s build=331",
+          (c331[0]-prev331[0])/1000.0,c331[1]/1000.0,(c331[2]-prev331[2])/1000.0,c331[3]/1000.0,c331[4],(c331[5]-prev331[5])/1000.0,c331[6]-prev331[6],c331[7]-prev331[7],c331[8],c331[9]-prev331[9],mb,cx);
+        for(int i331=0;i331<10;i331++) prev331[i331]=c331[i331]; } }
     static int s_armed = 0;
     if (!s_armed) { s_armed = 1;
         IOS_Verdict(50, "laglog", "ARMED", "fpsEverySecond=1 lagCause=1 build=175");
@@ -1205,6 +1211,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(290, "run328", "FAIL", "undone329=1 glitchesBackHamza=1 run328RemovedExact=1 build=329");
         IOS_Verdict(291, "glitch328", "FAIL", "undone329=1 glitchesBackHamza=1 glitch328LoggingRemovedExact=1 build=329");
         IOS_Verdict(292, "undo329", "ARMED", "build328UndoneWholeExact=1 behaviorBackTo327=1 pace327Kept=1 ramPredFixKept=1 expSnapKept=1 zombie261Guarded=1 runGuarded327=1 motor306Kept=1 fps120Kept=1 censusRemoved=1 qualityCut=0 build=329");
+        IOS_Verdict(294, "fix331", "ARMED", "continue330PhotoWhiteFloor4fps=1 logs1fps16s=1 pipe341to843dMissThousands=1 archiveAddMs44784adds668=1 deferredWorkerHeldArchiveMutexDuringAdd=1 frameAndCreateLockSameMutex=1 fixUnlockDuringAddSingleWorker=1 log331TenSystems=1 pace327Kept=1 zombie261ContinueGuarded=1 runGuarded=1 motor306Kept=1 ramPredFixKept=1 censusRemoved=1 qualityCut=0 build=331");
+        IOS_Verdict(295, "log331", "ARMED", "systems=10 a=mutexWait b=mutexWaitMax c=deferredAddMs d=deferredAddMax e=deferredQueue f=createLockWait g=archiveHitDelta h=archiveMissDelta i=serializeQueue j=deferredDoneDelta summary10s=1 cheapMissAddPathsOnly=1 build=331");
         IOS_Verdict(293, "glitch330", "ARMED", "loggingOnly=1 behaviorChange=0 darkPatches329=1 texDanglingFeedbackDepthNever0=1 filmGradeOffExposureOnTarget=1 presentLag568CumulativeDroppedPresents=1 pace327Wait17EveryFrontendFrame=1 discriminateQueueVsDropped=1 pace327Kept=1 zombie261Guarded=1 runGuarded=1 motor306Kept=1 ramPredFixKept=1 expSnapKept=1 censusRemoved=1 qualityCut=0 build=330");
         IOS_Verdict(270, "stable310", "ARMED", "censusChain267_303Removed=1 sampleToolsExecute=0 gfx308Removed=1 crashBreadcrumbsRemoved=1 logmeterHookRemoved=1 flight267Kept=1 dropcause245Kept=1 motor306Kept=1 qualityCut=0 build=310");
         IOS_Verdict(157, "cutexit245", "ARMED", "loggingOnly=1 fix=0 behaviorChange=0 movieTimeline=1 cineDraws=1 cineAudio=1 menuProxy=mapContext build=245"); }

@@ -1057,6 +1057,14 @@ static std::deque<MTLRenderPipelineDescriptor*> g_deferredAdds318;
 static std::condition_variable g_deferredCv318;
 static bool g_deferredWorker318=false;
 static std::atomic<unsigned> g_deferredQueued318{0},g_deferredDone318{0},g_deferredDropped318{0};
+// LOG331 counters, miss/add paths only; summary every 10s in diag.
+static std::atomic<unsigned long long> g_log331MutexWaitUs{0},g_log331MutexWaitMaxUs{0};
+static std::atomic<unsigned long long> g_log331AddUs{0},g_log331AddMaxUs{0};
+static std::atomic<unsigned long long> g_log331CreateWaitUs{0};
+static std::atomic<bool> g_addInFlight331{false};
+static void Log331Max(std::atomic<unsigned long long>&a,unsigned long long v){
+  unsigned long long c=a.load(std::memory_order_relaxed);
+  while(v>c && !a.compare_exchange_weak(c,v,std::memory_order_relaxed)){}}
 extern "C" void Metal_Fix318Counts(unsigned*q,unsigned*d,unsigned*dr){
   *q=g_deferredQueued318.load(std::memory_order_relaxed);
   *d=g_deferredDone318.load(std::memory_order_relaxed);
@@ -2034,7 +2042,23 @@ static bool Metal_WaitSerialize200(unsigned jobId)
 // Serialize the session archive to disk (background). Caller holds
 // g_archiveMutex. Returns true iff no dirty adds remain unpersisted
 // after the call (non-forced enqueue = not yet persisted = false).
+extern "C" void Metal_Log331Counts(unsigned long long*out){
+  out[0]=g_log331MutexWaitUs.load(std::memory_order_relaxed);
+  out[1]=g_log331MutexWaitMaxUs.load(std::memory_order_relaxed);
+  out[2]=g_log331AddUs.load(std::memory_order_relaxed);
+  out[3]=g_log331AddMaxUs.load(std::memory_order_relaxed);
+  { std::lock_guard<std::mutex> lk(g_archiveMutex);
+    out[4]=(unsigned long long)g_deferredAdds318.size(); }
+  out[5]=g_log331CreateWaitUs.load(std::memory_order_relaxed);
+  out[6]=g_pipelineArchiveHits.load(std::memory_order_relaxed);
+  out[7]=g_pipelineArchiveMisses.load(std::memory_order_relaxed);
+  { std::lock_guard<std::mutex> lk(g_serQueueMutex);
+    out[8]=(unsigned long long)g_serQueue.size(); }
+  out[9]=g_deferredDone318.load(std::memory_order_relaxed); }
 bool Metal_MaybeSerializeArchive(bool force) {
+    // FIX331: never rotate/serialize session archive while deferred
+    // add is in flight to it unlocked; next add/flush retries.
+    if (g_addInFlight331.load(std::memory_order_acquire)) return false;
     const unsigned dirtyTotal =
         g_archiveDirtyAdds.load(std::memory_order_acquire);
     if (dirtyTotal == 0) return true;
@@ -2237,24 +2261,45 @@ unsigned Metal_ShaderTokenCount(const DWORD *tok) { return Metal_ShaderTokenCoun
 // caller must tolerate nil (set desc.binaryArchives only when non-nil).
 id<MTLBinaryArchive> Metal_GetShaderArchive(id<MTLDevice> device)
 {
+    const auto t331=std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(g_archiveMutex);
+    const unsigned long long w331=(unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-t331).count();
+    g_log331MutexWaitUs.fetch_add(w331,std::memory_order_relaxed);
+    Log331Max(g_log331MutexWaitMaxUs,w331);
     return Metal_GetArchive(device);
 }
 
 static void Metal_DeferredAddWorker318(id<MTLDevice> device){
   for(;;){
     MTLRenderPipelineDescriptor* addDesc=nil;
+    id<MTLBinaryArchive> target=nil;
     { std::unique_lock<std::mutex> lk(g_archiveMutex);
       g_deferredCv318.wait(lk,[]{return !g_deferredAdds318.empty();});
       addDesc=g_deferredAdds318.front(); g_deferredAdds318.pop_front();
-      id<MTLBinaryArchive> target=Metal_GetSessionArchive(device);
-      NSError* aerr=nil;
-      if(target && [target addRenderPipelineFunctionsWithDescriptor:addDesc error:&aerr]){
-        g_pipelineArchiveAdds.fetch_add(1,std::memory_order_acq_rel);
-        g_archiveDirtyAdds.fetch_add(1,std::memory_order_acq_rel);
-        Metal_MaybeSerializeArchive(false);
-      } else g_pipelineArchiveAddFails.fetch_add(1,std::memory_order_acq_rel);
+      target=Metal_GetSessionArchive(device);
     }
+    // FIX331 (330 Continue photo/logs: 1-4fps white floor first 16s,
+    // pipeSize341->843 dMiss thousands archiveAddMs44784/668): this
+    // worker held g_archiveMutex during the whole expensive
+    // addRenderPipelineFunctions, while every pipeline create and
+    // frame-thread MakePipeJob (Metal_GetShaderArchive) lock the
+    // same mutex — Continue serialized behind archive adds.
+    // Single worker still owns adds; only the lock is released.
+    g_addInFlight331.store(true,std::memory_order_release);
+    const auto t331=std::chrono::steady_clock::now();
+    NSError* aerr=nil;
+    const bool ok331 = target &&
+      [target addRenderPipelineFunctionsWithDescriptor:addDesc error:&aerr];
+    const unsigned long long addUs331=(unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-t331).count();
+    g_addInFlight331.store(false,std::memory_order_release);
+    g_log331AddUs.fetch_add(addUs331,std::memory_order_relaxed);
+    Log331Max(g_log331AddMaxUs,addUs331);
+    if(ok331){
+      g_pipelineArchiveAdds.fetch_add(1,std::memory_order_acq_rel);
+      g_archiveDirtyAdds.fetch_add(1,std::memory_order_acq_rel);
+      std::lock_guard<std::mutex> lk(g_archiveMutex);
+      Metal_MaybeSerializeArchive(false);
+    } else g_pipelineArchiveAddFails.fetch_add(1,std::memory_order_acq_rel);
     g_deferredDone318.fetch_add(1,std::memory_order_relaxed);
   }
 }
@@ -2300,7 +2345,9 @@ static id<MTLRenderPipelineState> Metal_CreateRenderPipelineInner(id<MTLDevice> 
     NSMutableArray *archiveSet = [NSMutableArray array];
     bool loadedFromDisk = false;
     {
+        const auto t331=std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lock(g_archiveMutex);
+        g_log331CreateWaitUs.fetch_add((unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-t331).count(),std::memory_order_relaxed);
         if (id<MTLBinaryArchive> a = Metal_GetArchive(device))
             [archiveSet addObject:a];
         if (id<MTLBinaryArchive> b = Metal_GetArchiveB(device))
