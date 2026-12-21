@@ -43,6 +43,10 @@ void IOS_Log11BindSlot(const void *ptr, unsigned slot);
 void IOS_Log11DrawSize(unsigned prims);
 void IOS_Log11Present(void);
 void IOS_Log13Event(unsigned idx, unsigned long long v);
+// LOG14 (issue6g) ten NEW systems, distinct from log10-13. Logging only;
+// encCacheFix263 undone exactly (glitch unchanged on issue6f test).
+void IOS_Log14Event(unsigned idx, unsigned long long v);
+void IOS_Log14RtShape(unsigned w, unsigned h, unsigned fmt);
 // LOG12 (issue6e): ten NEW systems, distinct from log10/log11.
 // a volDirty, b upload-source split, c decode expansion, d const upload,
 // e clear ops, f buffer creates, g GPU wait, h bind format/size,

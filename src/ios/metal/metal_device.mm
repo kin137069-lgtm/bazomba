@@ -2568,7 +2568,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
             // BOUNDFIX proof counter: with AddRef-on-bind this must
             // never fire for a bound slot; count every occurrence, not
             // just the logged first-per-address.
-            s_danglingTex.fetch_add(1, std::memory_order_relaxed); IOS_Log13Event(5,1); // LOG13f
+            s_danglingTex.fetch_add(1, std::memory_order_relaxed); IOS_Log13Event(5,1); IOS_Log14Event(2,0); // LOG13f/14c
             static std::unordered_set<const void *> loggedDangling;
             if (loggedDangling.insert((const void *)handle).second) {
                 Metal_Log("render: DANGLING texture handle %p not in live set — fallback bound (was freed after SetTexture, no AddRef)",
@@ -2579,6 +2579,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
     }
     MetalTexture *mt = handle ? Metal_Unwrap<MetalTexture>(handle) : nullptr;
     if (!mt) {
+        IOS_Log14Event(2,1); // LOG14c null handle
         // White-flash diagnostic (6h round): a NULL handle binds the
         // white fallback SILENTLY. Log the first 8 occurrences, then
         // return the fallback exactly as today. Do NOT change the
@@ -2591,6 +2592,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
         return fallback;
     }
     if (!mt->tex) {
+        IOS_Log14Event(2,2); // LOG14c never-uploaded
         // C-probe (black-screen diagnostic): a texture bound before its
         // first upload gets an EMPTY texture from EnsureGPU and samples
         // black, silently. Log the first 8 such binds (format/size/
@@ -2604,6 +2606,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
                       unsigned(mt->format), mt->width, mt->height, mt->levels, (int)mt->isRenderTarget);
         }
         if (!Metal_TextureEnsureGPU(mt) || !mt->tex) {
+            IOS_Log14Event(2,3); // LOG14c no GPU texture
             static bool logged = false;
             if (!logged) {
                 logged = true;
@@ -2618,14 +2621,15 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
         if (ds && ds->tex && mt->tex == ds->tex) {
             // Live depth attachment — bind the copy, never the attachment.
             id<MTLTexture> copy = Metal_DepthCopyTexture(state);
-            if (copy)
-                return copy;
+            if (copy) { IOS_Log14Event(2,4); return copy; } // LOG14c depth copy
+            IOS_Log14Event(2,5); // LOG14c depth no copy
             return fallback; // no copy yet (very first frame)
         }
     }
     if (state->renderTarget) {
         MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
         if (rt && rt->tex && mt->tex == rt->tex) {
+            IOS_Log14Event(2,6); // LOG14c RT feedback guard
             static bool logged = false;
             if (!logged) {
                 logged = true;
@@ -2634,6 +2638,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
             return fallback;
         }
     }
+    IOS_Log14Event(2,7); // LOG14c identity resolve
     return mt->tex;
 }
 
@@ -2702,18 +2707,15 @@ static void Metal_EncCacheCheck(id<MTLRenderCommandEncoder> enc) {
         Metal_EncCacheReset263();
     }
 }
-// ENCCACHEFIX263 (issue6f): textures vanishing/appearing in menu behind
-// the TVs. Metal may recycle the SAME encoder object for a new render
-// pass; the bind caches above keyed only on encoder identity, so a
-// recycled encoder kept stale s_texBound/s_sampBound/s_bufBound and
-// binds were skipped on a fresh pass that had nothing bound. Every
-// pass begin now resets all bind caches unconditionally; log13a counts
-// recycled-same-encoder pass begins as proof. No lights/blur/colour.
-extern "C" void Metal_InvalidateEncBindCache263(void *encPtr) {
+// issue6g: encCacheFix263 UNDONE EXACTLY (Hamza issue6f test: gloom
+// gone, glitches still there). Pass begin is logging-only again: count
+// recycled-same-encoder pass begins (log13a/14e), change NO bind-cache
+// state. Original encoder-identity reset in Metal_EncCacheCheck stands.
+extern "C" void Metal_Log13PassBegin263(void *encPtr) {
     id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)encPtr;
-    IOS_Log13Event(0, (enc && enc == s_encCacheEnc) ? 1 : 0); // LOG13a
-    s_encCacheEnc = enc;
-    Metal_EncCacheReset263();
+    int same = (enc && enc == s_encCacheEnc) ? 1 : 0;
+    IOS_Log13Event(0, (unsigned long long)same); // LOG13a
+    IOS_Log14Event(4, (unsigned long long)same); // LOG14e passreuse
 }
 void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
 {
@@ -2724,6 +2726,8 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
     MetalShader *fpsVs = state->vertexShader ? Metal_Unwrap<MetalShader>(state->vertexShader) : nullptr;
     const uint32_t fpsMask = (fpsPs ? (fpsPs->samplerMask & 0xFFFFu) : 0xFFFFu) |
                              (fpsVs ? ((fpsVs->samplerMask & 0xFu) << 16) : 0xF0000u);
+    { static uint32_t s_log14Mask = 0xffffffffu; // LOG14d mask churn
+      IOS_Log14Event(3, (fpsMask == s_log14Mask ? 0 : 1000) + (20 - __builtin_popcount(fpsMask & 0xFFFFFu))); s_log14Mask = fpsMask; }
     MetalSurface *rtSurf = state->renderTarget ? Metal_Unwrap<MetalSurface>(state->renderTarget) : nullptr;
     MetalSurface *dsSurf = state->depthStencil ? Metal_Unwrap<MetalSurface>(state->depthStencil) : nullptr;
     id<MTLTexture> rtTex = rtSurf ? rtSurf->tex : nil;
@@ -3605,7 +3609,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "paceFrames=%u paceWaitTotMs=%llu "
                         "lagSeqLog=1 pace3Undone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue6f-tvtex-log13",
+                        "build=263-motorfx120-issue6g-undo6f-log14",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -5191,7 +5195,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             float mxRS=0, mxSF=0;
             float dRS = (rOk && sOk) ? gridDiff(gRes, gScn, mxRS) : -1.0f;
             float dSF = (sOk && fOk) ? gridDiff(gScn, gFb, mxSF) : -1.0f;
-            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6f-tvtex-log13",
+            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6g-undo6f-log14",
                 s_frameIndex, fbMap,
                 rOk?1:0, rW, rH, rHash, rR, rG, rB, rWhy,
                 sOk?1:0, sW, sH, sHash, sR, sG, sB, sWhy,
@@ -5199,7 +5203,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 dRS, mxRS, dSF, mxSF,
                 rOk ? shiftDiff(gRes) : -1.0f, sOk ? shiftDiff(gScn) : -1.0f);
             IOS_Verdict(293, "fbhash263", "ARMED",
-                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6f-tvtex-log13",
+                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6g-undo6f-log14",
                 rOk?1:0, sOk?1:0, fOk?1:0, dRS, dSF);
         }
     }
