@@ -482,7 +482,6 @@ void Metal_BindSlot(T *&slot, T *next)
 {
     if (slot == next) {
         s_boundSame.fetch_add(1, std::memory_order_relaxed);
-        IOS_Log10RtSet(renderTarget, 1); // LOG10g
         return; // sound: the slot's own ref keeps the address un-reused
     }
     if (next)
@@ -490,7 +489,6 @@ void Metal_BindSlot(T *&slot, T *next)
     T *old = slot;
     slot = next;
     s_boundReplace.fetch_add(1, std::memory_order_relaxed);
-    IOS_Log10RtSet(renderTarget, 0); // LOG10g
     if (old)
         old->Release(); // after the store; may nxDestroy the old native
 }
@@ -6724,6 +6722,7 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD renderTargetIndex, IDirect3DSurf
     Metal_DrainDeferredReleases(); // BOUNDFIX
     if (state->renderTarget == renderTarget) {
         s_boundSame.fetch_add(1, std::memory_order_relaxed);
+        IOS_Log10RtSet(renderTarget, 1); // LOG10g
         return D3D_OK; // No change — no pass split. Sound: slot holds a ref.
     }
     // A GetSurfaceLevel surface whose parent texture was never uploaded
@@ -6740,6 +6739,7 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD renderTargetIndex, IDirect3DSurf
     IDirect3DSurface9 *oldRT = state->renderTarget;
     state->renderTarget = renderTarget;
     s_boundReplace.fetch_add(1, std::memory_order_relaxed);
+    IOS_Log10RtSet(renderTarget, 0); // LOG10g
     // A render-pass change splits the frame (required by Metal): end the
     // current encoder; the next draw begins a new pass. The pipeline
     // depends on the RT format, so it is invalidated too.
