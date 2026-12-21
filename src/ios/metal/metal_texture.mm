@@ -55,6 +55,7 @@
 #include <unordered_map>
 
 #include "metal_internal.h"
+#include <ios/ios_log10.h> // LOG10 ten systems
 bool Metal_WaitCompletedBounded191(id<MTLCommandBuffer> cb, const char *what); // FREEZE191
 #include "../ios_bc_decode.h"
 #include <gfx_d3d/r_material.h> // GfxImage (whiteprobe pixel read)
@@ -173,6 +174,7 @@ id<MTLCommandQueue> Metal_UploadQueue(id<MTLDevice> device)
 // (nxDestroy deletes the struct).
 MetalTexture::~MetalTexture()
 {
+    IOS_Log10TexDestroy(this, countedTexBytes); // LOG10b
     // P8: subtract exactly what this texture added (0 for aliases).
     if (countedTexBytes) {
         g_metalMemTexBytes.fetch_sub(countedTexBytes, std::memory_order_relaxed);
@@ -466,6 +468,7 @@ bool Metal_CreateGPUTexture(MetalTexture *tex)
     tex->countedTexBytes = (uint64_t)mtl.allocatedSize;
     g_metalMemTexBytes.fetch_add(tex->countedTexBytes, std::memory_order_relaxed);
     g_metalMemTexCount.fetch_add(1, std::memory_order_relaxed);
+    IOS_Log10TexCreate(tex, tex->width, tex->height, (unsigned)tex->format, tex->countedTexBytes); // LOG10a/b
     return true;
 }
 
@@ -604,7 +607,7 @@ const void *Metal_PrepareSliceBytes(D3DFORMAT fmt, const void *src, unsigned w, 
 // Private textures (RT/depth) take a temp shared texture + blit copy,
 // committed synchronously (rare path — RT/depth textures are not
 // CPU-uploaded in the hot path).
-bool Metal_UploadRegion(MetalTexture *tex, unsigned level, unsigned slice,
+static bool Metal_UploadRegionInner(MetalTexture *tex, unsigned level, unsigned slice,
                         unsigned w, unsigned h, unsigned z, unsigned depth,
                         const void *bytes, unsigned rowPitch, size_t bytesPerImage)
 {
@@ -661,6 +664,16 @@ bool Metal_UploadRegion(MetalTexture *tex, unsigned level, unsigned slice,
     [cmdBuf commit];
     Metal_WaitCompletedBounded191(cmdBuf, "upload");
     return true;
+}
+
+bool Metal_UploadRegion(MetalTexture *tex, unsigned level, unsigned slice,
+                        unsigned w, unsigned h, unsigned z, unsigned depth,
+                        const void *bytes, unsigned rowPitch, size_t bytesPerImage)
+{
+    const double t0 = CFAbsoluteTimeGetCurrent();
+    const bool ok = Metal_UploadRegionInner(tex, level, slice, w, h, z, depth, bytes, rowPitch, bytesPerImage);
+    IOS_Log10TexUpload(bytesPerImage, (CFAbsoluteTimeGetCurrent() - t0) * 1000.0, ok ? 1 : 0); // LOG10c
+    return ok;
 }
 
 // Upload one locked 2D/cube level (or one z-slice of a volume level) from
