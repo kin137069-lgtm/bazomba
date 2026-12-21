@@ -1886,9 +1886,7 @@ static std::atomic<unsigned> s_pipeDoneCount240{0}; // FPS240/FPS258 drain gate
 // f buildMsMax g pendMax h concMax i readyDelta j skipDelta.
 static std::atomic<unsigned> s_l333[10];
 static std::atomic<unsigned long long> s_l333BuildUs{0};
-// LOG334 ten new cheap systems: a coronaDraw b coronaZen0 c coronaZen1 d additiveDraw e additiveZen0 f blendDrawZen0 g zen0Draw h zen1Draw i coronaBlend j additiveBlend. 333 aim/lag improved keep fix333; glitch still, random lag/tex missing, campaign light through characters unproven, loggingOnly.
-static std::atomic<unsigned> s_l334[10];
-static void L334NoteDraw(MetalDeviceState*st){const char*m=g_metalCurrentMaterialName; if(!m) return; unsigned zen=st->renderState[D3DRS_ZENABLE]?1:0; unsigned blend=st->renderState[D3DRS_ALPHABLENDENABLE]?1:0; s_l334[zen?7:6].fetch_add(1,std::memory_order_relaxed); if(blend&&!zen)s_l334[5].fetch_add(1,std::memory_order_relaxed); if(strstr(m,"corona")){s_l334[0].fetch_add(1,std::memory_order_relaxed); s_l334[zen?2:1].fetch_add(1,std::memory_order_relaxed); if(blend)s_l334[8].fetch_add(1,std::memory_order_relaxed);} if(strstr(m,"additive")){s_l334[3].fetch_add(1,std::memory_order_relaxed); if(!zen)s_l334[4].fetch_add(1,std::memory_order_relaxed); if(blend)s_l334[9].fetch_add(1,std::memory_order_relaxed);}}
+// LOG335: log334 per-draw strstr hook removed in 335 (light fixed/smooth, corona zen0 authored, hook ran on millions of draws/10s). log335 systems are summary-derived in G330SummaryMaybe, zero per-draw cost.
 
 // FPS239 (build 239, item 149): ONE bounded compile lane shared by
 // async draw pipelines, journal replay and shader precompile. The
@@ -3585,7 +3583,26 @@ static void G330SummaryMaybe(){
         s_pipeAsyncSkip202.load(std::memory_order_relaxed));
       for(int i=0;i<10;i++) s_last333[i]=c333[i];
       s_last333Us=bus; s_l333[5].store(0,std::memory_order_relaxed); }
-    { static unsigned s_last334[10]={}; unsigned c334[10]; for(int i=0;i<10;i++)c334[i]=s_l334[i].load(std::memory_order_relaxed); Metal_Log("log334: map=%s context=%s aCorona=%u bCoronaZen0=%u cCoronaZen1=%u dAdditive=%u eAddZen0=%u fBlendZen0=%u gZen0=%u hZen1=%u iCoronaBlend=%u jAddBlend=%u loggingOnly=1 fix333Kept=1 build=334",map,ctx?ctx:"?",c334[0]-s_last334[0],c334[1]-s_last334[1],c334[2]-s_last334[2],c334[3]-s_last334[3],c334[4]-s_last334[4],c334[5]-s_last334[5],c334[6]-s_last334[6],c334[7]-s_last334[7],c334[8]-s_last334[8],c334[9]-s_last334[9]); for(int i=0;i<10;i++)s_last334[i]=c334[i]; }
+    { // LOG335 ten new cheap summary-derived systems, zero per-draw cost:
+      // a lagOffset b lagGrowth c handlerPerPresent d ndWaitPerPresent
+      // e paceBoundRatioPct f missPer100Present g skipPendPer100Present
+      // h buildMsPerMiss i handlerMaxOverAvgPct j presentsPerSec
+      unsigned cd=call-s_lastCall; unsigned missD=s_l333[0].load(std::memory_order_relaxed);
+      static unsigned s_lastMiss335=0,s_lastSkip335=0; static unsigned long long s_lastBus335=0;
+      unsigned skipD=s_l333[1].load(std::memory_order_relaxed);
+      unsigned long long bus335=s_l333BuildUs.load(std::memory_order_relaxed);
+      unsigned paceB=s_l332[6].load(std::memory_order_relaxed), paceF=s_l332[7].load(std::memory_order_relaxed);
+      static unsigned s_lastPaceB335=0,s_lastPaceF335=0;
+      double hAvg=hd?(double)hus/hd/1000.0:0.0;
+      Metal_Log("log335: map=%s context=%s aLagOffset=%u bLagGrowth=%d cHandlerPerPresent=%.2f dNdWaitPerPresentMs=%.2f ePaceBoundPct=%u fMissPer100=%u gSkipPendPer100=%u hBuildMsPerMiss=%llu iHandlerMaxOverAvgPct=%u jPresentPerSec=%.1f loggingOnly=1 log334HookRemoved=1 fix333Kept=1 build=335",
+        map,ctx?ctx:"?",lag,(int)lag-(int)s_lastLag,cd?(double)hd/cd:0.0,
+        cd?(double)ndus/cd/1000.0:0.0,
+        (paceF-s_lastPaceF335)?(paceB-s_lastPaceB335)*100/(paceF-s_lastPaceF335):0,
+        cd?(missD-s_lastMiss335)*100/cd:0, cd?(skipD-s_lastSkip335)*100/cd:0,
+        (missD-s_lastMiss335)?(bus335-s_lastBus335)/1000/(missD-s_lastMiss335):0,
+        hAvg>0?(unsigned)((hmax/1000.0)/hAvg*100.0):0, cd/10.0);
+      s_lastMiss335=missD; s_lastSkip335=skipD; s_lastBus335=bus335;
+      s_lastPaceB335=paceB; s_lastPaceF335=paceF; }
     s_last=now; s_lastLag=lag; s_lastCall=call; s_lastHandler=handler;
 }
 // FREEZE191: bounded replacement for waitUntilCompleted. A GPU buffer
@@ -7272,7 +7289,6 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
-    L334NoteDraw(state);
     ++s_frameDrawPrimCalls; // diag: calls reaching the backend (before any early return)
     if (type != D3DPT_TRIANGLEFAN) {
         static bool logged = false;
@@ -7718,7 +7734,6 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
-    L334NoteDraw(state);
     ++s_frameDipCalls; // diag: calls reaching the backend (before any early return)
     if (type != D3DPT_TRIANGLELIST) {
         static bool logged = false;
@@ -8023,7 +8038,6 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveC
     MetalDeviceState *state = Metal_DeviceState(this);
     if (!state)
         return D3DERR_INVALIDCALL;
-    L334NoteDraw(state);
     ++s_frameDrawPrimUpCalls; // diag: calls reaching the backend (before any early return)
     // INTZ depth-resolve trigger: a POINTLIST draw with the POINTSIZE
     // magic 0x7fa05000 is not a draw at all — it tells the backend to
