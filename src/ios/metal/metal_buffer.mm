@@ -40,7 +40,6 @@
 // build; dynamic buffers are untracked on both backends.
 
 #include <windows.h>
-#include <ios/ios_log10.h> // LOG11
 
 #include <algorithm>
 #include <cstdlib>
@@ -103,7 +102,6 @@ HRESULT Metal_BufferLock(MetalBuffer *buf, UINT offset, UINT size, void **data, 
     if (buf->locked)
         return D3DERR_INVALIDCALL; // already locked
     const unsigned lockSize = size ? size : (buf->length - offset);
-    IOS_Log11BufLock(0, buf->dynamic ? 1 : 0, lockSize, flags); // LOG11d
     const bool discard = (flags & D3DLOCK_DISCARD) != 0;
 
     if (buf->dynamic) {
@@ -176,7 +174,6 @@ HRESULT Metal_BufferLock(MetalBuffer *buf, UINT offset, UINT size, void **data, 
 
 HRESULT Metal_BufferUnlock(MetalBuffer *buf)
 {
-    IOS_Log11BufLock(1, 0, 0, 0); // LOG11d
     if (!buf || !buf->locked)
         return D3DERR_INVALIDCALL;
     // Shared storage: CPU writes are already visible to the GPU; only
