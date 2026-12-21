@@ -6,6 +6,7 @@
 #ifdef KISAK_IOS
 extern "C" float g_iosExposure, g_iosExposureTarget; // VIDFIX3 stash (rb_postfx.cpp)
 extern "C" int g_iosExposureVolume;
+const char *Dvar_GetString(const char *name); // TRANSRESET263
 #endif
 #include <EffectsCore/fx_shared_guest.h>
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
@@ -3664,7 +3665,15 @@ void __cdecl R_UpdateExposureValue(refdef_s *refdef)
     // renders, so stock 1/20 lerp leaves intro/frontend washed/dark for
     // seconds at low FPS. Fresh exposure snaps straight to target on
     // first update; stock lerp unchanged after that for volumes.
-    if ( refdef->exposure <= 0.001f )
+    // TRANSRESET263 (issue5x): after quitting gameplay, frontend kept
+    // Vorkuta exposure=1.500 through briefing (frontend target 0.700
+    // only at ~96s). Frontend exposure snaps to its target like a
+    // fresh exposure; gameplay volume lerp unchanged.
+    if ( refdef->exposure <= 0.001f
+#ifdef KISAK_IOS
+        || !strcmp(Dvar_GetString("mapname") ? Dvar_GetString("mapname") : "", "frontend")
+#endif
+        )
         refdef->exposure = targetExposure;
     else
         refdef->exposure = (float)((float)((float)(v1 - 1.0) * refdef->exposure) + targetExposure) / v1;
