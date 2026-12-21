@@ -3566,7 +3566,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "paceFrames=%u paceWaitTotMs=%llu "
                         "lagSeqLog=1 pace3Undone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue5y-undo5x-translog",
+                        "build=263-motorfx120-issue6a-undo5z-fbhash",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -3930,7 +3930,8 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                                   bool centSweep = false, // GLOWSWEEP: centBBox[6..13]
                                   float *whiteFrac = nullptr, // FIXALL presented
                                   float *seamCols = nullptr, // VIDFIX3 [seam512,seam1024,ctrl512,ctrl1024]
-                                  float *redRows254 = nullptr) // red254 [16 mean red-excess bands, 16 hot-frac bands]
+                                  float *redRows254 = nullptr, // red254 [16 mean red-excess bands, 16 hot-frac bands]
+                                  unsigned long long *hashOut = nullptr) // FBHASH263 FNV-1a sampled RGB
 {
     meanR = meanG = meanB = maxV = 0.0f;
     if (whiteFrac) *whiteFrac = 0.0f;
@@ -4038,7 +4039,8 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
     // Means/whiteFrac are coarse thresholds; max becomes sampled
     // max. Seam bands and the luma grid keep the exact full scan.
     const unsigned scanStep =
-        ((uint64_t)w * h > 600000 && !seamCols && !lumaGrid) ? 2u : 1u;
+        ((uint64_t)w * h > 600000 && !seamCols && (!lumaGrid || hashOut)) ? 2u : 1u;
+    unsigned long long hash263 = 1469598103934665603ULL; // FBHASH263
     double count = 0.0;
     // VIDFIX3 seam bands: luma sums in 32px bands either side of
     // x=512 / x=1024 (seam) and x=384 / x=896 (controls).
@@ -4082,6 +4084,12 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
                 lumaGrid[gy * 128 + gx] += (float)(0.299 * r + 0.587 * g + 0.114 * b);
             }
             sumR += r; sumG += g; sumB += b; sumA += a;
+            if (hashOut) { // FBHASH263 quantized sampled RGB, position-sensitive via order
+                unsigned q263 = ((unsigned)(r > 1 ? 255 : r * 255) << 16)
+                              | ((unsigned)(g > 1 ? 255 : g * 255) << 8)
+                              |  (unsigned)(b > 1 ? 255 : b * 255);
+                hash263 ^= q263; hash263 *= 1099511628211ULL;
+            }
             if (redRows254) {
                 unsigned band254 = (unsigned)((uint64_t)y * 16 / h);
                 if (band254 > 15) band254 = 15;
@@ -4164,6 +4172,7 @@ static bool Metal_BloomDiagReadRT(MetalDeviceState *state, int rtId,
         double per = count / (128.0 * 64.0);
         if (per > 0) for (int i = 0; i < 128 * 64; ++i) lumaGrid[i] = (float)(lumaGrid[i] / per);
     }
+    if (hashOut) *hashOut = hash263; // FBHASH263
     return true;
 }
 
@@ -5101,6 +5110,60 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     // forces this read (only this read — not the whole %30
     // bloomsum/viewprobe block above) for the first frames after a
     // shock enable edge, when the flash window actually is.
+    // FBHASH263 (issue6a, LOGGING ONLY): bloomRamp undone exactly
+    // (ramp reached -0.025/+0.053, glitch still there). Frontend
+    // every 120 frames read back RESOLVED_SCENE (pre-postfx),
+    // SCENE (retained presented drawable) and FRAME_BUFFER with
+    // sampled FNV hash + 128x64 luma grid; log hashes, means,
+    // grid mean/max abs diff resolved-vs-scene and scene-vs-fb,
+    // and shifted-self diff at bloom offset (-3,+3 cells) for
+    // resolved and scene. Ghost already in resolved => enters in
+    // scene render; clean resolved but ghost scene/fb => enters
+    // in postfx/present. No behaviour change.
+    if (s_frameIndex % 120 == 0) {
+        char fbMap[64]; const char *fbCtx = "menu";
+        Metal_CurrentMapAndContext(fbMap, sizeof(fbMap), &fbCtx);
+        if (!strcmp(fbMap, "frontend")) {
+            static float gRes[128*64], gScn[128*64], gFb[128*64];
+            float rR=0,rG=0,rB=0,rM=0,sR=0,sG=0,sB=0,sM=0,fR=0,fG=0,fB=0,fM=0;
+            unsigned rW=0,rH=0,sW=0,sH=0,fW=0,fH=0;
+            const char *rWhy="none", *sWhy="none", *fWhy="none";
+            unsigned long long rHash=0, sHash=0, fHash=0;
+            bool rOk = Metal_BloomDiagReadRT(state, R_RENDERTARGET_RESOLVED_SCENE,
+                rR,rG,rB,rM,rW,rH,&rWhy,nullptr,nullptr,nullptr,nullptr,nullptr,gRes,false,nullptr,nullptr,nullptr,&rHash);
+            bool sOk = Metal_BloomDiagReadRT(state, R_RENDERTARGET_SCENE,
+                sR,sG,sB,sM,sW,sH,&sWhy,nullptr,nullptr,nullptr,nullptr,nullptr,gScn,false,nullptr,nullptr,nullptr,&sHash);
+            bool fOk = Metal_BloomDiagReadRT(state, R_RENDERTARGET_FRAME_BUFFER,
+                fR,fG,fB,fM,fW,fH,&fWhy,nullptr,nullptr,nullptr,nullptr,nullptr,gFb,false,nullptr,nullptr,nullptr,&fHash);
+            auto gridDiff = [](const float *a, const float *b, float &mx) {
+                double sum = 0; mx = 0;
+                for (int i = 0; i < 128*64; ++i) {
+                    float d = fabsf(a[i] - b[i]); sum += d; if (d > mx) mx = d;
+                }
+                return (float)(sum / (128*64));
+            };
+            auto shiftDiff = [](const float *a) {
+                double sum = 0; unsigned n = 0;
+                for (int y = 0; y < 64-3; ++y) for (int x = 3; x < 128; ++x) {
+                    sum += fabsf(a[y*128+x] - a[(y+3)*128+(x-3)]); ++n;
+                }
+                return n ? (float)(sum / n) : 0.0f;
+            };
+            float mxRS=0, mxSF=0;
+            float dRS = (rOk && sOk) ? gridDiff(gRes, gScn, mxRS) : -1.0f;
+            float dSF = (sOk && fOk) ? gridDiff(gScn, gFb, mxSF) : -1.0f;
+            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6a-undo5z-fbhash",
+                s_frameIndex, fbMap,
+                rOk?1:0, rW, rH, rHash, rR, rG, rB, rWhy,
+                sOk?1:0, sW, sH, sHash, sR, sG, sB, sWhy,
+                fOk?1:0, fW, fH, fHash, fR, fG, fB, fWhy,
+                dRS, mxRS, dSF, mxSF,
+                rOk ? shiftDiff(gRes) : -1.0f, sOk ? shiftDiff(gScn) : -1.0f);
+            IOS_Verdict(293, "fbhash263", "ARMED",
+                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6a-undo5z-fbhash",
+                rOk?1:0, sOk?1:0, fOk?1:0, dRS, dSF);
+        }
+    }
     if (s_frameIndex % 900 == 0 || s_savedReadDue > 0) // ENCODE192 // LAGFIX throttle, forced reads kept
     {
         if (s_savedReadDue > 0)
