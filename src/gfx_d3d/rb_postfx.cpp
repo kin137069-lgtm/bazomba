@@ -3187,6 +3187,83 @@ void __cdecl RB_ReviveFX(const GfxViewInfo *viewInfo)
   RB_Filter(rgp.reviveFXMaterial, viewInfo);
 }
 
+#ifdef KISAK_IOS
+// TRANSLOG263 (issue5y, LOGGING ONLY): transReset (5x) undone exactly
+// after Hamza test: glitch still there + crash quitting zombie to
+// menu, SIGTRAP Assert_MyHandler gfxCmdBufState.renderTargetId ==
+// R_RENDERTARGET_SCENE values 20 vs 3 (rb_postfx.cpp:2486 in 5x
+// build; 20=R_RENDERTARGET_UI3D, last feedback RT transReset
+// cleared, so it left renderTargetId != SCENE at postfx entry).
+// This build restores guyvis+pace2 behaviour exactly and only logs:
+// map/context edges both ways with menu stack, renderTargetId at
+// RB_ProcessPostEffects entry with assert-risk flag (rtId != 3),
+// previous RT, time/frames since last transition, and cs/filmEn/
+// grade/exposure/bloomDxDy at the edge and first frontend frames.
+// Edge lines unthrottled; risk/first-frames 1s sampled. No state
+// written except these log counters; no functional branch.
+extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
+static void RB_TransLog263(const GfxViewInfo *viewInfo)
+{
+    static int s_prevFrontend = -1;
+    static char s_prevMap[64] = "";
+    static int s_prevRtId = -1;
+    static unsigned s_frame = 0, s_transFrame = 0, s_edges = 0, s_risk = 0, s_riskSupp = 0;
+    static int s_transMs = 0, s_lastRiskMs = -100000;
+    const char *map = Dvar_GetString("mapname");
+    if (!map || !map[0]) map = "?";
+    const int frontend = IOS_IsFrontendMap();
+    const int rtId = (int)gfxCmdBufState.renderTargetId;
+    const int nowMs = Sys_Milliseconds();
+    ++s_frame;
+    const int edge = (s_prevFrontend >= 0 && frontend != s_prevFrontend) ? 1 : 0;
+    const int mapEdge = (s_prevMap[0] && strcmp(s_prevMap, map) != 0) ? 1 : 0;
+    if (edge || mapEdge) {
+        char stack[128] = ""; int o=0,b=0,bt=0,br=0,sl=0,fs=0; unsigned sq=0,age=0;
+        IOS_BlackTransMenuSnapshot(stack,(int)sizeof(stack),&o,&b,&bt,&br,&sl,&fs,&sq,&age);
+        ++s_edges; s_transFrame = s_frame; s_transMs = nowMs;
+        IOS_DiagNote("translog263: edge=%s map=%s->%s frontend=%d->%d stack=[%s] briefing=%d showLoad=%d rtId=%d prevRtId=%d assertRisk=%d cs=(%.3f,%.3f,%.3f) filmEn=%d gradeLatched=%d gradeApplied=%d exposure=%.3f expTarget=%.3f bloomDx=%.3f bloomDy=%.3f frame=%u edges=%u transResetUndone=1 transLog263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue5y-undo5x-translog",
+            edge ? (frontend ? "game->frontend" : "frontend->game") : "map-change",
+            s_prevMap, map, s_prevFrontend, frontend, stack, br, sl,
+            rtId, s_prevRtId, rtId != (int)R_RENDERTARGET_SCENE ? 1 : 0,
+            viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1],
+            viewInfo->bloom.bloomColorScale[2],
+            viewInfo->film.enabled ? 1 : 0, g_iosGradeLatched, g_iosGradeApplied,
+            g_iosExposure, g_iosExposureTarget,
+            g_glitch263BloomDx, g_glitch263BloomDy, s_frame, s_edges);
+    }
+    if (rtId != (int)R_RENDERTARGET_SCENE) {
+        ++s_risk;
+        if (nowMs - s_lastRiskMs >= 1000) {
+            s_lastRiskMs = nowMs;
+            IOS_DiagNote("translog263: assertRisk=1 rtId=%d sceneRtId=%d prevRtId=%d map=%s frontend=%d msSinceTrans=%d framesSinceTrans=%u riskCount=%u riskSuppressed=%u cs=(%.3f,%.3f,%.3f) filmEn=%d gradeLatched=%d gradeApplied=%d exposure=%.3f expTarget=%.3f bloomDx=%.3f bloomDy=%.3f transResetUndone=1 transLog263=1 loggingOnly=1 fix=0 build=263-motorfx120-issue5y-undo5x-translog",
+                rtId, (int)R_RENDERTARGET_SCENE, s_prevRtId, map, frontend,
+                s_transMs ? nowMs - s_transMs : -1,
+                s_transFrame ? s_frame - s_transFrame : 0,
+                s_risk, s_riskSupp,
+                viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1],
+                viewInfo->bloom.bloomColorScale[2],
+                viewInfo->film.enabled ? 1 : 0, g_iosGradeLatched, g_iosGradeApplied,
+                g_iosExposure, g_iosExposureTarget,
+                g_glitch263BloomDx, g_glitch263BloomDy);
+            s_riskSupp = 0;
+        } else ++s_riskSupp;
+    }
+    if (frontend && s_transFrame && s_frame - s_transFrame <= 300) {
+        IOS_DiagSummary("translog263",
+          "translog263: firstFrontend framesSinceTrans=%u msSinceTrans=%d map=%s rtId=%d prevRtId=%d assertRisk=%d cs=(%.3f,%.3f,%.3f) filmEn=%d gradeLatched=%d gradeApplied=%d exposure=%.3f expTarget=%.3f bloomDx=%.3f bloomDy=%.3f transResetUndone=1 transLog263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue5y-undo5x-translog",
+          s_frame - s_transFrame, nowMs - s_transMs, map, rtId, s_prevRtId,
+          rtId != (int)R_RENDERTARGET_SCENE ? 1 : 0,
+          viewInfo->bloom.bloomColorScale[0], viewInfo->bloom.bloomColorScale[1],
+          viewInfo->bloom.bloomColorScale[2],
+          viewInfo->film.enabled ? 1 : 0, g_iosGradeLatched, g_iosGradeApplied,
+          g_iosExposure, g_iosExposureTarget,
+          g_glitch263BloomDx, g_glitch263BloomDy);
+    }
+    s_prevFrontend = frontend; s_prevRtId = rtId;
+    snprintf(s_prevMap, sizeof(s_prevMap), "%s", map);
+}
+#endif
+
 void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
 {
   float blurRadius; // [esp+58h] [ebp-8h]
@@ -3198,6 +3275,7 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
     __debugbreak();
   }
 #ifdef KISAK_IOS
+  RB_TransLog263(viewInfo); // TRANSLOG263 logging only, no behaviour change
   // PROBES1 P3 (shocksum): shellshock saved-screen state, 1/s, only
   // while a saveScreenFx term is active. blurAlpha is the value
   // computed in RB_SaveScreen_BlendBlurred (rb_backend.cpp), stashed
@@ -3282,7 +3360,7 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
                   viewInfo->genericFilter.passQuads[f][pp]);
       }
       IOS_DiagSummary("guyvis263",
-        "guyvis263: postfx using=%d blur=%d blurRadius=%.3f dof=%d dofNear=%.0f-%.0f dofFar=%.0f-%.0f dofVm=%.0f-%.0f dblVis=%.3f poison=%.3f flame=%d electr=%d transport=%d water=%d revive=%d generic=%d gfPasses=%d gfMats=%s saveMode=%d saveBlur=%d saveFlash=%d colorManip=%d merged=%d filmEn=%d filmLut=%.1f latched=%d gradeApplied=%d lift=%.3f cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f) bloomDx=%.3f bloomDy=%.3f postFxColorMat=%s rtId=%d sceneVp=(%d,%d %dx%d) rtScene=%ux%u/clr%d/%p rtResolved=%ux%u/clr%d/%p rtFb=%ux%u/clr%d/%p rtPing0=%ux%u/clr%d/%p rtPing1=%ux%u/clr%d/%p rtPost0=%ux%u/clr%d/%p rtPost1=%ux%u/clr%d/%p rtUi3d=%ux%u/clr%d/%p rtSaved=%ux%u/clr%d/%p rtComposite=%ux%u/clr%d/%p rtBloomMip1=%ux%u/clr%d/%p rtBloomMip2=%ux%u/clr%d/%p rtBloomMip3=%ux%u/clr%d/%p rtBloomStreak=%ux%u/clr%d/%p rtBloomApplied=%ux%u/clr%d/%p loggingOnly=1 fix=0 build=263-motorfx120-issue5u-undo5t-guyvis",
+        "guyvis263: postfx using=%d blur=%d blurRadius=%.3f dof=%d dofNear=%.0f-%.0f dofFar=%.0f-%.0f dofVm=%.0f-%.0f dblVis=%.3f poison=%.3f flame=%d electr=%d transport=%d water=%d revive=%d generic=%d gfPasses=%d gfMats=%s saveMode=%d saveBlur=%d saveFlash=%d colorManip=%d merged=%d filmEn=%d filmLut=%.1f latched=%d gradeApplied=%d lift=%.3f cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f) bloomDx=%.3f bloomDy=%.3f postFxColorMat=%s rtId=%d sceneVp=(%d,%d %dx%d) rtScene=%ux%u/clr%d/%p rtResolved=%ux%u/clr%d/%p rtFb=%ux%u/clr%d/%p rtPing0=%ux%u/clr%d/%p rtPing1=%ux%u/clr%d/%p rtPost0=%ux%u/clr%d/%p rtPost1=%ux%u/clr%d/%p rtUi3d=%ux%u/clr%d/%p rtSaved=%ux%u/clr%d/%p rtComposite=%ux%u/clr%d/%p rtBloomMip1=%ux%u/clr%d/%p rtBloomMip2=%ux%u/clr%d/%p rtBloomMip3=%ux%u/clr%d/%p rtBloomStreak=%ux%u/clr%d/%p rtBloomApplied=%ux%u/clr%d/%p loggingOnly=1 fix=0 build=263-motorfx120-issue5y-undo5x-translog",
         RB_UsingPostEffects(viewInfo) ? 1 : 0,
         RB_UsingBlur(viewInfo) ? 1 : 0, viewInfo->blurRadius,
         RB_UsingDepthOfFieldFX(viewInfo) ? 1 : 0,
