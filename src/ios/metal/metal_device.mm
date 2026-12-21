@@ -1881,6 +1881,12 @@ static std::mutex s_pipeAsyncMutex202;
 static std::unordered_set<uint64_t> s_pipePending202;
 static std::unordered_map<uint64_t, id<MTLRenderPipelineState>> s_pipeDone202;
 static std::atomic<unsigned> s_pipeDoneCount240{0}; // FPS240/FPS258 drain gate
+// LOG333 ten new cheap aiming systems, counters only, summary 1/10s:
+// a missGame b skipPending c queueFull d drainInserted e buildMsTot
+// f buildMsMax g pendMax h concMax i readyDelta j skipDelta.
+static std::atomic<unsigned> s_l333[10];
+static std::atomic<unsigned long long> s_l333BuildUs{0};
+
 // FPS239 (build 239, item 149): ONE bounded compile lane shared by
 // async draw pipelines, journal replay and shader precompile. The
 // 238 temple log proved the old shape: replay's 8ms slice checked
@@ -2066,10 +2072,12 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
             return pipe != nil ? 1 : 0;
         }
         if (s_pipePending202.count(key)) {
+            s_l333[1].fetch_add(1,std::memory_order_relaxed);
             s_pipeAsyncSkip202.fetch_add(1, std::memory_order_relaxed);
             return 0;
         }
         if (s_pipePending202.size() >= 256) {
+            s_l333[2].fetch_add(1,std::memory_order_relaxed);
             // FPS239: queue full in game = skip draw, NEVER the old
             // synchronous fallback (one build ~100ms = one 10fps frame).
             char qmap[64]; const char *qctx = "menu";
@@ -2117,6 +2125,7 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
         }
         s_pipePending202.insert(key);
     }
+    s_l333[0].fetch_add(1,std::memory_order_relaxed);
     s_pipeAsyncQ202.fetch_add(1, std::memory_order_relaxed);
     unsigned pend203 = s_pipeAsyncPending202.fetch_add(1, std::memory_order_relaxed) + 1;
     unsigned prevPend203 = s_pipeMaxPend203.load(std::memory_order_relaxed);
@@ -2140,6 +2149,9 @@ static int Metal_AsyncPipe202(MetalDeviceState *state, uint64_t key)
                 Metal_CreateRenderPipeline(job.device, job.desc, &error);
             const double buildMs = (CFAbsoluteTimeGetCurrent() - buildT0) * 1000.0;
             Metal_GetShaderCompileStats(&statsAfter);
+            s_l333BuildUs.fetch_add((unsigned long long)(buildMs*1000.0),std::memory_order_relaxed);
+            { unsigned b333=(unsigned)buildMs; unsigned c333=s_l333[5].load(std::memory_order_relaxed);
+              while(b333>c333 && !s_l333[5].compare_exchange_weak(c333,b333,std::memory_order_relaxed)){} }
             Metal_FinishPipeJob202(job, pipeline, buildMs, key,
                                    statsBefore, statsAfter, error);
             {
@@ -2168,7 +2180,7 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
              it != s_pipeDone202.end() && drained203 < 16;) {
             Metal_PipelineCacheInsert(it->first, it->second);
             it = s_pipeDone202.erase(it);
-            ++drained203;
+            ++drained203; s_l333[3].fetch_add(1,std::memory_order_relaxed);
         }
         if (drained203)
             s_pipeDoneCount240.fetch_sub((unsigned)drained203, std::memory_order_acq_rel);
@@ -3558,6 +3570,18 @@ static void G330SummaryMaybe(){
         c332[8]-s_last332[8],c332[9]-s_last332[9]);
       for(int i=0;i<10;i++) s_last332[i]=c332[i];
       s_l332[5].store(0,std::memory_order_relaxed); }
+    { static unsigned s_last333[10]={}; static unsigned long long s_last333Us=0;
+      unsigned c333[10]; for(int i=0;i<10;i++) c333[i]=s_l333[i].load(std::memory_order_relaxed);
+      unsigned long long bus=s_l333BuildUs.load(std::memory_order_relaxed);
+      Metal_Log("log333: map=%s context=%s aMissGame=%u bSkipPending=%u cQueueFull=%u dDrainInserted=%u eBuildMsTot=%llu fBuildMsMax=%u gPendMax=%u hConcMax=%u iReady=%u jSkip=%u fix333=1 build=333",
+        map,ctx?ctx:"?",c333[0]-s_last333[0],c333[1]-s_last333[1],c333[2]-s_last333[2],
+        c333[3]-s_last333[3],(bus-s_last333Us)/1000,c333[5],
+        s_pipeMaxPend203.load(std::memory_order_relaxed),
+        s_pipeMaxConc203.load(std::memory_order_relaxed),
+        s_pipeAsyncReady202.load(std::memory_order_relaxed),
+        s_pipeAsyncSkip202.load(std::memory_order_relaxed));
+      for(int i=0;i<10;i++) s_last333[i]=c333[i];
+      s_last333Us=bus; s_l333[5].store(0,std::memory_order_relaxed); }
     s_last=now; s_lastLag=lag; s_lastCall=call; s_lastHandler=handler;
 }
 // FREEZE191: bounded replacement for waitUntilCompleted. A GPU buffer

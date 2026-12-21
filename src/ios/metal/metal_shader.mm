@@ -1057,6 +1057,7 @@ static std::deque<MTLRenderPipelineDescriptor*> g_deferredAdds318;
 static std::condition_variable g_deferredCv318;
 static bool g_deferredWorker318=false;
 static std::atomic<unsigned> g_deferredQueued318{0},g_deferredDone318{0},g_deferredDropped318{0};
+static std::atomic<bool> g_addInFlight333{false}; // FIX333
 extern "C" void Metal_Fix318Counts(unsigned*q,unsigned*d,unsigned*dr){
   *q=g_deferredQueued318.load(std::memory_order_relaxed);
   *d=g_deferredDone318.load(std::memory_order_relaxed);
@@ -2035,6 +2036,7 @@ static bool Metal_WaitSerialize200(unsigned jobId)
 // g_archiveMutex. Returns true iff no dirty adds remain unpersisted
 // after the call (non-forced enqueue = not yet persisted = false).
 bool Metal_MaybeSerializeArchive(bool force) {
+    if (g_addInFlight333.load(std::memory_order_acquire)) return false; // FIX333 race guard
     const unsigned dirtyTotal =
         g_archiveDirtyAdds.load(std::memory_order_acquire);
     if (dirtyTotal == 0) return true;
@@ -2244,17 +2246,34 @@ id<MTLBinaryArchive> Metal_GetShaderArchive(id<MTLDevice> device)
 static void Metal_DeferredAddWorker318(id<MTLDevice> device){
   for(;;){
     MTLRenderPipelineDescriptor* addDesc=nil;
+    id<MTLBinaryArchive> target=nil;
     { std::unique_lock<std::mutex> lk(g_archiveMutex);
       g_deferredCv318.wait(lk,[]{return !g_deferredAdds318.empty();});
       addDesc=g_deferredAdds318.front(); g_deferredAdds318.pop_front();
-      id<MTLBinaryArchive> target=Metal_GetSessionArchive(device);
-      NSError* aerr=nil;
-      if(target && [target addRenderPipelineFunctionsWithDescriptor:addDesc error:&aerr]){
-        g_pipelineArchiveAdds.fetch_add(1,std::memory_order_acq_rel);
-        g_archiveDirtyAdds.fetch_add(1,std::memory_order_acq_rel);
-        Metal_MaybeSerializeArchive(false);
-      } else g_pipelineArchiveAddFails.fetch_add(1,std::memory_order_acq_rel);
+      target=Metal_GetSessionArchive(device);
     }
+    // FIX333 (332 aiming logs: glitch still, Continue fixed, aiming
+    // drops/lags/loses textures; asylum dMiss bursts 47/71/32 with
+    // fps16/22/30, 128 midgame builds 50-218ms, pipeAsyncSkip=2409,
+    // tex dangling/nullWhite/never deltas=0 so lost textures are
+    // skipped draws, handlerAvg 50-114ms): this worker held
+    // g_archiveMutex during the whole expensive archive add, while
+    // every pipeline create + frame-thread MakePipeJob lock the
+    // same mutex, serializing aiming pipeline bursts behind adds.
+    // Single worker still owns adds; only the lock is released,
+    // serialize/rotate guarded by g_addInFlight333. Undo exactly
+    // if aiming/glitch not fixed or worse.
+    g_addInFlight333.store(true,std::memory_order_release);
+    NSError* aerr=nil;
+    const bool ok333 = target &&
+      [target addRenderPipelineFunctionsWithDescriptor:addDesc error:&aerr];
+    g_addInFlight333.store(false,std::memory_order_release);
+    if(ok333){
+      g_pipelineArchiveAdds.fetch_add(1,std::memory_order_acq_rel);
+      g_archiveDirtyAdds.fetch_add(1,std::memory_order_acq_rel);
+      std::lock_guard<std::mutex> lk(g_archiveMutex);
+      Metal_MaybeSerializeArchive(false);
+    } else g_pipelineArchiveAddFails.fetch_add(1,std::memory_order_acq_rel);
     g_deferredDone318.fetch_add(1,std::memory_order_relaxed);
   }
 }
