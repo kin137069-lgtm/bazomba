@@ -200,7 +200,7 @@ extern "C" void IOS_Log10Draw(unsigned prims, int indexed) {
 }
 extern "C" void IOS_Log10Postfx(void) { g_postfx.fetch_add(1, std::memory_order_relaxed); }
 
-namespace { void IOS_Log12Emit(double win, const char *B); void IOS_Log11Emit(double win, const char *B); void IOS_Log13Emit(double win, const char *B); void IOS_Log14Emit(double win, const char *B); }
+namespace { void IOS_Log12Emit(double win, const char *B); void IOS_Log11Emit(double win, const char *B); void IOS_Log13Emit(double win, const char *B); void IOS_Log14Emit(double win, const char *B); void IOS_Log15Emit(double win, const char *B); }
 extern "C" void IOS_Log10EmitIfDue(void) {
     g14_n[0].fetch_add(1,std::memory_order_relaxed); // LOG14a emit calls (Present + diag tick)
     std::unique_lock<std::mutex> emitLk(g_emitMu, std::try_to_lock);
@@ -241,7 +241,7 @@ extern "C" void IOS_Log10EmitIfDue(void) {
     IOS_DiagMemSnapshot245(&fp, &av, &comp);
     int thermal = (int)[NSProcessInfo processInfo].thermalState;
     int low = [NSProcessInfo processInfo].lowPowerModeEnabled ? 1 : 0;
-    const char *B = "263-motorfx120-issue6g-undo6f-log14";
+    const char *B = "263-motorfx120-issue6h-tvlink-log15";
     IOS_Log12Emit(win, B);
     IOS_DiagNote("log10a-texbind: win=%.1fs binds=%llu null=%llu changes=%llu firstBind=%llu late500=%llu late2s=%llu maxLateMs=%u log10=1 loggingOnly=1 fix=0 build=%s",
         win, d[20], d[21], d[15], d[0], d[1], Ld(g_veryLateBind),
@@ -280,6 +280,7 @@ extern "C" void IOS_Log10EmitIfDue(void) {
     IOS_Log11Emit(win, B);
     IOS_Log13Emit(win, B);
     IOS_Log14Emit(win, B);
+    IOS_Log15Emit(win, B);
     IOS_Verdict(295, "log10-manifest", "ARMED",
         "log10=1 systems=10 firedMaskWin=0x%x firedMaskAll=0x%x a=texbind b=texres c=texupload d=pacing e=present f=pipeline g=rtaudit h=drawchurn i=postfx j=memthermal vpResetUndone=1 loggingOnly=1 fix=0 build=%s",
         mask, g_firedMask, B);
@@ -539,5 +540,35 @@ void IOS_Log14Emit(double win,const char *B){
  IOS_DiagNote("log14i-drawframe: win=%.1fs draws0/100/1k/3k+=%llu/%llu/%llu/%llu/%llu log14=1 loggingOnly=1 fix=0 build=%s",win,Ld(g14_sub[8][0]),Ld(g14_sub[8][1]),Ld(g14_sub[8][2]),Ld(g14_sub[8][3]),Ld(g14_sub[8][4]),B);
  IOS_DiagNote("log14j-destroybound: win=%.1fs destroyWhileBound=%llu destroys=%llu log14=1 loggingOnly=1 fix=0 build=%s",win,Ld(g14_sub[9][0]),Ld(g14_sub[9][1]),B);
  IOS_Verdict(299,"log14-manifest","ARMED","log14=1 systems=10 firedMaskWin=0x%x firedMaskAll=0x%x a=emithealth b=slotflap c=fallbackreason d=maskchurn e=passreuse f=rtshape g=bindage h=nulltrans i=drawframe j=destroybound encCacheFix263=0 encCacheUndone=1 upcacheOff=1 volDirtyOff=1 loggingOnly=1 fix=0 build=%s",mask,g14_maskAll,B);
+}
+} // namespace
+
+// ---- LOG15 (issue6h) ten NEW systems: TV/missile RT texture link ----
+// a rtlink b orphanprevented c drawableblocked d missilebind e ui3dbind
+// f feedbackguard g passrtclass h clearoverwrite i clearconsumed
+// j surftexmismatch. tvLink263 fix: RT surface always resolves to its
+// parent image texture, never an orphan, never the drawable.
+namespace {
+std::atomic<unsigned long long> g15_n[10]={}, g15_sum[10]={};
+unsigned long long p15[10]={}; unsigned g15_maskAll=0;
+const char *g15_names[10]={"rtlink","orphanprevented","drawableblocked","missilebind","ui3dbind","feedbackguard","passrtclass","clearoverwrite","clearconsumed","surftexmismatch"};
+} // namespace
+extern "C" void IOS_Log15Event(unsigned idx, unsigned long long v){
+ if(idx>9) return;
+ g15_n[idx].fetch_add(1,std::memory_order_relaxed);
+ g15_sum[idx].fetch_add(v,std::memory_order_relaxed);
+}
+namespace {
+void IOS_Log15Emit(double win,const char *B){
+ unsigned mask=0;
+ for(int i=0;i<10;i++){
+   unsigned long long cur=g15_n[i].load(std::memory_order_relaxed);
+   unsigned long long d=cur-p15[i]; p15[i]=cur;
+   if(d) mask|=1u<<i;
+   IOS_DiagNote("log15%c-%s: win=%.1fs n=%llu sum=%llu log15=1 tvLink263=1 build=%s",
+     'a'+i,g15_names[i],win,d,g15_sum[i].load(std::memory_order_relaxed),B);
+ }
+ g15_maskAll|=mask;
+ IOS_Verdict(300,"log15-manifest","ARMED","log15=1 systems=10 firedMaskWin=0x%x firedMaskAll=0x%x a=rtlink b=orphanprevented c=drawableblocked d=missilebind e=ui3dbind f=feedbackguard g=passrtclass h=clearoverwrite i=clearconsumed j=surftexmismatch tvLink263=1 build=%s",mask,g15_maskAll,B);
 }
 } // namespace

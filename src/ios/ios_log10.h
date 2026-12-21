@@ -47,6 +47,8 @@ void IOS_Log13Event(unsigned idx, unsigned long long v);
 // encCacheFix263 undone exactly (glitch unchanged on issue6f test).
 void IOS_Log14Event(unsigned idx, unsigned long long v);
 void IOS_Log14RtShape(unsigned w, unsigned h, unsigned fmt);
+// LOG15 (issue6h) ten NEW systems: TV/missile RT link audit.
+void IOS_Log15Event(unsigned idx, unsigned long long v);
 // LOG12 (issue6e): ten NEW systems, distinct from log10/log11.
 // a volDirty, b upload-source split, c decode expansion, d const upload,
 // e clear ops, f buffer creates, g GPU wait, h bind format/size,

@@ -760,10 +760,17 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
             for (unsigned i = 0; i < 16; ++i) {
                 if (state->boundTexture[i] == mcTex) {
                     ++s_frameMissileTexProxyDraws;
+                    IOS_Log15Event(3, state->renderTarget == gfxRenderTargets[R_RENDERTARGET_MISSILE_CAM].surface.color ? 1 : 0); // LOG15d sum=feedback draws
                     break;
                 }
             }
         }
+    }
+    {
+        GfxImage *uiImg = gfxRenderTargets[R_RENDERTARGET_UI3D].image;
+        IDirect3DBaseTexture9 *uiTex = uiImg ? uiImg->texture.basemap : nullptr;
+        if (uiTex) for (unsigned i = 0; i < 16; ++i)
+            if (state->boundTexture[i] == uiTex) { IOS_Log15Event(4, state->renderTarget == gfxRenderTargets[R_RENDERTARGET_UI3D].surface.color ? 1 : 0); break; } // LOG15e
     }
     if (!state->renderTarget) {
         ++s_frameDrawsBackbuffer;
@@ -2629,7 +2636,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
     if (state->renderTarget) {
         MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
         if (rt && rt->tex && mt->tex == rt->tex) {
-            IOS_Log14Event(2,6); // LOG14c RT feedback guard
+            IOS_Log14Event(2,6); IOS_Log15Event(5, 1); // LOG14c/15f RT feedback guard
             static bool logged = false;
             if (!logged) {
                 logged = true;
@@ -3609,7 +3616,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "paceFrames=%u paceWaitTotMs=%llu "
                         "lagSeqLog=1 pace3Undone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue6g-undo6f-log14",
+                        "build=263-motorfx120-issue6h-tvlink-log15",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -5195,7 +5202,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             float mxRS=0, mxSF=0;
             float dRS = (rOk && sOk) ? gridDiff(gRes, gScn, mxRS) : -1.0f;
             float dSF = (sOk && fOk) ? gridDiff(gScn, gFb, mxSF) : -1.0f;
-            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6g-undo6f-log14",
+            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6h-tvlink-log15",
                 s_frameIndex, fbMap,
                 rOk?1:0, rW, rH, rHash, rR, rG, rB, rWhy,
                 sOk?1:0, sW, sH, sHash, sR, sG, sB, sWhy,
@@ -5203,7 +5210,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 dRS, mxRS, dSF, mxSF,
                 rOk ? shiftDiff(gRes) : -1.0f, sOk ? shiftDiff(gScn) : -1.0f);
             IOS_Verdict(293, "fbhash263", "ARMED",
-                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6g-undo6f-log14",
+                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6h-tvlink-log15",
                 rOk?1:0, sOk?1:0, fOk?1:0, dRS, dSF);
         }
     }
@@ -5939,6 +5946,13 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
     MetalSurface *bb = Metal_BackbufferSurface(state);
     if (state->renderTarget) {
         MetalSurface *rt = Metal_Unwrap<MetalSurface>(state->renderTarget);
+        if (rt && rt != bb && rt->parentTexture && rt->parentLevel == 0 &&
+            (!rt->tex || (rt->parentTexture->tex && rt->tex != rt->parentTexture->tex))) {
+            // tvLink263: link to parent image texture, never orphan.
+            IOS_Log15Event(1, 1); // LOG15b orphan prevented
+            if (Metal_TextureEnsureGPU(rt->parentTexture) && rt->parentTexture->tex)
+                rt->tex = rt->parentTexture->tex;
+        }
         if (rt && rt != bb && !rt->tex) {
             Metal_InitSurfaceTexture(rt, state->device);
             if (!rt->tex) {
@@ -5952,6 +5966,12 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
     }
     if (state->depthStencil) {
         MetalSurface *ds = Metal_Unwrap<MetalSurface>(state->depthStencil);
+        if (ds && ds->parentTexture && ds->parentLevel == 0 &&
+            (!ds->tex || (ds->parentTexture->tex && ds->tex != ds->parentTexture->tex))) {
+            IOS_Log15Event(1, 1); // LOG15b
+            if (Metal_TextureEnsureGPU(ds->parentTexture) && ds->parentTexture->tex)
+                ds->tex = ds->parentTexture->tex;
+        }
         if (ds && !ds->tex)
             Metal_InitSurfaceTexture(ds, state->device);
     }
@@ -5980,8 +6000,7 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
     // BOUNDFIX: release only now — Begin has taken the attachment
     // textures into the descriptor (or failed trying; clear is spent
     // either way, matching the old valid=false-before-Begin drop).
-    if (pendingMatched)
-        Metal_ClearPendingClear();
+    if (pendingMatched) { IOS_Log15Event(8, 1); Metal_ClearPendingClear(); } // LOG15i
     if (!state->encoder)
         return false;
     s_frameHadPass = true;
@@ -6771,8 +6790,12 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD renderTargetIndex, IDirect3DSurf
     // gets its GPU texture now (INTZ depth texture path).
     if (renderTarget) {
         MetalSurface *surf = Metal_Unwrap<MetalSurface>(renderTarget);
-        if (surf && surf->parentTexture && !surf->tex)
-            Metal_TextureEnsureGPU(surf->parentTexture);
+        if (surf && surf->parentTexture && surf->parentLevel == 0 &&
+            (!surf->tex || (surf->parentTexture->tex && surf->tex != surf->parentTexture->tex))) {
+            IOS_Log15Event(0, 1); // LOG15a rtlink
+            if (Metal_TextureEnsureGPU(surf->parentTexture) && surf->parentTexture->tex)
+                surf->tex = surf->parentTexture->tex;
+        }
     }
     // BOUNDFIX: AddRef new, store, end pass, invalidate, Release old
     // LAST (old must outlive EndRenderPass; not the plain BindSlot).
@@ -6817,8 +6840,12 @@ HRESULT IDirect3DDevice9::SetDepthStencilSurface(IDirect3DSurface9 *depthStencil
     }
     if (depthStencil) {
         MetalSurface *surf = Metal_Unwrap<MetalSurface>(depthStencil);
-        if (surf && surf->parentTexture && !surf->tex)
-            Metal_TextureEnsureGPU(surf->parentTexture);
+        if (surf && surf->parentTexture && surf->parentLevel == 0 &&
+            (!surf->tex || (surf->parentTexture->tex && surf->tex != surf->parentTexture->tex))) {
+            IOS_Log15Event(0, 1); // LOG15a rtlink
+            if (Metal_TextureEnsureGPU(surf->parentTexture) && surf->parentTexture->tex)
+                surf->tex = surf->parentTexture->tex;
+        }
     }
     if (depthStencil)
         depthStencil->AddRef(); // BOUNDFIX: release old after EndRenderPass
@@ -6908,6 +6935,7 @@ HRESULT IDirect3DDevice9::Clear(DWORD count, const D3DRECT *rects, DWORD flags, 
         newRT->AddRef();
     if (newDS)
         newDS->AddRef();
+    if (s_pendingClearValid) IOS_Log15Event(7, 1); // LOG15h clear overwritten
     Metal_ClearPendingClear();
     s_pendingClearRT = newRT;
     s_pendingClearDS = newDS;
