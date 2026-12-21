@@ -465,66 +465,6 @@ MetalClearParams s_pendingClearParams;
 IDirect3DSurface9 *s_pendingClearRT = nullptr;
 IDirect3DSurface9 *s_pendingClearDS = nullptr;
 
-// rtClear263 (issue5v): a pending COLOR clear belongs to its RT alone.
-// The old match also required the DS to be unchanged, so a bloom/postfx
-// RT clear issued under one DS was stranded when the next draw to that
-// same RT ran under another DS, then overwritten by the next Clear() --
-// stale RT feedback reappearing after a delay. Depth/stencil parts still
-// require the DS match and are stripped (never applied to a wrong DS)
-// when only the colour part is consumed. Counters prove/refute it.
-std::atomic<unsigned> s_rtClearConsumed{0};
-std::atomic<unsigned> s_rtClearDsMismatch{0};
-std::atomic<unsigned> s_rtClearColorOnly{0};
-std::atomic<unsigned> s_rtClearOverwritten{0};
-std::atomic<unsigned> s_rtClearPresentStored{0};
-void Metal_RtClear263Log(const char *site, bool mismatch)
-{
-    unsigned consumed = s_rtClearConsumed.load(std::memory_order_relaxed);
-    unsigned mism = s_rtClearDsMismatch.load(std::memory_order_relaxed);
-    bool due = mismatch ? (mism <= 5 || (mism % 100) == 0)
-                        : (consumed == 1 || (consumed % 600) == 0);
-    if (!due)
-        return;
-    IOS_Verdict(290, "rtClear263", "ARMED",
-        "rtClear263=1 site=%s consumed=%u dsMismatch=%u colorOnly=%u "
-        "overwritten=%u presentStored=%u colorMatchesRtAlone=1 "
-        "depthStencilNeedsDsMatch=1 guyvis263=1 pace2=1 "
-        "build=263-motorfx120-issue5v-rtClear",
-        site, consumed, mism,
-        s_rtClearColorOnly.load(std::memory_order_relaxed),
-        s_rtClearOverwritten.load(std::memory_order_relaxed),
-        s_rtClearPresentStored.load(std::memory_order_relaxed));
-}
-// True when the pending clear may be consumed by a pass on `rt`/`ds`:
-// colour part matches on RT alone; a depth/stencil-only clear still
-// needs its exact DS. On a DS mismatch *colorOnly is set and the caller
-// strips clearDepth/clearStencil from its copy of the params.
-bool Metal_PendingClearMatches(IDirect3DSurface9 *rt,
-                               IDirect3DSurface9 *ds, bool *colorOnly)
-{
-    if (colorOnly)
-        *colorOnly = false;
-    if (!s_pendingClearValid || s_pendingClearRT == nullptr ||
-        s_pendingClearRT != rt)
-        return false;
-    if (s_pendingClearDS == ds)
-        return true;
-    if (!s_pendingClearParams.clearColor)
-        return false; // depth/stencil-only: keep for its own DS/present
-    if (colorOnly)
-        *colorOnly = true;
-    return true;
-}
-void Metal_RtClear263Consumed(const char *site, bool colorOnly)
-{
-    s_rtClearConsumed.fetch_add(1, std::memory_order_relaxed);
-    if (colorOnly) {
-        s_rtClearDsMismatch.fetch_add(1, std::memory_order_relaxed);
-        s_rtClearColorOnly.fetch_add(1, std::memory_order_relaxed);
-    }
-    Metal_RtClear263Log(site, colorOnly);
-}
-
 // BOUNDFIX (FINDINGS-20261211-1332 §6 + 1602 §2.2): every facade-pointer
 // bound-state slot holds an owning ref (AddRef on bind, Release on
 // replace), so a bound object cannot be freed under the slot and its
@@ -3626,7 +3566,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "paceFrames=%u paceWaitTotMs=%llu "
                         "lagSeqLog=1 pace3Undone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue5v-rtClear",
+                        "build=263-motorfx120-issue5u-undo5t-guyvis",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -3764,15 +3704,10 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
     // and the line survives. Require a non-null stored RT; genuine
     // backbuffer clears issued with null RT are still covered because
     // the synthesis fires black (SCR_ClearScreen is black).
-    bool presentColorOnly = false;
-    if (Metal_PendingClearMatches(state->renderTarget,
-                                  state->depthStencil,
-                                  &presentColorOnly)) {
+    if (s_pendingClearValid && s_pendingClearRT != nullptr &&
+        s_pendingClearRT == state->renderTarget &&
+        s_pendingClearDS == state->depthStencil) {
         MetalClearParams params = s_pendingClearParams;
-        if (presentColorOnly) {
-            params.clearDepth = false;   // rtClear263: never clear a
-            params.clearStencil = false; // DS this clear was not for
-        }
         MetalSurface *bb = Metal_BackbufferSurface(state);
         if (!state->renderTarget ||
             (state->renderTarget && Metal_Unwrap<MetalSurface>(state->renderTarget) == bb)) {
@@ -3784,7 +3719,6 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
         Metal_BeginRenderPass(state, &params);
         Metal_EndRenderPass(state);
         Metal_ClearPendingClear(); // BOUNDFIX: release after Begin+End
-        Metal_RtClear263Consumed("present", presentColorOnly);
         s_frameHadPass = true;
         return;
     }
@@ -3809,8 +3743,6 @@ void Metal_PresentPassSetup(MetalDeviceState *state)
         state->renderTarget = savedRT;
         state->depthStencil = savedDS;
         Metal_ClearPendingClear();
-        s_rtClearPresentStored.fetch_add(1, std::memory_order_relaxed);
-        Metal_RtClear263Consumed("presentStored", false);
         s_frameHadPass = true;
         // Fall through: the black-drawable synthesis below still runs if
         // no backbuffer pass happened this frame.
@@ -5884,8 +5816,9 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
         if (!curColor && state->drawable)
             curColor = state->drawable.texture;
         id<MTLTexture> curDepth = curDS ? curDS->tex : nil;
-        bool pendingClearHere = Metal_PendingClearMatches(
-            state->renderTarget, state->depthStencil, nullptr);
+        bool pendingClearHere = s_pendingClearValid &&
+            s_pendingClearRT == state->renderTarget &&
+            s_pendingClearDS == state->depthStencil;
         if (!pendingClearHere &&
             state->encoderRT == state->renderTarget &&
             state->encoderDS == state->depthStencil &&
@@ -5930,15 +5863,10 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
     // also null, so null == null would apply a scene-RT clear to the
     // backbuffer pass and suppress the black synthesis).
     bool pendingMatched = false;
-    bool pendingColorOnly = false;
-    if (Metal_PendingClearMatches(state->renderTarget,
-                                  state->depthStencil,
-                                  &pendingColorOnly)) {
+    if (s_pendingClearValid && s_pendingClearRT != nullptr &&
+        s_pendingClearRT == state->renderTarget &&
+        s_pendingClearDS == state->depthStencil) {
         params = s_pendingClearParams;
-        if (pendingColorOnly) {
-            params.clearDepth = false;   // rtClear263: colour matches
-            params.clearStencil = false; // on RT alone, DS part dropped
-        }
         clear = &params;
         pendingMatched = true;
     }
@@ -5946,10 +5874,8 @@ bool Metal_EnsureRenderPass(MetalDeviceState *state)
     // BOUNDFIX: release only now — Begin has taken the attachment
     // textures into the descriptor (or failed trying; clear is spent
     // either way, matching the old valid=false-before-Begin drop).
-    if (pendingMatched) {
+    if (pendingMatched)
         Metal_ClearPendingClear();
-        Metal_RtClear263Consumed("ensurePass", pendingColorOnly);
-    }
     if (!state->encoder)
         return false;
     s_frameHadPass = true;
@@ -6871,8 +6797,6 @@ HRESULT IDirect3DDevice9::Clear(DWORD count, const D3DRECT *rects, DWORD flags, 
         newRT->AddRef();
     if (newDS)
         newDS->AddRef();
-    if (s_pendingClearValid)
-        s_rtClearOverwritten.fetch_add(1, std::memory_order_relaxed);
     Metal_ClearPendingClear();
     s_pendingClearRT = newRT;
     s_pendingClearDS = newDS;
