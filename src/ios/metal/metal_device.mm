@@ -3491,6 +3491,13 @@ static std::atomic<unsigned> s_g330PresentCall{0}, s_g330BgSkip{0},
     s_g330NoDrawable{0}, s_g330Handler{0}, s_g330NdNil{0};
 static std::atomic<unsigned long long> s_g330HandlerUs{0}, s_g330NdUs{0};
 static std::atomic<unsigned> s_g330HandlerMaxUs{0}, s_g330NdMaxUs{0};
+// LOG332 ten new cheap systems, counters only, summary 1/10s:
+// a handler>33ms b handler>100ms c ndWait>16ms d ndWait>50ms
+// e lag>=8 frames f lagMax g paceBoundHit h paceFrames
+// i frameSlotWaitMs j drawableReuse. Build331 logs: glitch still
+// in menu, 36s frontend only, Continue never reached, archive
+// adds=0 so fix331 never engaged; fix331 undone whole in 332.
+static std::atomic<unsigned> s_l332[10];
 static void G330Max(std::atomic<unsigned> &a, unsigned v){
     unsigned cur=a.load(std::memory_order_relaxed);
     while(v>cur && !a.compare_exchange_weak(cur,v,std::memory_order_relaxed)){}
@@ -3505,6 +3512,8 @@ extern "C" void Metal_Glitch330NoteHandler(double commitTime){
     if(ms<0) ms=0;
     unsigned us=(unsigned)(ms*1000.0);
     s_g330Handler.fetch_add(1,std::memory_order_relaxed);
+    if(ms>33) s_l332[0].fetch_add(1,std::memory_order_relaxed);
+    if(ms>100) s_l332[1].fetch_add(1,std::memory_order_relaxed);
     s_g330HandlerUs.fetch_add(us,std::memory_order_relaxed);
     G330Max(s_g330HandlerMaxUs,us);
 }
@@ -3513,9 +3522,15 @@ static void G330NoteNd(double ms,bool nilDrawable){
     s_g330NdUs.fetch_add(us,std::memory_order_relaxed);
     G330Max(s_g330NdMaxUs,us);
     if(nilDrawable) s_g330NdNil.fetch_add(1,std::memory_order_relaxed);
+    if(ms>16) s_l332[2].fetch_add(1,std::memory_order_relaxed);
+    if(ms>50) s_l332[3].fetch_add(1,std::memory_order_relaxed);
 }
 static void G330SummaryMaybe(){
+    { unsigned l332lag=Metal_PresentLag191();
+      if(l332lag>=8) s_l332[4].fetch_add(1,std::memory_order_relaxed);
+      G330Max(s_l332[5],l332lag); }
     static double s_last=0; static unsigned s_lastLag=0,s_lastCall=0,s_lastHandler=0;
+    static unsigned s_last332[10]={};
     double now=CFAbsoluteTimeGetCurrent();
     if(s_last && now-s_last<10.0) return;
     char map[64]; const char *ctx="";
@@ -3535,6 +3550,14 @@ static void G330SummaryMaybe(){
         s_g330BgSkip.load(std::memory_order_relaxed),
         s_g330NoDrawable.load(std::memory_order_relaxed),
         Metal_PresentStale195());
+    { unsigned c332[10]; for(int i=0;i<10;i++) c332[i]=s_l332[i].load(std::memory_order_relaxed);
+      Metal_Log("log332: map=%s context=%s aHandler33=%u bHandler100=%u cNd16=%u dNd50=%u eLagGe8=%u fLagMax=%u gPaceBound=%u hPaceFrames=%u iSlotWaitMs=%u jDrawableReuse=%u loggingOnly=1 fix=0 build=332",
+        map,ctx?ctx:"?",c332[0]-s_last332[0],c332[1]-s_last332[1],
+        c332[2]-s_last332[2],c332[3]-s_last332[3],c332[4]-s_last332[4],
+        c332[5],c332[6]-s_last332[6],c332[7]-s_last332[7],
+        c332[8]-s_last332[8],c332[9]-s_last332[9]);
+      for(int i=0;i<10;i++) s_last332[i]=c332[i];
+      s_l332[5].store(0,std::memory_order_relaxed); }
     s_last=now; s_lastLag=lag; s_lastCall=call; s_lastHandler=handler;
 }
 // FREEZE191: bounded replacement for waitUntilCompleted. A GPU buffer
@@ -3715,7 +3738,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     // between frames before acquire — no cross-thread nil race.
     if (s_invalidateDrawablePending.exchange(false, std::memory_order_acq_rel))
         state->drawable = nil;
-    if (state->drawable) { Pres273Add(2); return state->drawable.texture; }
+    if (state->drawable) { Pres273Add(2); s_l332[9].fetch_add(1,std::memory_order_relaxed); return state->drawable.texture; }
     // FREEZE191: never let nextDrawable block unbounded on an empty pool.
     if (!state->layer.allowsNextDrawableTimeout)
         state->layer.allowsNextDrawableTimeout = YES;
@@ -3750,6 +3773,8 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                     (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0;
                 unsigned paceN =
                     s_pace327.fetch_add(1, std::memory_order_acq_rel) + 1;
+                s_l332[7].fetch_add(1,std::memory_order_relaxed);
+                if(paceWaitMs>=16.5) s_l332[6].fetch_add(1,std::memory_order_relaxed);
                 unsigned long long paceWaitTotUs = s_pace327WaitUs.fetch_add(
                     (unsigned long long)(paceWaitMs * 1000.0),
                     std::memory_order_acq_rel) +
@@ -3768,7 +3793,10 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
             }
         }
     }
-    Metal_Stage194(3); Metal_WaitForFrameSlot(state); Metal_Stage194(4);
+    Metal_Stage194(3); { double t332=CFAbsoluteTimeGetCurrent();
+      Metal_WaitForFrameSlot(state);
+      s_l332[8].fetch_add((unsigned)((CFAbsoluteTimeGetCurrent()-t332)*1000.0),std::memory_order_relaxed); }
+    Metal_Stage194(4);
     IOS_Crumb200(6, 0); IOS_Crumb200(3, 0);
     // 1FPS proof (FINDINGS-20261211-1fps-stall): time drawable acquisition;
     // a ~1 s block here was the prime suspect and was previously untimed.
