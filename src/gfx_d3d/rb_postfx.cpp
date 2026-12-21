@@ -3187,56 +3187,6 @@ void __cdecl RB_ReviveFX(const GfxViewInfo *viewInfo)
   RB_Filter(rgp.reviveFXMaterial, viewInfo);
 }
 
-#ifdef KISAK_IOS
-// TRANSRESET263 (issue5x): clearQ logs proved queue drained
-// (overflowDropped=0 depthNow=0) and glitch gone in menu, back only
-// after quitting gameplay to frontend. Same logs: frontend at 83s
-// still carried Vorkuta cs/filmEn=1/exposure=1.500 through briefing,
-// first frontend guyvis still gameplay bloom offset -0.024/+0.030,
-// frontend values only at ~96s. On the game->frontend edge only,
-// reset postfx/bloom/grade state and clear feedback RTs (ping/post/
-// bloom/saved/composite/ui3d) before this frame's postfx reads them.
-// Scene/resolved/framebuffer hold the current frame: never cleared.
-static void RB_TransReset263()
-{
-    static int s_prevFrontend = -1;
-    static unsigned s_resets = 0;
-    const int frontend = IOS_IsFrontendMap();
-    if (s_prevFrontend == 0 && frontend) {
-        static const GfxRenderTargetId kFeedback[] = {
-            R_RENDERTARGET_PINGPONG_0, R_RENDERTARGET_PINGPONG_1,
-            R_RENDERTARGET_POST_EFFECT_0, R_RENDERTARGET_POST_EFFECT_1,
-            R_RENDERTARGET_BLOOM_MIP1, R_RENDERTARGET_BLOOM_MIP2,
-            R_RENDERTARGET_BLOOM_MIP3, R_RENDERTARGET_BLOOM_MIP3_PING,
-            R_RENDERTARGET_BLOOM_MIP3_PONG, R_RENDERTARGET_BLOOM_STREAK,
-            R_RENDERTARGET_SAVED_SCREEN, R_RENDERTARGET_COMPOSITE,
-            R_RENDERTARGET_UI3D,
-        };
-        int cleared = 0;
-        for (GfxRenderTargetId id : kFeedback) {
-            if (!gfxRenderTargets[id].image) continue;
-            R_SetRenderTargetSize(&gfxCmdBufSourceState, id);
-            R_SetRenderTarget(gfxCmdBufContext, id);
-            RB_ClearBloomTarget(id);
-            gfxRenderTargets[id].cleared = 1;
-            ++cleared;
-        }
-        g_iosGradeLatched = 0; g_iosGradeApplied = 0;
-        g_iosGlowShiftOn = 1; g_iosGlowTuneOn = 0;
-        g_glitch263BloomDx = -0.025f; g_glitch263BloomDy = 0.053f;
-        g_glitch263Latched = 0; g_glitch263GradeApplied = 0;
-        g_glitch263Lift = 0.0f;
-        ++s_resets;
-        IOS_Verdict(291, "transReset263", "ARMED",
-            "transReset263=1 resets=%u feedbackCleared=%d sceneResolvedKept=1 "
-            "gradeLatched=0 glowShift=frontend bloomDx=-0.025 bloomDy=0.053 "
-            "clearQUndone=1 guyvis263=1 pace2=1 "
-            "build=263-motorfx120-issue5x-transReset", s_resets, cleared);
-    }
-    s_prevFrontend = frontend;
-}
-#endif
-
 void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
 {
   float blurRadius; // [esp+58h] [ebp-8h]
@@ -3248,7 +3198,6 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
     __debugbreak();
   }
 #ifdef KISAK_IOS
-  RB_TransReset263();
   // PROBES1 P3 (shocksum): shellshock saved-screen state, 1/s, only
   // while a saveScreenFx term is active. blurAlpha is the value
   // computed in RB_SaveScreen_BlendBlurred (rb_backend.cpp), stashed
@@ -3333,7 +3282,7 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
                   viewInfo->genericFilter.passQuads[f][pp]);
       }
       IOS_DiagSummary("guyvis263",
-        "guyvis263: postfx using=%d blur=%d blurRadius=%.3f dof=%d dofNear=%.0f-%.0f dofFar=%.0f-%.0f dofVm=%.0f-%.0f dblVis=%.3f poison=%.3f flame=%d electr=%d transport=%d water=%d revive=%d generic=%d gfPasses=%d gfMats=%s saveMode=%d saveBlur=%d saveFlash=%d colorManip=%d merged=%d filmEn=%d filmLut=%.1f latched=%d gradeApplied=%d lift=%.3f cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f) bloomDx=%.3f bloomDy=%.3f postFxColorMat=%s rtId=%d sceneVp=(%d,%d %dx%d) rtScene=%ux%u/clr%d/%p rtResolved=%ux%u/clr%d/%p rtFb=%ux%u/clr%d/%p rtPing0=%ux%u/clr%d/%p rtPing1=%ux%u/clr%d/%p rtPost0=%ux%u/clr%d/%p rtPost1=%ux%u/clr%d/%p rtUi3d=%ux%u/clr%d/%p rtSaved=%ux%u/clr%d/%p rtComposite=%ux%u/clr%d/%p rtBloomMip1=%ux%u/clr%d/%p rtBloomMip2=%ux%u/clr%d/%p rtBloomMip3=%ux%u/clr%d/%p rtBloomStreak=%ux%u/clr%d/%p rtBloomApplied=%ux%u/clr%d/%p loggingOnly=1 fix=0 build=263-motorfx120-issue5x-transReset",
+        "guyvis263: postfx using=%d blur=%d blurRadius=%.3f dof=%d dofNear=%.0f-%.0f dofFar=%.0f-%.0f dofVm=%.0f-%.0f dblVis=%.3f poison=%.3f flame=%d electr=%d transport=%d water=%d revive=%d generic=%d gfPasses=%d gfMats=%s saveMode=%d saveBlur=%d saveFlash=%d colorManip=%d merged=%d filmEn=%d filmLut=%.1f latched=%d gradeApplied=%d lift=%.3f cs=(%.3f,%.3f,%.3f) bp=(%.3f,%.3f,%.3f) bloomDx=%.3f bloomDy=%.3f postFxColorMat=%s rtId=%d sceneVp=(%d,%d %dx%d) rtScene=%ux%u/clr%d/%p rtResolved=%ux%u/clr%d/%p rtFb=%ux%u/clr%d/%p rtPing0=%ux%u/clr%d/%p rtPing1=%ux%u/clr%d/%p rtPost0=%ux%u/clr%d/%p rtPost1=%ux%u/clr%d/%p rtUi3d=%ux%u/clr%d/%p rtSaved=%ux%u/clr%d/%p rtComposite=%ux%u/clr%d/%p rtBloomMip1=%ux%u/clr%d/%p rtBloomMip2=%ux%u/clr%d/%p rtBloomMip3=%ux%u/clr%d/%p rtBloomStreak=%ux%u/clr%d/%p rtBloomApplied=%ux%u/clr%d/%p loggingOnly=1 fix=0 build=263-motorfx120-issue5u-undo5t-guyvis",
         RB_UsingPostEffects(viewInfo) ? 1 : 0,
         RB_UsingBlur(viewInfo) ? 1 : 0, viewInfo->blurRadius,
         RB_UsingDepthOfFieldFX(viewInfo) ? 1 : 0,
