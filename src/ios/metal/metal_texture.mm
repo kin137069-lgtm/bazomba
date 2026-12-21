@@ -749,7 +749,7 @@ static bool UpCacheCheck(MetalTexture *tex, unsigned level, unsigned slice,
     }
     IOS_Log11UpCache(hit ? 1 : 0, n, ms); // LOG11a
     if (!hit && tok) { tok->active = true; tok->key = key; tok->h1 = h1; tok->h2 = h2; }
-    return hit;
+    return false; // issue6f: upcache behaviour OFF (hit logged only), upload always
 }
 static void UpCacheRecord(const UpCacheTok &tok) {
     if (!tok.active) return;
@@ -1356,7 +1356,7 @@ HRESULT IDirect3DVolumeTexture9::UnlockBox(UINT level)
     // Full upload on first unlock / GPU texture change / RT /
     // compressed / prepare-converting formats. Exact undo if worse.
     const unsigned bpp263 = Metal_BytesPerPixel(tex->format);
-    const bool dirtyEligible = !Metal_FormatIsCompressed(tex->format) && bpp263 > 0 &&
+    const bool dirtyEligible = false && !Metal_FormatIsCompressed(tex->format) && bpp263 > 0 && // issue6f volDirty OFF
         !tex->isRenderTarget && !(tex->usage & D3DUSAGE_RENDERTARGET) &&
         tex->format != D3DFMT_R8G8B8 && tex->format != D3DFMT_L8 &&
         tex->format != D3DFMT_A8L8 && tex->format != D3DFMT_G16R16 &&

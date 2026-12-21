@@ -2568,7 +2568,7 @@ id<MTLTexture> Metal_TextureForBinding(MetalDeviceState *state, IDirect3DBaseTex
             // BOUNDFIX proof counter: with AddRef-on-bind this must
             // never fire for a bound slot; count every occurrence, not
             // just the logged first-per-address.
-            s_danglingTex.fetch_add(1, std::memory_order_relaxed);
+            s_danglingTex.fetch_add(1, std::memory_order_relaxed); IOS_Log13Event(5,1); // LOG13f
             static std::unordered_set<const void *> loggedDangling;
             if (loggedDangling.insert((const void *)handle).second) {
                 Metal_Log("render: DANGLING texture handle %p not in live set — fallback bound (was freed after SetTexture, no AddRef)",
@@ -2678,19 +2678,42 @@ static void Metal_InvalidateVisibilityCacheImpl(void) { s_visModeBound = -1; }
 static void Metal_BindBufferCached(id<MTLRenderCommandEncoder> enc, bool vertex, id<MTLBuffer> buf, NSUInteger off, NSUInteger idx) {
     unsigned slot = (vertex ? 0 : 17) + (unsigned)idx; // VS 0..16, FS 17..33 (idx<=16 used: 0,1,2,3,29,30 -> FS29/30 exceed; handled below)
     if (idx > 16) slot = vertex ? 16 : 33; // const buffers: one slot per stage (only idx 30 VS / 29 FS)
-    if (s_bufValid[slot] && s_bufBound[slot] == buf && s_bufOffBound[slot] == off) { ++s_fps188BindsSkipped; return; }
+    if (s_bufValid[slot] && s_bufBound[slot] == buf && s_bufOffBound[slot] == off) { ++s_fps188BindsSkipped; IOS_Log13Event(3,1); return; } // LOG13d
     if (vertex) [enc setVertexBuffer:buf offset:off atIndex:idx];
     else [enc setFragmentBuffer:buf offset:off atIndex:idx];
     s_bufBound[slot] = buf; s_bufOffBound[slot] = off; s_bufValid[slot] = true;
 }
+static void Metal_EncCacheReset263(void) {
+    s_texCacheValid = false;
+    for (unsigned i = 0; i < 20; ++i) {
+        s_texBound[i] = nil; s_sampBound[i] = nil; s_texKeyHandle[i] = nullptr;
+        s_sampWordsValid[i] = false;
+        s_texResolvedHandle[i] = nullptr; s_texResolved[i] = nil;
+        s_texResolvedRT[i] = nullptr; s_texResolvedDS[i] = nullptr;
+        s_texResolvedRTTex[i] = nil; s_texResolvedDSTex[i] = nil;
+    }
+    for (unsigned i = 0; i < 34; ++i) { s_bufBound[i] = nil; s_bufValid[i] = false; }
+    s_visModeBound = -1;
+    IOS_Log13Event(9, 1); // LOG13j
+}
 static void Metal_EncCacheCheck(id<MTLRenderCommandEncoder> enc) {
     if (enc != s_encCacheEnc) {
         s_encCacheEnc = enc;
-        s_texCacheValid = false;
-        for (unsigned i = 0; i < 20; ++i) { s_texBound[i] = nil; s_sampBound[i] = nil; s_texKeyHandle[i] = nullptr; }
-        for (unsigned i = 0; i < 34; ++i) { s_bufBound[i] = nil; s_bufValid[i] = false; }
-        s_visModeBound = -1;
+        Metal_EncCacheReset263();
     }
+}
+// ENCCACHEFIX263 (issue6f): textures vanishing/appearing in menu behind
+// the TVs. Metal may recycle the SAME encoder object for a new render
+// pass; the bind caches above keyed only on encoder identity, so a
+// recycled encoder kept stale s_texBound/s_sampBound/s_bufBound and
+// binds were skipped on a fresh pass that had nothing bound. Every
+// pass begin now resets all bind caches unconditionally; log13a counts
+// recycled-same-encoder pass begins as proof. No lights/blur/colour.
+extern "C" void Metal_InvalidateEncBindCache263(void *encPtr) {
+    id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)encPtr;
+    IOS_Log13Event(0, (enc && enc == s_encCacheEnc) ? 1 : 0); // LOG13a
+    s_encCacheEnc = enc;
+    Metal_EncCacheReset263();
 }
 void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
 {
@@ -2724,7 +2747,7 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
             MetalTexture *mt = Metal_Unwrap<MetalTexture>(handle);
             if (mt && mt->tex && mt->tex == s_texResolved[i]) {
                 tex = s_texResolved[i];
-                ++s_fps189TexHits;
+                ++s_fps189TexHits; IOS_Log13Event(4,1); // LOG13e
             }
         }
         if (!tex) {
@@ -2750,6 +2773,8 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
                 s_texResolved[i] = nil;
             }
         }
+        if (!handle) IOS_Log13Event(6,i); // LOG13g
+        if (tex == s_texBound[i]) IOS_Log13Event(1,i); // LOG13b
         if (tex != s_texBound[i]) {
             if (i < 16) [enc setFragmentTexture:tex atIndex:i];
             else [enc setVertexTexture:tex atIndex:i];
@@ -2770,6 +2795,7 @@ void Metal_BindTexturesAndSamplers(MetalDeviceState *state)
                 s_sampWordsValid[i] = true;
             }
         }
+        if (sampler && sampler == s_sampBound[i]) IOS_Log13Event(2,i); // LOG13c
         if (sampler && sampler != s_sampBound[i]) {
             if (i < 16) [enc setFragmentSamplerState:sampler atIndex:i];
             else [enc setVertexSamplerState:sampler atIndex:i];
@@ -3579,7 +3605,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "paceFrames=%u paceWaitTotMs=%llu "
                         "lagSeqLog=1 pace3Undone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue6e-undo6d-volDirty-log12",
+                        "build=263-motorfx120-issue6f-tvtex-log13",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -5165,7 +5191,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             float mxRS=0, mxSF=0;
             float dRS = (rOk && sOk) ? gridDiff(gRes, gScn, mxRS) : -1.0f;
             float dSF = (sOk && fOk) ? gridDiff(gScn, gFb, mxSF) : -1.0f;
-            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6e-undo6d-volDirty-log12",
+            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6f-tvtex-log13",
                 s_frameIndex, fbMap,
                 rOk?1:0, rW, rH, rHash, rR, rG, rB, rWhy,
                 sOk?1:0, sW, sH, sHash, sR, sG, sB, sWhy,
@@ -5173,7 +5199,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 dRS, mxRS, dSF, mxSF,
                 rOk ? shiftDiff(gRes) : -1.0f, sOk ? shiftDiff(gScn) : -1.0f);
             IOS_Verdict(293, "fbhash263", "ARMED",
-                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6e-undo6d-volDirty-log12",
+                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6f-tvtex-log13",
                 rOk?1:0, sOk?1:0, fOk?1:0, dRS, dSF);
         }
     }
@@ -5975,7 +6001,7 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
             loggedPass = true;
             Metal_Log("draw: skipping draws — no render pass (no render target / no drawable)");
         }
-        ++s_frameSkipped;
+        ++s_frameSkipped; IOS_Log13Event(8,1); // LOG13i
         return false;
     }
     if (!Metal_EnsurePipeline(state)) {
@@ -5984,7 +6010,7 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
             loggedPipeline = true;
             Metal_Log("draw: skipping draws — no pipeline (shader failed to compile or no vertex declaration; see earlier pipeline: logs)");
         }
-        ++s_frameSkipped;
+        ++s_frameSkipped; IOS_Log13Event(8,1); // LOG13i
         return false;
     }
     if (!Metal_EnsureDepthStencil(state)) {
@@ -5993,7 +6019,7 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
             loggedDepthStencil = true;
             Metal_Log("draw: skipping draws — depth-stencil state could not be created");
         }
-        ++s_frameSkipped;
+        ++s_frameSkipped; IOS_Log13Event(8,1); // LOG13i
         return false;
     }
     const DWORD *rs = state->renderState;
@@ -7072,7 +7098,7 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex,
     if (!Metal_SetupDrawState(state))
         return D3D_OK;
     if (!Metal_BindVertexBuffers(state, startVertex)) {
-        ++s_frameSkipped;
+        ++s_frameSkipped; IOS_Log13Event(8,1); // LOG13i
         return D3D_OK;
     }
     [state->encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -7501,7 +7527,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
     if (!Metal_SetupDrawState(state))
         return D3D_OK;
     if (!Metal_BindVertexBuffers(state, 0)) {
-        ++s_frameSkipped;
+        ++s_frameSkipped; IOS_Log13Event(8,1); // LOG13i
         return D3D_OK;
     }
     MetalBuffer *ib = state->indexBuffer ? Metal_Unwrap<MetalBuffer>(state->indexBuffer) : nullptr;
@@ -7511,7 +7537,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
             logged = true;
             Metal_Log("DrawIndexedPrimitive: no GPU index buffer, skipping draw");
         }
-        ++s_frameSkipped;
+        ++s_frameSkipped; IOS_Log13Event(8,1); // LOG13i
         return D3D_OK;
     }
     Metal_FlashEnvelopePrepare(state, baseVertexIndex, startIndex, primCount); // FLASHGATE re-enable, virtual-coords coverage
@@ -7845,7 +7871,7 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveC
             continue;
         MetalBuffer *mb = state->streamSource[s] ? Metal_Unwrap<MetalBuffer>(state->streamSource[s]) : nullptr;
         if (!mb || !mb->buf) {
-            ++s_frameSkipped;
+            ++s_frameSkipped; IOS_Log13Event(8,1); // LOG13i
             return D3D_OK;
         }
         Metal_BindBufferCached(enc, true, mb->buf, (NSUInteger)state->streamOffset[s], s); // PHASE190

@@ -64,6 +64,8 @@
 // the blit resolves on the hot path, replace them with a fullscreen-quad
 // draw resolve in the draws agent, not here.
 
+extern "C" void Metal_InvalidateEncBindCache263(void *encPtr); // ENCCACHEFIX263 issue6f
+extern "C" void IOS_Log13Event(unsigned idx, unsigned long long v); // LOG13
 #include <windows.h>
 
 #include <algorithm>
@@ -417,6 +419,8 @@ void Metal_BeginRenderPass(MetalDeviceState *state, const MetalClearParams *clea
         return;
     }
     state->encoder = encoder;
+    Metal_InvalidateEncBindCache263((__bridge void *)encoder); // ENCCACHEFIX263 every pass begin
+    IOS_Log13Event(7, colorTex ? 1 : 0); // LOG13h rt tex switch/pass
     state->visBufferInPass = state->visBuffer != nil;
     // ENCODE192: remember the exact attachments for EndScene reuse.
     ++s_encode192Passes;
