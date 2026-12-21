@@ -155,7 +155,7 @@ static void RB_GuyVisFlushCensus()
         off += n;
         ++shown;
     }
-    IOS_DiagNote("guyvis263: matCensus frontend=1 mainView=1 flush=%u mats=%u shown=%u overflow=%u batches/surfs=[%s] loggingOnly=1 fix=0 build=263-motorfx120-issue6c-undo6b-log10",
+    IOS_DiagNote("guyvis263: matCensus frontend=1 mainView=1 flush=%u mats=%u shown=%u overflow=%u batches/surfs=[%s] loggingOnly=1 fix=0 build=263-motorfx120-issue6e-undo6d-volDirty-log12",
         s_guyFlushes, s_guyMatCount, shown, s_guyMatOverflow, buf);
     s_guyMatCount = 0;
     s_guyMatOverflow = 0;
