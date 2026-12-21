@@ -464,6 +464,16 @@ bool s_pendingClearValid = false;
 MetalClearParams s_pendingClearParams;
 IDirect3DSurface9 *s_pendingClearRT = nullptr;
 IDirect3DSurface9 *s_pendingClearDS = nullptr;
+// VPRESET263 (issue6b): D3D9 SetRenderTarget resets viewport to new
+// target full size; engine relies on it (R_HW_SetRenderTarget sets
+// engine viewport, no HW set; R_SetViewport early-outs on equal).
+// Metal backend never reset state->viewport, so stale viewport from
+// missile/UI3D/bloom RT leaked into next pass (ui3dsum hwB=1456x672
+// entering main view). Counters prove correction fires.
+unsigned s_vpReset263Resets = 0;
+unsigned s_vpReset263Stale = 0;
+unsigned s_vpReset263LastOldW = 0, s_vpReset263LastOldH = 0;
+unsigned s_vpReset263LastNewW = 0, s_vpReset263LastNewH = 0;
 
 // BOUNDFIX (FINDINGS-20261211-1332 §6 + 1602 §2.2): every facade-pointer
 // bound-state slot holds an owning ref (AddRef on bind, Release on
@@ -3566,7 +3576,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                         "paceFrames=%u paceWaitTotMs=%llu "
                         "lagSeqLog=1 pace3Undone=1 "
                         "fps263Undone=1 picsGovern=1 "
-                        "build=263-motorfx120-issue6a-undo5z-fbhash",
+                        "build=263-motorfx120-issue6b-vpReset",
                         paceLag0, Metal_PresentLag191(), paceWaitMs,
                         paceN, paceWaitTotUs / 1000);
                 }
@@ -5152,7 +5162,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
             float mxRS=0, mxSF=0;
             float dRS = (rOk && sOk) ? gridDiff(gRes, gScn, mxRS) : -1.0f;
             float dSF = (sOk && fOk) ? gridDiff(gScn, gFb, mxSF) : -1.0f;
-            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6a-undo5z-fbhash",
+            IOS_DiagNote("fbhash263: frame=%u map=%s resolved ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s sceneDrawable ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s frameBuffer ok=%d %ux%u hash=%016llx mean=(%.3f,%.3f,%.3f) why=%s diffResolvedScene=%.4f maxRS=%.3f diffSceneFb=%.4f maxSF=%.3f shiftSelfResolved=%.4f shiftSelfScene=%.4f bloomRampUndone=1 fbhash263=1 guyvis263=1 pace2=1 loggingOnly=1 fix=0 build=263-motorfx120-issue6b-vpReset",
                 s_frameIndex, fbMap,
                 rOk?1:0, rW, rH, rHash, rR, rG, rB, rWhy,
                 sOk?1:0, sW, sH, sHash, sR, sG, sB, sWhy,
@@ -5160,8 +5170,13 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                 dRS, mxRS, dSF, mxSF,
                 rOk ? shiftDiff(gRes) : -1.0f, sOk ? shiftDiff(gScn) : -1.0f);
             IOS_Verdict(293, "fbhash263", "ARMED",
-                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6a-undo5z-fbhash",
+                "fbhash263=1 frontendOnly=1 every120=1 resolvedOk=%d sceneOk=%d fbOk=%d diffResolvedScene=%.4f diffSceneFb=%.4f bloomRampUndone=1 build=263-motorfx120-issue6b-vpReset",
                 rOk?1:0, sOk?1:0, fOk?1:0, dRS, dSF);
+            IOS_Verdict(294, "vpReset263", "ARMED",
+                "vpReset263=1 resets=%u staleCorrected=%u lastOld=%ux%u lastNew=%ux%u d3d9Contract=1 fbhash263=1 guyvis263=1 pace2=1 build=263-motorfx120-issue6b-vpReset",
+                s_vpReset263Resets, s_vpReset263Stale,
+                s_vpReset263LastOldW, s_vpReset263LastOldH,
+                s_vpReset263LastNewW, s_vpReset263LastNewH);
         }
     }
     if (s_frameIndex % 900 == 0 || s_savedReadDue > 0) // ENCODE192 // LAGFIX throttle, forced reads kept
@@ -6742,6 +6757,30 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD renderTargetIndex, IDirect3DSurf
     Metal_InvalidatePipeline(state);
     if (oldRT)
         oldRT->Release();
+    // VPRESET263: restore D3D9 contract — viewport = new target full
+    // size, depth range full. Null RT = backbuffer size.
+    {
+        unsigned nw = state->backBufferWidth, nh = state->backBufferHeight;
+        if (renderTarget) {
+            MetalSurface *ns = Metal_Unwrap<MetalSurface>(renderTarget);
+            if (ns && ns->width > 0 && ns->height > 0) { nw = ns->width; nh = ns->height; }
+        }
+        if (nw > 0 && nh > 0) {
+            if (!state->viewportSet || state->viewport.X != 0 || state->viewport.Y != 0 ||
+                state->viewport.Width != nw || state->viewport.Height != nh ||
+                state->viewport.MinZ != 0.0f || state->viewport.MaxZ != 1.0f) {
+                ++s_vpReset263Stale;
+                s_vpReset263LastOldW = state->viewportSet ? state->viewport.Width : 0;
+                s_vpReset263LastOldH = state->viewportSet ? state->viewport.Height : 0;
+                s_vpReset263LastNewW = nw; s_vpReset263LastNewH = nh;
+            }
+            state->viewport.X = 0; state->viewport.Y = 0;
+            state->viewport.Width = nw; state->viewport.Height = nh;
+            state->viewport.MinZ = 0.0f; state->viewport.MaxZ = 1.0f;
+            state->viewportSet = true;
+            ++s_vpReset263Resets;
+        }
+    }
     return D3D_OK;
 }
 
