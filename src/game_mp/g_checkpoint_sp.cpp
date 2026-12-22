@@ -29,7 +29,6 @@
 #include <cgame_mp/cg_main_mp.h>
 #include <client_mp/cl_cgame_mp.h>
 #include <cgame_mp/cg_draw_mp.h>
-#include <cgame_mp/cg_servercmds_mp.h>
 #include <cgame_mp/cg_view_mp.h>
 #include <qcommon/dobj_management.h>
 #include <xanim/xanim.h>
@@ -505,12 +504,7 @@ void RestoreCheckpointMain_SP(){
         // controls sticks -- Hamza video). The restored snap is valid;
         // run the legitimate first-snapshot transition (CA_ACTIVE,
         // UI_CloseAll, time delta) exactly once here.
-        {auto*cg337=CG_GetLocalClientGlobals(0);int preDraw=cg337?cg337->drawHud:-1;int preUi=Dvar_GetBool("ui_hud_visible")?1:0;int preEn=Dvar_GetBool("hud_enable")?1:0;
-        if(cg337){cg337->drawHud=1;cg337->ammoFadeTime=0;cg337->offhandFadeTime=0;}
-        Dvar_SetBoolByName("ui_hud_visible",true);Dvar_SetBoolByName("hud_enable",true);
-        if(level.maxclients>0)level.clients[0].sess.cs.clientUIVisibilityFlags|=1;
-        CG_MenuShowNotify(0,1);
-        Com_Printf(15,"verdict: item=307 name=hud337 result=ARMED evidence=issue6AmmoGrenadeHiddenContinue=1 preDrawHud=%d preUiHud=%d preHudEnable=%d postDrawHud=%d menuShow1=1 zombieOnly=1 build=337\n",preDraw,preUi,preEn,cg337?cg337->drawHud:-1);}
+        Com_Printf(15,"hud340: restoreApplied levelTime=%i uiVisFlags=%d loggingOnly=1 build=340\n",level.time,level.maxclients>0?level.clients[0].sess.cs.clientUIVisibilityFlags:-1);
         if(CL_GetLocalClientConnectionState(0)==CA_PRIMED){Com_Printf(15,"verdict: item=185 name=zombie261 result=ARMED evidence=stage=firstSnapshotAfterRestore connstate=9 build=261\n");CL_FirstSnapshot(0);}}loadedWallTime=static_cast<unsigned>(Sys_Milliseconds());if(test)restoredAt=static_cast<unsigned>(level.time);
     // Retail SP 0x0046BE71: the level's save-restored callbacks run on the world entity once
     // the game is back, so missions can re-apply what the save does not hold (client dvars,

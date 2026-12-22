@@ -77,6 +77,7 @@ extern "C" void Metal_Flight267Counts(unsigned*,unsigned*,unsigned*);
 extern "C" void Metal_Fix318Counts(unsigned*,unsigned*,unsigned*);
 extern "C" unsigned Metal_Nc262Gated(void); // fix321 log
 extern "C" int IOS_GetLocalClientConnectionState(int);
+extern "C" void Hud340Counts(unsigned*,int*); //340 logging only
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
 extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
@@ -1211,6 +1212,9 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(297, "fix333", "ARMED", "aiming332GlitchStillContinueFixed=1 dMissBursts47_71_32fps16_22_30=1 midgame128builds50_218ms=1 pipeAsyncSkip2409=1 texDeltas0SkippedDraws=1 deferredAddUnlockMutex=1 singleWorkerAdds=1 serializeGuard=1 pace327Kept=1 zombie261ContinueGuarded=1 runGuarded=1 aimRedGuarded=1 motor306Kept=1 ramPredFixKept=1 censusRemoved=1 qualityCut=0 build=333");
         IOS_Verdict(299, "log334", "PASS", "lightThroughCharacterFixedSmooth334=1 coronaAllZen0Authored=1 perDrawHookRemoved335=1 build=335");
         IOS_Verdict(300, "log335", "ARMED", "loggingOnly=1 fix=0 glitchStill334=1 lightFixedSmoothKeepFix333=1 lag45_50StaleOffsetPaceBoundEveryMenuFrame=1 texDeltas0=1 systems=10 a=lagOffset b=lagGrowth c=handlerPerPresent d=ndWaitPerPresent e=paceBoundPct f=missPer100 g=skipPendPer100 h=buildMsPerMiss i=handlerMaxOverAvg j=presentPerSec summary10sZeroPerDraw=1 pace327Kept=1 zombie261Guarded=1 aimGuarded=1 censusRemoved=1 qualityCut=0 build=335");
+        IOS_Verdict(307, "hud337", "FAIL", "undone340=1 issue6Retest337AmmoGrenadesStillHidden=1 hud337ForcingRemovedExact=1 build=340");
+        IOS_Verdict(317, "hud340", "ARMED", "loggingOnly=1 fix=0 undoHud337Exact=1 menuShowCounts=1 showHideWeaponOffhand=1 drawHudUiEnableFadeAgesUiVisFlags10s=1 restoreTimestampLine=1 guard339pinpointRestore=1 stretchLockCine337Kept=1 convert336Kept=1 lightAimPaceZombie261Guarded=1 censusRemoved=1 qualityCut=0 build=340");
+        IOS_Verdict(318, "log340", "ARMED", "systems=10 a=menuShow1 b=menuShow5 c=showWeapon d=showOffhand e=hideWeapon f=hideOffhand g=drawHud h=uiHudVisible i=hudEnable j=fadeAgesUiVis summary10sCheap=1 build=340");
         IOS_Verdict(308, "log337", "ARMED", "systems=10 a=hudPreDraw b=hudPreUi c=hudPreEnable d=menuShow e=stretchOn f=buttonLockOn g=noSkipOn h=nc265Kept i=bikMissingNamed j=heliSndLoggingOnly issue6_7=1 dfounderCine335Kept=1 convert336Guarded=1 lightAimPaceZombie261Guarded=1 censusRemoved=1 qualityCut=0 build=337");
         IOS_Verdict(301, "cine335", "ARMED", "dfounderIphone12WhiteCutscenePressToModeSelect=1 githubLogsPending=1 loggingOnly=1 fix=0 movieCineDrawQuadAgeSummary10s=1 build=335");
         IOS_Verdict(298, "log333", "ARMED", "systems=10 a=missGame b=skipPending c=queueFull d=drainInserted e=buildMsTot f=buildMsMax g=pendMax h=concMax i=ready j=skip summary10s=1 build=333");
@@ -1715,6 +1719,12 @@ void IOS_DiagTick(void) {
             (unsigned long long)footprintMB, grewMB,
             (unsigned long long)internalCompressedMB, cmprGrewMB,
             texMB, (unsigned long long)metalMB, (unsigned long long)availMB);
+        { unsigned hc340[12]={0}; int hs340[6]={0}; Hud340Counts(hc340,hs340);
+          IOS_DiagNote("hud340: menuShow=%u,%u,%u,%u,%u,%u,%u,%u showWeapon=%u showOffhand=%u hideWeapon=%u hideOffhand=%u drawHud=%d uiHudVisible=%d hudEnable=%d ammoFadeAge=%d offhandFadeAge=%d hudTime=%d cgTime=%d uiVisFlags=%d loggingOnly=1 build=340",
+            hc340[0],hc340[1],hc340[2],hc340[3],hc340[4],hc340[5],hc340[6],hc340[7],hc340[8],hc340[9],hc340[10],hc340[11],hs340[0],
+            Dvar_FindVar("ui_hud_visible")&&Dvar_GetBool("ui_hud_visible")?1:0,
+            Dvar_FindVar("hud_enable")&&Dvar_GetBool("hud_enable")?1:0,
+            hs340[1]?hs340[3]-hs340[1]:-1,hs340[2]?hs340[3]-hs340[2]:-1,hs340[3],hs340[4],hs340[5]); }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.

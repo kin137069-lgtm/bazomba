@@ -1,5 +1,6 @@
 #include <universal/local_client_limits.h>
 #include "cg_draw_mp.h"
+extern unsigned g_hud340HideWeapon,g_hud340HideOffhand; //340 logging only
 #include <cgame/cg_hudelem.h>
 #include "cg_local_mp.h"
 #include <client/cl_rank.h>
@@ -938,7 +939,7 @@ void __cdecl CG_CheckHudAmmoDisplay(int localClientNum)
         volatile float duration = fade * 1000.0f;
         if (static_cast<float>(elapsed) > duration)
         {
-            Menus_HideByName(&cgDC[localClientNum], zombiemode->current.enabled ? "weaponinfozombies" : "weaponinfo");
+            g_hud340HideWeapon++; Menus_HideByName(&cgDC[localClientNum], zombiemode->current.enabled ? "weaponinfozombies" : "weaponinfo");
             Menus_HideByName(&cgDC[localClientNum], "weaponinfo_lowdef");
             cgameGlob->ammoFadeTime = 0;
         }
@@ -1107,7 +1108,7 @@ void __cdecl CG_CheckHudOffHandDisplay(int localClientNum)
         if (!(duration >= static_cast<float>(elapsed)))
         {
             cgameGlob->offhandFadeTime = 0;
-            Menus_HideByName(&cgDC[localClientNum], "offhandinfo");
+            g_hud340HideOffhand++; Menus_HideByName(&cgDC[localClientNum], "offhandinfo");
         }
     }
 #else
