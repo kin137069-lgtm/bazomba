@@ -24,6 +24,7 @@ extern "C" void *objc_autoreleasePoolPush(void); extern "C" void objc_autoreleas
 #include <unistd.h>
 #include <errno.h>
 #include <dirent.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <vector>
@@ -1666,6 +1667,206 @@ static void BO1AdoptNested338(void) {
                 "stateChangeOnly=1 build=338");
 }
 
+// PINPOINT339 (2026-12-22, Hamza): pinpoint individual game files
+// nested/misplaced anywhere under Documents and move each to its
+// correct place; restore only easily-restorable missing files
+// (directories, fileSysCheck.cfg marker via cfg338, english
+// localization.txt default when English data proves it) and never
+// fabricate game data. Destination-absent rename only: existing
+// saves/good data are never overwritten or deleted, conflicts stay
+// and are logged. Magic-verified, copy-age guarded, bounded scan,
+// journal marker + rescan makes interruption resume-safe; every
+// failure fails safe to the waiting screen, never a crash.
+struct BO1Pin339 { std::string src, dst; };
+struct BO1Pin339Stats {
+    unsigned scanned=0, candidates=0, moved=0, conflicts=0, invalid=0,
+             young=0, fails=0, restoredDirs=0, restoredLoc=0, resumed=0;
+};
+static bool BO1Pin339HasExt(const char *leaf, const char *ext) {
+    size_t n=strlen(leaf), e=strlen(ext);
+    return n>e && strcasecmp(leaf+n-e,ext)==0;
+}
+static bool BO1Pin339Magic(const char *path, const char *leaf) {
+    FILE *f=fopen(path,"rb"); if(!f) return false;
+    unsigned char h[8]={0}; size_t got=fread(h,1,8,f); fclose(f);
+    if (BO1Pin339HasExt(leaf,".iwd")) return got>=4 && h[0]=='P'&&h[1]=='K'&&h[2]==3&&h[3]==4;
+    if (BO1Pin339HasExt(leaf,".kbz")) return got>=4 && memcmp(h,"KBZ1",4)==0;
+    if (BO1Pin339HasExt(leaf,".ff")) return got>=8 && (!memcmp(h,"IWff0100",8)||!memcmp(h,"IWffu100",8));
+    if (BO1Pin339HasExt(leaf,".bik")) return got>=3 && memcmp(h,"BIK",3)==0;
+    return got>0; // localization.txt / fileSysCheck.cfg: non-empty text
+}
+static bool BO1Pin339SkipDir(const char *name) {
+    return name[0]=='.' || !strcasecmp(name,"metal") ||
+           !strcasecmp(name,"players") || !strcasecmp(name,"Profiles") ||
+           !strcasecmp(name,"saves") || !strcasecmp(name,"savegames");
+}
+static void BO1Pin339Collect(const char *docs, const char *expected,
+                             const char *dir, int depth,
+                             std::vector<BO1Pin339> &out,
+                             BO1Pin339Stats &S) {
+    if (depth>7 || S.scanned>30000) return;
+    DIR *d=opendir(dir); if(!d) return;
+    struct dirent *ent;
+    while ((ent=readdir(d))!=NULL) {
+        if (ent->d_name[0]=='.' && (ent->d_name[1]==0 ||
+            (ent->d_name[1]=='.'&&ent->d_name[2]==0))) continue;
+        char path[1500];
+        if (snprintf(path,sizeof(path),"%s/%s",dir,ent->d_name)>=(int)sizeof(path)) continue;
+        struct stat st;
+        if (lstat(path,&st)!=0 || S_ISLNK(st.st_mode)) continue;
+        ++S.scanned;
+        if (S_ISDIR(st.st_mode)) {
+            if (!BO1Pin339SkipDir(ent->d_name))
+                BO1Pin339Collect(docs,expected,path,depth+1,out,S);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) || st.st_size<=0) continue;
+        const char *leaf=ent->d_name;
+        char dst[1500]; dst[0]=0;
+        if (BO1Pin339HasExt(leaf,".iwd") || !strcasecmp(leaf,"fileSysCheck.cfg"))
+            snprintf(dst,sizeof(dst),"%s/main/%s",expected,leaf);
+        else if (BO1Pin339HasExt(leaf,".kbz"))
+            snprintf(dst,sizeof(dst),"%s/kbz/%s",expected,leaf);
+        else if (BO1Pin339HasExt(leaf,".bik"))
+            snprintf(dst,sizeof(dst),"%s/main/video/%s",expected,leaf);
+        else if (!strcasecmp(leaf,"localization.txt"))
+            snprintf(dst,sizeof(dst),"%s/%s",expected,leaf);
+        else if (BO1Pin339HasExt(leaf,".ff")) {
+            // Already in zone/<language>/ is canonical for any language.
+            const char *zonePos=strcasestr(path,"/zone/");
+            bool inZoneLang=false;
+            if (zonePos) {
+                const char *rest=zonePos+6;
+                const char *slash=strchr(rest,'/');
+                inZoneLang=slash && slash>rest && strchr(slash+1,'/')==NULL;
+            }
+            if (inZoneLang) continue;
+            snprintf(dst,sizeof(dst),"%s/zone/%s/%s",expected,
+                     !strncasecmp(leaf,"en_",3)?"English":"Common",leaf);
+        } else continue;
+        if (!strcasecmp(path,dst)) continue; // already in its place
+        ++S.candidates;
+        if (time(NULL)-st.st_mtime<3) { ++S.young; continue; } // copy in flight
+        if (!BO1Pin339Magic(path,leaf)) { ++S.invalid; continue; }
+        BO1Pin339 item; item.src=path; item.dst=dst; out.push_back(item);
+    }
+    closedir(d);
+    (void)docs;
+}
+static bool BO1Pin339MkdirP(const char *path, BO1Pin339Stats &S) {
+    char tmp[1500]; snprintf(tmp,sizeof(tmp),"%s",path);
+    for (char *p=tmp+1; *p; ++p) {
+        if (*p!='/') continue;
+        *p=0;
+        if (mkdir(tmp,0755)==0) ++S.restoredDirs;
+        *p='/';
+    }
+    if (mkdir(tmp,0755)==0) ++S.restoredDirs;
+    struct stat st; return stat(path,&st)==0 && S_ISDIR(st.st_mode);
+}
+static void BO1PinpointRestore339(void) {
+    static bool s_doneValid=false;
+    static char s_lastSig[512]="";
+    if (!s_docsDir[0] || s_doneValid) return;
+    char expected[1200], marker[1300];
+    snprintf(expected,sizeof(expected),"%s/BO1",s_docsDir);
+    snprintf(marker,sizeof(marker),"%s/.bazomba-pinpoint339",s_docsDir);
+    BO1Pin339Stats S;
+    struct stat mst; S.resumed=(stat(marker,&mst)==0)?1:0;
+    std::vector<BO1Pin339> items;
+    BO1Pin339Collect(s_docsDir,expected,s_docsDir,0,items,S);
+    bool evidence=S.candidates>0 || BO1ValidRoot338(expected);
+    if (!evidence) {
+        char p[1400];
+        evidence=BO1ResolveRel338(expected,"main",p,sizeof(p),NULL) ||
+                 BO1ResolveRel338(expected,"kbz",p,sizeof(p),NULL) ||
+                 BO1ResolveRel338(expected,"zone",p,sizeof(p),NULL);
+    }
+    if (evidence) {
+        FILE *mf=fopen(marker,"wb");
+        if (mf) { fprintf(mf,"pinpoint339 candidates=%u\n",S.candidates);
+                  fflush(mf); fsync(fileno(mf)); fclose(mf); }
+        const char *dirs[]={"","/main","/main/video","/kbz","/zone",
+                            "/zone/Common","/zone/English","/players","/saves"};
+        for (const char *rel:dirs) {
+            char dir[1400]; snprintf(dir,sizeof(dir),"%s%s",expected,rel);
+            BO1Pin339MkdirP(dir,S);
+        }
+        unsigned logged=0;
+        for (auto &it:items) {
+            struct stat ds;
+            if (stat(it.dst.c_str(),&ds)==0) {
+                ++S.conflicts; // never overwrite/delete existing good data
+                if (logged++<100)
+                    IOS_DiagNote("pinpoint339: conflict-kept src=%s dst=%s",it.src.c_str(),it.dst.c_str());
+                continue;
+            }
+            char parent[1500]; snprintf(parent,sizeof(parent),"%s",it.dst.c_str());
+            char *slash=strrchr(parent,'/'); if(slash)*slash=0;
+            if (!BO1Pin339MkdirP(parent,S)) { ++S.fails; continue; }
+            if (rename(it.src.c_str(),it.dst.c_str())==0) {
+                ++S.moved;
+                if (logged++<100)
+                    IOS_DiagNote("pinpoint339: moved src=%s dst=%s",it.src.c_str(),it.dst.c_str());
+            } else {
+                ++S.fails;
+                if (logged++<100)
+                    IOS_DiagNote("pinpoint339: move-FAIL src=%s dst=%s errno=%d",
+                                 it.src.c_str(),it.dst.c_str(),errno);
+            }
+        }
+        // Restore english localization.txt only when English data
+        // proves the language and the file is missing/empty.
+        char loc[1400], probe[1400]; long long locBytes=-1;
+        snprintf(loc,sizeof(loc),"%s/localization.txt",expected);
+        bool haveLoc=BO1ResolveRel338(expected,"localization.txt",probe,
+                                      sizeof(probe),&locBytes) && locBytes>0;
+        bool englishData=BO1ResolveRel338(expected,"kbz/en_frontend.kbz",probe,sizeof(probe),NULL) ||
+                         BO1ResolveRel338(expected,"zone/English/en_frontend.ff",probe,sizeof(probe),NULL);
+        if (!haveLoc && englishData) {
+            char tmp[1500]; snprintf(tmp,sizeof(tmp),"%s.tmp339",loc);
+            FILE *f=fopen(tmp,"wb");
+            bool ok=false;
+            if (f) { ok=fwrite("english\n",1,8,f)==8 && fflush(f)==0 &&
+                         fsync(fileno(f))==0; if(fclose(f)!=0)ok=false;
+                     if(ok)ok=rename(tmp,loc)==0; }
+            if (ok) S.restoredLoc=1; else { unlink(tmp); ++S.fails; }
+        }
+        unlink(marker); // rescan next launch resumes anything left
+    }
+    bool validAfter=BO1ValidRoot338(expected);
+    if (validAfter && S.young==0) s_doneValid=true;
+    char sig[512];
+    snprintf(sig,sizeof(sig),"%u|%u|%u|%u|%u|%u|%u|%u|%u|%d",
+             S.scanned,S.candidates,S.moved,S.conflicts,S.invalid,S.young,
+             S.fails,S.restoredDirs,S.restoredLoc,validAfter?1:0);
+    if (!strcmp(sig,s_lastSig)) return;
+    snprintf(s_lastSig,sizeof(s_lastSig),"%s",sig);
+    IOS_DiagNote("pinpoint339: scanned=%u candidates=%u moved=%u conflicts=%u "
+                 "invalid=%u young=%u fails=%u restoredDirs=%u restoredLoc=%u "
+                 "resumed=%u validAfter=%d",S.scanned,S.candidates,S.moved,
+                 S.conflicts,S.invalid,S.young,S.fails,S.restoredDirs,
+                 S.restoredLoc,S.resumed,validAfter?1:0);
+    IOS_Verdict(314,"pinpoint339",(S.fails==0)?"PASS":"ARMED",
+                "individualFilesAnywhereDocuments=1 scanned=%u candidates=%u "
+                "moved=%u conflictsKept=%u invalidMagic=%u copyYoung=%u "
+                "fails=%u resumed=%u validAfter=%d magicVerified=1 "
+                "destinationAbsentOnly=1 neverOverwriteDeleteSavesGoodData=1 "
+                "playersMetalSavesSkipped=1 boundedDepth7Scan30000=1 "
+                "failSafeWaiting=1 guard338_337=1 build=339",
+                S.scanned,S.candidates,S.moved,S.conflicts,S.invalid,S.young,
+                S.fails,S.resumed,validAfter?1:0);
+    IOS_Verdict(315,"restore339",(S.fails==0)?"PASS":"ARMED",
+                "easilyRestorableOnly=1 restoredDirs=%u restoredEnglishLocalization=%u "
+                "cfgMarkerViaCfg338=1 fabricatedGameData=0 missingGameDataLeftWaiting=1 "
+                "nonEmptyNeverTouched=1 build=339",S.restoredDirs,S.restoredLoc);
+    IOS_Verdict(316,"log339","ARMED",
+                "systems=10 a=scanned b=candidates c=moved d=conflictsKept "
+                "e=invalidMagic f=copyYoung g=moveFails h=restoredDirs "
+                "i=restoredLocalization j=resumedValidAfter startupOnlyZeroPerFrame=1 "
+                "stateChangeOnly=1 guard338_337=1 censusRemoved=1 qualityCut=0 build=339");
+}
+
 // Build 235 item144 mpdelete235, build 244 item155 mpdelete244:
 // Hamza order delete multiplayer unwanted things; kbz deletion was
 // ONCE for Hamza only (done build 235, marker on his phone) and is
@@ -1821,6 +2022,7 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
     int waitedSec = 0;
     for (;;) {
         BO1AdoptNested338(); // 338: nested layouts -> Documents/BO1, no overwrite
+        BO1PinpointRestore339(); // 339: individual misplaced files -> correct place, restore easy only
         BO1SelectDataRoot();
         gameDir = s_gameDir;
         BO1EnsureFileSysCheck338(gameDir); // 338: cfg only if valid root + missing/empty
