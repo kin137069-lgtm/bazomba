@@ -1,4 +1,7 @@
 #include "screen_placement.h"
+#ifdef KISAK_IOS
+extern "C" int BO1Stretch337(void);
+#endif
 
 #include <cstring>
 #include <gfx_d3d/r_init.h>
@@ -53,7 +56,6 @@ void __cdecl ScrPlace_SetupFloatViewport(
     scrPlace->realViewportSize[0] = viewportWidth;
     scrPlace->realViewportSize[1] = viewportHeight;
 #ifdef KISAK_IOS
-    extern "C" int BO1Stretch337(void);
     //337 stretch: fill actual viewport bounds/aspect (Duo inner etc), no hardcoded size; OFF unchanged
     adjustedRealWidth = BO1Stretch337() ? viewportWidth : (float)(1.3333334 * viewportHeight) / cls.vidConfig.aspectRatioScenePixel;
 #else
