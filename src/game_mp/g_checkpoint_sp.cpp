@@ -508,7 +508,7 @@ void RestoreCheckpointMain_SP(){
         {auto*cg337=CG_GetLocalClientGlobals(0);int preDraw=cg337?cg337->drawHud:-1;int preUi=Dvar_GetBool("ui_hud_visible")?1:0;int preEn=Dvar_GetBool("hud_enable")?1:0;
         if(cg337){cg337->drawHud=1;cg337->ammoFadeTime=0;cg337->offhandFadeTime=0;}
         Dvar_SetBoolByName("ui_hud_visible",true);Dvar_SetBoolByName("hud_enable",true);
-        if(level.maxclients>0&&level.clients[0].client)level.clients[0].sess.cs.clientUIVisibilityFlags|=1;
+        if(level.maxclients>0)level.clients[0].sess.cs.clientUIVisibilityFlags|=1;
         CG_MenuShowNotify(0,1);
         Com_Printf(15,"verdict: item=307 name=hud337 result=ARMED evidence=issue6AmmoGrenadeHiddenContinue=1 preDrawHud=%d preUiHud=%d preHudEnable=%d postDrawHud=%d menuShow1=1 zombieOnly=1 build=337\n",preDraw,preUi,preEn,cg337?cg337->drawHud:-1);}
         if(CL_GetLocalClientConnectionState(0)==CA_PRIMED){Com_Printf(15,"verdict: item=185 name=zombie261 result=ARMED evidence=stage=firstSnapshotAfterRestore connstate=9 build=261\n");CL_FirstSnapshot(0);}}loadedWallTime=static_cast<unsigned>(Sys_Milliseconds());if(test)restoredAt=static_cast<unsigned>(level.time);
