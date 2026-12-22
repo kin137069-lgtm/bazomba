@@ -177,6 +177,10 @@ static int BO1HideTouchControls(void) {
 static int BO1ShowFPSCounter(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1ShowFPSCounter"] ? 1 : 0;
 }
+// build337 options, absent=OFF=current behaviour
+extern "C" int BO1Stretch337(void){return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1Stretch337"]?1:0;}
+extern "C" int BO1ButtonLock337(void){return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1ButtonLock337"]?1:0;}
+extern "C" int BO1NoSkip337(void){return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1NoSkip337"]?1:0;}
 // FOV173: cg_fov_default was registered 65-80, so slider values outside
 // clamped and console-set cg_fov (cheat-flagged) never stuck; nothing
 // re-applied the persisted value at launch either. Write both dvars
@@ -3770,7 +3774,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     // Section 0 Controls: Edit Controls + Hide Touch Controls.
     // Section 1 Graphics: Resolution only (FPSFREE: Frame Rate row removed).
     if (section == 2) return 1; // Hamza_focuses GitHub link at the bottom
-    return 3; // Controls: Edit+Hide+Sensitivity, Graphics: Resolution+FPS+FOV
+    return (section==0)?5:4; //337 Controls +ButtonLock+NoSkip Graphics +Stretch
 }
 // HIDECTL: flip the hide-all toggle, persist it, apply immediately.
 // The gear stays visible, so this screen is always reachable again.
@@ -3793,6 +3797,9 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     IOS_Verdict(37, "fps-counter", "ARMED",
         "show=%d source=presentedFrames persisted=1 build=FPSCOUNT", sw.on ? 1 : 0);
 }
+- (void)stretch337Changed:(UISwitch *)sw{NSUserDefaults*d=[NSUserDefaults standardUserDefaults];[d setBool:sw.on forKey:@"BO1Stretch337"];[d synchronize];IOS_Verdict(304,"stretch337","ARMED","on=%d nextLaunch=1 fillActualBounds=1 build=337",sw.on?1:0);}
+- (void)buttonLock337Changed:(UISwitch *)sw{NSUserDefaults*d=[NSUserDefaults standardUserDefaults];[d setBool:sw.on forKey:@"BO1ButtonLock337"];[d synchronize];IOS_Verdict(305,"buttonlock337","ARMED","on=%d live=1 build=337",sw.on?1:0);}
+- (void)noSkip337Changed:(UISwitch *)sw{NSUserDefaults*d=[NSUserDefaults standardUserDefaults];[d setBool:sw.on forKey:@"BO1NoSkip337"];[d synchronize];IOS_Verdict(306,"noskip337","ARMED","on=%d live=1 build=337",sw.on?1:0);}
 - (void)sensitivitySettingChanged:(UISlider *)sl {
     IOS_SetTouchSensitivity(sl.value);
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
@@ -3867,6 +3874,21 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         [sl addTarget:self action:@selector(sensitivitySettingChanged:)
      forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sl;
+    } else if (indexPath.section == 0 && indexPath.row == 3) {
+        cell.textLabel.text = @"Lock Buttons Camera"; cell.detailTextLabel.text = @"Buttons never move camera";
+        cell.accessoryType = UITableViewCellAccessoryNone; cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *sw = [[UISwitch alloc] init]; sw.on = BO1ButtonLock337() ? YES : NO;
+        [sw addTarget:self action:@selector(buttonLock337Changed:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView = sw;
+    } else if (indexPath.section == 0 && indexPath.row == 4) {
+        cell.textLabel.text = @"No Skip Intros"; cell.detailTextLabel.text = @"Intros play to end";
+        cell.accessoryType = UITableViewCellAccessoryNone; cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *sw = [[UISwitch alloc] init]; sw.on = BO1NoSkip337() ? YES : NO;
+        [sw addTarget:self action:@selector(noSkip337Changed:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView = sw;
+    } else if (indexPath.section == 1 && indexPath.row == 3) {
+        cell.textLabel.text = @"Stretch Fill Screen"; cell.detailTextLabel.text = @"Fill bars (next launch)";
+        cell.accessoryType = UITableViewCellAccessoryNone; cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *sw = [[UISwitch alloc] init]; sw.on = BO1Stretch337() ? YES : NO;
+        [sw addTarget:self action:@selector(stretch337Changed:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView = sw;
     } else if (indexPath.row == 1) {
         cell.textLabel.text = @"FPS Counter";
         cell.detailTextLabel.text = @"Presented frames";
@@ -3907,7 +3929,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
             options:@{} completionHandler:nil];
         return;
     }
-    if (indexPath.row == 1 || indexPath.row == 2) {
+    if (indexPath.row >= 1) {
         // HIDECTL / FPS Counter / FOV rows: control handles it.
         return;
     }

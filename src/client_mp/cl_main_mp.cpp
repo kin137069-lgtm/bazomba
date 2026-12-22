@@ -4427,6 +4427,10 @@ void __cdecl CL_StopLogo(int localClientNum)
 
 void __cdecl CL_StopLogoOrCinematic(int localClientNum)
 {
+#ifdef KISAK_IOS
+    extern "C" int BO1NoSkip337(void);
+    if (BO1NoSkip337()) return; //337 intros finish naturally; toggle off in Settings to skip
+#endif
     connstate_t clcState; // [esp+0h] [ebp-4h]
 
     clcState = CL_GetLocalClientConnectionState(localClientNum);

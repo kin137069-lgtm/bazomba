@@ -630,7 +630,9 @@ extern "C" void IOS_TouchUp(int touchId, float x, float y) {
 // all (the user had to lift it and drag with another finger). The
 // deltas go through the same accumulator (times sensitivity) as the
 // view touch, and are gameplay-only (a menu drag does nothing).
+extern "C" int BO1ButtonLock337(void);
 extern "C" void IOS_LookDelta(float dx, float dy) {
+    if (BO1ButtonLock337()) return; //337 button finger never moves camera; empty-area drag unchanged
     if (IOS_InMenu()) return;
     IOS_ApplyLookDelta(dx,dy,"slide-aim");
 }

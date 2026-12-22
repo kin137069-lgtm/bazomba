@@ -52,7 +52,13 @@ void __cdecl ScrPlace_SetupFloatViewport(
     scrPlace->realViewportBase[1] = viewportY;
     scrPlace->realViewportSize[0] = viewportWidth;
     scrPlace->realViewportSize[1] = viewportHeight;
+#ifdef KISAK_IOS
+    extern "C" int BO1Stretch337(void);
+    //337 stretch: fill actual viewport bounds/aspect (Duo inner etc), no hardcoded size; OFF unchanged
+    adjustedRealWidth = BO1Stretch337() ? viewportWidth : (float)(1.3333334 * viewportHeight) / cls.vidConfig.aspectRatioScenePixel;
+#else
     adjustedRealWidth = (float)(1.3333334 * viewportHeight) / cls.vidConfig.aspectRatioScenePixel;
+#endif
     if ( adjustedRealWidth > viewportWidth )
         adjustedRealWidth = viewportWidth;
     ScrPlace_CalcSafeAreaOffsets(
