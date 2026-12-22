@@ -948,7 +948,7 @@ static void CG_CloseMainMenu_SP(int localClientNum)
 
 //340 hud340/log340 logging only counters, no behaviour change
 unsigned g_hud340MenuShow[8]={0}; unsigned g_hud340ShowWeapon=0,g_hud340ShowOffhand=0,g_hud340HideWeapon=0,g_hud340HideOffhand=0;
-extern "C" void Hud340Counts(unsigned*out,int*state){for(int i=0;i<8;i++)out[i]=g_hud340MenuShow[i];out[8]=g_hud340ShowWeapon;out[9]=g_hud340ShowOffhand;out[10]=g_hud340HideWeapon;out[11]=g_hud340HideOffhand;cg_s*cg=CG_GetLocalClientGlobals(0);state[0]=cg?cg->drawHud:-1;state[1]=cg?cg->ammoFadeTime:0;state[2]=cg?cg->offhandFadeTime:0;state[3]=cg?cg->hudTime:0;state[4]=cg?cg->time:0;state[5]=cg?cg->predictedPlayerState.clientUIVisibilityFlags:-1;}
+extern "C" void Hud340Counts(unsigned*out,int*state){for(int i=0;i<8;i++)out[i]=g_hud340MenuShow[i];out[8]=g_hud340ShowWeapon;out[9]=g_hud340ShowOffhand;out[10]=g_hud340HideWeapon;out[11]=g_hud340HideOffhand;cg_s*cg=CG_GetLocalClientGlobals(0);state[0]=cg?cg->drawHud:-1;state[1]=cg?cg->ammoFadeTime:0;state[2]=cg?cg->offhandFadeTime:0;state[3]=cg?cg->hudTime:0;state[4]=cg?cg->time:0;state[5]=cg?cg->bgs.clientinfo[cg->clientNum].clientUIVisibilityFlags:-1;}
 void __cdecl CG_MenuShowNotify(int localClientNum, int menuToShow)
 {
 #ifdef KISAK_SP
