@@ -179,7 +179,6 @@ static int BO1ShowFPSCounter(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1ShowFPSCounter"] ? 1 : 0;
 }
 // build337 options, absent=OFF=current behaviour
-extern "C" int BO1Stretch337(void){return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1Stretch337"]?1:0;}
 extern "C" int BO1ButtonLock337(void){return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1ButtonLock337"]?1:0;}
 // FOV173: cg_fov_default was registered 65-80, so slider values outside
 // clamped and console-set cg_fov (cheat-flagged) never stuck; nothing
@@ -258,15 +257,32 @@ extern "C" void *IOS_MetalLayer(void) { return s_gameView ? (__bridge void *)s_g
 // (375x812 on the 11 Pro) — the landscape size is (long edge, short
 // edge). Cached after the first call; the screen does not change size
 // while the app runs. 11 Pro returns 812x375, iPhone 14 844x390.
+//341 scene341: real scene/window bounds store (main thread writes, any
+//thread reads). ilias Duo337: compat 667x375 from mainScreen, stretch
+//never saw real ~1.42:1 inner bounds. Scene manifest + delegate below.
+static std::atomic<int> s_sceneW341{0}, s_sceneH341{0};
+static std::atomic<unsigned> s_sceneResize341{0}, s_sceneConnect341{0};
+static dispatch_semaphore_t s_sceneReady341 = nil;
+static void BO1SceneStore341(CGSize sz, const char *why) {
+    int w = (int)(MAX(sz.width, sz.height) + 0.5);
+    int h = (int)(MIN(sz.width, sz.height) + 0.5);
+    if (w <= 0 || h <= 0) return;
+    int ow = s_sceneW341.load(), oh = s_sceneH341.load();
+    if (ow == w && oh == h) return;
+    s_sceneW341.store(w); s_sceneH341.store(h);
+    unsigned n = ++s_sceneResize341;
+    printf("scene341: %s bounds=%dx%d landscape=%dx%d aspect=%.3f resize=%u build=341\n", why, (int)sz.width, (int)sz.height, w, h, h?(double)w/h:0, n); fflush(stdout);
+    IOS_DiagNote("scene341: %s landscape=%dx%d aspect=%.3f resize=%u compat667x375=%d build=341", why, w, h, h?(double)w/h:0, n, (w==667&&h==375)?1:0);
+}
 extern "C" void IOS_ScreenSize(int *width, int *height) {
-    static int s_sw = 0, s_sh = 0;
-    if (!s_sw || !s_sh) {
+    int sw = s_sceneW341.load(), sh = s_sceneH341.load();
+    if (!sw || !sh) {
         CGRect sb = [UIScreen mainScreen].bounds;
-        s_sw = (int)MAX(sb.size.width, sb.size.height);
-        s_sh = (int)MIN(sb.size.width, sb.size.height);
+        sw = (int)MAX(sb.size.width, sb.size.height);
+        sh = (int)MIN(sb.size.width, sb.size.height);
     }
-    if (width) *width = s_sw;
-    if (height) *height = s_sh;
+    if (width) *width = sw;
+    if (height) *height = sh;
 }
 
 // Sharp fix (points vs pixels): the screen size in POINTS (812x375 on
@@ -2911,6 +2927,53 @@ static UITouch *s_runFallbackTouch = nil;
 // landscape game must not show it; on some launches (SideStore /
 // LiveContainer) it stayed visible over the portrait-letterboxed app.
 - (BOOL)prefersStatusBarHidden { return YES; }
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; BO1SceneStore341(self.view.bounds.size, "rootLayout"); }
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    BO1SceneStore341(size, "transition");
+    if (s_gameView) { [s_gameView setNeedsLayout]; }
+    printf("scene341: transition to=%.0fx%.0f build=341\n", size.width, size.height); fflush(stdout);
+}
+@end
+
+//341 scene341 delegate: attaches the EXISTING app-delegate window (all
+//controls/engine setup unchanged) to the real scene, stores real bounds,
+//signals engine start. Lifecycle stays app-delegate (UIKit calls both).
+@interface BO1SceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property (strong, nonatomic) UIWindow *window;
+@end
+@implementation BO1SceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    (void)session; (void)options;
+    if (![scene isKindOfClass:[UIWindowScene class]]) return;
+    UIWindowScene *ws = (UIWindowScene *)scene;
+    ++s_sceneConnect341;
+    BO1SceneStore341(ws.coordinateSpace.bounds.size, "sceneConnect");
+    id appDel = [UIApplication sharedApplication].delegate;
+    UIWindow *win = nil;
+    if ([appDel respondsToSelector:@selector(window)]) win = [appDel window];
+    if (win) {
+        if (win.windowScene != ws) win.windowScene = ws;
+        win.frame = ws.coordinateSpace.bounds;
+        self.window = win;
+        [win makeKeyAndVisible];
+        if (s_gameView) { [s_gameView setNeedsLayout]; [s_gameView layoutIfNeeded]; }
+    }
+    CGRect sb = [UIScreen mainScreen].bounds; CGRect nb = [UIScreen mainScreen].nativeBounds;
+    printf("scene341: connect scene=%.0fx%.0f screen=%.0fx%.0f native=%.0fx%.0f scale=%.2f win=%p attached=%d build=341\n",
+        ws.coordinateSpace.bounds.size.width, ws.coordinateSpace.bounds.size.height,
+        sb.size.width, sb.size.height, nb.size.width, nb.size.height,
+        (double)ws.screen.scale, (__bridge void*)win, win&&win.windowScene==ws?1:0); fflush(stdout);
+    IOS_DiagNote("scene341: connect scene=%.0fx%.0f screen=%.0fx%.0f native=%.0fx%.0f scale=%.2f attached=%d build=341",
+        ws.coordinateSpace.bounds.size.width, ws.coordinateSpace.bounds.size.height,
+        sb.size.width, sb.size.height, nb.size.width, nb.size.height,
+        (double)ws.screen.scale, win&&win.windowScene==ws?1:0);
+    if (s_sceneReady341) dispatch_semaphore_signal(s_sceneReady341);
+}
+- (void)sceneDidBecomeActive:(UIScene *)scene { (void)scene; IOS_DiagNote("scene341: didBecomeActive build=341"); }
+- (void)sceneWillResignActive:(UIScene *)scene { (void)scene; IOS_DiagNote("scene341: willResignActive build=341"); }
+- (void)sceneWillEnterForeground:(UIScene *)scene { (void)scene; if ([scene isKindOfClass:[UIWindowScene class]]) BO1SceneStore341(((UIWindowScene*)scene).coordinateSpace.bounds.size, "foreground"); }
+- (void)sceneDidEnterBackground:(UIScene *)scene { (void)scene; IOS_DiagNote("scene341: didEnterBackground build=341"); }
 @end
 
 // fix-10: show the gameplay controls (FIRE + A) only when playing,
@@ -4256,7 +4319,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     // Section 0 Controls: Edit Controls + Hide Touch Controls.
     // Section 1 Graphics: Resolution only (FPSFREE: Frame Rate row removed).
     if (section == 2) return 1; // Hamza_focuses GitHub link at the bottom
-    return 4; //337 Controls +ButtonLock Graphics +Stretch
+    return section == 1 ? 3 : 4; //341 stretch337 undone exact, Graphics row removed
 }
 // HIDECTL: flip the hide-all toggle, persist it, apply immediately.
 // The gear stays visible, so this screen is always reachable again.
@@ -4279,7 +4342,6 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     IOS_Verdict(37, "fps-counter", "ARMED",
         "show=%d source=presentedFrames persisted=1 build=FPSCOUNT", sw.on ? 1 : 0);
 }
-- (void)stretch337Changed:(UISwitch *)sw{NSUserDefaults*d=[NSUserDefaults standardUserDefaults];[d setBool:sw.on forKey:@"BO1Stretch337"];[d synchronize];IOS_Verdict(304,"stretch337","ARMED","on=%d nextLaunch=1 fillActualBounds=1 build=337",sw.on?1:0);}
 - (void)buttonLock337Changed:(UISwitch *)sw{NSUserDefaults*d=[NSUserDefaults standardUserDefaults];[d setBool:sw.on forKey:@"BO1ButtonLock337"];[d synchronize];IOS_Verdict(305,"buttonlock337","ARMED","on=%d live=1 build=337",sw.on?1:0);}
 - (void)sensitivitySettingChanged:(UISlider *)sl {
     IOS_SetTouchSensitivity(sl.value);
@@ -4360,11 +4422,6 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         cell.accessoryType = UITableViewCellAccessoryNone; cell.selectionStyle = UITableViewCellSelectionStyleNone;
         UISwitch *sw = [[UISwitch alloc] init]; sw.on = BO1ButtonLock337() ? YES : NO;
         [sw addTarget:self action:@selector(buttonLock337Changed:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView = sw;
-    } else if (indexPath.section == 1 && indexPath.row == 3) {
-        cell.textLabel.text = @"Stretch Fill Screen"; cell.detailTextLabel.text = @"Fill bars (next launch)";
-        cell.accessoryType = UITableViewCellAccessoryNone; cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        UISwitch *sw = [[UISwitch alloc] init]; sw.on = BO1Stretch337() ? YES : NO;
-        [sw addTarget:self action:@selector(stretch337Changed:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView = sw;
     } else if (indexPath.row == 1) {
         cell.textLabel.text = @"FPS Counter";
         cell.detailTextLabel.text = @"Presented frames";
@@ -4610,7 +4667,14 @@ static void BO1UpdateHideButton(void) {
                               : @"RES: Native")
                      forState:UIControlStateNormal];
 }
+- (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession options:(UISceneConnectionOptions *)options {
+    (void)application; (void)options;
+    UISceneConfiguration *cfg = [[UISceneConfiguration alloc] initWithName:@"Default Configuration" sessionRole:connectingSceneSession.role];
+    cfg.delegateClass = [BO1SceneDelegate class];
+    return cfg;
+}
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    if (!s_sceneReady341) s_sceneReady341 = dispatch_semaphore_create(0);
     IOS_Crumb200(30, 2); /*launchlog200 didFinishLaunching*/
     (void)application; (void)launchOptions;
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
@@ -5644,6 +5708,23 @@ static void BO1UpdateHideButton(void) {
     // WinMain never returns (infinite Com_Frame loop), on a background
     // thread so UIKit keeps pumping touch / lifecycle events.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        //341: wait briefly for scene real bounds before latching r_mode;
+        //timeout = old behaviour (no scene in container), never hang.
+        long sceneWait341 = s_sceneReady341 ? dispatch_semaphore_wait(s_sceneReady341, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC))) : -1;
+        { int nw=scrW, nh=scrH; IOS_ScreenSize(&nw,&nh);
+          printf("scene341: engineStart sceneWait=%s scrWas=%dx%d scrNow=%dx%d connect=%u resize=%u build=341\n", sceneWait341==0?"ready":"timeout", scrW, scrH, nw, nh, s_sceneConnect341.load(), s_sceneResize341.load()); fflush(stdout);
+          if ((nw!=scrW||nh!=scrH) && nw>0 && nh>0) {
+              int rw, rh;
+              if (resChoice==1){rw=nw*2;rh=nh*2;} else if (resChoice==2){rw=(nw*3)/2;rh=(nh*3)/2;} else if (resChoice==3){rw=nw*3;rh=nh*3;} else {rw=nw;rh=nh;}
+              IOS_SetRenderSize(rw,rh);
+              char oldTok[64], newTok[64];
+              snprintf(oldTok,sizeof(oldTok),"+set r_mode %dx%d ",rendW,rendH);
+              snprintf(newTok,sizeof(newTok),"+set r_mode %dx%d ",rw,rh);
+              std::string cl(cmdline); size_t pos=cl.find(oldTok);
+              if (pos!=std::string::npos) { cl.replace(pos,strlen(oldTok),newTok); if (cl.size()<sizeof(cmdline)) { memcpy(cmdline,cl.c_str(),cl.size()+1); } }
+              printf("scene341: r_mode patched %dx%d -> %dx%d (real scene aspect) build=341\n",rendW,rendH,rw,rh); fflush(stdout);
+              IOS_DiagNote("scene341: r_mode patched %dx%d->%dx%d scr %dx%d->%dx%d build=341",rendW,rendH,rw,rh,scrW,scrH,nw,nh);
+          } }
         IOS_DataInventoryGate(s_gameDir);
         // PEOPLEFIX: root may have changed while popup waited.
 #ifdef IOS_METAL
