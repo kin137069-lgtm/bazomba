@@ -35,7 +35,7 @@ jobs:
       - name: Pin Xcode 27 (build342 SDK discriminator)
         run: |
           ls -d /Applications/Xcode_27*.app 2>/dev/null || true
-          XC=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          XC=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -1)
           if [ -z "$XC" ]; then echo "::error::No Xcode 27 on runner"; ls /Applications | grep -i xcode; exit 1; fi
           sudo xcode-select -s "$XC/Contents/Developer"
           xcodebuild -version

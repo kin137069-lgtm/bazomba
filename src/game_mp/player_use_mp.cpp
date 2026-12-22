@@ -3,6 +3,7 @@
 #include <clientscript/cscr_vm.h>
 #include "g_spawn_mp.h"
 #include <clientscript/scr_const.h>
+#include <clientscript/cscr_stringlist.h> //342 trap342 SL_ConvertToString
 #include <game/turret.h>
 #include <client_mp/g_client_mp.h>
 #include <bgame/bg_misc.h>
