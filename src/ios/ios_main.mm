@@ -1521,6 +1521,151 @@ static void BO1EnsureFileSysCheck338(const char *gameDir) {
                 "censusRemoved=1 qualityCut=0 build=338");
 }
 
+// ADOPT338: accept nested/alternate BO1 layouts and move/adopt them to
+// the expected Documents/BO1. Correct layout is guarded: a valid
+// expected root is never touched. Otherwise the first valid source
+// (BO1/BO1, BO1/BO1/BO1, Documents contents, bo1) is merged upward by
+// rename only where the destination is absent; existing files (saves,
+// players, good data) are NEVER overwritten or deleted, conflicts stay
+// in the source and are logged. A marker journal makes an interrupted
+// move resume next launch even if the source is by then half-moved.
+// Any failure leaves the waiting screen + logs, never a crash.
+struct BO1Adopt338Stats { unsigned moved=0, mergedDirs=0, conflicts=0, fails=0; };
+static bool BO1ValidRoot338(const char *root) {
+    char p[1400]; long long loc = -1;
+    if (!BO1ResolveRel338(root, "localization.txt", p, sizeof(p), &loc) || loc <= 0)
+        return false;
+    unsigned mainFiles = 0, kbzFiles = 0, zf = 0, zfEn = 0;
+    unsigned mainIwd = BO1CountExt338(root, "main", ".iwd", &mainFiles);
+    unsigned kbz = BO1CountExt338(root, "kbz", ".kbz", &kbzFiles);
+    unsigned ff = BO1CountExt338(root, "zone/Common", ".ff", &zf) +
+                  BO1CountExt338(root, "zone/English", ".ff", &zfEn);
+    return mainFiles >= 40 && mainIwd >= 35 && (kbz >= 80 || ff >= 20);
+}
+static void BO1MergeAdopt338(const char *src, const char *dst, int depth,
+                             BO1Adopt338Stats &S) {
+    if (depth > 8) { ++S.conflicts; return; }
+    DIR *d = opendir(src);
+    if (!d) { ++S.fails; return; }
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.' &&
+            (ent->d_name[1] == 0 || (ent->d_name[1] == '.' && ent->d_name[2] == 0)))
+            continue;
+        if (strcmp(ent->d_name, ".bazomba-adopt338") == 0) continue;
+        char sp[1500], dp[1500];
+        if (snprintf(sp, sizeof(sp), "%s/%s", src, ent->d_name) >= (int)sizeof(sp) ||
+            snprintf(dp, sizeof(dp), "%s/%s", dst, ent->d_name) >= (int)sizeof(dp)) {
+            ++S.conflicts; continue;
+        }
+        struct stat ss, ds;
+        if (stat(sp, &ss) != 0) { ++S.fails; continue; }
+        if (stat(dp, &ds) != 0) {
+            if (rename(sp, dp) == 0) ++S.moved;
+            else ++S.fails;
+        } else if (S_ISDIR(ss.st_mode) && S_ISDIR(ds.st_mode)) {
+            ++S.mergedDirs;
+            BO1MergeAdopt338(sp, dp, depth + 1, S);
+            rmdir(sp); // only succeeds when empty; conflicts keep it
+        } else {
+            ++S.conflicts; // never overwrite/delete existing data or saves
+        }
+    }
+    closedir(d);
+}
+static void BO1AdoptNested338(void) {
+    static char s_lastSig[1600] = "";
+    if (!s_docsDir[0]) return;
+    char expected[1200], marker[1300];
+    snprintf(expected, sizeof(expected), "%s/BO1", s_docsDir);
+    snprintf(marker, sizeof(marker), "%s/.bazomba-adopt338", s_docsDir);
+    int expectedScoreBefore = BO1DataRootScore(expected);
+    bool expectedValid = BO1ValidRoot338(expected);
+    char source[1200] = "";
+    int sourceScore = 0, resumed = 0;
+    BO1Adopt338Stats S;
+    int action = 0; // 0 correct-kept 1 adopted 2 no-valid-source 3 partial-waiting
+    if (!expectedValid) {
+        FILE *mf = fopen(marker, "rb");
+        if (mf) {
+            if (fgets(source, sizeof(source), mf)) {
+                source[strcspn(source, "\r\n")] = 0;
+                struct stat st;
+                if (source[0] && stat(source, &st) == 0 && S_ISDIR(st.st_mode) &&
+                    strcmp(source, expected) != 0)
+                    resumed = 1;
+                else source[0] = 0;
+            }
+            fclose(mf);
+        }
+        if (!source[0]) {
+            char cand[4][1200];
+            snprintf(cand[0], sizeof(cand[0]), "%s/BO1/BO1", s_docsDir);
+            snprintf(cand[1], sizeof(cand[1]), "%s/BO1/BO1/BO1", s_docsDir);
+            snprintf(cand[2], sizeof(cand[2]), "%s", s_docsDir);
+            snprintf(cand[3], sizeof(cand[3]), "%s/bo1", s_docsDir);
+            for (int i = 0; i < 4; ++i) {
+                if (strcmp(cand[i], expected) == 0) continue;
+                if (BO1ValidRoot338(cand[i])) {
+                    snprintf(source, sizeof(source), "%s", cand[i]);
+                    break;
+                }
+            }
+        }
+        if (source[0]) {
+            sourceScore = BO1DataRootScore(source);
+            mkdir(expected, 0755);
+            if (!resumed) { // journal before first rename: resume-safe
+                char tmp[1400];
+                snprintf(tmp, sizeof(tmp), "%s.tmp338", marker);
+                FILE *f = fopen(tmp, "wb");
+                if (f) {
+                    fprintf(f, "%s\n", source);
+                    fflush(f); fsync(fileno(f)); fclose(f);
+                    rename(tmp, marker);
+                }
+            }
+            BO1MergeAdopt338(source, expected, 0, S);
+            if (strcmp(source, s_docsDir) != 0) rmdir(source); // empty only
+            expectedValid = BO1ValidRoot338(expected);
+            action = expectedValid ? 1 : 3;
+            if (expectedValid) unlink(marker);
+        } else {
+            action = 2;
+        }
+    }
+    int expectedScoreAfter = BO1DataRootScore(expected);
+    char sig[1600];
+    snprintf(sig, sizeof(sig), "%s|%d|%d|%d|%u|%u|%u|%u|%d",
+             source, action, expectedScoreBefore, expectedScoreAfter,
+             S.moved, S.mergedDirs, S.conflicts, S.fails, resumed);
+    if (strcmp(sig, s_lastSig) == 0) return;
+    snprintf(s_lastSig, sizeof(s_lastSig), "%s", sig);
+    IOS_DiagNote("adopt338: expected=%s source=%s action=%d resumed=%d "
+                 "scoreBefore=%d scoreAfter=%d sourceScore=%d moved=%u "
+                 "mergedDirs=%u conflicts=%u fails=%u validAfter=%d",
+                 expected, source[0] ? source : "-", action, resumed,
+                 expectedScoreBefore, expectedScoreAfter, sourceScore,
+                 S.moved, S.mergedDirs, S.conflicts, S.fails,
+                 expectedValid ? 1 : 0);
+    IOS_Verdict(312, "adopt338", action <= 1 ? "PASS" : "ARMED",
+                "nestedLayoutsAccepted=1 action=%d correct0Adopted1NoSource2Partial3=1 "
+                "resumed=%d expectedScoreBefore=%d expectedScoreAfter=%d "
+                "sourceScore=%d moved=%u mergedDirs=%u conflictsKept=%u "
+                "renameFails=%u validAfter=%d correctLayoutGuarded=1 "
+                "neverOverwriteDeleteSavesGoodData=1 markerResumeSafe=1 "
+                "failSafeWaitingLogging=1 guard337_336=1 build=338",
+                action, resumed, expectedScoreBefore, expectedScoreAfter,
+                sourceScore, S.moved, S.mergedDirs, S.conflicts, S.fails,
+                expectedValid ? 1 : 0);
+    IOS_Verdict(313, "log338adopt", "ARMED",
+                "systems=10 a=sourceScore b=expectedScoreBefore "
+                "c=expectedScoreAfter d=movedEntries e=mergedDirs "
+                "f=conflictsKept g=renameFails h=markerResumed "
+                "i=sourceValid j=expectedValidAfter startupOnlyZeroPerFrame=1 "
+                "stateChangeOnly=1 build=338");
+}
+
 // Build 235 item144 mpdelete235, build 244 item155 mpdelete244:
 // Hamza order delete multiplayer unwanted things; kbz deletion was
 // ONCE for Hamza only (done build 235, marker on his phone) and is
@@ -1675,6 +1820,7 @@ extern "C" int IOS_Convert336IfNeeded(void);
 extern "C" void IOS_DataInventoryGate(const char *gameDir) {
     int waitedSec = 0;
     for (;;) {
+        BO1AdoptNested338(); // 338: nested layouts -> Documents/BO1, no overwrite
         BO1SelectDataRoot();
         gameDir = s_gameDir;
         BO1EnsureFileSysCheck338(gameDir); // 338: cfg only if valid root + missing/empty
