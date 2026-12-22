@@ -6049,6 +6049,12 @@ void __cdecl GScr_SetHintString(scr_entref_t entref)
             Scr_Error(v3, 0);
         }
         pEnt->s.un1.scale = i;
+#ifdef KISAK_IOS
+        //341 trap341 logging only: ilias Kino lobby MG trap points not work,
+        //logs had no trap/hint lines. Name trap hints script sets.
+        if (strstr(szHint,"trap")||strstr(szHint,"Trap")||strstr(szHint,"turret")||strstr(szHint,"1000"))
+            printf("trap341: setHint ent=%d hintIdx=%d hint=%.120s build=341\n",(int)(pEnt-g_entities),i,szHint),fflush(stdout);
+#endif
     }
     else
     {

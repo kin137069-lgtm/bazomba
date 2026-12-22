@@ -487,6 +487,13 @@ void __cdecl Player_UpdateCursorHints(gentity_s *ent)
     }
     ps = &ent->client->ps;
     const int prevHintEntIndex = ps->cursorHintEntIndex;
+#ifdef KISAK_IOS
+    { static int s_trapPrevEnt=-2,s_trapPrevStr=-2;
+      if (prevHintEntIndex!=s_trapPrevEnt||ps->cursorHintString!=s_trapPrevStr){
+        if (prevHintEntIndex!=1023||s_trapPrevEnt!=1023)
+          printf("trap341: cursorHint ent=%d hintStr=%d cursorHint=%d build=341\n",prevHintEntIndex,ps->cursorHintString,ps->cursorHint),fflush(stdout);
+        s_trapPrevEnt=prevHintEntIndex; s_trapPrevStr=ps->cursorHintString; } }
+#endif
     ps->cursorHint = 0;
 #ifdef KISAK_SP
     // Retail SP Player_UpdateCursorHints (0x00603760) clears all three hint

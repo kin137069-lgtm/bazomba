@@ -236,8 +236,8 @@ extern "C" void IOS_SetButtonUse(int held) {
     s_buttonUseHeld = held;
     unsigned now = Sys_Milliseconds();
     if (held) { s_usePressStartMs = now; IOS_AimUntoggle("reload"); }
-    printf("verdict: item=31 name=use-interact result=ARMED evidence=event=%s heldMs=%u immediate=1 minMs=%d build=USEFIX\n",
-           held ? "press" : "release", held ? 0 : now - s_usePressStartMs, IOS_USE_MIN_MS);
+    printf("verdict: item=31 name=use-interact result=ARMED evidence=event=%s heldMs=%u atMs=%u immediate=1 minMs=%d build=USEFIX\n",
+           held ? "press" : "release", held ? 0 : now - s_usePressStartMs, now, IOS_USE_MIN_MS);
     fflush(stdout);
 }
 extern "C" int IOS_UseHeld(void) {
