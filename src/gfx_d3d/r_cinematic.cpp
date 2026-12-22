@@ -1706,7 +1706,30 @@ bool __cdecl R_Cinematic_BinkOpen(const char *filename, char playbackFlags, char
     }
     if ( R_Cinematic_BinkOpenPath(filepath[0], playbackFlags, errText, errTextSize) )
         return 1;
-    return filepath[1][0] && R_Cinematic_BinkOpenPath(filepath[1], playbackFlags, errText, errTextSize);
+    if ( filepath[1][0] && R_Cinematic_BinkOpenPath(filepath[1], playbackFlags, errText, errTextSize) )
+        return 1;
+#ifdef KISAK_IOS
+    //337 cine337: Dave logs videoPresent=0/3 treyarch/moon_load ENOENT at main/video+raw/video,
+    // frontend rawfile movie works. Search every plausible user layout before giving up to play.
+    if ( (playbackFlags & 8) == 0 )
+    {
+        const char *dirs337[] = {"video", "bik", "main", "raw", ""};
+        for (int i = 0; i < 5; ++i)
+        {
+            char alt[256];
+            if (dirs337[i][0]) _snprintf(alt, 0x100u, "%s\\%s\\%s.%s", cwd, dirs337[i], filename, "bik");
+            else _snprintf(alt, 0x100u, "%s\\%s.%s", cwd, filename, "bik");
+            Com_Printf(16, "cine337: try alt path %s\n", alt);
+            if ( R_Cinematic_BinkOpenPath(alt, playbackFlags, errText, errTextSize) )
+            {
+                Com_Printf(16, "verdict: item=309 name=cine337 result=PASS evidence=altPathFound=%s build=337\n", alt);
+                return 1;
+            }
+        }
+        Com_Printf(16, "verdict: item=309 name=cine337 result=FAIL evidence=name=%s bikMissingAllLayouts=1 copyMainVideoBikFromSteam=1 build=337\n", filename);
+    }
+#endif
+    return 0;
 }
 
 char __cdecl R_Cinematic_BinkOpenPath(

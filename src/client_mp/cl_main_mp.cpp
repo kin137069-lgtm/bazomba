@@ -1,7 +1,4 @@
 #include <openblops_directory/directory_engine.h>
-#ifdef KISAK_IOS
-extern "C" int BO1NoSkip337(void);
-#endif
 #if defined(KISAK_IOS)
 // Build 206 items101-102: in-phone MP ff->kbz conversion + MP shader
 // prebuild, called from CL_startMultiplayer_f.
@@ -4430,9 +4427,6 @@ void __cdecl CL_StopLogo(int localClientNum)
 
 void __cdecl CL_StopLogoOrCinematic(int localClientNum)
 {
-#ifdef KISAK_IOS
-    if (BO1NoSkip337()) return; //337 intros finish naturally; toggle off in Settings to skip
-#endif
     connstate_t clcState; // [esp+0h] [ebp-4h]
 
     clcState = CL_GetLocalClientConnectionState(localClientNum);
