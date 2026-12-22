@@ -490,8 +490,14 @@ void __cdecl Player_UpdateCursorHints(gentity_s *ent)
 #ifdef KISAK_IOS
     { static int s_trapPrevEnt=-2,s_trapPrevStr=-2;
       if (prevHintEntIndex!=s_trapPrevEnt||ps->cursorHintString!=s_trapPrevStr){
-        if (prevHintEntIndex!=1023||s_trapPrevEnt!=1023)
-          printf("trap341: cursorHint ent=%d hintStr=%d cursorHint=%d build=341\n",prevHintEntIndex,ps->cursorHintString,ps->cursorHint),fflush(stdout);
+        if (prevHintEntIndex!=1023||s_trapPrevEnt!=1023){
+          char hint342[256]=""; if(ps->cursorHintString>=0) SV_GetConfigstring(ps->cursorHintString+419,hint342,sizeof(hint342));
+          gentity_s*he=(prevHintEntIndex>=0&&prevHintEntIndex<1023)?&g_entities[prevHintEntIndex]:nullptr;
+          printf("trap342: cursorHint ent=%d eType=%d classname=%s targetname=%s hintStr=%d hint=%.160s cursorHint=%d scale=%d build=342\n",
+            prevHintEntIndex,he?(int)he->s.eType:-1,
+            he&&he->classname?SL_ConvertToString(he->classname,SCRIPTINSTANCE_SERVER):"-",
+            he&&he->targetname?SL_ConvertToString(he->targetname,SCRIPTINSTANCE_SERVER):"-",
+            ps->cursorHintString,hint342,ps->cursorHint,he?(int)he->s.un1.scale:-1),fflush(stdout); }
         s_trapPrevEnt=prevHintEntIndex; s_trapPrevStr=ps->cursorHintString; } }
 #endif
     ps->cursorHint = 0;

@@ -78,6 +78,7 @@ extern "C" void Metal_Fix318Counts(unsigned*,unsigned*,unsigned*);
 extern "C" unsigned Metal_Nc262Gated(void); // fix321 log
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Hud340Counts(unsigned*,int*); //340 logging only
+extern "C" void Hud342Snapshot(char*,int); //342 logging only
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
 extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
@@ -1215,7 +1216,12 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(307, "hud337", "FAIL", "undone340=1 issue6Retest337AmmoGrenadesStillHidden=1 hud337ForcingRemovedExact=1 build=340");
         IOS_Verdict(317, "hud340", "ARMED", "loggingOnly=1 fix=0 undoHud337Exact=1 menuShowCounts=1 showHideWeaponOffhand=1 drawHudUiEnableFadeAgesUiVisFlags10s=1 restoreTimestampLine=1 guard339pinpointRestore=1 stretchLockCine337Kept=1 convert336Kept=1 lightAimPaceZombie261Guarded=1 censusRemoved=1 qualityCut=0 build=340");
         IOS_Verdict(304, "stretch337", "FAIL", "undone341=1 iliasDuo337StretchOnCompat667x375StillBars=1 stretchRemovedExact=1 build=341");
-        IOS_Verdict(319, "scene341", "ARMED", "sceneManifest=1 requiresFullScreen=1 delegateAttachesExistingWindow=1 realBoundsStore=1 engineWaitScene2p5sTimeoutOld=1 rModePatchRealAspect=1 resizeTransitionLayout=1 hud340Kept=1 guard339pinpointRestore=1 buttonLockCine337Kept=1 convert336Kept=1 lightAimPaceZombie261Guarded=1 censusRemoved=1 qualityCut=0 fixClaimed=0 build=341");
+        IOS_Verdict(319, "scene341", "FAIL", "undone342=1 iliasDuo341SceneConnectedCompat667x375NoFullscreenEffect=1 storeWaitRmodeLayoutRemovedExact=1 minimalSceneSdk27=1 build=342");
+        IOS_Verdict(322, "sdk342", "ARMED", "xcode27Runner=1 ios27SdkVerifyInIpa=1 minimalSceneManifestDelegateAttachOnly=1 hud342RectAlpha=1 trap342Named=1 guard341trap340hud339pinpoint337lockCine336convertLightAimPaceZombie261=1 censusRemoved=1 qualityCut=0 fixClaimed=0 build=342");
+        IOS_Verdict(323, "log342", "ARMED", "systems=10 a=sdkBuild b=connectedScenes c=sceneWindowBounds d=screenNativeBounds e=traitsIdiomSizeClass f=safeArea g=orientation h=drawableViewportExisting i=activeGeometry j=compat667Verdict summaryCheap=1 build=342");
+        IOS_Verdict(324, "hud342", "ARMED", "loggingOnly=1 fix=0 weaponOffhandMenuRectClientForeAlphaDynStaticItemAlphaBounds10s=1 alphaVsClippingPlacement=1 build=342");
+        IOS_Verdict(325, "trap342", "ARMED", "loggingOnly=1 fix=0 cursorEntClassnameTargetnameEtypeHintConfigstringNamed=1 usePressTimestampKept=1 build=342");
+        IOS_Verdict(319, "scene341old", "ARMED", "sceneManifest=1 requiresFullScreen=1 delegateAttachesExistingWindow=1 realBoundsStore=1 engineWaitScene2p5sTimeoutOld=1 rModePatchRealAspect=1 resizeTransitionLayout=1 hud340Kept=1 guard339pinpointRestore=1 buttonLockCine337Kept=1 convert336Kept=1 lightAimPaceZombie261Guarded=1 censusRemoved=1 qualityCut=0 fixClaimed=0 build=341");
         IOS_Verdict(320, "log341", "ARMED", "systems=10 a=sceneConnectBounds b=screenBounds c=nativeBounds d=scale e=safeAspectCompat667 f=resizeCount g=transition h=engineWaitReadyTimeout i=rModePatch j=sceneLifecycle summaryCheap=1 build=341");
         IOS_Verdict(321, "trap341", "ARMED", "loggingOnly=1 fix=0 iliasKinoLobbyMgTrapPointsNotWork=1 logsNoTrapHintLines=1 setHintTrapTurret1000Named=1 cursorHintEntStrChange=1 usePressTimestamp=1 useTrapGuarded=1 round20HoldingGoodGuarded=1 build=341");
         IOS_Verdict(318, "log340", "ARMED", "systems=10 a=menuShow1 b=menuShow5 c=showWeapon d=showOffhand e=hideWeapon f=hideOffhand g=drawHud h=uiHudVisible i=hudEnable j=fadeAgesUiVis summary10sCheap=1 build=340");
@@ -1729,6 +1735,7 @@ void IOS_DiagTick(void) {
             Dvar_FindVar("ui_hud_visible")&&Dvar_GetBool("ui_hud_visible")?1:0,
             Dvar_FindVar("hud_enable")&&Dvar_GetBool("hud_enable")?1:0,
             hs340[1]?hs340[3]-hs340[1]:-1,hs340[2]?hs340[3]-hs340[2]:-1,hs340[3],hs340[4],hs340[5]); }
+        { char hb342[1024]; Hud342Snapshot(hb342,(int)sizeof(hb342)); IOS_DiagNote("%s",hb342); }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.

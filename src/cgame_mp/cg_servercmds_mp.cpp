@@ -949,6 +949,23 @@ static void CG_CloseMainMenu_SP(int localClientNum)
 //340 hud340/log340 logging only counters, no behaviour change
 unsigned g_hud340MenuShow[8]={0}; unsigned g_hud340ShowWeapon=0,g_hud340ShowOffhand=0,g_hud340HideWeapon=0,g_hud340HideOffhand=0;
 extern "C" void Hud340Counts(unsigned*out,int*state){for(int i=0;i<8;i++)out[i]=g_hud340MenuShow[i];out[8]=g_hud340ShowWeapon;out[9]=g_hud340ShowOffhand;out[10]=g_hud340HideWeapon;out[11]=g_hud340HideOffhand;cg_s*cg=CG_GetLocalClientGlobals(0);state[0]=cg?cg->drawHud:-1;state[1]=cg?cg->ammoFadeTime:0;state[2]=cg?cg->offhandFadeTime:0;state[3]=cg?cg->hudTime:0;state[4]=cg?cg->time:0;state[5]=cg?cg->bgs.clientinfo[cg->clientNum].clientUIVisibilityFlags:-1;}
+//342 hud342 logging only: menu/item rect+alpha discriminator, no behaviour
+extern "C" void Hud342Snapshot(char*buf,int n){
+ if(!buf||n<64)return; int off=snprintf(buf,n,"hud342:");
+ const char*names[2]={"weaponinfozombies","offhandinfo"};
+ for(int k=0;k<2&&off<n;k++){ menuDef_t*m=Menus_FindByName(&cgDC[0],names[k]);
+  if(!m){off+=snprintf(buf+off,n-off," %s=missing",names[k]);continue;}
+  float mnA=9,mxA=-9,x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;int vis=0;
+  for(int i=0;i<m->itemCount&&m->items;i++){itemDef_s*it=m->items[i];if(!it)continue;
+   float a=it->window.foreColor[3]; if(a<mnA)mnA=a; if(a>mxA)mxA=a;
+   if(it->window.dynamicFlags[0]&4)vis++;
+   float ix=it->window.rect.x,iy=it->window.rect.y;
+   if(ix<x0)x0=ix; if(iy<y0)y0=iy; if(ix+it->window.rect.w>x1)x1=ix+it->window.rect.w; if(iy+it->window.rect.h>y1)y1=iy+it->window.rect.h;}
+  off+=snprintf(buf+off,n-off," %s rect=%.0f,%.0f,%.0fx%.0f align=%d,%d client=%.0f,%.0f,%.0fx%.0f foreA=%.3f dyn=%d static=%d items=%d itemVisDyn=%d itemAlpha=%.3f..%.3f itemBounds=%.0f,%.0f..%.0f,%.0f fadeClamp=%.3f fadeAmt=%.3f",
+   names[k],m->window.rect.x,m->window.rect.y,m->window.rect.w,m->window.rect.h,m->window.rect.horzAlign,m->window.rect.vertAlign,
+   m->window.rectClient.x,m->window.rectClient.y,m->window.rectClient.w,m->window.rectClient.h,m->window.foreColor[3],
+   m->window.dynamicFlags[0],m->window.staticFlags,m->itemCount,vis,mnA==9?0:mnA,mxA,x0==1e9?0:x0,y0==1e9?0:y0,x1,y1,m->fadeClamp,m->fadeAmount); }
+ snprintf(buf+off,n-off," loggingOnly=1 build=342"); }
 void __cdecl CG_MenuShowNotify(int localClientNum, int menuToShow)
 {
 #ifdef KISAK_SP

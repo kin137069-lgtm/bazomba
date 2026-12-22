@@ -89,7 +89,7 @@
 	<true/>
 	<key>UIRequiresFullScreen</key>
 	<true/>
-	<!--341 scene341: ilias Duo logs build337 stretch on but iOS gave compat 667x375 window, app unoptimized no scene lifecycle. Scene manifest = optimized, real bounds.-->
+	<!--342: prior scene FAIL compat667x375 undone exact, minimal scene lifecycle + Xcode27/iOS27SDK discriminator.-->
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
