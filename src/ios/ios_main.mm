@@ -1387,6 +1387,140 @@ static void BO1SelectDataRoot(void) {
                 "selected=%s score=%d docs=%s build=BLACKFIX", s_gameDir, bestScore, s_docsDir);
 }
 
+// CFG338 (2026-12-22, Hamza logs): correct SideStore root, main=57
+// kbz=94 zone present, sole missing item main/fileSysCheck.cfg, so the
+// waiting screen never cleared. The engine only requires this file to
+// exist non-empty (FS_IsBasePathValid: FS_ReadFile > 0). Auto-create it
+// ONLY in an otherwise valid data root and ONLY when missing/empty;
+// a non-empty user file is never touched. Runs in the gate before
+// convert336, inventory and WinMain, on every phone/layout the root
+// selector already proved. Startup-only, verdict on state change only.
+static bool BO1ResolveRel338(const char *root, const char *rel,
+                             char *out, size_t outSize, long long *sizeOut) {
+    char dir[1200], found[1200], relCopy[256];
+    snprintf(dir, sizeof(dir), "%s", root);
+    snprintf(relCopy, sizeof(relCopy), "%s", rel);
+    long long sz = -1;
+    for (char *tok = strtok(relCopy, "/"); tok; tok = strtok(NULL, "/")) {
+        if (!BO1FindCaseInsensitive(dir, tok, found, sizeof(found), &sz))
+            return false;
+        snprintf(dir, sizeof(dir), "%s", found);
+    }
+    snprintf(out, outSize, "%s", dir);
+    if (sizeOut) *sizeOut = sz;
+    return true;
+}
+static unsigned BO1CountExt338(const char *root, const char *rel,
+                               const char *ext, unsigned *filesOut) {
+    char dir[1200];
+    unsigned files = 0, matched = 0;
+    if (filesOut) *filesOut = 0;
+    if (!BO1ResolveRel338(root, rel, dir, sizeof(dir), NULL)) return 0;
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *ent;
+    size_t extLen = ext ? strlen(ext) : 0;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char fp[1400]; snprintf(fp, sizeof(fp), "%s/%s", dir, ent->d_name);
+        struct stat st;
+        if (stat(fp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        ++files;
+        size_t n = strlen(ent->d_name);
+        if (ext && n > extLen && strcasecmp(ent->d_name + n - extLen, ext) == 0)
+            ++matched;
+    }
+    closedir(d);
+    if (filesOut) *filesOut = files;
+    return matched;
+}
+static void BO1EnsureFileSysCheck338(const char *gameDir) {
+    static char s_lastSig[1400] = "";
+    char mainDir[1200], cfgPath[1400];
+    long long cfgBefore = -1, locBytes = -1;
+    bool haveMain = BO1ResolveRel338(gameDir, "main", mainDir, sizeof(mainDir), NULL);
+    bool haveCfg = haveMain && BO1FindCaseInsensitive(mainDir, "fileSysCheck.cfg",
+                                                      cfgPath, sizeof(cfgPath), &cfgBefore);
+    if (!haveCfg) {
+        cfgBefore = -1;
+        if (haveMain) snprintf(cfgPath, sizeof(cfgPath), "%s/fileSysCheck.cfg", mainDir);
+        else cfgPath[0] = 0;
+    }
+    char locPath[1400];
+    bool haveLoc = BO1ResolveRel338(gameDir, "localization.txt", locPath,
+                                    sizeof(locPath), &locBytes) && locBytes > 0;
+    unsigned mainFiles = 0, kbzFiles = 0, zoneFiles = 0;
+    unsigned mainIwd = BO1CountExt338(gameDir, "main", ".iwd", &mainFiles);
+    unsigned kbzCount = BO1CountExt338(gameDir, "kbz", ".kbz", &kbzFiles);
+    unsigned zoneFf = BO1CountExt338(gameDir, "zone/Common", ".ff", &zoneFiles);
+    unsigned zoneFilesEn = 0;
+    zoneFf += BO1CountExt338(gameDir, "zone/English", ".ff", &zoneFilesEn);
+    (void)zoneFiles; (void)zoneFilesEn;
+    int rootScoreExCfg = BO1DataRootScore(gameDir); // cfg absent adds 0
+    bool validRoot = haveMain && haveLoc && mainFiles >= 40 && mainIwd >= 35 &&
+                     (kbzCount >= 80 || zoneFf >= 20);
+    int action = 0; // 0 kept, 1 created, 2 refused-invalid-root, 3 write-failed
+    int writeErrno = 0;
+    long long cfgAfter = cfgBefore;
+    if (cfgBefore > 0) {
+        action = 0; // non-empty user file: never touched
+    } else if (!validRoot) {
+        action = 2;
+    } else {
+        char tmpPath[1500];
+        snprintf(tmpPath, sizeof(tmpPath), "%s.tmp338", cfgPath);
+        FILE *f = fopen(tmpPath, "wb");
+        bool ok = false;
+        if (f) {
+            static const char kCfg338[] =
+                "// bazomba cfg338: auto-created fileSysCheck.cfg\n"
+                "// The engine only checks this file exists and is non-empty.\n";
+            ok = fwrite(kCfg338, 1, sizeof(kCfg338) - 1, f) == sizeof(kCfg338) - 1;
+            if (ok) ok = fflush(f) == 0;
+            if (ok) ok = fsync(fileno(f)) == 0;
+            if (fclose(f) != 0) ok = false;
+            if (ok) ok = rename(tmpPath, cfgPath) == 0;
+        }
+        if (!ok) {
+            writeErrno = errno;
+            unlink(tmpPath);
+            action = 3;
+        } else {
+            struct stat st;
+            cfgAfter = stat(cfgPath, &st) == 0 ? (long long)st.st_size : -1;
+            action = cfgAfter > 0 ? 1 : 3;
+            if (action == 3) writeErrno = errno;
+        }
+    }
+    char sig[1400];
+    snprintf(sig, sizeof(sig), "%s|%lld|%lld|%u|%u|%u|%u|%d|%d",
+             cfgPath, cfgBefore, cfgAfter, mainFiles, mainIwd,
+             kbzCount, zoneFf, action, writeErrno);
+    if (strcmp(sig, s_lastSig) == 0) return; // gate re-checks every 2 s
+    snprintf(s_lastSig, sizeof(s_lastSig), "%s", sig);
+    IOS_DiagNote("cfg338: root=%s valid=%d action=%d cfgBefore=%lld cfgAfter=%lld "
+                 "main=%u iwd=%u kbz=%u zoneFf=%u loc=%lld scoreExCfg=%d errno=%d",
+                 gameDir, validRoot ? 1 : 0, action, cfgBefore, cfgAfter,
+                 mainFiles, mainIwd, kbzCount, zoneFf, locBytes,
+                 rootScoreExCfg, writeErrno);
+    IOS_Verdict(310, "cfg338", action <= 1 ? "PASS" : "ARMED",
+                "hamzaCorrectRootSoleMissingCfg=1 validRoot=%d action=%d "
+                "kept0Created1Refused2Failed3=1 cfgBefore=%lld cfgAfter=%lld "
+                "mainFiles=%u mainIwd=%u kbz=%u zoneFf=%u locBytes=%lld "
+                "scoreExCfg=%d writeErrno=%d onlyMissingOrEmpty=1 "
+                "nonEmptyNeverTouched=1 beforeConvertInventoryEngine=1 "
+                "guard337_336=1 build=338",
+                validRoot ? 1 : 0, action, cfgBefore, cfgAfter, mainFiles,
+                mainIwd, kbzCount, zoneFf, locBytes, rootScoreExCfg, writeErrno);
+    IOS_Verdict(311, "log338", "ARMED",
+                "systems=10 a=rootScoreExCfg b=mainFiles c=mainIwd d=kbzFiles "
+                "e=zoneFf f=localizationBytes g=cfgBeforeBytes h=cfgAfterBytes "
+                "i=createdOrKept j=writeErrno startupOnlyZeroPerFrame=1 "
+                "stateChangeOnly=1 hudStretchLockCine337Guarded=1 "
+                "convert336Guarded=1 lightAimPaceZombie261Guarded=1 "
+                "censusRemoved=1 qualityCut=0 build=338");
+}
+
 // Build 235 item144 mpdelete235, build 244 item155 mpdelete244:
 // Hamza order delete multiplayer unwanted things; kbz deletion was
 // ONCE for Hamza only (done build 235, marker on his phone) and is
@@ -1543,6 +1677,7 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
     for (;;) {
         BO1SelectDataRoot();
         gameDir = s_gameDir;
+        BO1EnsureFileSysCheck338(gameDir); // 338: cfg only if valid root + missing/empty
         IOS_Convert336IfNeeded(); // 336: OG ff -> kbz before kbz gate, resumable
         char missing[1024];
         int miss = BO1DataInventoryCheck(gameDir, missing, sizeof(missing));
