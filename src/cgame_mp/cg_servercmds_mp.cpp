@@ -969,42 +969,10 @@ extern "C" void Hud342Snapshot(char*buf,int n){
    m->window.rectClient.x,m->window.rectClient.y,m->window.rectClient.w,m->window.rectClient.h,m->window.foreColor[3],
    m->window.dynamicFlags[0],m->window.staticFlags,m->itemCount,vis,mnA==9?0:mnA,mxA,x0==1e9?0:x0,y0==1e9?0:y0,x1,y1,m->fadeClamp,m->fadeAmount); }
  snprintf(buf+off,n-off," loggingOnly=1 build=345"); }
-//345 hud345: hud344 force FAIL no-op ilias344 zip force2886 found2886
-//dynBefore2886 dynAfter2886 menu already visible; undone exactly, not
-//stacked. Per-item logging only after restore splits paint-stack vs
-//placement/clipping/empty-text/fade. No behaviour change.
-double AmmoCounterFadeAlpha(int localClientNum, cg_s *cgameGlob);
-extern "C" void Hud345Snapshot(char*buf,int n){
- if(!buf||n<64)return; int off=snprintf(buf,n,"hud345:");
- menuDef_t*m=Menus_FindByName(&cgDC[0],"weaponinfo_zombie");
- const char*mn="weaponinfo_zombie";
- if(!m){m=Menus_FindByName(&cgDC[0],"weaponinfo");mn="weaponinfo";}
- if(!m){snprintf(buf,n,"hud345: menu=missing loggingOnly=1 build=345");return;}
- cg_s*cg=CG_GetLocalClientGlobals(0);
- off+=snprintf(buf+off,n-off," menu=%s inStack=%d menuVis=%d fadeAlpha=%.3f weapFlags=0x%x eFlags=0x%x weaponstate=%d ammoFadeAge=%d offhandFadeAge=%d scrScale=%.3f,%.3f scrReal=%.0fx%.0f virtMin=%.0f,%.0f virtMax=%.0f,%.0f",
-  mn,Menus_MenuIsInStack(&cgDC[0],m),Menu_IsVisible(0,&cgDC[0],m),
-  cg?AmmoCounterFadeAlpha(0,cg):-1.0,
-  cg?cg->predictedPlayerState.weapFlags:0,cg?cg->predictedPlayerState.eFlags:0,
-  cg?cg->predictedPlayerState.weaponstate:-1,
-  cg&&cg->ammoFadeTime?cg->hudTime-cg->ammoFadeTime:-1,
-  cg&&cg->offhandFadeTime?cg->hudTime-cg->offhandFadeTime:-1,
-  scrPlaceView[0].scaleVirtualToReal[0],scrPlaceView[0].scaleVirtualToReal[1],
-  scrPlaceView[0].realViewportSize[0],scrPlaceView[0].realViewportSize[1],
-  scrPlaceView[0].virtualViewableMin[0],scrPlaceView[0].virtualViewableMin[1],
-  scrPlaceView[0].virtualViewableMax[0],scrPlaceView[0].virtualViewableMax[1]);
- const char*names[5]={"clip","ammoStock","offhandFragIcon","offhandSmokeIcon","weapname"};
- for(int k=0;k<5&&off<n-8;k++){itemDef_s*it=0;
-  for(int i=0;i<m->itemCount&&m->items;i++){itemDef_s*c=m->items[i];
-   if(c&&c->window.name&&strcmp(c->window.name,names[k])==0){it=c;break;}}
-  if(!it){off+=snprintf(buf+off,n-off," %s=missing",names[k]);continue;}
-  off+=snprintf(buf+off,n-off," %s[vis=%d visExp=%.2f foreA=%.3f rect=%.0f,%.0f,%.0fx%.0f client=%.0f,%.0f,%.0fx%.0f align=%d,%d dyn=%d static=%d od=%d type=%d]",
-   names[k],Item_IsVisible(0,cgDC[0].contextIndex,it),
-   it->visibleExp.filename?GetExpressionFloat(0,it,&it->visibleExp):-999.0,
-   it->window.foreColor[3],it->window.rect.x,it->window.rect.y,it->window.rect.w,it->window.rect.h,
-   it->window.rectClient.x,it->window.rectClient.y,it->window.rectClient.w,it->window.rectClient.h,
-   it->window.rect.horzAlign,it->window.rect.vertAlign,it->window.dynamicFlags[0],
-   it->window.staticFlags,it->window.ownerDraw,it->type);}
- snprintf(buf+off,n-off," loggingOnly=1 build=345"); }
+//346 crash346: hud345 snapshot logging REMOVED exactly. Hamza 345 logs
+//launch08:13:36 crash08:14:04 SIGSEGV fault0x4fd Hud345Snapshot->
+//Menu_IsVisible->EvaluateExpression->GetFlashbanged from IOS_DiagTick.
+//Expression evaluation from diag tick is unsafe; paint counts kept.
 void __cdecl CG_MenuShowNotify(int localClientNum, int menuToShow)
 {
 #ifdef KISAK_SP
