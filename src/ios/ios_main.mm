@@ -213,7 +213,11 @@ static int BO1ApplyFOV(float v, int setCurrent) {
     static float s_appliedFov = -1.0f;
     static double s_lastQueueAt = 0;
     double now = CFAbsoluteTimeGetCurrent();
-    if (s_appliedFov != v && (def != v || cur != v) && now - s_lastQueueAt > 2.0) {
+    //343 fov343: teleporter/script/respawn can reset cg_fov after first
+    // apply; old s_appliedFov gate then never re-queued (Dave issue10).
+    // Re-queue on any drift from saved FOV, throttled 2s.
+    if ((def != v || cur != v) && now - s_lastQueueAt > 2.0) {
+        if (s_appliedFov == v) { static double s_driftLog=0; if(now-s_driftLog>10){s_driftLog=now; IOS_DiagNote("fov343: drift saved=%.0f def=%.1f cur=%.1f requeue=1 build=343",v,def,cur);} }
         char cmd[96];
         snprintf(cmd, sizeof(cmd), "cg_fov_default %.0f\ncg_fov %.0f\n", v, v);
         Cbuf_AddText(0, cmd);
@@ -4873,7 +4877,7 @@ static void BO1UpdateHideButton(void) {
     // grenade, gamepad right shoulder). Tap buttons — held while the
     // finger is on them, like Knife/Use/Run.
     BO1ActionButton *changeGun = [[BO1ActionButton alloc] initWithFrame:changeGunFrame
-        title:@"WEAPON SWAP" color:[UIColor brownColor] held:^(BOOL held) { IOS_SetButtonChangeGun(held ? 1 : 0); }];
+        title:@"WEAPON SWAP\nHOLD: MONKEY" color:[UIColor brownColor] held:^(BOOL held) { IOS_SetButtonChangeGun(held ? 1 : 0); }];
     changeGun.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     [changeGun setEditName:@"WEAPON SWAP"];
     changeGun.layer.cornerRadius=12; { CGRect f=changeGun.frame; f.origin.x+=f.size.width-150; f.origin.y+=f.size.height-64; f.size=CGSizeMake(150,64); changeGun.frame=f; } /*rectangle*/;

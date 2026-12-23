@@ -966,6 +966,18 @@ extern "C" void Hud342Snapshot(char*buf,int n){
    m->window.rectClient.x,m->window.rectClient.y,m->window.rectClient.w,m->window.rectClient.h,m->window.foreColor[3],
    m->window.dynamicFlags[0],m->window.staticFlags,m->itemCount,vis,mnA==9?0:mnA,mxA,x0==1e9?0:x0,y0==1e9?0:y0,x1,y1,m->fadeClamp,m->fadeAmount); }
  snprintf(buf+off,n-off," loggingOnly=1 build=342"); }
+//343 hud343: Dave337/ilias340 show counts+flags on yet ammo/frags invisible
+// after Continue. Force menus visible + window/item fore alpha=1 + fade
+// amount 0 each notify; counters prove engagement. Guard SaveContinue.
+unsigned g_hud343Force=0,g_hud343AlphaFixed=0;
+static void Hud343Force(int lc){
+ const char*names[2]={zombiemode->current.enabled?"weaponinfozombies":"weaponinfo","offhandinfo"};
+ for(int k=0;k<2;k++){Menus_ShowByName(&cgDC[lc],names[k]);menuDef_t*m=Menus_FindByName(&cgDC[lc],names[k]);if(!m)continue;
+  if(m->window.foreColor[3]<1.0f){m->window.foreColor[3]=1.0f;g_hud343AlphaFixed++;}
+  m->fadeAmount=0.0f;
+  for(int i=0;i<m->itemCount&&m->items;i++){itemDef_s*it=m->items[i];if(it&&it->window.foreColor[3]>0.0f&&it->window.foreColor[3]<1.0f){it->window.foreColor[3]=1.0f;g_hud343AlphaFixed++;}}}
+ g_hud343Force++;}
+extern "C" void Hud343Counts(unsigned*out){out[0]=g_hud343Force;out[1]=g_hud343AlphaFixed;}
 void __cdecl CG_MenuShowNotify(int localClientNum, int menuToShow)
 {
 #ifdef KISAK_SP
@@ -994,6 +1006,7 @@ void __cdecl CG_MenuShowNotify(int localClientNum, int menuToShow)
             cgameGlob->offhandFadeTime = time;
             g_hud340ShowOffhand++; Menus_ShowByName(&cgDC[localClientNum], "offhandinfo");
         }
+        Hud343Force(localClientNum);
         break;
     case 2:
         Menus_ShowByName(&cgDC[localClientNum], "heatinfo");
