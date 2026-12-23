@@ -1385,61 +1385,6 @@ void __cdecl R_FreeLoadImages(void)
     R_FreeLoadImagesExcept(NULL);
 }
 
-//347 mem347: Hamza 346 logs proved jetsam kill in Cuba after asylum
-//Continue->frontend->Cuba: footprint 2049 avail 48, memwarn freeload
-//freed 23 images 0 KB (loadscreen cardMemory already 0 / no texture).
-//Real trim: free only textures that are (a) actually resident
-//(basemap non-null), (b) reloadable category 3 (load-from-file), and
-//(c) menu/frontend/preview/loadscreen by name -- retained menu
-//residency, never current world/weapon/HUD textures. *_mini kept
-//(thumb238 guard), prog/code images kept. Freed bytes counted from
-//cardMemory, estimated w*h (ASTC 1B/px) when cardMemory is 0 so a
-//0 KB proof line can never hide a real free again.
-static unsigned s_mem347[8]={0,0,0,0,0,0,0,0}; // runs freed freedKB loadFreed menuFreed cat3MB withTex keptMini
-extern "C" void Mem347Counts(unsigned *out){for(int i=0;i<8;i++)out[i]=s_mem347[i];}
-static bool Mem347MenuName(const char *n){
-    return strstr(n,"loadscreen")||strstr(n,"_load")||strstr(n,"menu")||
-           strstr(n,"frontend")||strstr(n,"preview_");
-}
-void __cdecl R_MemTrim347(int reason)
-{
-    ImageList imageList; R_GetImageList(&imageList);
-    long long cat3Bytes=0,totalBytes=0; int withTex=0,cat3=0;
-    GfxImage *list[512]; int count=0,loadCount=0,menuCount=0,keptMini=0;
-    for(unsigned int i=0;i<imageList.count;++i){
-        GfxImage *img=imageList.image[i];
-        if(!img||!img->name) continue;
-        long long bytes=img->cardMemory.platform[0];
-        if(bytes<=0 && img->texture.basemap) bytes=(long long)img->width*img->height;
-        totalBytes+=bytes;
-        if(img->texture.basemap) withTex++;
-        if(img->category==3){cat3++;cat3Bytes+=bytes;}
-        if(!img->texture.basemap) continue;
-        if(Image_IsProg(img)) continue;
-        if(img->category!=3) continue;
-        if(!Mem347MenuName(img->name)) continue;
-        size_t n=strlen(img->name);
-        if(n>5 && strcmp(img->name+n-5,"_mini")==0){keptMini++;continue;}
-        if(count<512){
-            list[count++]=img;
-            if(strstr(img->name,"loadscreen")||strstr(img->name,"_load")) loadCount++; else menuCount++;
-        }
-    }
-    long long freedBytes=0; int freed=0;
-    for(int i=0;i<count;++i){
-        GfxImage *img=list[i];
-        long long bytes=img->cardMemory.platform[0];
-        if(bytes<=0) bytes=(long long)img->width*img->height;
-        Image_Free(img); freed++; freedBytes+=bytes;
-    }
-    s_mem347[0]++; s_mem347[1]+=freed; s_mem347[2]+=(unsigned)(freedBytes/1024);
-    s_mem347[3]+=loadCount; s_mem347[4]+=menuCount;
-    s_mem347[5]=(unsigned)(cat3Bytes/(1024*1024)); s_mem347[6]=withTex; s_mem347[7]+=keptMini;
-    IOS_DiagNote("mem347: reason=%s saw=%u withTex=%d cat3=%d cat3MB=%lld totalMB=%lld freed=%d freedKB=%lld loadFreed=%d menuFreed=%d keptMini=%d build=347",
-        reason==0?"memwarn":"transition",(unsigned)imageList.count,withTex,cat3,
-        cat3Bytes/(1024*1024),totalBytes/(1024*1024),freed,freedBytes/1024,loadCount,menuCount,keptMini);
-}
-
 IDirect3DSurface9 *__cdecl Image_GetSurface(GfxImage *image)
 {
     const char *v1; // eax

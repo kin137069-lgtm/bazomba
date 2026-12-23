@@ -81,7 +81,6 @@ extern "C" void Hud340Counts(unsigned*,int*); //340 logging only
 extern "C" void Hud342Snapshot(char*,int); //342 logging only
 extern "C" void Hud345PaintCounts(unsigned*); //345
 extern "C" void Hud347PaintCounts(unsigned*); //347
-extern "C" void Mem347Counts(unsigned*); //347
 extern "C" void Cc345Counts(unsigned*); //345
 extern "C" void Metal_Lag345Counts(unsigned*); //345
 extern "C" void Metal_CineDraw245(unsigned*, double*);
@@ -1233,8 +1232,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(334, "hud345", "FAIL", "undone346=1 hamza345Crash081404SigsegvFault0x4fdHud345SnapshotMenuIsVisibleGetFlashbanged=1 snapshotRemovedExact=1 paintCountsKept=1 build=346");
         IOS_Verdict(336, "crash346", "ARMED", "undoHud345SnapshotExact=1 noExpressionEvalFromDiagTick=1 cc345Lag345PaintKept=1 guardFullscreen342FovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAim=1 censusRemoved=1 qualityCut=0 build=346");
         IOS_Verdict(337, "log346", "ARMED", "systems=10 a=paint103Delta b=paint104Delta c=paint120Delta d=paint122Delta e=paintTotalDelta f=gatedDelta g=lagEffDelta h=rebasesDelta i=snapshotRemoved j=summaryCount summary10sCheap=1 build=346");
-        IOS_Verdict(338, "mem347", "ARMED", "hamza346JetsamCubaFootprint2049Avail48Freeload0KB=1 realTextureTrimCat3MenuFrontendPreviewLoadscreenResidentOnly=1 miniProgWorldHudKept=1 memwarnTransitionTriggers=1 guardCc345Lag345Fullscreen342FovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAim=1 censusRemoved=1 qualityCut=0 build=347");
-        IOS_Verdict(339, "log347", "ARMED", "systems=10 a=memtrimRuns b=freedImages c=freedKB d=loadFreed e=menuFreed f=cat3MB g=withTex h=paintZombieDelta i=paintCampaignDelta j=footprintAvail summary10sCheap=1 build=347");
+        IOS_Verdict(338, "mem347", "FAIL", "undone348=1 hamza347PhotoPinkMissionSelectBlackRow42FPS=1 freedMenu73Images162471KB=1 menuPaintNeverReloadsFreed=1 triggersRestoredIosFreeload346Exact=1 paintSplitKept=1 guardCc345Lag345Fullscreen342FovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAimThumb238=1 censusRemoved=1 qualityCut=0 build=348");
+        IOS_Verdict(339, "log348", "ARMED", "systems=10 a=paintZombieDelta b=paintCampaignDelta c=paintZombieTotal d=paintCampaignTotal e=footprintMB f=availMB g=footprintDelta h=availDelta i=summaryCount j=mem347Undone summary10sCheap=1 build=348");
         IOS_Verdict(335, "log345", "ARMED", "systems=10 a=resignSrc b=activeSrc c=bgSrc d=fgSrc e=gated f=lagRaw g=lagBase h=lagEff i=rebases j=paintCounts summary10sCheap=1 guardFullscreen342HudFovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAim=1 censusRemoved=1 qualityCut=0 build=345");
         IOS_Verdict(331, "log344", "ARMED", "systems=10 a=hudForce b=hudFound c=hudMissing d=dynBefore e=dynAfter f=menuRect g=itemBoundsAlpha h=showWeapon i=hideWeapon j=fullscreenBoundsGuard summary10sCheap=1 guard342sdk343fovMonkey341trap340hud339pinpoint337lockCine336convertLightAimPaceZombie261=1 censusRemoved=1 qualityCut=0 build=344");
         IOS_Verdict(328, "monkey343", "ARMED", "daveNoMonkeyButton=1 holdWeaponSwapLbTactExisted=1 labelHoldMonkey=1 tapSwapGuarded=1 build=343");
@@ -1769,16 +1768,16 @@ void IOS_DiagTick(void) {
             cc345[7]-pv346[4],(int)lg345[2]-(int)pv346[5],lg345[3]-pv346[6],sum346);
           pv346[0]=pc345[0];pv346[1]=pc345[1];pv346[2]=pc345[2];pv346[3]=pc345[3];
           pv346[4]=cc345[7];pv346[5]=lg345[2];pv346[6]=lg345[3];
-          { unsigned mm347[8]={0},pp347[8]={0}; Mem347Counts(mm347); Hud347PaintCounts(pp347);
-            static unsigned pv347[2]={0,0};
-            unsigned camp347=pp347[0]+pp347[1]+pp347[2]+pp347[3];
-            unsigned zom347=pp347[4]+pp347[5]+pp347[6]+pp347[7];
-            IOS_DiagNote("log347: memtrimRuns=%u freedImages=%u freedKB=%u loadFreed=%u menuFreed=%u cat3MB=%u withTex=%u keptMini=%u paintZombieDelta=%u paintCampaignDelta=%u paintZombie=%u,%u,%u,%u paintCampaign=%u,%u,%u,%u footprintMB=%llu availMB=%llu build=347",
-              mm347[0],mm347[1],mm347[2],mm347[3],mm347[4],mm347[5],mm347[6],mm347[7],
-              zom347-pv347[1],camp347-pv347[0],pp347[4],pp347[5],pp347[6],pp347[7],
+          { unsigned pp347[8]={0}; Hud347PaintCounts(pp347);
+            static unsigned pv348[2]={0,0}; static long long pvMem348[2]={0,0};
+            unsigned camp348=pp347[0]+pp347[1]+pp347[2]+pp347[3];
+            unsigned zom348=pp347[4]+pp347[5]+pp347[6]+pp347[7];
+            IOS_DiagNote("log348: paintZombieDelta=%u paintCampaignDelta=%u paintZombieTotal=%u paintCampaignTotal=%u paintZombie=%u,%u,%u,%u paintCampaign=%u,%u,%u,%u footprintMB=%llu availMB=%llu footprintDelta=%lld availDelta=%lld summary=%u mem347Undone=1 build=348",
+              zom348-pv348[1],camp348-pv348[0],zom348,camp348,pp347[4],pp347[5],pp347[6],pp347[7],
               pp347[0],pp347[1],pp347[2],pp347[3],
-              (unsigned long long)footprintMB,(unsigned long long)availMB);
-            pv347[0]=camp347; pv347[1]=zom347; } }
+              (unsigned long long)footprintMB,(unsigned long long)availMB,
+              (long long)footprintMB-pvMem348[0],(long long)availMB-pvMem348[1],sum346);
+            pv348[0]=camp348; pv348[1]=zom348; pvMem348[0]=(long long)footprintMB; pvMem348[1]=(long long)availMB; } }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.

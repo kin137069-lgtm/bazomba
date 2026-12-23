@@ -170,7 +170,6 @@ void __cdecl CL_DrawFramedPicPhysical(
 
 cmd_function_s CL_UpdateGamerProfile_VAR;
 cmd_function_s CL_FreeLoadImages_VAR; // fix-23: ios_freeload command
-cmd_function_s CL_MemTrim347_VAR; //347
 // The front end's main menu runs "select_save_device" as it opens, and the
 // save device popups "force_select_save_device": the console's storage device
 // picker. There is no device to pick here, so they do nothing (they used to
@@ -253,7 +252,6 @@ void __cdecl CL_RegisterCommands()
 #endif
     Cmd_AddCommandInternal("updategamerprofile", CL_UpdateGamerProfile, &CL_UpdateGamerProfile_VAR);
     Cmd_AddCommandInternal("ios_freeload", CL_FreeLoadImages, &CL_FreeLoadImages_VAR); // fix-23: free "*_load" images once a map is active
-    Cmd_AddCommandInternal("ios_memtrim347", CL_MemTrim347, &CL_MemTrim347_VAR); //347 memwarn/transition trim
     Cmd_AddCommandInternal("select_save_device", CL_SelectSaveDevice_f, &CL_SelectSaveDevice_VAR);
     Cmd_AddCommandInternal("force_select_save_device", CL_SelectSaveDevice_f, &CL_ForceSelectSaveDevice_VAR);
     Cmd_AddCommandInternal("commitdvartoprofiles", CL_CommitDvarToProfiles, &CL_CommitDvarToProfiles_VAR);
@@ -279,13 +277,6 @@ void __cdecl CL_FreeLoadImages()
 {
     void __cdecl R_FreeLoadImages(void);
     R_FreeLoadImages();
-}
-//347: reason arg 0=memwarn 1=transition, engine thread via Cbuf.
-void __cdecl CL_MemTrim347()
-{
-    void __cdecl R_MemTrim347(int reason);
-    int reason = (Cmd_Argc() == 2 && Cmd_Argv(1)[0] == '0') ? 0 : 1;
-    R_MemTrim347(reason);
 }
 
 void __cdecl CL_CommitDvarToProfiles()

@@ -3206,8 +3206,8 @@ static void IOS_UpdateButtonVisibility(int force) {
     // into CA_ACTIVE, via the same Cbuf path as the memwarn free.
     static int s_prevConnstate = -1;
     if (connstate == 10 && s_prevConnstate >= 0 && s_prevConnstate < 10) {
-        Cbuf_AddText(0, "ios_memtrim347 1\n"); //347 retained residency release
-        IOS_DiagNote("fix-30: CA_ACTIVE — enqueued ios_memtrim347 (menu eviction) build=347");
+        Cbuf_AddText(0, "ios_freeload\n");
+        IOS_DiagNote("fix-30: CA_ACTIVE — enqueued ios_freeload (menu eviction)");
         printf("bazomba diag: CA_ACTIVE — enqueued ios_freeload (menu eviction)\n");
     }
     s_prevConnstate = connstate;
@@ -5982,10 +5982,10 @@ extern "C" void IOS_Life271Event(int); // build 271 logging only
     }
     s_lastMemWarnFree = now;
     extern void Cbuf_AddText(int localClientNum, const char *text);
-    Cbuf_AddText(0, "ios_memtrim347 0\n"); //347 real texture trim
-    printf("bazomba diag: memory warning — enqueued ios_memtrim347\n");
+    Cbuf_AddText(0, "ios_freeload\n");
+    printf("bazomba diag: memory warning — enqueued ios_freeload\n");
     fflush(stdout);
-    IOS_DiagNote("memwarn: enqueued ios_memtrim347 build=347");
+    IOS_DiagNote("memwarn: enqueued ios_freeload");
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
     (void)application;
