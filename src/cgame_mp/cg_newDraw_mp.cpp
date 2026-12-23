@@ -612,10 +612,13 @@ void CG_DrawZombiePlayerScores_SP(int localClientNum, const rectDef_s *rect)
 //345 hud345 paint counters logging only: 103 fragIcon 104 smokeIcon
 //120 clip 122 stock. Zero after Continue = menu not in paint stack.
 unsigned g_hud345Paint[4]={0,0,0,0};
+unsigned g_paint347[2][4]={{0,0,0,0},{0,0,0,0}}; //347 [0]=campaign [1]=zombies
 extern "C" void Hud345PaintCounts(unsigned*out){for(int i=0;i<4;i++)out[i]=g_hud345Paint[i];}
+extern "C" void Hud347PaintCounts(unsigned*out){for(int m=0;m<2;m++)for(int i=0;i<4;i++)out[m*4+i]=g_paint347[m][i];}
 static inline void Hud345PaintNote(int od){
- if(od==103)g_hud345Paint[0]++; else if(od==104)g_hud345Paint[1]++;
- else if(od==120)g_hud345Paint[2]++; else if(od==122)g_hud345Paint[3]++; }
+ int idx=(od==103)?0:(od==104)?1:(od==120)?2:(od==122)?3:-1;
+ if(idx<0)return; g_hud345Paint[idx]++;
+ int zm=(zombiemode&&zombiemode->current.enabled)?1:0; g_paint347[zm][idx]++; }
 void __cdecl CG_OwnerDraw(
                 int localClientNum,
                 rectDef_s parentRect,

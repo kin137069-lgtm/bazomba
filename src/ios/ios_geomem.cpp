@@ -8,6 +8,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <malloc/malloc.h> //347 retained residency relief
 
 // ---------------------------------------------------------------------------
 // Geometry buffer tracking (side table: pointer -> size).
@@ -215,8 +216,10 @@ void IOS_LogSettingsMode(void) {
             s_freeloadDone = 1;
             strncpy(s_freeloadMap, map, sizeof(s_freeloadMap) - 1);
             s_freeloadMap[sizeof(s_freeloadMap) - 1] = '\0';
-            Cbuf_AddText(0, "ios_freeload\n");
-            IOS_DiagNote("mem: map '%s' loaded, enqueued ios_freeload", map);
+            Cbuf_AddText(0, "ios_memtrim347 1\n"); //347 retained residency
+            { size_t ret347=malloc_zone_pressure_relief(NULL,0);
+              IOS_DiagNote("mem347: transition map=%s reliefReturnedBytes=%zu build=347",map,ret347); }
+            IOS_DiagNote("mem: map '%s' loaded, enqueued ios_memtrim347 build=347", map);
         }
     }
     IOS_DiagNote("settings: map=%s mode=%s shadows=%s picmip=%d res=%s sm_maxLights=%d movie=%s",
