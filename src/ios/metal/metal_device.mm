@@ -3481,12 +3481,32 @@ extern "C" double Metal_PresentStale195(void){
     double t=s_lastPresented195.load(std::memory_order_acquire);
     return t>0 ? CFAbsoluteTimeGetCurrent()-t : 0;
 }
-extern "C" unsigned Metal_PresentLag191(void)
-{
+//345 lag345: dropped presents behind overlay permanently inflate
+//commits-presented (Hamza344 lag~2250, pace327 bound every menu frame).
+//Rebase baseline on becomeActive; pace327 trigger/target/bound untouched.
+static std::atomic<unsigned> s_lagBase345{0};
+static std::atomic<unsigned> s_lagRebases345{0};
+static unsigned Metal_PresentLagRaw345(void){
     unsigned c = s_presentCommits191.load(std::memory_order_acquire);
     unsigned p = s_presentedFrames.load(std::memory_order_acquire);
     return c > p ? c - p : 0;
 }
+extern "C" unsigned Metal_PresentLag191(void)
+{
+    unsigned raw = Metal_PresentLagRaw345();
+    unsigned base = s_lagBase345.load(std::memory_order_acquire);
+    return raw > base ? raw - base : 0;
+}
+extern "C" unsigned Metal_RebasePresentLag345(void){
+    unsigned raw = Metal_PresentLagRaw345();
+    s_lagBase345.store(raw, std::memory_order_release);
+    s_lagRebases345.fetch_add(1, std::memory_order_acq_rel);
+    return raw;
+}
+extern "C" void Metal_Lag345Counts(unsigned*out){ // raw,base,effective,rebases,gated,paceBound,paceFrames
+    out[0]=Metal_PresentLagRaw345(); out[1]=s_lagBase345.load(std::memory_order_acquire);
+    out[2]=Metal_PresentLag191(); out[3]=s_lagRebases345.load(std::memory_order_acquire);
+    out[4]=Metal_Nc262Gated(); out[5]=0; out[6]=0; }
 extern "C" void Metal_NotePresentCommit191(void)
 {
     s_presentCommits191.fetch_add(1, std::memory_order_acq_rel);

@@ -2935,6 +2935,18 @@ static void BO1Log342Geom(const char *why, UIWindowScene *ws, UIWindow *win) {
     IOS_DiagNote("log342: %s scene=%.0fx%.0f win=%.0fx%.0f screen=%.0fx%.0f native=%.0fx%.0f compat667x375=%d build=342",
       why,sc.size.width,sc.size.height,wf.size.width,wf.size.height,sb.size.width,sb.size.height,nb.size.width,nb.size.height,compat);
 }
+//345 cc345: scene342 adoption cut app-delegate lifecycle delivery
+//(Hamza344 logs nc262Gated=0, rendered40-60 presented0 behind overlay).
+//Forward scene lifecycle into existing nc262/audio/bg258 handlers,
+//idempotent guards in handlers, fullscreen342 untouched.
+static unsigned s_cc345[8]={0}; static int s_cc345FromScene=0;
+extern "C" void Cc345Counts(unsigned*out){for(int i=0;i<8;i++)out[i]=s_cc345[i];}
+static void BO1Cc345Forward(SEL sel){
+ id appDel=[UIApplication sharedApplication].delegate;
+ if(appDel&&[appDel respondsToSelector:sel]){s_cc345FromScene=1;
+  [appDel performSelector:sel withObject:[UIApplication sharedApplication]];
+  s_cc345FromScene=0;}
+}
 @interface BO1SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property (strong, nonatomic) UIWindow *window;
 @end
@@ -2949,8 +2961,15 @@ static void BO1Log342Geom(const char *why, UIWindowScene *ws, UIWindow *win) {
     BO1Log342Geom("connect",ws,win);
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
+    BO1Cc345Forward(@selector(applicationDidBecomeActive:));
     if ([scene isKindOfClass:[UIWindowScene class]]) BO1Log342Geom("active",(UIWindowScene*)scene,self.window);
 }
+- (void)sceneWillResignActive:(UIScene *)scene { (void)scene;
+    BO1Cc345Forward(@selector(applicationWillResignActive:)); }
+- (void)sceneDidEnterBackground:(UIScene *)scene { (void)scene;
+    BO1Cc345Forward(@selector(applicationDidEnterBackground:)); }
+- (void)sceneWillEnterForeground:(UIScene *)scene { (void)scene;
+    BO1Cc345Forward(@selector(applicationWillEnterForeground:)); }
 @end
 
 // fix-10: show the gameplay controls (FIRE + A) only when playing,
@@ -5728,10 +5747,16 @@ extern "C" int IOS_AppInactive262(void) {
     return s_appInactive262.load(std::memory_order_acquire);
 }
 extern "C" unsigned Metal_Nc262Gated(void);
+extern "C" unsigned Metal_RebasePresentLag345(void); //345 lag345
+static int s_cc345ActiveDone=0;
 
 static CFAbsoluteTime s_bg258EnterTime = 0;
 extern "C" void IOS_Life271Event(int); // build 271 logging only
 - (void)applicationDidEnterBackground:(UIApplication *)application {
+    s_cc345[s_cc345FromScene?4:5]++; //345 cc345 bg scene/app
+    if(s_appInBackground.load(std::memory_order_acquire)){
+        IOS_DiagNote("cc345: duplicate background ignored src=%s build=345",s_cc345FromScene?"scene":"app"); return; }
+    s_cc345ActiveDone=0;
     IOS_Life271Event(2); // life271 logging only
     s_bg258EnterTime = CFAbsoluteTimeGetCurrent();
     // bg258: background-too-long restart. Suspended app keeps its full
@@ -5787,6 +5812,10 @@ extern "C" void IOS_Life271Event(int); // build 271 logging only
     if (bgTask != UIBackgroundTaskInvalid) { [application endBackgroundTask:bgTask]; bgTask = UIBackgroundTaskInvalid; }
 }
 - (void)applicationWillResignActive:(UIApplication *)application {
+    s_cc345[s_cc345FromScene?0:1]++; //345 cc345 resign scene/app
+    if(s_appInactive262.load(std::memory_order_acquire)&&!s_appInBackground.load(std::memory_order_acquire)){
+        IOS_DiagNote("cc345: duplicate resign ignored src=%s build=345",s_cc345FromScene?"scene":"app"); return; }
+    s_cc345ActiveDone=0;
     IOS_Life271Event(0); // life271 logging only
     // Build Q (L3): Notification Center / Control Center pull-down triggers
     // resignActive/becomeActive WITHOUT backgrounding, and there was NO
@@ -5810,9 +5839,17 @@ extern "C" void IOS_Life271Event(int); // build 271 logging only
     IOS_DiagNote("lifecycle: resignActive (notif-center/overlay?) isMinimized=0 nc262=gate-on");
 }
 - (void)applicationDidBecomeActive:(UIApplication *)application {
+    s_cc345[s_cc345FromScene?2:3]++; //345 cc345 active scene/app
+    if(s_cc345ActiveDone&&!s_appInactive262.load(std::memory_order_acquire)
+       &&!s_appInBackground.load(std::memory_order_acquire)){
+        IOS_DiagNote("cc345: duplicate becomeActive ignored src=%s build=345",s_cc345FromScene?"scene":"app"); return; }
+    s_cc345ActiveDone=1;
     IOS_Life271Event(1); // life271 logging only
     s_appInBackground.store(0, std::memory_order_release);
     s_appInactive262.store(0, std::memory_order_release); // nc262 gate off
+    { unsigned lagBefore345=Metal_RebasePresentLag345(); //345 lag345 stale offset
+      IOS_DiagNote("cc345: becomeActive src=%s gated=%u lagBeforeRebase=%u lagAfterRebase=0 build=345",
+        s_cc345FromScene?"scene":"app",Metal_Nc262Gated(),lagBefore345); }
     IOS_Verdict(186, "nc262", "ARMED",
                 "event=becomeActive gatedFrames=%u fixClaimed=0 build=262",
                 Metal_Nc262Gated());
@@ -5843,6 +5880,9 @@ extern "C" void IOS_Life271Event(int); // build 271 logging only
                          (__bridge void *)s_gameView, (__bridge void *)lyr);
 }
 - (void)applicationWillEnterForeground:(UIApplication *)application {
+    s_cc345[s_cc345FromScene?6:7]++; //345 cc345 fg scene/app
+    if(!s_appInBackground.load(std::memory_order_acquire)){
+        IOS_DiagNote("cc345: foreground without background ignored src=%s build=345",s_cc345FromScene?"scene":"app"); return; }
     IOS_Life271Event(3); // life271 logging only
     (void)application;
     // fix-19 (background crash): re-pin the Metal drawable BEFORE the

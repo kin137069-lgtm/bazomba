@@ -79,7 +79,10 @@ extern "C" unsigned Metal_Nc262Gated(void); // fix321 log
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Hud340Counts(unsigned*,int*); //340 logging only
 extern "C" void Hud342Snapshot(char*,int); //342 logging only
-extern "C" void Hud344Counts(unsigned*); //344
+extern "C" void Hud345Snapshot(char*,int); //345 logging only
+extern "C" void Hud345PaintCounts(unsigned*); //345
+extern "C" void Cc345Counts(unsigned*); //345
+extern "C" void Metal_Lag345Counts(unsigned*); //345
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
 extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
@@ -1223,7 +1226,11 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(324, "hud342", "ARMED", "loggingOnly=1 fix=0 weaponOffhandMenuRectClientForeAlphaDynStaticItemAlphaBounds10s=1 alphaVsClippingPlacement=1 build=342");
         IOS_Verdict(326, "fov343", "ARMED", "daveIssue10TeleporterReset=1 appliedGateNeverRequeueProvenCode=1 driftRequeue2s=1 driftLog10s=1 build=343");
         IOS_Verdict(327, "hud343", "FAIL", "undone344=1 ilias342WeaponinfozombiesOffhandinfoMissing=1 realMenuWeaponinfoZombie=1 wrongNameForceAlphaRemovedExact=1 build=344");
-        IOS_Verdict(330, "hud344", "ARMED", "ilias342FullscreenPerfect951x669HudMissing=1 showWeaponinfoZombieNotify15=1 campaignWeaponinfoOffhandKept=1 alphaAuthoredUntouched=1 foundMissingDynBeforeAfter=1 rectSnapshotCorrectNames=1 guardFullscreen342FovMonkey343SaveContinueZombie261=1 build=344");
+        IOS_Verdict(330, "hud344", "FAIL", "undone345=1 ilias344Force2886Found2886DynBefore2886DynAfter2886NoOp=1 hud344ForceRemovedExact=1 build=345");
+        IOS_Verdict(332, "cc345", "ARMED", "hamza344NcGate0Rendered40_60Presented0=1 scene342CutAppDelegateLifecycle=1 sceneResignActiveBgFgForwardExistingNc262AudioBg258=1 idempotentGuards=1 fullscreen342Guarded=1 build=345");
+        IOS_Verdict(333, "lag345", "ARMED", "staleLag2250PaceBoundEveryMenuFrame=1 rebaseBaselineBecomeActive=1 pace327TriggerTargetBoundUntouched=1 build=345");
+        IOS_Verdict(334, "hud345", "ARMED", "loggingOnly=1 fix=0 perItemClipStockFragSmokeWeapnameVisExpForeRectClientDynStaticOd=1 paint103_104_120_122=1 fadeAlphaWeapFlagsScrPlace=1 menuInStackVis=1 build=345");
+        IOS_Verdict(335, "log345", "ARMED", "systems=10 a=resignSrc b=activeSrc c=bgSrc d=fgSrc e=gated f=lagRaw g=lagBase h=lagEff i=rebases j=paintCounts summary10sCheap=1 guardFullscreen342HudFovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAim=1 censusRemoved=1 qualityCut=0 build=345");
         IOS_Verdict(331, "log344", "ARMED", "systems=10 a=hudForce b=hudFound c=hudMissing d=dynBefore e=dynAfter f=menuRect g=itemBoundsAlpha h=showWeapon i=hideWeapon j=fullscreenBoundsGuard summary10sCheap=1 guard342sdk343fovMonkey341trap340hud339pinpoint337lockCine336convertLightAimPaceZombie261=1 censusRemoved=1 qualityCut=0 build=344");
         IOS_Verdict(328, "monkey343", "ARMED", "daveNoMonkeyButton=1 holdWeaponSwapLbTactExisted=1 labelHoldMonkey=1 tapSwapGuarded=1 build=343");
         IOS_Verdict(329, "log343", "ARMED", "systems=10 a=fovDrift b=fovRequeue c=hudForce d=hudAlphaFixed e=weaponShow f=offhandShow g=drawHud h=fadeAges i=monkeyLabel j=saveContinueGuard summary10sCheap=1 guard342sdk341trap340hud339pinpoint337lockCine336convertLightAimPaceZombie261=1 censusRemoved=1 qualityCut=0 build=343");
@@ -1743,7 +1750,14 @@ void IOS_DiagTick(void) {
             Dvar_FindVar("hud_enable")&&Dvar_GetBool("hud_enable")?1:0,
             hs340[1]?hs340[3]-hs340[1]:-1,hs340[2]?hs340[3]-hs340[2]:-1,hs340[3],hs340[4],hs340[5]); }
         { char hb342[1536]; Hud342Snapshot(hb342,(int)sizeof(hb342)); IOS_DiagNote("%s",hb342); }
-        { unsigned hc344[5]={0}; Hud344Counts(hc344); IOS_DiagNote("hud344: force=%u found=%u missing=%u dynBefore=%u dynAfter=%u fovSaved=%.0f fovDef=%.1f fovCur=%.1f build=344",hc344[0],hc344[1],hc344[2],hc344[3],hc344[4],Dvar_FindVar("cg_fov_default")?Dvar_GetFloat("cg_fov_default"):0,Dvar_FindVar("cg_fov_default")?Dvar_GetFloat("cg_fov_default"):0,Dvar_FindVar("cg_fov")?Dvar_GetFloat("cg_fov"):0); }
+        { char hb345[2048]; Hud345Snapshot(hb345,(int)sizeof(hb345)); IOS_DiagNote("%s",hb345);
+          unsigned pc345[4]={0},cc345[8]={0},lg345[7]={0};
+          Hud345PaintCounts(pc345); Cc345Counts(cc345); Metal_Lag345Counts(lg345);
+          IOS_DiagNote("log345: paint103=%u paint104=%u paint120=%u paint122=%u resignScene=%u resignApp=%u activeScene=%u activeApp=%u bgScene=%u bgApp=%u fgScene=%u fgApp=%u gated=%u lagRaw=%u lagBase=%u lagEff=%u rebases=%u fovDef=%.1f fovCur=%.1f build=345",
+            pc345[0],pc345[1],pc345[2],pc345[3],cc345[0],cc345[1],cc345[2],cc345[3],cc345[4],cc345[5],cc345[6],cc345[7],
+            lg345[4],lg345[0],lg345[1],lg345[2],lg345[3],
+            Dvar_FindVar("cg_fov_default")?Dvar_GetFloat("cg_fov_default"):0,
+            Dvar_FindVar("cg_fov")?Dvar_GetFloat("cg_fov"):0); }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.

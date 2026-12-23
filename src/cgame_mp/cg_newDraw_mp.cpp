@@ -609,6 +609,13 @@ void CG_DrawZombiePlayerScores_SP(int localClientNum, const rectDef_s *rect)
 }
 #endif
 
+//345 hud345 paint counters logging only: 103 fragIcon 104 smokeIcon
+//120 clip 122 stock. Zero after Continue = menu not in paint stack.
+unsigned g_hud345Paint[4]={0,0,0,0};
+extern "C" void Hud345PaintCounts(unsigned*out){for(int i=0;i<4;i++)out[i]=g_hud345Paint[i];}
+static inline void Hud345PaintNote(int od){
+ if(od==103)g_hud345Paint[0]++; else if(od==104)g_hud345Paint[1]++;
+ else if(od==120)g_hud345Paint[2]++; else if(od==122)g_hud345Paint[3]++; }
 void __cdecl CG_OwnerDraw(
                 int localClientNum,
                 rectDef_s parentRect,
@@ -623,6 +630,7 @@ void __cdecl CG_OwnerDraw(
                 float *color,
                 Material *material)
 {
+    Hud345PaintNote(ownerDraw); //345 logging only
     bool v12; // [esp+8h] [ebp-30h]
     const cg_s *cgameGlob; // [esp+14h] [ebp-24h]
     clientUIActive_t *clUI; // [esp+18h] [ebp-20h]
@@ -4361,6 +4369,7 @@ void __cdecl CG_OwnerDrawText(
                 itemDef_s *item,
                 char *text)
 {
+    Hud345PaintNote(ownerDraw); //345 logging only
     const cg_s *cgameGlob; // [esp+28h] [ebp-24h]
     rectDef_s rect; // [esp+30h] [ebp-1Ch] BYREF
     const playerState_s *ps; // [esp+48h] [ebp-4h]
