@@ -79,7 +79,7 @@ extern "C" unsigned Metal_Nc262Gated(void); // fix321 log
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Hud340Counts(unsigned*,int*); //340 logging only
 extern "C" void Hud342Snapshot(char*,int); //342 logging only
-extern "C" void Hud343Counts(unsigned*); //343
+extern "C" void Hud344Counts(unsigned*); //344
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
 extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
@@ -1222,7 +1222,9 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(323, "log342", "ARMED", "systems=10 a=sdkBuild b=connectedScenes c=sceneWindowBounds d=screenNativeBounds e=traitsIdiomSizeClass f=safeArea g=orientation h=drawableViewportExisting i=activeGeometry j=compat667Verdict summaryCheap=1 build=342");
         IOS_Verdict(324, "hud342", "ARMED", "loggingOnly=1 fix=0 weaponOffhandMenuRectClientForeAlphaDynStaticItemAlphaBounds10s=1 alphaVsClippingPlacement=1 build=342");
         IOS_Verdict(326, "fov343", "ARMED", "daveIssue10TeleporterReset=1 appliedGateNeverRequeueProvenCode=1 driftRequeue2s=1 driftLog10s=1 build=343");
-        IOS_Verdict(327, "hud343", "ARMED", "dave337Ilias340ShowFlagsOnAmmoFragsInvisible=1 forceShowWeaponOffhand=1 foreAlpha1Fade0=1 counters10s=1 guardSaveContinueZombie261=1 build=343");
+        IOS_Verdict(327, "hud343", "FAIL", "undone344=1 ilias342WeaponinfozombiesOffhandinfoMissing=1 realMenuWeaponinfoZombie=1 wrongNameForceAlphaRemovedExact=1 build=344");
+        IOS_Verdict(330, "hud344", "ARMED", "ilias342FullscreenPerfect951x669HudMissing=1 showWeaponinfoZombieNotify15=1 campaignWeaponinfoOffhandKept=1 alphaAuthoredUntouched=1 foundMissingDynBeforeAfter=1 rectSnapshotCorrectNames=1 guardFullscreen342FovMonkey343SaveContinueZombie261=1 build=344");
+        IOS_Verdict(331, "log344", "ARMED", "systems=10 a=hudForce b=hudFound c=hudMissing d=dynBefore e=dynAfter f=menuRect g=itemBoundsAlpha h=showWeapon i=hideWeapon j=fullscreenBoundsGuard summary10sCheap=1 guard342sdk343fovMonkey341trap340hud339pinpoint337lockCine336convertLightAimPaceZombie261=1 censusRemoved=1 qualityCut=0 build=344");
         IOS_Verdict(328, "monkey343", "ARMED", "daveNoMonkeyButton=1 holdWeaponSwapLbTactExisted=1 labelHoldMonkey=1 tapSwapGuarded=1 build=343");
         IOS_Verdict(329, "log343", "ARMED", "systems=10 a=fovDrift b=fovRequeue c=hudForce d=hudAlphaFixed e=weaponShow f=offhandShow g=drawHud h=fadeAges i=monkeyLabel j=saveContinueGuard summary10sCheap=1 guard342sdk341trap340hud339pinpoint337lockCine336convertLightAimPaceZombie261=1 censusRemoved=1 qualityCut=0 build=343");
         IOS_Verdict(325, "trap342", "ARMED", "loggingOnly=1 fix=0 cursorEntClassnameTargetnameEtypeHintConfigstringNamed=1 usePressTimestampKept=1 build=342");
@@ -1740,8 +1742,8 @@ void IOS_DiagTick(void) {
             Dvar_FindVar("ui_hud_visible")&&Dvar_GetBool("ui_hud_visible")?1:0,
             Dvar_FindVar("hud_enable")&&Dvar_GetBool("hud_enable")?1:0,
             hs340[1]?hs340[3]-hs340[1]:-1,hs340[2]?hs340[3]-hs340[2]:-1,hs340[3],hs340[4],hs340[5]); }
-        { char hb342[1024]; Hud342Snapshot(hb342,(int)sizeof(hb342)); IOS_DiagNote("%s",hb342); }
-        { unsigned hc343[2]={0}; Hud343Counts(hc343); IOS_DiagNote("hud343: force=%u alphaFixed=%u fovSaved=%.0f fovDef=%.1f fovCur=%.1f build=343",hc343[0],hc343[1],Dvar_FindVar("cg_fov_default")?Dvar_GetFloat("cg_fov_default"):0,Dvar_FindVar("cg_fov_default")?Dvar_GetFloat("cg_fov_default"):0,Dvar_FindVar("cg_fov")?Dvar_GetFloat("cg_fov"):0); }
+        { char hb342[1536]; Hud342Snapshot(hb342,(int)sizeof(hb342)); IOS_DiagNote("%s",hb342); }
+        { unsigned hc344[5]={0}; Hud344Counts(hc344); IOS_DiagNote("hud344: force=%u found=%u missing=%u dynBefore=%u dynAfter=%u fovSaved=%.0f fovDef=%.1f fovCur=%.1f build=344",hc344[0],hc344[1],hc344[2],hc344[3],hc344[4],Dvar_FindVar("cg_fov_default")?Dvar_GetFloat("cg_fov_default"):0,Dvar_FindVar("cg_fov_default")?Dvar_GetFloat("cg_fov_default"):0,Dvar_FindVar("cg_fov")?Dvar_GetFloat("cg_fov"):0); }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.

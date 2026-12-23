@@ -952,8 +952,8 @@ extern "C" void Hud340Counts(unsigned*out,int*state){for(int i=0;i<8;i++)out[i]=
 //342 hud342 logging only: menu/item rect+alpha discriminator, no behaviour
 extern "C" void Hud342Snapshot(char*buf,int n){
  if(!buf||n<64)return; int off=snprintf(buf,n,"hud342:");
- const char*names[2]={"weaponinfozombies","offhandinfo"};
- for(int k=0;k<2&&off<n;k++){ menuDef_t*m=Menus_FindByName(&cgDC[0],names[k]);
+ const char*names[3]={"weaponinfo_zombie","weaponinfo","offhandinfo"};
+ for(int k=0;k<3&&off<n;k++){ menuDef_t*m=Menus_FindByName(&cgDC[0],names[k]);
   if(!m){off+=snprintf(buf+off,n-off," %s=missing",names[k]);continue;}
   float mnA=9,mxA=-9,x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;int vis=0;
   for(int i=0;i<m->itemCount&&m->items;i++){itemDef_s*it=m->items[i];if(!it)continue;
@@ -965,19 +965,21 @@ extern "C" void Hud342Snapshot(char*buf,int n){
    names[k],m->window.rect.x,m->window.rect.y,m->window.rect.w,m->window.rect.h,m->window.rect.horzAlign,m->window.rect.vertAlign,
    m->window.rectClient.x,m->window.rectClient.y,m->window.rectClient.w,m->window.rectClient.h,m->window.foreColor[3],
    m->window.dynamicFlags[0],m->window.staticFlags,m->itemCount,vis,mnA==9?0:mnA,mxA,x0==1e9?0:x0,y0==1e9?0:y0,x1,y1,m->fadeClamp,m->fadeAmount); }
- snprintf(buf+off,n-off," loggingOnly=1 build=342"); }
-//343 hud343: Dave337/ilias340 show counts+flags on yet ammo/frags invisible
-// after Continue. Force menus visible + window/item fore alpha=1 + fade
-// amount 0 each notify; counters prove engagement. Guard SaveContinue.
-unsigned g_hud343Force=0,g_hud343AlphaFixed=0;
-static void Hud343Force(int lc){
- const char*names[2]={zombiemode->current.enabled?"weaponinfozombies":"weaponinfo","offhandinfo"};
- for(int k=0;k<2;k++){Menus_ShowByName(&cgDC[lc],names[k]);menuDef_t*m=Menus_FindByName(&cgDC[lc],names[k]);if(!m)continue;
-  if(m->window.foreColor[3]<1.0f){m->window.foreColor[3]=1.0f;g_hud343AlphaFixed++;}
-  m->fadeAmount=0.0f;
-  for(int i=0;i<m->itemCount&&m->items;i++){itemDef_s*it=m->items[i];if(it&&it->window.foreColor[3]>0.0f&&it->window.foreColor[3]<1.0f){it->window.foreColor[3]=1.0f;g_hud343AlphaFixed++;}}}
- g_hud343Force++;}
-extern "C" void Hud343Counts(unsigned*out){out[0]=g_hud343Force;out[1]=g_hud343AlphaFixed;}
+ snprintf(buf+off,n-off," loggingOnly=1 build=344"); }
+//344 hud344: ilias342 logs prove real zombie menu is weaponinfo_zombie;
+// weaponinfozombies/offhandinfo missing, alpha normal. Undo hud343 wrong-name
+// force+alpha exactly; show correct menu each notify, counters prove found.
+unsigned g_hud344Force=0,g_hud344Found=0,g_hud344Missing=0,g_hud344DynBefore=0,g_hud344DynAfter=0;
+static void Hud344Force(int lc){
+ const char*names[2]={zombiemode->current.enabled?"weaponinfo_zombie":"weaponinfo","offhandinfo"};
+ int cnt=zombiemode->current.enabled?1:2;
+ for(int k=0;k<cnt;k++){menuDef_t*m=Menus_FindByName(&cgDC[lc],names[k]);
+  if(!m){g_hud344Missing++;continue;} g_hud344Found++;
+  if(m->window.dynamicFlags[0]&4)g_hud344DynBefore++;
+  Menus_ShowByName(&cgDC[lc],names[k]);
+  if(m->window.dynamicFlags[0]&4)g_hud344DynAfter++;}
+ g_hud344Force++;}
+extern "C" void Hud344Counts(unsigned*out){out[0]=g_hud344Force;out[1]=g_hud344Found;out[2]=g_hud344Missing;out[3]=g_hud344DynBefore;out[4]=g_hud344DynAfter;}
 void __cdecl CG_MenuShowNotify(int localClientNum, int menuToShow)
 {
 #ifdef KISAK_SP
@@ -998,15 +1000,15 @@ void __cdecl CG_MenuShowNotify(int localClientNum, int menuToShow)
         if (cgameGlob->ammoFadeTime < time)
         {
             cgameGlob->ammoFadeTime = time;
-            g_hud340ShowWeapon++; Menus_ShowByName(&cgDC[localClientNum], zombiemode->current.enabled ? "weaponinfozombies" : "weaponinfo");
+            g_hud340ShowWeapon++; Menus_ShowByName(&cgDC[localClientNum], zombiemode->current.enabled ? "weaponinfo_zombie" : "weaponinfo");
             Menus_ShowByName(&cgDC[localClientNum], "weaponinfo_lowdef");
         }
         if (cgameGlob->offhandFadeTime < time)
         {
             cgameGlob->offhandFadeTime = time;
-            g_hud340ShowOffhand++; Menus_ShowByName(&cgDC[localClientNum], "offhandinfo");
+            if(!zombiemode->current.enabled){g_hud340ShowOffhand++; Menus_ShowByName(&cgDC[localClientNum], "offhandinfo");}
         }
-        Hud343Force(localClientNum);
+        Hud344Force(localClientNum);
         break;
     case 2:
         Menus_ShowByName(&cgDC[localClientNum], "heatinfo");

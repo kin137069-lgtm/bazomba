@@ -939,7 +939,7 @@ void __cdecl CG_CheckHudAmmoDisplay(int localClientNum)
         volatile float duration = fade * 1000.0f;
         if (static_cast<float>(elapsed) > duration)
         {
-            g_hud340HideWeapon++; Menus_HideByName(&cgDC[localClientNum], zombiemode->current.enabled ? "weaponinfozombies" : "weaponinfo");
+            g_hud340HideWeapon++; Menus_HideByName(&cgDC[localClientNum], zombiemode->current.enabled ? "weaponinfo_zombie" : "weaponinfo");
             Menus_HideByName(&cgDC[localClientNum], "weaponinfo_lowdef");
             cgameGlob->ammoFadeTime = 0;
         }
@@ -1108,7 +1108,7 @@ void __cdecl CG_CheckHudOffHandDisplay(int localClientNum)
         if (!(duration >= static_cast<float>(elapsed)))
         {
             cgameGlob->offhandFadeTime = 0;
-            g_hud340HideOffhand++; Menus_HideByName(&cgDC[localClientNum], "offhandinfo");
+            if(!zombiemode->current.enabled){g_hud340HideOffhand++; Menus_HideByName(&cgDC[localClientNum], "offhandinfo");}
         }
     }
 #else
