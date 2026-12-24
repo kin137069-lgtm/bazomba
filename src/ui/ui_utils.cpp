@@ -121,6 +121,13 @@ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item); 
 #ifdef KISAK_MP
 bool UI_IsHiddenBotSettingsHighlight(int contextIndex, const itemDef_s *item);   // ui_custom_bots_mp.cpp
 #endif
+//354 hud354 event latch only, stored counters, no extra eval.
+struct Hud354Gate{unsigned calls,pass,fail[4];int last;};
+static Hud354Gate g_hud354[4];static unsigned g_hud354Seq=0,g_hud354FirstCall[4]={0},g_hud354FirstPass[4]={0},g_hud354FirstFail[4][4]={},g_hud354RestoreCount=0,g_hud354Base[4][6]={};
+static int Hud354Idx(int od){return od==103?0:od==104?1:od==120?2:od==122?3:-1;}
+static void Hud354Note(itemDef_s*item,int result,int fail){int i=Hud354Idx(item->window.ownerDraw);if(i<0)return;Hud354Gate&g=g_hud354[i];g.calls++;++g_hud354Seq;if(!g_hud354FirstCall[i])g_hud354FirstCall[i]=g_hud354Seq;if(result){g.pass++;if(!g_hud354FirstPass[i])g_hud354FirstPass[i]=g_hud354Seq;}else if(fail>=1&&fail<=4){g.fail[fail-1]++;if(!g_hud354FirstFail[i][fail-1])g_hud354FirstFail[i][fail-1]=g_hud354Seq;}g.last=result;}
+extern "C" void Hud354MarkRestore(void){g_hud354RestoreCount++;for(int i=0;i<4;i++){Hud354Gate&g=g_hud354[i];g_hud354Base[i][0]=g.calls;g_hud354Base[i][1]=g.pass;g_hud354Base[i][2]=g.fail[0];g_hud354Base[i][3]=g.fail[1];g_hud354Base[i][4]=g.fail[2];g_hud354Base[i][5]=g.fail[3];}}
+extern "C" void Hud354EventSnapshot(char*buf,int n){if(!buf||n<128)return;const int ids[4]={103,104,120,122};int off=snprintf(buf,n,"hud354event: restoreCount=%u seq=%u",g_hud354RestoreCount,g_hud354Seq);for(int i=0;i<4&&off<n;i++){Hud354Gate&g=g_hud354[i];off+=snprintf(buf+off,n-off," id%d[firstCall=%u firstPass=%u firstFailDyn=%u firstFailDvarC=%u firstFailBits=%u firstFailExp=%u sinceRestoreCalls=%u sinceRestorePass=%u sinceRestoreFailDyn=%u sinceRestoreFailDvarC=%u sinceRestoreFailBits=%u sinceRestoreFailExp=%u last=%d]",ids[i],g_hud354FirstCall[i],g_hud354FirstPass[i],g_hud354FirstFail[i][0],g_hud354FirstFail[i][1],g_hud354FirstFail[i][2],g_hud354FirstFail[i][3],g.calls-g_hud354Base[i][0],g.pass-g_hud354Base[i][1],g.fail[0]-g_hud354Base[i][2],g.fail[1]-g_hud354Base[i][3],g.fail[2]-g_hud354Base[i][4],g.fail[3]-g_hud354Base[i][5],g.last);}snprintf(buf+off,n-off," loggingOnly=1 noExtraEval=1 build=354");}
 int __cdecl Item_IsVisible(int localClientNum, int contextIndex, itemDef_s *item)
 {
 #ifdef KISAK_NX
@@ -134,20 +141,20 @@ int __cdecl Item_IsVisible(int localClientNum, int contextIndex, itemDef_s *item
     }
 #endif
     if ( !Window_IsVisible(contextIndex, &item->window) )
-        return 0;
+        { Hud354Note(item,0,1); return 0; }
 #ifdef KISAK_NX
     if (UI_NX_IsHiddenClassFooter(contextIndex, item))
         return 0;
 #endif
     if ( (item->dvarFlags & 0xC) != 0 && !Item_EnableShowViaDvar(item, 4) )
-        return 0;
+        { Hud354Note(item,0,2); return 0; }
     if ((sharedUiInfo.visibilityBits[localClientNum] & LODWORD(item->showBits)) != LODWORD(item->showBits)
         || __PAIR64__(
             LODWORD(sharedUiInfo.visibilityBits[localClientNum]) | LODWORD(item->hideBits),
             HIDWORD(sharedUiInfo.visibilityBits[localClientNum]) & HIDWORD(item->showBits)) != *(unsigned __int64 *)((char *)&item->showBits + 4)
         || (HIDWORD(sharedUiInfo.visibilityBits[localClientNum]) | HIDWORD(item->hideBits)) != HIDWORD(item->hideBits))
     {
-        return 0;
+        Hud354Note(item,0,3); return 0;
     }
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
     if (UI_SplitScreenIsHiddenLayer(contextIndex, item)) return 0;
@@ -159,7 +166,8 @@ int __cdecl Item_IsVisible(int localClientNum, int contextIndex, itemDef_s *item
         return 0;
 #endif
     if ( !item->visibleExp.filename || IsExpressionTrue(localClientNum, item, &item->visibleExp) )
-        return 1;
+        { Hud354Note(item,1,0); return 1; }
+    Hud354Note(item,0,4);
 #ifdef KISAK_NX
     // Once per item with an action: hidden by its 'visible when'. Console-style
     // menus pair each button with a grey copy shown when the condition fails,

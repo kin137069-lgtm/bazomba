@@ -80,7 +80,7 @@ extern "C" DWORD XInputGetState(DWORD /*userIndex*/, XINPUT_STATE *state) {
     // commands, so ORing the bit here is enough for the engine to
     // hear the action through the fix-10 CL_GamepadButtonEventForPort
     // path (R3 -> K_BUTTON_R3 17, X -> K_BUTTON_X 3, L3 -> K_BUTTON_L3 16).
-    unsigned short buttons = s_touchButtons | (IOS_ButtonAHeld() ? XINPUT_GAMEPAD_A : 0);
+    unsigned short buttons = (s_touchButtons & ~XINPUT_GAMEPAD_X) | (IOS_ButtonAHeld() ? XINPUT_GAMEPAD_A : 0);
     if (IOS_KnifeHeld()) buttons |= XINPUT_GAMEPAD_RIGHT_THUMB;
     if (IOS_UseHeld()) buttons |= XINPUT_GAMEPAD_X;
     if (IOS_SprintHeld()) buttons |= XINPUT_GAMEPAD_LEFT_THUMB;
@@ -88,7 +88,7 @@ extern "C" DWORD XInputGetState(DWORD /*userIndex*/, XINPUT_STATE *state) {
     // gamepad right shoulder). Same pattern as Knife/Use/Run.
     if (IOS_ChangeGunHeld()) buttons |= XINPUT_GAMEPAD_Y;
     if (IOS_GrenadeHeld()) buttons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
-    buttons |= IOS_ExtraButtons(); if(IOS_TactHeld())buttons|=XINPUT_GAMEPAD_LEFT_SHOULDER; /*CROUCH B hold prone, TACT LB, SLOT dpad equipment*/
+    buttons |= IOS_ExtraButtons() & ~XINPUT_GAMEPAD_X; if(IOS_TactHeld())buttons|=XINPUT_GAMEPAD_LEFT_SHOULDER; /*CROUCH B hold prone, TACT LB, SLOT dpad equipment*/
     state->Gamepad.wButtons = buttons;
     // fix-17: AIM toggle (aim down sights / scope) drives the left
     // trigger — it was hardcoded to 0, so there was no way to aim at
@@ -225,6 +225,7 @@ bool GPad_IsButtonReleased(int portIndex, GamePadButton button);
 // Sys_Milliseconds (src/win32/win_shared.h).
 extern "C" void IOS_GPadUpdate(void)
 {
+    IOS_Use354Advance(); //354
     // Engine gamepad events come from <client/cl_gamepad.h> (included
     // at the top) and Sys_Milliseconds from <win32/win_shared.h> — see
     // the note there. Do NOT re-declare them locally: a declaration

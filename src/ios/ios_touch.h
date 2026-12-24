@@ -112,6 +112,7 @@ void IOS_SetButtonKnife(int held);
 int IOS_KnifeHeld(void);
 void IOS_SetButtonUse(int held);
 int IOS_UseHeld(void);
+void IOS_Use354Advance(void); //354 one queued USE edge per frame
 void IOS_SetButtonRun(int held);
 int IOS_RunButtonHeld(void);
 int IOS_SprintHeld(void);

@@ -175,6 +175,7 @@ void IOS_DiagMemoryNote(const char *tag);
 // 2100 MB (waits/cleans, never skips building).
 void IOS_RamCapStart(void);
 unsigned long long IOS_RamCapCleanNow(const char *phase);
+void IOS_Camp354MemMB(unsigned long long*,unsigned long long*);
 void IOS_RamCapGateCompile(const char *phase);
 
 // fix-10 (better log): format the last-known memory snapshot + settings

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 #include <atomic>
+#include <chrono>
 #include <bit>
 #include <condition_variable>
 #include <mutex>
@@ -41,6 +42,7 @@ extern int g_trackLoadProgress;
 #include <malloc/malloc.h>
 #include <unistd.h>
 extern "C" unsigned long long IOS_RamCapCleanNow(const char *phase);
+extern "C" void IOS_Camp354MemMB(unsigned long long*,unsigned long long*);
 extern "C" void *IOS_PoolPush(void); extern "C" unsigned IOS_PoolPop(void *); /*MEMFIX*/
 #endif
 
@@ -441,6 +443,15 @@ void DB_KbzAbortImageBatch()
     ctx->pendingFileBytes = 0;
 }
 
+
+//354 camp354 pace deferred world texture uploads under pressure only.
+//Never menu/HUD/loadscreen/preview/code, never skip or cut quality.
+static unsigned g_camp354Paced=0,g_camp354Excluded=0,g_camp354Sleeps=0,g_camp354PaceMs=0,g_camp354Small=0;
+static unsigned long long g_camp354MaxFp=0,g_camp354MinAvail=~0ULL;
+static bool camp354World(const GfxImage*im){if(!im||!im->name||im->category!=3)return false;if(!(im->semantic==2||im->semantic==5||im->semantic==8||(im->semantic>=12&&im->semantic<=28)))return false;if(Image_IsCodeImage(im->track))return false;static const char*deny[]={"hud_","menu","loadscreen","preview_","ui_","font","$"};for(auto p:deny)if(!strncmp(im->name,p,strlen(p)))return false;return true;}
+static bool camp354Pressure(){static thread_local unsigned long long fp=0,av=9999;static thread_local int64_t last=-1000;int64_t now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();if(now-last>=250){last=now;IOS_Camp354MemMB(&fp,&av);if(fp>g_camp354MaxFp)g_camp354MaxFp=fp;if(av<g_camp354MinAvail)g_camp354MinAvail=av;}return fp>1500||av<500;}
+static void camp354Pace(const GfxImage*im,int bytes){if(!camp354World(im)){g_camp354Excluded++;return;}static thread_local size_t acc=4u<<20;acc+=bytes>0?size_t(bytes):0;if(acc<(4u<<20))return;acc=0;if(!camp354Pressure())return;g_camp354Paced++;for(int i=0;i<3&&camp354Pressure();i++){malloc_zone_pressure_relief(nullptr,64u<<20);usleep(10*1000);g_camp354Sleeps++;g_camp354PaceMs+=10;}}
+extern "C" void Camp354Counts(unsigned*o,unsigned long long*m){o[0]=g_camp354Paced;o[1]=g_camp354Excluded;o[2]=g_camp354Sleeps;o[3]=g_camp354PaceMs;o[4]=g_camp354Small;m[0]=g_camp354MaxFp;m[1]=g_camp354MinAvail==~0ULL?0:g_camp354MinAvail;}
 static void flushImages(KbzBuildCtx &ctx)
 {
 #if defined(__APPLE__)
@@ -475,15 +486,14 @@ static void flushImages(KbzBuildCtx &ctx)
             }
             DB_LoadedExternalData(pending.externalDataSize);
         }
-        Image_Kbz_LockImageLoad(true);
-        Sys_KbzHoldDeviceLock(true);
         for (size_t i = 0; i < ctx.pendingFiles.size(); ++i) {
-            void *iosPool = IOS_PoolPush(); /*MEMFIX drain per texture create*/
+            camp354Pace(ctx.pendingFiles[i].file.image,ctx.pendingFiles[i].externalDataSize);
+            Image_Kbz_LockImageLoad(true); Sys_KbzHoldDeviceLock(true);
+            void *iosPool = IOS_PoolPush();
             Image_Kbz_CreateFromFileData(&ctx.pendingFiles[i].file);
             IOS_PoolPop(iosPool);
+            Sys_KbzHoldDeviceLock(false); Image_Kbz_LockImageLoad(false);
         }
-        Sys_KbzHoldDeviceLock(false);
-        Image_Kbz_LockImageLoad(false);
         ctx.pendingFiles.clear();
         ctx.pendingFileBytes = 0;
     }
@@ -530,8 +540,10 @@ static bool queueFileImage(GfxImage *image, KbzBuildCtx &ctx)
     ctx.pendingFileBytes += externalDataSize > 0 ? size_t(externalDataSize)
                                                  : (kFileBatchBytes + 1);
     const bool behindMenu = loadingBehindMenu();
-    if (ctx.pendingFileBytes >= (behindMenu ? kBackgroundBatchBytes : kFileBatchBytes)
-        || ctx.pendingFiles.size() >= (behindMenu ? kBackgroundBatchImages : kFileBatchImages))
+    const bool small354 = behindMenu || (camp354World(image) && camp354Pressure());
+    if(small354&&!behindMenu)g_camp354Small++;
+    if (ctx.pendingFileBytes >= (small354 ? kBackgroundBatchBytes : kFileBatchBytes)
+        || ctx.pendingFiles.size() >= (small354 ? kBackgroundBatchImages : kFileBatchImages))
         flushImages(ctx);
     return true;
 }

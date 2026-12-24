@@ -24,6 +24,7 @@
 //   the Run button itself is held by another finger.
 #include "ios_touch.h"
 #include "ios_diag.h"
+#include <atomic> //354 USE edge queue
 #include <stdio.h> // fix-17: printf/fflush for the RUN diagnostic
 #include <math.h>
 #include <string.h>
@@ -224,26 +225,30 @@ extern "C" int IOS_KnifeHeld(void) { return s_buttonKnifeHeld; }
 // threshold is a HOLD (use) and reports held while the finger stays
 // down. The engine's interact needs the button held to complete, so a
 // one-frame pulse only reloads.
-/*USEFIX Moon mask: report X held immediately on press (old 300ms delay +
-  one-caller tap pulse could miss prompt/frame), keep minimum 150ms window
-  so press+release between frames still reaches engine. Non-consuming:
-  every XInput poll in window sees held. Reload AIM untoggle on press.*/
+/*use354 edge-preserving USE: queue physical edges, replay one/frame.
+Presented down >=150ms guards Moon/doors, up >=17ms separates repeats.
+Hold queues no chatter, drag350 untouched, AIM untoggle physical press.*/
 #define IOS_USE_MIN_MS 150
-static unsigned int s_usePressStartMs = 0;
-extern "C" void IOS_SetButtonUse(int held) {
-    held = held ? 1 : 0;
-    if (held == s_buttonUseHeld) return;
-    s_buttonUseHeld = held;
-    unsigned now = Sys_Milliseconds();
-    if (held) { s_usePressStartMs = now; IOS_AimUntoggle("reload"); }
-    printf("verdict: item=31 name=use-interact result=ARMED evidence=event=%s heldMs=%u atMs=%u immediate=1 minMs=%d build=USEFIX\n",
-           held ? "press" : "release", held ? 0 : now - s_usePressStartMs, now, IOS_USE_MIN_MS);
-    fflush(stdout);
-}
-extern "C" int IOS_UseHeld(void) {
-    if (s_buttonUseHeld) return 1;
-    return (s_usePressStartMs && Sys_Milliseconds() - s_usePressStartMs < IOS_USE_MIN_MS) ? 1 : 0;
-}
+#define IOS_USE354_MIN_UP_MS 17
+#define IOS_USE354_MAX_PENDING 8
+static unsigned int s_usePressStartMs=0;
+static std::atomic<unsigned> s_usePending354{0},s_useOverflow354{0};
+static std::atomic<int> s_useReplay354{0};
+static unsigned s_useReplaySinceMs=0,s_usePresentedPresses354=0,s_usePresentedReleases354=0;
+static int s_useReplayStamped354=0;
+extern "C" void IOS_SetButtonUse(int held){held=held?1:0;if(held==s_buttonUseHeld)return;s_buttonUseHeld=held;unsigned now=Sys_Milliseconds();if(held){s_usePressStartMs=now;IOS_AimUntoggle("reload");}
+ unsigned pending=s_usePending354.load(std::memory_order_acquire);
+ while(pending>=IOS_USE354_MAX_PENDING&&!s_usePending354.compare_exchange_weak(pending,pending-2,std::memory_order_acq_rel,std::memory_order_acquire)){}
+ if(pending>=IOS_USE354_MAX_PENDING)s_useOverflow354.fetch_add(1,std::memory_order_relaxed);
+ pending=s_usePending354.fetch_add(1,std::memory_order_acq_rel)+1;
+ printf("verdict: item=354 name=use354 result=ARMED evidence=event=physical-%s heldMs=%u pending=%u replay=%d overflow=%u minDownMs=150 minUpMs=17 build=354\n",held?"press":"release",held?0:now-s_usePressStartMs,pending,s_useReplay354.load(),s_useOverflow354.load());fflush(stdout);}
+extern "C" void IOS_Use354Advance(void){if(!s_usePending354.load(std::memory_order_acquire))return;unsigned now=Sys_Milliseconds();int replay=s_useReplay354.load();unsigned age=s_useReplayStamped354?now-s_useReplaySinceMs:0;
+ if(s_useReplayStamped354&&replay&&age<IOS_USE_MIN_MS)return;if(s_useReplayStamped354&&!replay&&age<IOS_USE354_MIN_UP_MS)return;
+ unsigned pending=s_usePending354.fetch_sub(1,std::memory_order_acq_rel)-1;s_useReplay354.store(!replay,std::memory_order_release);s_useReplaySinceMs=now;s_useReplayStamped354=1;
+ if(!replay)++s_usePresentedPresses354;else ++s_usePresentedReleases354;
+ printf("verdict: item=354 name=use354 result=ARMED evidence=event=presented-%s ageMs=%u pendingAfter=%u physical=%d presses=%u releases=%u overflow=%u build=354\n",!replay?"press":"release",age,pending,s_buttonUseHeld,s_usePresentedPresses354,s_usePresentedReleases354,s_useOverflow354.load());fflush(stdout);}
+extern "C" void Use354Counts(unsigned*o){o[0]=s_usePresentedPresses354;o[1]=s_usePresentedReleases354;o[2]=s_usePending354.load();o[3]=s_useOverflow354.load();o[4]=(unsigned)s_buttonUseHeld;o[5]=(unsigned)s_useReplay354.load();}
+extern "C" int IOS_UseHeld(void){return s_useReplay354.load(std::memory_order_acquire);}
 // Run zone: the Run button's frame (set by ios_main.mm). While the move
 // finger is inside it, sprint is held. 1 = the move finger is in the zone.
 // (Declared here, above IOS_SetButtonRun — fix-17c: its diagnostic printf

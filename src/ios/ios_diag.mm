@@ -83,6 +83,7 @@ extern "C" void Hud345PaintCounts(unsigned*); //345
 extern "C" void Cc345Counts(unsigned*); //345
 extern "C" void Save350Counts(unsigned*); //350
 extern "C" void Hud350WeaponInfo(unsigned*,float*); //350 fields only
+extern "C" void Hud354EventSnapshot(char*,int);extern "C" void Use354Counts(unsigned*);extern "C" void Camp354Counts(unsigned*,unsigned long long*);
 extern "C" void Metal_Lag345Counts(unsigned*); //345
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
@@ -414,6 +415,7 @@ extern "C" unsigned long long IOS_RamCapCleanNow(const char *phase) {
     (void)phase;
     return RamCapFootprintMB();
 }
+extern "C" void IOS_Camp354MemMB(unsigned long long*fp,unsigned long long*av){*fp=RamCapFootprintMB();*av=(unsigned long long)os_proc_available_memory()>>20;}
 extern "C" void IOS_RamCapGateCompile(const char *phase) { (void)phase; }
 extern "C" void IOS_RamCapStart(void) {
     static std::atomic<bool> started{false};
@@ -1235,6 +1237,10 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(337, "log346", "ARMED", "systems=10 a=paint103Delta b=paint104Delta c=paint120Delta d=paint122Delta e=paintTotalDelta f=gatedDelta g=lagEffDelta h=rebasesDelta i=snapshotRemoved j=summaryCount summary10sCheap=1 build=346");
         IOS_Verdict(342, "save350", "ARMED", "hamza349SaveButtonEndedGameVideo56=1 causeProvenSaveWriteThenPlainDisconnectHostQuitEndGame=1 bypassArmedOnlyAfterDiskWriteOneDisconnectFrontend=1 realHostQuitStillEndsForGuests=1 soloCampaignUnchanged=1 overwriteBlockedEndGameOrDeadGoodSaveKept=1 guardCc345Lag345Fullscreen342FovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAimThumb238=1 mem347UndoneKept=1 censusRemoved=1 qualityCut=0 build=350");
         IOS_Verdict(353, "build353", "ARMED", "base334Working=1 plusProvenSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336Cfg338Adopt338LockCine337LightAimPace327Zombie261=1 stackedLogging347_349_351_352Dropped=1 mem347Absent=1 hud344ForceAbsent=1 censusRemoved=1 qualityCut=0 build=353");
+        IOS_Verdict(354, "use354", "ARMED", "physicalEdgesQueuedReplayOneFrame=1 presentedDown150Up17=1 holdMoonDoorDrag350Guarded=1 build=354");
+        IOS_Verdict(355, "hud354", "ARMED", "eventLatch103_104_120_122FirstCallPassFailDynDvarCBitsExpRestoreDelta=1 storedOnlyNoExtraEval=1 build=354");
+        IOS_Verdict(356, "camp354", "ARMED", "paceDeferredWorldUploadsFp1500Avail500=1 menuHudLoadscreenPreviewNeverPaced=1 neverSkipQualityCut0=1 mem347Absent=1 build=354");
+        IOS_Verdict(357, "log354", "ARMED", "systems=10 a=usePress b=useRelease c=usePending d=useOverflow e=hudGate f=campPaced g=campExcluded h=campPaceMs i=maxFp j=minAvail summary10sCheap=1 guardSave350Cc345Lag345Duo342FovMonkey343Pinpoint339Convert336LightAimPace327Zombie261=1 build=354");
         IOS_Verdict(335, "log345", "ARMED", "systems=10 a=resignSrc b=activeSrc c=bgSrc d=fgSrc e=gated f=lagRaw g=lagBase h=lagEff i=rebases j=paintCounts summary10sCheap=1 guardFullscreen342HudFovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAim=1 censusRemoved=1 qualityCut=0 build=345");
         IOS_Verdict(331, "log344", "ARMED", "systems=10 a=hudForce b=hudFound c=hudMissing d=dynBefore e=dynAfter f=menuRect g=itemBoundsAlpha h=showWeapon i=hideWeapon j=fullscreenBoundsGuard summary10sCheap=1 guard342sdk343fovMonkey341trap340hud339pinpoint337lockCine336convertLightAimPaceZombie261=1 censusRemoved=1 qualityCut=0 build=344");
         IOS_Verdict(328, "monkey343", "ARMED", "daveNoMonkeyButton=1 holdWeaponSwapLbTactExisted=1 labelHoldMonkey=1 tapSwapGuarded=1 build=343");
@@ -1771,10 +1777,13 @@ void IOS_DiagTick(void) {
           { unsigned sv350[12]={0}; Save350Counts(sv350);
             unsigned wi350[3]={0}; float wa350[2]={0,0}; Hud350WeaponInfo(wi350,wa350);
             const char *map350=Dvar_FindVar("mapname")?Dvar_GetString("mapname"):"?";
-            IOS_DiagNote("log350: saveClick=%u requestOk=%u requestFail=%u diskWrite=%u overwriteBlocked=%u writeBlocked=%u bypassArm=%u bypassUsed=%u hostEndGame=%u endGameSent=%u continueClick=%u disconnectAfterSave=%u weaponinfoZombie present=%u items=%u dyn=%u foreAlpha=%.3f itemAlphaMax=%.3f map=%s footprintMB=%llu availMB=%llu lagEff=%u presentFps=%.1f summary=%u build=353",
+            IOS_DiagNote("log350: saveClick=%u requestOk=%u requestFail=%u diskWrite=%u overwriteBlocked=%u writeBlocked=%u bypassArm=%u bypassUsed=%u hostEndGame=%u endGameSent=%u continueClick=%u disconnectAfterSave=%u weaponinfoZombie present=%u items=%u dyn=%u foreAlpha=%.3f itemAlphaMax=%.3f map=%s footprintMB=%llu availMB=%llu lagEff=%u presentFps=%.1f summary=%u build=354",
               sv350[0],sv350[1],sv350[2],sv350[3],sv350[4],sv350[9],sv350[5],sv350[6],sv350[7],sv350[11],sv350[8],sv350[10],
               wi350[0],wi350[1],wi350[2],wa350[0],wa350[1],map350?map350:"?",
-              (unsigned long long)footprintMB,(unsigned long long)availMB,lg345[2],presentFps,sum346); } }
+              (unsigned long long)footprintMB,(unsigned long long)availMB,lg345[2],presentFps,sum346);
+            { char eb354[2048];Hud354EventSnapshot(eb354,(int)sizeof(eb354));IOS_DiagNote("%s",eb354);
+              unsigned u354[6]={0};Use354Counts(u354);unsigned c354[5]={0};unsigned long long m354[2]={0};Camp354Counts(c354,m354);
+              IOS_DiagNote("log354: usePress=%u useRelease=%u usePending=%u useOverflow=%u usePhysical=%u useReplay=%u campPaced=%u campExcluded=%u campSleeps=%u campPaceMs=%u campSmall=%u maxFp=%llu minAvail=%llu hudGateInHud354event=1 build=354",u354[0],u354[1],u354[2],u354[3],u354[4],u354[5],c354[0],c354[1],c354[2],c354[3],c354[4],m354[0],m354[1]); } } }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.
