@@ -980,6 +980,28 @@ extern "C" void Hud350WeaponInfo(unsigned*out,float*alpha){
  float mx=-9; for(int i=0;i<m->itemCount&&m->items;i++){itemDef_s*it=m->items[i];
   if(it&&it->window.foreColor[3]>mx)mx=it->window.foreColor[3];}
  alpha[1]=mx==-9?0:mx; }
+//351 hud351 logging only: weapon/ammo/offhand state beside gate log.
+//Stored predicted state only, no expression eval, no behaviour change.
+extern "C" void Hud351WeaponSnapshot(char*buf,int n){
+ if(!buf||n<128)return; cg_s*cg=CG_GetLocalClientGlobals(0);
+ if(!cg){snprintf(buf,n,"hud351weapon: cg=0 build=351");return;}
+ playerState_s*ps=&cg->predictedPlayerState;
+ int held=0,pools=0,clips=0;
+ for(int i=0;i<15;i++){ if(ps->heldWeapons[i].weapon)held++;
+  if(ps->ammoNotInClip[i].count)pools++; if(ps->ammoInClip[i].count)clips++; }
+ snprintf(buf,n,
+  "hud351weapon: weapon=%u weaponSelect=%u stowed=%u melee=%u offHandIndex=%d offhandPrim=%d offhandSec=%d clip=%d reserve=%d held=%d poolsNZ=%d clipsNZ=%d weaponstate=%d drawHud=%d ammoFadeAge=%d offhandFadeAge=%d hudTime=%d cgTime=%d uiVisFlags=%d otherFlags=%d health=%d loggingOnly=1 build=351",
+  (unsigned)ps->weapon,(unsigned)cg->weaponSelect,(unsigned)ps->stowedWeapon,
+  (unsigned)ps->meleeWeapon,ps->offHandIndex,(int)ps->offhandPrimary,
+  (int)ps->offhandSecondary,
+  ps->weapon?BG_GetAmmoInClip(ps,ps->weapon):-1,
+  ps->weapon?BG_GetTotalAmmoReserve(ps,ps->weapon):-1,
+  held,pools,clips,(int)ps->weaponstate,cg->drawHud,
+  cg->ammoFadeTime?cg->hudTime-cg->ammoFadeTime:-1,
+  cg->offhandFadeTime?cg->hudTime-cg->offhandFadeTime:-1,
+  cg->hudTime,cg->time,
+  cg->bgs.clientinfo[cg->clientNum].clientUIVisibilityFlags,
+  ps->otherFlags,cg->health); }
 //346 crash346: hud345 snapshot logging REMOVED exactly. Hamza 345 logs
 //launch08:13:36 crash08:14:04 SIGSEGV fault0x4fd Hud345Snapshot->
 //Menu_IsVisible->EvaluateExpression->GetFlashbanged from IOS_DiagTick.

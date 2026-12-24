@@ -121,6 +121,44 @@ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item); 
 #ifdef KISAK_MP
 bool UI_IsHiddenBotSettingsHighlight(int contextIndex, const itemDef_s *item);   // ui_custom_bots_mp.cpp
 #endif
+//351 hud351 logging only: per-item gate discriminator for ammo/grenade
+//ownerDraw 103 frag 104 smoke 120 clip 122 stock. Hamza350 fresh vs
+//Continue: menu/flags/alpha/bounds identical, paint ids frozen after
+//Continue, points paint. Record ONLY results Item_IsVisible already
+//computes (no extra expression eval, hud345 crash rule); snapshot
+//reads stored counters/fields from diag tick, never evaluates.
+struct Hud351Gate{unsigned calls,pass,failDyn,failDvarC,failBits,failExp;
+ int lastResult; int dynFlags; int dvarFlags; int ownerDrawFlags;
+ unsigned long long showBits,hideBits,visBits; int expPresent; int expResult;
+ char name[48]; char parent[48];};
+static Hud351Gate g_hud351[4];
+static int Hud351Idx(int od){return od==103?0:od==104?1:od==120?2:od==122?3:-1;}
+static void Hud351Note(itemDef_s*item,int localClientNum,int result,int fail){
+ int i=Hud351Idx(item->window.ownerDraw); if(i<0)return; Hud351Gate&g=g_hud351[i];
+ g.calls++; if(result)g.pass++;
+ else if(fail==1)g.failDyn++; else if(fail==2)g.failDvarC++;
+ else if(fail==3)g.failBits++; else if(fail==4)g.failExp++;
+ g.lastResult=result; g.dynFlags=item->window.dynamicFlags[0];
+ g.dvarFlags=item->dvarFlags; g.ownerDrawFlags=item->window.ownerDrawFlags;
+ g.showBits=(unsigned long long)item->showBits;
+ g.hideBits=(unsigned long long)item->hideBits;
+ g.visBits=(unsigned long long)sharedUiInfo.visibilityBits[localClientNum];
+ g.expPresent=item->visibleExp.filename?1:0;
+ if(fail==4)g.expResult=0; else if(result&&g.expPresent)g.expResult=1;
+ snprintf(g.name,sizeof(g.name),"%s",item->window.name?item->window.name:"?");
+ snprintf(g.parent,sizeof(g.parent),"%s",
+  item->parent&&item->parent->window.name?item->parent->window.name:"?");}
+extern "C" void Hud351GateSnapshot(char*buf,int n){
+ if(!buf||n<128)return; const int ids[4]={103,104,120,122};
+ int off=snprintf(buf,n,"hud351:");
+ for(int i=0;i<4&&off<n;i++){Hud351Gate&g=g_hud351[i];
+  off+=snprintf(buf+off,n-off,
+   " id%d[%s/%s calls=%u pass=%u failDyn=%u failDvarC=%u failBits=%u failExp=%u last=%d dyn=0x%x dvarFlags=0x%x odFlags=0x%x show=0x%llx hide=0x%llx vis=0x%llx exp=%d expRes=%d]",
+   ids[i],g.name[0]?g.name:"?",g.parent[0]?g.parent:"?",g.calls,g.pass,
+   g.failDyn,g.failDvarC,g.failBits,g.failExp,g.lastResult,g.dynFlags,
+   g.dvarFlags,g.ownerDrawFlags,g.showBits,g.hideBits,g.visBits,
+   g.expPresent,g.expResult);}
+ snprintf(buf+off,n-off," loggingOnly=1 noExtraEval=1 build=351");}
 int __cdecl Item_IsVisible(int localClientNum, int contextIndex, itemDef_s *item)
 {
 #ifdef KISAK_NX
@@ -134,20 +172,20 @@ int __cdecl Item_IsVisible(int localClientNum, int contextIndex, itemDef_s *item
     }
 #endif
     if ( !Window_IsVisible(contextIndex, &item->window) )
-        return 0;
+        { Hud351Note(item,localClientNum,0,1); return 0; } //351
 #ifdef KISAK_NX
     if (UI_NX_IsHiddenClassFooter(contextIndex, item))
         return 0;
 #endif
     if ( (item->dvarFlags & 0xC) != 0 && !Item_EnableShowViaDvar(item, 4) )
-        return 0;
+        { Hud351Note(item,localClientNum,0,2); return 0; } //351
     if ((sharedUiInfo.visibilityBits[localClientNum] & LODWORD(item->showBits)) != LODWORD(item->showBits)
         || __PAIR64__(
             LODWORD(sharedUiInfo.visibilityBits[localClientNum]) | LODWORD(item->hideBits),
             HIDWORD(sharedUiInfo.visibilityBits[localClientNum]) & HIDWORD(item->showBits)) != *(unsigned __int64 *)((char *)&item->showBits + 4)
         || (HIDWORD(sharedUiInfo.visibilityBits[localClientNum]) | HIDWORD(item->hideBits)) != HIDWORD(item->hideBits))
     {
-        return 0;
+        Hud351Note(item,localClientNum,0,3); return 0; //351
     }
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
     if (UI_SplitScreenIsHiddenLayer(contextIndex, item)) return 0;
@@ -159,7 +197,8 @@ int __cdecl Item_IsVisible(int localClientNum, int contextIndex, itemDef_s *item
         return 0;
 #endif
     if ( !item->visibleExp.filename || IsExpressionTrue(localClientNum, item, &item->visibleExp) )
-        return 1;
+        { Hud351Note(item,localClientNum,1,0); return 1; } //351
+    Hud351Note(item,localClientNum,0,4); //351 exp false, already evaluated
 #ifdef KISAK_NX
     // Once per item with an action: hidden by its 'visible when'. Console-style
     // menus pair each button with a grey copy shown when the condition fails,
