@@ -374,6 +374,14 @@ int __cdecl G_GetTime();
 // True when the host's Quit should end the Zombies match instead (see g_main_mp.cpp).
 bool G_RequestZombiesEndGame_SP();
 bool G_ZombiesHostQuitEnded_SP();
+// save350: explicit SAVE AND QUIT disconnect bypass. Armed only after a
+// successful zombie_save.bin disk write; consumed by the one disconnect
+// that follows so it goes to the frontend instead of host-quit end_game.
+void G_ZombiesSaveQuitBypassArm_SP();
+bool G_ZombiesSaveQuitBypassConsume_SP();
+bool G_ZombiesEndGameActive_SP(); // end_game requested or already sent
+extern "C" void Save350Note(int stage);
+extern "C" void Save350Counts(unsigned *out); // 12 cheap counters
 #endif
 void __cdecl G_RegisterConnectPaths();
 bool __cdecl G_OnlyConnectingPaths();

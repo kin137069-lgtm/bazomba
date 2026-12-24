@@ -91,10 +91,44 @@
 // CL_Disconnect_f) and sent here, between script frames on the server thread.
 static std::atomic<bool> g_zombiesEndGameRequested;
 static std::atomic<bool> g_zombiesEndGameSent;
+// save350/log350 cheap counters: 0 saveClick 1 requestOk 2 requestFail
+// 3 diskWrite 4 overwriteBlocked 5 bypassArm 6 bypassUsed 7 hostEndGame
+// 8 continueClick 9 writeBlocked 10 disconnectAfterSave 11 endGameSent
+static std::atomic<unsigned> g_save350[12];
+static std::atomic<bool> g_save350Bypass;
+extern "C" void Save350Note(int stage)
+{
+    if (stage >= 0 && stage < 12)
+        g_save350[stage].fetch_add(1, std::memory_order_relaxed);
+}
+extern "C" void Save350Counts(unsigned *out)
+{
+    if (!out) return;
+    for (int i = 0; i < 12; ++i)
+        out[i] = g_save350[i].load(std::memory_order_relaxed);
+}
+void G_ZombiesSaveQuitBypassArm_SP()
+{
+    g_save350Bypass.store(true, std::memory_order_relaxed);
+    Save350Note(5);
+}
+bool G_ZombiesSaveQuitBypassConsume_SP()
+{
+    if (!g_save350Bypass.exchange(false, std::memory_order_relaxed))
+        return false;
+    Save350Note(6);
+    return true;
+}
+bool G_ZombiesEndGameActive_SP()
+{
+    return g_zombiesEndGameSent.load(std::memory_order_relaxed) ||
+           g_zombiesEndGameRequested.load(std::memory_order_relaxed);
+}
 bool G_RequestZombiesEndGame_SP()
 {
     if (g_zombiesEndGameSent.load() || g_zombiesEndGameRequested.exchange(true))
         return false;   // a second Quit while it ends: disconnect as usual
+    Save350Note(7); // log350 hostEndGame count (real host Quit only)
     return true;
 }
 // The game-over the host's Quit started has played: no map restart after it.
@@ -107,6 +141,7 @@ static void G_ZombiesEndGameFrame_SP()
     if (!g_zombiesEndGameRequested.exchange(false))
         return;
     g_zombiesEndGameSent.store(true);
+    Save350Note(11); // log350 end_game actually sent
     const unsigned int name = SL_GetString((char *)"end_game", 0, SCRIPTINSTANCE_SERVER);
     Com_Printf(15, "Zombies: host quit, ending the game for every player\n");
     Scr_NotifyLevel(SCRIPTINSTANCE_SERVER, name);
@@ -901,6 +936,7 @@ void __cdecl    G_InitGame(int levelTime, int randomSeed, int restart, int regis
     G_CheckpointInit_SP();
     g_zombiesEndGameRequested.store(false);
     g_zombiesEndGameSent.store(false);
+    g_save350Bypass.store(false, std::memory_order_relaxed); // save350: no stale bypass into a new map
 #endif
     if ( !Dvar_GetBool("sv_cheats") && !restart )
         Dvar_SetCheatState();

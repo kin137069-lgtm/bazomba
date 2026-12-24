@@ -969,6 +969,17 @@ extern "C" void Hud342Snapshot(char*buf,int n){
    m->window.rectClient.x,m->window.rectClient.y,m->window.rectClient.w,m->window.rectClient.h,m->window.foreColor[3],
    m->window.dynamicFlags[0],m->window.staticFlags,m->itemCount,vis,mnA==9?0:mnA,mxA,x0==1e9?0:x0,y0==1e9?0:y0,x1,y1,m->fadeClamp,m->fadeAmount); }
  snprintf(buf+off,n-off," loggingOnly=1 build=345"); }
+//350 log350 logging only: weaponinfo_zombie present/items/alpha read
+//from stored menu fields only. No Menu_IsVisible, no expression
+//evaluation (hud345 crash346 lesson), no behaviour change.
+extern "C" void Hud350WeaponInfo(unsigned*out,float*alpha){
+ if(!out||!alpha)return; out[0]=0;out[1]=0;out[2]=0;alpha[0]=0;alpha[1]=0;
+ menuDef_t*m=Menus_FindByName(&cgDC[0],"weaponinfo_zombie");
+ if(!m)return; out[0]=1; out[1]=(unsigned)(m->itemCount>0?m->itemCount:0);
+ out[2]=(unsigned)m->window.dynamicFlags[0]; alpha[0]=m->window.foreColor[3];
+ float mx=-9; for(int i=0;i<m->itemCount&&m->items;i++){itemDef_s*it=m->items[i];
+  if(it&&it->window.foreColor[3]>mx)mx=it->window.foreColor[3];}
+ alpha[1]=mx==-9?0:mx; }
 //346 crash346: hud345 snapshot logging REMOVED exactly. Hamza 345 logs
 //launch08:13:36 crash08:14:04 SIGSEGV fault0x4fd Hud345Snapshot->
 //Menu_IsVisible->EvaluateExpression->GetFlashbanged from IOS_DiagTick.

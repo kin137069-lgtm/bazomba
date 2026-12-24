@@ -118,6 +118,18 @@ std::vector<std::uint8_t> zombieContinueImage; bool zombieSaveQuitPending=false;
 std::vector<std::uint8_t> zombiePendingImage; char zombiePendingMap[64]={};
 void ZombieSaveWriteMain215(){
     if(zombiePendingImage.empty())return;
+    // save350: never overwrite a good save with game-over/dead state
+    // (second SAVE AND QUIT press after end_game polluted the save and
+    // Continue loaded straight into GAME OVER). Skip the write; a
+    // pending save-quit still disconnects plainly, no bypass armed
+    // because no successful write happened.
+    if(G_ZombiesEndGameActive_SP()||(g_entities[0].client&&g_entities[0].health<=0)){
+        Save350Note(9); Save350Note(4);
+        Com_Printf(15,"verdict: item=342 name=save350 result=ARMED evidence=stage=overwriteBlockedAtWrite endGameActive=%d health=%d goodSaveKept=1 build=350\n",G_ZombiesEndGameActive_SP()?1:0,g_entities[0].health);
+        zombiePendingImage.clear();
+        if(zombieSaveQuitPending){zombieSaveQuitPending=false;Cbuf_AddText(0,"disconnect\n");}
+        return;
+    }
     auto save270T0=std::chrono::steady_clock::now(); // save270 timing only
     int h=FS_FOpenFileWrite((char*)"saves/zombie_save.bin"); if(!h){zombiePendingImage.clear();return;}
     char hdr[80]; int n=snprintf(hdr,sizeof(hdr),"BZOMBIE1 %s\n",zombiePendingMap);
@@ -131,7 +143,12 @@ void ZombieSaveWriteMain215(){
       Save270Max(s_save270ZombieWriteMaxUs,us);
       s_save270LastWriteMs.store(Save270NowMs(),std::memory_order_relaxed); }
     zombiePendingImage.clear();
-    if(zombieSaveQuitPending){zombieSaveQuitPending=false;Cbuf_AddText(0,"disconnect\n");}
+    Save350Note(3); // log350 diskWrite
+    if(zombieSaveQuitPending){zombieSaveQuitPending=false;
+        // save350: arm the one-disconnect bypass only now, after the
+        // successful disk write above, then disconnect to frontend.
+        G_ZombiesSaveQuitBypassArm_SP(); Save350Note(10);
+        Cbuf_AddText(0,"disconnect\n");}
 }
 void ZombieSaveWriteDisk214(const std::vector<std::uint8_t>& image){
     zombiePendingImage=image; snprintf(zombiePendingMap,sizeof(zombiePendingMap),"%s",Dvar_GetString("mapname"));
@@ -400,6 +417,7 @@ void ManualSaveCheckpoint_SP(){
     if(G_CheckpointRequest_SP("manual",true)<0)Com_Printf(15,"Checkpoint save unavailable in the current state.\n");
 }
 void ZombieContinue214(){
+    Save350Note(8); // log350 continueClick
     std::vector<std::uint8_t> img; char m[64];
     Com_Printf(15,"verdict: item=180 name=zombie258 result=ARMED evidence=stage=continueClick build=258\n");
     if(!ZombieSaveReadDisk214(img,m,sizeof(m))){Com_Printf(15,"verdict: item=180 name=zombie258 result=FAIL evidence=stage=continueClick noSaveSlot=1 build=258\n");return;}
@@ -410,11 +428,22 @@ void ZombieContinue214(){
     Com_Printf(15,"verdict: item=180 name=zombie258 result=ARMED evidence=stage=continueMapLoad map=%s bytes=%u loadingScreen=map build=258\n",m,(unsigned)img.size());
 }
 void ZombieSaveQuit258(){
+    Save350Note(0); // log350 saveClick
     Com_Printf(15,"verdict: item=180 name=zombie258 result=ARMED evidence=stage=saveQuitClick map=%s build=258\n",Dvar_GetString("mapname"));
+    // save350: refuse a save overwrite once end_game is active or the
+    // player is dead/game-over; the previous good save stays intact.
+    // Still leave to the frontend with a plain disconnect (no write,
+    // no bypass: a real host quit here keeps its guest behaviour).
+    if(G_ZombiesEndGameActive_SP()||(g_entities[0].client&&g_entities[0].health<=0)){
+        Save350Note(4);
+        Com_Printf(15,"verdict: item=342 name=save350 result=ARMED evidence=stage=overwriteBlockedAtClick endGameActive=%d health=%d goodSaveKept=1 build=350\n",G_ZombiesEndGameActive_SP()?1:0,g_entities[0].health);
+        Cbuf_AddText(0,"disconnect\n"); return;
+    }
     Com_SyncThreads(); if(!com_sv_running->current.enabled||!zombiemode->current.enabled){Com_Printf(15,"verdict: item=180 name=zombie258 result=FAIL evidence=stage=saveQuitClick notInZombieGame=1 build=258\n");return;}
     zombieSaveQuitPending=true; zombieSaveQuitDeadline=static_cast<unsigned>(Sys_Milliseconds())+20000u;
     Com_Printf(15,"verdict: item=180 name=zombie258 result=ARMED evidence=stage=saveQuitRequested map=%s disconnectAfterDiskWrite=1 build=258\n",Dvar_GetString("mapname"));
-    if(G_CheckpointRequest_SP("manual",true)<0){zombieSaveQuitPending=false;Com_Printf(15,"verdict: item=180 name=zombie258 result=FAIL evidence=stage=saveQuitUnavailable notQuitting=1 build=258\n");}
+    if(G_CheckpointRequest_SP("manual",true)<0){zombieSaveQuitPending=false;Save350Note(2);Com_Printf(15,"verdict: item=180 name=zombie258 result=FAIL evidence=stage=saveQuitUnavailable notQuitting=1 build=258\n");}
+    else Save350Note(1); // log350 requestOk
 }
 void ManualLoadCheckpoint_SP(){
     Com_SyncThreads();if(!com_sv_running->current.enabled)return;

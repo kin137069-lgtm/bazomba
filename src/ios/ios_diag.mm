@@ -84,6 +84,8 @@ extern "C" void Hud347PaintCounts(unsigned*); //347
 extern "C" void Hud349PaintCounts(unsigned*); //349
 extern "C" void Hud349PaintSnapshot(char*,int); //349
 extern "C" void Cc345Counts(unsigned*); //345
+extern "C" void Save350Counts(unsigned*); //350
+extern "C" void Hud350WeaponInfo(unsigned*,float*); //350 fields only
 extern "C" void Metal_Lag345Counts(unsigned*); //345
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
@@ -1238,6 +1240,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(339, "log348", "ARMED", "systems=10 a=paintZombieDelta b=paintCampaignDelta c=paintZombieTotal d=paintCampaignTotal e=footprintMB f=availMB g=footprintDelta h=availDelta i=summaryCount j=mem347Undone summary10sCheap=1 build=348");
         IOS_Verdict(340, "paint349", "ARMED", "loggingOnly=1 fix=0 hamza348VideoPinkGoneAmmoStillMissing=1 paint103_104_120_122ZeroAsylumCuba368s=1 uiDispatchVsCgDispatchCuiFlag32Gate=1 everyOwnerDrawIdCountedTop10=1 noExpressionEval=1 guardCc345Lag345Fullscreen342FovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAimThumb238=1 censusRemoved=1 qualityCut=0 build=349");
         IOS_Verdict(341, "log349", "ARMED", "systems=10 a=uiPaintDelta b=cgPaintDelta c=uiUnique d=cgUnique e=texResidentMB f=texResidentDelta g=cat3MB h=menuBucketMB i=burstMBper10s j=summaryCount summary10sCheap=1 texResidencyCategoryBucketTop5=1 neverFreeMenuFrontendPreview=1 guardCc345Lag345Fullscreen342FovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAimThumb238=1 censusRemoved=1 qualityCut=0 build=349");
+        IOS_Verdict(342, "save350", "ARMED", "hamza349SaveButtonEndedGameVideo56=1 causeProvenSaveWriteThenPlainDisconnectHostQuitEndGame=1 bypassArmedOnlyAfterDiskWriteOneDisconnectFrontend=1 realHostQuitStillEndsForGuests=1 soloCampaignUnchanged=1 overwriteBlockedEndGameOrDeadGoodSaveKept=1 guardCc345Lag345Fullscreen342FovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAimThumb238=1 mem347UndoneKept=1 censusRemoved=1 qualityCut=0 build=350");
+        IOS_Verdict(343, "log350", "ARMED", "systems=10 a=saveStages b=bypassArmUsed c=hostEndGame d=overwriteBlocked e=continuePaintDelta10s f=weaponinfoZombiePresentItemsAlpha g=footprintAvailMap h=texBurstMB i=gatedLagEffDelta j=menuPresentFps summary10sCheap=1 noExpressionEval=1 neverFreeMenuFrontendPreview=1 paint349Tex349Kept=1 guardCc345Lag345Fullscreen342FovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAimThumb238=1 censusRemoved=1 qualityCut=0 build=350");
         IOS_Verdict(335, "log345", "ARMED", "systems=10 a=resignSrc b=activeSrc c=bgSrc d=fgSrc e=gated f=lagRaw g=lagBase h=lagEff i=rebases j=paintCounts summary10sCheap=1 guardFullscreen342HudFovMonkey343SaveContinueZombie261Pace327Pinpoint339LockCine337Convert336LightAim=1 censusRemoved=1 qualityCut=0 build=345");
         IOS_Verdict(331, "log344", "ARMED", "systems=10 a=hudForce b=hudFound c=hudMissing d=dynBefore e=dynAfter f=menuRect g=itemBoundsAlpha h=showWeapon i=hideWeapon j=fullscreenBoundsGuard summary10sCheap=1 guard342sdk343fovMonkey341trap340hud339pinpoint337lockCine336convertLightAimPaceZombie261=1 censusRemoved=1 qualityCut=0 build=344");
         IOS_Verdict(328, "monkey343", "ARMED", "daveNoMonkeyButton=1 holdWeaponSwapLbTactExisted=1 labelHoldMonkey=1 tapSwapGuarded=1 build=343");
@@ -1790,7 +1794,19 @@ void IOS_DiagTick(void) {
               ui349-pv349[0],cg349-pv349[1],pc349[4],pc349[5],tx349[0],tx349[0]-pvTx349,tx349[2],tx349[3],tx349[0]-pvTx349,sum346);
             pv349[0]=ui349; pv349[1]=cg349; pvTx349=tx349[0];
             char pb349[1024]; Hud349PaintSnapshot(pb349,(int)sizeof(pb349)); IOS_DiagNote("%s",pb349);
-            char tb349[1536]; IOS_Tex349Snapshot(tb349,(int)sizeof(tb349)); IOS_DiagNote("%s",tb349); } }
+            char tb349[1536]; IOS_Tex349Snapshot(tb349,(int)sizeof(tb349)); IOS_DiagNote("%s",tb349);
+            { unsigned sv350[12]={0}; Save350Counts(sv350);
+              unsigned wi350[3]={0}; float wa350[2]={0,0}; Hud350WeaponInfo(wi350,wa350);
+              static unsigned pv350[4]={0,0,0,0}; static long long pvTx350=0; static int init350=0;
+              unsigned paint350=ui349+cg349;
+              const char *map350=Dvar_FindVar("mapname")?Dvar_GetString("mapname"):"?";
+              IOS_DiagNote("log350: saveClick=%u requestOk=%u requestFail=%u diskWrite=%u overwriteBlocked=%u writeBlocked=%u bypassArm=%u bypassUsed=%u hostEndGame=%u endGameSent=%u continueClick=%u disconnectAfterSave=%u paintDelta10s=%u uiPaintDelta=%u cgPaintDelta=%u weaponinfoZombie present=%u items=%u dyn=%u foreAlpha=%.3f itemAlphaMax=%.3f map=%s footprintMB=%llu availMB=%llu texBurstMB=%lld gatedDelta=%u lagEff=%u lagEffDelta=%d presentFps=%.1f summary=%u build=350",
+                sv350[0],sv350[1],sv350[2],sv350[3],sv350[4],sv350[9],sv350[5],sv350[6],sv350[7],sv350[11],sv350[8],sv350[10],
+                init350?paint350-pv350[0]:0,init350?ui349-pv350[1]:0,init350?cg349-pv350[2]:0,
+                wi350[0],wi350[1],wi350[2],wa350[0],wa350[1],map350?map350:"?",
+                (unsigned long long)footprintMB,(unsigned long long)availMB,init350?tx349[0]-pvTx350:0,
+                cc345[7]-pv350[3],lg345[2],init350?(int)lg345[2]-(int)pv346[5]:0,presentFps,sum346);
+              pv350[0]=paint350;pv350[1]=ui349;pv350[2]=cg349;pv350[3]=cc345[7];pvTx350=tx349[0];init350=1; } } }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.

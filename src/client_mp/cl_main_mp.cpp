@@ -5084,6 +5084,14 @@ void __cdecl CL_PlayDemo_f()
 // Solo Zombies and the campaign keep the plain disconnect.
 static bool CL_ZombiesHostQuitEndsGame()
 {
+    // save350: SAVE AND QUIT already wrote zombie_save.bin; this one
+    // disconnect goes to the frontend, never host-quit end_game/GAME
+    // OVER. Real shared/host Quit (no bypass armed) still ends the
+    // game for guests; solo Quit and campaign are unchanged.
+    if (G_ZombiesSaveQuitBypassConsume_SP()) {
+        Com_Printf(15, "verdict: item=342 name=save350 result=ARMED evidence=stage=saveQuitDisconnectBypass frontend=1 endGame=0 build=350\n");
+        return false;
+    }
     if (!com_sv_running || !com_sv_running->current.enabled || sv.state != SS_GAME || Com_IsMenuLevel(nullptr))
         return false;
     if (!Dvar_GetBool("zombiemode") || Dvar_GetBool("zombietron"))
