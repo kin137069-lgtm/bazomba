@@ -1818,7 +1818,7 @@ void IOS_DiagTick(void) {
                 map350?map350:"?",(unsigned long long)footprintMB,(unsigned long long)availMB,
                 tx349[0],tx349[0]-pvTx349,tx349[2],tx349[3],
                 (unsigned long long)metalMB,(unsigned long long)internalCompressedMB,
-                presentFps,lowPower?1:0,thermal,cc345[7],lg345[2],sum346);
+                presentFps,[NSProcessInfo processInfo].lowPowerModeEnabled?1:0,(int)[NSProcessInfo processInfo].thermalState,cc345[7],lg345[2],sum346);
               IOS_DiagNote("log351: hudGateSnapshot=1 weaponSnapshot=1 campSnapshot=1 paint103=%u paint104=%u paint120=%u paint122=%u uiPaintDelta=%u cgPaintDelta=%u saveBypassUsed=%u hostEndGame=%u summary=%u build=351",
                 pc345[0],pc345[1],pc345[2],pc345[3],ui349-pv349[0],cg349-pv349[1],sv350[6],sv350[7],sum346); } } }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
