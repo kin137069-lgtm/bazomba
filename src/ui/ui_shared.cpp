@@ -9790,6 +9790,12 @@ void __cdecl Menu_PerformTransitionEffects(int localClientNum, UiContext *dc, me
     }
 }
 
+//355 hud355 paint/iteration counters weaponinfo_zombie only, stored only.
+static unsigned g_hud355[16]={0};static unsigned g_hud355Base[16]={0};static unsigned g_hud355Restore=0;
+static bool Hud355Menu(menuDef_t*m){return m&&m->window.name&&!I_stricmp(m->window.name,"weaponinfo_zombie");}
+static int Hud355Idx(int od){return od==103?0:od==104?1:od==120?2:od==122?3:-1;}
+extern "C" void Hud355MarkRestore(void){g_hud355Restore++;for(int i=0;i<16;i++)g_hud355Base[i]=g_hud355[i];}
+extern "C" void Hud355PaintSnapshot(char*buf,int n){if(!buf||n<128)return;snprintf(buf,n,"hud355paint: restoreCount=%u menuPaint=%u sinceRestoreMenuPaint=%u earlyShowOnly=%u earlyMenuInvisible=%u earlyAnyItem=%u reachedItems=%u fadeBreak=%u itemIter103=%u itemIter104=%u itemIter120=%u itemIter122=%u sinceRestoreIter=%u,%u,%u,%u itemPaint=%u,%u,%u,%u loggingOnly=1 storedOnlyNoExtraEval=1 build=355",g_hud355Restore,g_hud355[0],g_hud355[0]-g_hud355Base[0],g_hud355[1],g_hud355[2],g_hud355[3],g_hud355[4],g_hud355[5],g_hud355[6],g_hud355[7],g_hud355[8],g_hud355[9],g_hud355[6]-g_hud355Base[6],g_hud355[7]-g_hud355Base[7],g_hud355[8]-g_hud355Base[8],g_hud355[9]-g_hud355Base[9],g_hud355[10],g_hud355[11],g_hud355[12],g_hud355[13]);}
 char    Menu_Paint(
                 int localClientNum,
                 UiContext *dc,
@@ -9817,7 +9823,7 @@ char    Menu_Paint(
     //v23[0] = a1;
     //v23[1] = scrPlaceViewStacka;
     dummyDef.parent = menu;
-
+    const bool hud355 = Hud355Menu(menu); if (hud355) g_hud355[0]++;
     iassert(menu);
 
     if (menu->ui3dWindowId < 0)
@@ -9843,6 +9849,7 @@ char    Menu_Paint(
         && menu->window.name
         && I_stricmp(menu->window.name, ui_showMenuOnly->current.string))
     {
+        if (hud355) g_hud355[1]++;
         R_UI3DStack_Pop(windowIdStack.mStack);
         return 0;
     }
@@ -9851,6 +9858,7 @@ char    Menu_Paint(
         PROF_SCOPED("Menu_IsVisible");
         if (!Menu_IsVisible(localClientNum, dc, menu))
         {
+            if (hud355) g_hud355[2]++;
 #ifdef KISAK_NX
             NX_MenuNotPainted(dc, menu, s_nxMenuHiddenWhy);
 #endif
@@ -9872,6 +9880,7 @@ char    Menu_Paint(
         }
         if (menu->itemCount > 0 && !anyItemVisible)
         {
+            if (hud355) g_hud355[3]++;
 #ifdef KISAK_NX
             NX_MenuNotPainted(dc, menu, "no item visible (all static-hidden with alpha 0, none animating)");
 #endif
@@ -9955,10 +9964,11 @@ char    Menu_Paint(
             preview->window.rect.y = menu->window.rect.y;
         }
 #endif
+        if (hud355) g_hud355[4]++;
         for (ib = 0; ib < paintItemCount; ++ib)
         {
             if (menu->fadeTimeCounter == -3)
-                break;
+            { if (hud355) g_hud355[5]++; break; }
             itemDef_s *item;
 #ifdef KISAK_NX
             if (ib >= nativeItemCount)
@@ -9975,6 +9985,7 @@ char    Menu_Paint(
             else
 #endif
                 item = menu->items[ib];
+            if (hud355) { int hi = Hud355Idx(item->window.ownerDraw); if (hi >= 0) g_hud355[6+hi]++; }
 
             if ((Window_GetDynamicFlags(dc->contextIndex, &menu->window) & 0x82000) != 0)
             {
@@ -10526,6 +10537,7 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
     int savedregs; // [esp+A0h] [ebp+0h] BYREF
 
     parent = item->parent;
+    if (parent && Hud355Menu(parent)) { int hi = Hud355Idx(item->window.ownerDraw); if (hi >= 0) g_hud355[10+hi]++; }
     // ZOMCENSUS log-only, identical old/Metal (2026-12-12): decisive census
     // replacing COMPAREPROBE %120 sampling (phase-biased by type, foreColor
     // logged BEFORE forecolorAExp, transition vs settled timing). Every
