@@ -995,13 +995,13 @@ extern "C" void Hud351WeaponSnapshot(char*buf,int n){
   (unsigned)ps->meleeWeapon,ps->offHandIndex,(int)ps->offhandPrimary,
   (int)ps->offhandSecondary,
   ps->weapon?BG_GetAmmoInClip(ps,ps->weapon):-1,
-  ps->weapon?BG_GetTotalAmmoReserve(ps,ps->weapon):-1,
+  ps->ammoNotInClip[0].count+ps->ammoNotInClip[1].count+ps->ammoNotInClip[2].count+ps->ammoNotInClip[3].count,
   held,pools,clips,(int)ps->weaponstate,cg->drawHud,
   cg->ammoFadeTime?cg->hudTime-cg->ammoFadeTime:-1,
   cg->offhandFadeTime?cg->hudTime-cg->offhandFadeTime:-1,
   cg->hudTime,cg->time,
   cg->bgs.clientinfo[cg->clientNum].clientUIVisibilityFlags,
-  ps->otherFlags,cg->health); }
+  ps->otherFlags,ps->stats[0]); }
 //346 crash346: hud345 snapshot logging REMOVED exactly. Hamza 345 logs
 //launch08:13:36 crash08:14:04 SIGSEGV fault0x4fd Hud345Snapshot->
 //Menu_IsVisible->EvaluateExpression->GetFlashbanged from IOS_DiagTick.
