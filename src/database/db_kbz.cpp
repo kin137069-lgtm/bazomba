@@ -444,16 +444,20 @@ void DB_KbzAbortImageBatch()
 }
 
 
-//355 camp355: camp354 FAIL undone355 (paced=0 excluded=6361: semantic
-//whitelist + pendingFiles-only missed the Load_Texture burst path).
-//Pace BOTH upload paths, category3 world only, name-denied menu/HUD/
-//loadscreen/preview/ui/font/code never paced, never skip/quality cut.
-static unsigned g_camp355PacedFile=0,g_camp355PacedLoad=0,g_camp355ExclName=0,g_camp355ExclCat=0,g_camp355Sleeps=0,g_camp355PaceMs=0,g_camp355Small=0;
-static unsigned long long g_camp355MaxFp=0,g_camp355MinAvail=~0ULL,g_camp355PacedMB=0;
-static bool camp355World(const GfxImage*im){if(!im||!im->name)return false;if(im->category!=3){g_camp355ExclCat++;return false;}if(Image_IsCodeImage(im->track)){g_camp355ExclName++;return false;}static const char*deny[]={"hud_","menu","loadscreen","preview_","ui_","font","$","compass","scoreboard"};for(auto d:deny)if(!strncmp(im->name,d,strlen(d))){g_camp355ExclName++;return false;}return true;}
-static bool camp355Pressure(){static thread_local unsigned long long fp=0,av=9999;static thread_local int64_t last=-1000;int64_t now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();if(now-last>=250){last=now;IOS_CampMemMB(&fp,&av);if(fp>g_camp355MaxFp)g_camp355MaxFp=fp;if(av<g_camp355MinAvail)g_camp355MinAvail=av;}return fp>1500||av<500;}
-static void camp355Pace(const GfxImage*im,long long bytes,int path){if(!camp355World(im))return;static thread_local size_t acc=4u<<20;long long b=bytes;if(b<=0&&im)b=(long long)im->width*im->height;acc+=b>0?size_t(b):0;if(acc<(4u<<20))return;acc=0;if(!camp355Pressure())return;if(path)g_camp355PacedLoad++;else g_camp355PacedFile++;g_camp355PacedMB+=4;for(int i=0;i<3&&camp355Pressure();i++){malloc_zone_pressure_relief(nullptr,64u<<20);usleep(10*1000);g_camp355Sleeps++;g_camp355PaceMs+=10;}}
-extern "C" void Camp355Counts(unsigned*o,unsigned long long*m){o[0]=g_camp355PacedFile;o[1]=g_camp355PacedLoad;o[2]=g_camp355ExclName;o[3]=g_camp355ExclCat;o[4]=g_camp355Sleeps;o[5]=g_camp355PaceMs;o[6]=g_camp355Small;m[0]=g_camp355MaxFp;m[1]=g_camp355MinAvail==~0ULL?0:g_camp355MinAvail;m[2]=g_camp355PacedMB;}
+//356 camp356: camp355 FAIL undone356 (pacedFile=0 pacedLoad=0
+//exclName=14898 exclCat=57, Cuba tex363->820MB/2s fp1814 avail283
+//jetsam; root convert336 BC residency 3x old ASTC). Undo camp355
+//category+prefix exclusion exactly; pace BOTH paths by pressure alone
+//fp>1500||avail<500; eligibility only protected substrings
+//menu/hud/loadscreen/preview (I_stristr) never paced/freed; never
+//skip, no quality cut. Keep 4MB acc, 3x10ms sleeps, pressure relief.
+static unsigned g_camp356PacedFile=0,g_camp356PacedLoad=0,g_camp356ExclProtected=0,g_camp356ExclNoName=0,g_camp356Sleeps=0,g_camp356PaceMs=0,g_camp356Small=0;
+static unsigned long long g_camp356MaxFp=0,g_camp356MinAvail=~0ULL,g_camp356PacedMB=0;
+static char g_camp356LastPaced[64]="";static char g_camp356LastExcl[64]="";
+static bool camp356Eligible(const GfxImage*im,bool count){if(!im||!im->name||!im->name[0]){if(count){g_camp356ExclNoName++;snprintf(g_camp356LastExcl,sizeof(g_camp356LastExcl),"%s","(noname)");}return false;}static const char*prot[]={"menu","hud","loadscreen","preview"};for(auto p:prot)if(I_stristr(im->name,p)){if(count){g_camp356ExclProtected++;snprintf(g_camp356LastExcl,sizeof(g_camp356LastExcl),"%s",im->name);}return false;}return true;}
+static bool camp356Pressure(){static thread_local unsigned long long fp=0,av=9999;static thread_local int64_t last=-1000;int64_t now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();if(now-last>=250){last=now;IOS_CampMemMB(&fp,&av);if(fp>g_camp356MaxFp)g_camp356MaxFp=fp;if(av<g_camp356MinAvail)g_camp356MinAvail=av;}return fp>1500||av<500;}
+static void camp356Pace(const GfxImage*im,long long bytes,int path){if(!camp356Eligible(im,true))return;static thread_local size_t acc=4u<<20;long long b=bytes;if(b<=0&&im)b=(long long)im->width*im->height;acc+=b>0?size_t(b):0;if(acc<(4u<<20))return;acc=0;if(!camp356Pressure())return;if(path)g_camp356PacedLoad++;else g_camp356PacedFile++;g_camp356PacedMB+=4;snprintf(g_camp356LastPaced,sizeof(g_camp356LastPaced),"%s",im->name);for(int i=0;i<3&&camp356Pressure();i++){malloc_zone_pressure_relief(nullptr,64u<<20);usleep(10*1000);g_camp356Sleeps++;g_camp356PaceMs+=10;}}
+extern "C" void Camp356Counts(unsigned*o,unsigned long long*m,char*lastPaced,int np,char*lastExcl,int ne){o[0]=g_camp356PacedFile;o[1]=g_camp356PacedLoad;o[2]=g_camp356ExclProtected;o[3]=g_camp356ExclNoName;o[4]=g_camp356Sleeps;o[5]=g_camp356PaceMs;o[6]=g_camp356Small;m[0]=g_camp356MaxFp;m[1]=g_camp356MinAvail==~0ULL?0:g_camp356MinAvail;m[2]=g_camp356PacedMB;if(lastPaced&&np>0)snprintf(lastPaced,np,"%s",g_camp356LastPaced);if(lastExcl&&ne>0)snprintf(lastExcl,ne,"%s",g_camp356LastExcl);}
 static void flushImages(KbzBuildCtx &ctx)
 {
 #if defined(__APPLE__)
@@ -489,7 +493,7 @@ static void flushImages(KbzBuildCtx &ctx)
             DB_LoadedExternalData(pending.externalDataSize);
         }
         for (size_t i = 0; i < ctx.pendingFiles.size(); ++i) {
-            camp355Pace(ctx.pendingFiles[i].file.image,ctx.pendingFiles[i].externalDataSize,0);
+            camp356Pace(ctx.pendingFiles[i].file.image,ctx.pendingFiles[i].externalDataSize,0);
             Image_Kbz_LockImageLoad(true); Sys_KbzHoldDeviceLock(true);
             void *iosPool = IOS_PoolPush();
             Image_Kbz_CreateFromFileData(&ctx.pendingFiles[i].file);
@@ -542,10 +546,10 @@ static bool queueFileImage(GfxImage *image, KbzBuildCtx &ctx)
     ctx.pendingFileBytes += externalDataSize > 0 ? size_t(externalDataSize)
                                                  : (kFileBatchBytes + 1);
     const bool behindMenu = loadingBehindMenu();
-    const bool small354 = behindMenu || (camp355World(image) && camp355Pressure());
-    if(small354&&!behindMenu)g_camp355Small++;
-    if (ctx.pendingFileBytes >= (small354 ? kBackgroundBatchBytes : kFileBatchBytes)
-        || ctx.pendingFiles.size() >= (small354 ? kBackgroundBatchImages : kFileBatchImages))
+    const bool small356 = behindMenu || (camp356Eligible(image,false) && camp356Pressure());
+    if(small356&&!behindMenu)g_camp356Small++;
+    if (ctx.pendingFileBytes >= (small356 ? kBackgroundBatchBytes : kFileBatchBytes)
+        || ctx.pendingFiles.size() >= (small356 ? kBackgroundBatchImages : kFileBatchImages))
         flushImages(ctx);
     return true;
 }
@@ -570,7 +574,7 @@ static void queueImage(XAssetHeader h, KbzBuildCtx &ctx)
     ctx.builtLoadDefs.push_back(std::make_pair(loadDef, image));
     if (queueFileImage(image, ctx))
         return;
-    camp355Pace(image, image->baseSize ? (long long)image->baseSize : (long long)image->cardMemory.platform[0], 1);
+    camp356Pace(image, image->baseSize ? (long long)image->baseSize : (long long)image->cardMemory.platform[0], 1);
     const bool holdDevice = image->texture.loadDef->resourceSize != 0 || image->category == 5;
     if (holdDevice)
         Sys_KbzHoldDeviceLock(true);
