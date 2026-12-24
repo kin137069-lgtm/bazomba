@@ -1,5 +1,4 @@
 #include "cg_newDraw_mp.h"
-#include <cstdio> //349 paint snapshot logging only
 #include <client_mp/cl_main_mp.h>
 #include <cgame/cg_drawtools.h>
 #include <bgame/bg_weapons_ammo.h>
@@ -613,39 +612,10 @@ void CG_DrawZombiePlayerScores_SP(int localClientNum, const rectDef_s *rect)
 //345 hud345 paint counters logging only: 103 fragIcon 104 smokeIcon
 //120 clip 122 stock. Zero after Continue = menu not in paint stack.
 unsigned g_hud345Paint[4]={0,0,0,0};
-unsigned g_paint347[2][4]={{0,0,0,0},{0,0,0,0}}; //347 [0]=campaign [1]=zombies
 extern "C" void Hud345PaintCounts(unsigned*out){for(int i=0;i<4;i++)out[i]=g_hud345Paint[i];}
-extern "C" void Hud347PaintCounts(unsigned*out){for(int m=0;m<2;m++)for(int i=0;i<4;i++)out[m*4+i]=g_paint347[m][i];}
-//349 paint349 logging only: UI dispatch vs CG dispatch. 348 paint
-//103/104/120/122 stayed zero in asylum+Cuba; UI_OwnerDraw only calls
-//CG_OwnerDraw when CUI flag32 is set, so count both sides + every id.
-unsigned g_paint349Tot[2][2]={{0,0},{0,0}}; // [ui,cg][draw,text]
-unsigned g_paint349Ids[2][512]={{0},{0}};
-int g_paint349Last[2]={-1,-1};
-extern "C" void Hud349PaintNote(int src,int isText,int od){
- if(src<0||src>1)return; g_paint349Tot[src][isText?1:0]++; g_paint349Last[src]=od;
- if(od>=0&&od<512)g_paint349Ids[src][od]++; }
-extern "C" void Hud349PaintCounts(unsigned*out){
- out[0]=g_paint349Tot[0][0];out[1]=g_paint349Tot[0][1];
- out[2]=g_paint349Tot[1][0];out[3]=g_paint349Tot[1][1];
- unsigned u0=0,u1=0; for(int i=0;i<512;i++){if(g_paint349Ids[0][i])u0++;if(g_paint349Ids[1][i])u1++;}
- out[4]=u0;out[5]=u1;out[6]=(unsigned)(g_paint349Last[0]+1);out[7]=(unsigned)(g_paint349Last[1]+1);
- out[8]=g_paint349Ids[0][103];out[9]=g_paint349Ids[0][104];out[10]=g_paint349Ids[0][120];out[11]=g_paint349Ids[0][122];
- out[12]=g_paint349Ids[1][103];out[13]=g_paint349Ids[1][104];out[14]=g_paint349Ids[1][120];out[15]=g_paint349Ids[1][122]; }
-extern "C" void Hud349PaintSnapshot(char*buf,int n){
- if(!buf||n<64)return; unsigned c[16]={0}; Hud349PaintCounts(c);
- int off=snprintf(buf,n,"paint349: uiDraw=%u uiText=%u cgDraw=%u cgText=%u uiUnique=%u cgUnique=%u lastUi=%d lastCg=%d ui103_104_120_122=%u,%u,%u,%u cg103_104_120_122=%u,%u,%u,%u topUi=",c[0],c[1],c[2],c[3],c[4],c[5],(int)c[6]-1,(int)c[7]-1,c[8],c[9],c[10],c[11],c[12],c[13],c[14],c[15]);
- for(int src=0;src<2;src++){ unsigned used[512]={0};
-  for(int k=0;k<10&&off<n;k++){int best=-1;unsigned bv=0;
-   for(int i=0;i<512;i++)if(!used[i]&&g_paint349Ids[src][i]>bv){bv=g_paint349Ids[src][i];best=i;}
-   if(best<0)break; used[best]=1; off+=snprintf(buf+off,n-off,"%s%d:%u",k?",":"",best,bv);}
-  if(src==0&&off<n)off+=snprintf(buf+off,n-off," topCg="); }
- snprintf(buf+off,n-off," loggingOnly=1 build=349"); }
-static inline void Hud345PaintNote(int od,int isText=0){
- Hud349PaintNote(1,isText,od);
- int idx=(od==103)?0:(od==104)?1:(od==120)?2:(od==122)?3:-1;
- if(idx<0)return; g_hud345Paint[idx]++;
- int zm=(zombiemode&&zombiemode->current.enabled)?1:0; g_paint347[zm][idx]++; }
+static inline void Hud345PaintNote(int od){
+ if(od==103)g_hud345Paint[0]++; else if(od==104)g_hud345Paint[1]++;
+ else if(od==120)g_hud345Paint[2]++; else if(od==122)g_hud345Paint[3]++; }
 void __cdecl CG_OwnerDraw(
                 int localClientNum,
                 rectDef_s parentRect,
@@ -660,7 +630,7 @@ void __cdecl CG_OwnerDraw(
                 float *color,
                 Material *material)
 {
-    Hud345PaintNote(ownerDraw,0); //345/349 logging only
+    Hud345PaintNote(ownerDraw); //345 logging only
     bool v12; // [esp+8h] [ebp-30h]
     const cg_s *cgameGlob; // [esp+14h] [ebp-24h]
     clientUIActive_t *clUI; // [esp+18h] [ebp-20h]
@@ -4399,7 +4369,7 @@ void __cdecl CG_OwnerDrawText(
                 itemDef_s *item,
                 char *text)
 {
-    Hud345PaintNote(ownerDraw,1); //345/349 logging only
+    Hud345PaintNote(ownerDraw); //345 logging only
     const cg_s *cgameGlob; // [esp+28h] [ebp-24h]
     rectDef_s rect; // [esp+30h] [ebp-1Ch] BYREF
     const playerState_s *ps; // [esp+48h] [ebp-4h]

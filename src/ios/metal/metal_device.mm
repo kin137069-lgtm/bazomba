@@ -3623,19 +3623,6 @@ static void G330SummaryMaybe(){
         hAvg>0?(unsigned)((hmax/1000.0)/hAvg*100.0):0, cd/10.0);
       s_lastMiss335=missD; s_lastSkip335=skipD; s_lastBus335=bus335;
       s_lastPaceB335=paceB; s_lastPaceF335=paceF; }
-    { // CINE335 D_Founder iPhone12 cutscene blank white, press button -> mode
-      // selection. No GitHub logs yet, no guess fix: cheap 10s summary only.
-      // Discriminates movie playing vs cinematic quad draws vs quad size.
-      static unsigned s_lastCine335=0,s_lastCine245=0;
-      unsigned cineNow=g_iosCineDrawCount;
-      unsigned cine245=s_cineDraws245.load(std::memory_order_relaxed);
-      int movie335=0; if(Dvar_FindVar("com_movieIsPlaying")) movie335=Dvar_GetBool("com_movieIsPlaying")?1:0;
-      double lastDraw=s_cineLastDraw245.load(std::memory_order_relaxed);
-      Metal_Log("cine335: map=%s context=%s movie=%d cineDrawDelta=%u cineMatDelta=%u quadFull=%d quad=%.0fx%.0f lastCineAgeSec=%.1f lag=%u presentPerSec=%.1f loggingOnly=1 dfounderWhiteCutscene=1 build=335",
-        map,ctx?ctx:"?",movie335,cineNow-s_lastCine335,cine245-s_lastCine245,
-        g_iosCineQuadFull,g_iosCineQuadW,g_iosCineQuadH,
-        lastDraw>0?now-lastDraw:-1.0,lag,(call-s_lastCall)/10.0);
-      s_lastCine335=cineNow; s_lastCine245=cine245; }
     s_last=now; s_lastLag=lag; s_lastCall=call; s_lastHandler=handler;
 }
 // FREEZE191: bounded replacement for waitUntilCompleted. A GPU buffer

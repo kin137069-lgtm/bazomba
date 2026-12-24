@@ -33,10 +33,6 @@ void IOS_TexMemTop(void);
 // is registered. Lets the diag tick spot textures vanishing mid-play
 // (a sharp drop between ticks) or popping in (a sharp rise).
 long long IOS_TexMemTotalMB(void);
-//349 logging only: resident texture residency by category/name bucket.
-//Never frees anything; menu/frontend/preview names are only counted.
-void IOS_Tex349Counts(long long *out8);
-void IOS_Tex349Snapshot(char *buf, int n);
 
 #ifdef __cplusplus
 }

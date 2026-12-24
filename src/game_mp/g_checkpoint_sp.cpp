@@ -1,4 +1,3 @@
-extern "C" void Hud352MarkRestore(void); //352 logging only
 #include "g_checkpoint_sp.h"
 #ifdef KISAK_SP
 #include "checkpoint_archive.h"
@@ -534,7 +533,7 @@ void RestoreCheckpointMain_SP(){
         // controls sticks -- Hamza video). The restored snap is valid;
         // run the legitimate first-snapshot transition (CA_ACTIVE,
         // UI_CloseAll, time delta) exactly once here.
-        Hud352MarkRestore(); Com_Printf(15,"hud352event: restoreMark=1 loggingOnly=1 build=352\n"); Com_Printf(15,"hud340: restoreApplied levelTime=%i uiVisFlags=%d loggingOnly=1 build=340\n",level.time,level.maxclients>0?level.clients[0].sess.cs.clientUIVisibilityFlags:-1);
+        Com_Printf(15,"hud340: restoreApplied levelTime=%i uiVisFlags=%d loggingOnly=1 build=340\n",level.time,level.maxclients>0?level.clients[0].sess.cs.clientUIVisibilityFlags:-1);
         if(CL_GetLocalClientConnectionState(0)==CA_PRIMED){Com_Printf(15,"verdict: item=185 name=zombie261 result=ARMED evidence=stage=firstSnapshotAfterRestore connstate=9 build=261\n");CL_FirstSnapshot(0);}}loadedWallTime=static_cast<unsigned>(Sys_Milliseconds());if(test)restoredAt=static_cast<unsigned>(level.time);
     // Retail SP 0x0046BE71: the level's save-restored callbacks run on the world entity once
     // the game is back, so missions can re-apply what the save does not hold (client dvars,
