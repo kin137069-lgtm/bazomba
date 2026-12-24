@@ -1,5 +1,6 @@
 #include <openblops_directory/directory_engine.h>
 #include "ui_main.h"
+extern "C" void Hud349PaintNote(int,int,int); //349 logging only
 #include <universal/assertive.h>
 #include <qcommon/com_clients.h>
 #include <universal/com_files.h>
@@ -2611,7 +2612,7 @@ void __cdecl UI_OwnerDraw(
 {
     int contextIndex; // [esp+48h] [ebp-1Ch]
     rectDef_s rect; // [esp+4Ch] [ebp-18h] BYREF
-
+    Hud349PaintNote(0,0,ownerDraw); //349 logging only
     if ( CL_LocalClient_IsCUIFlagSet(localClientNum, 32) )
         CG_OwnerDraw(
             localClientNum,
@@ -2856,7 +2857,7 @@ void __cdecl UI_OwnerDrawText(
                 char *text)
 {
     rectDef_s rect; // [esp+64h] [ebp-18h] BYREF
-
+    Hud349PaintNote(0,1,ownerDraw); //349 logging only
     if ( localClientNum == -1
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\ui\\ui_main.cpp",

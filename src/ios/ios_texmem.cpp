@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring> //349 bucket names logging only
 
 namespace {
 
@@ -123,3 +124,47 @@ extern "C" void IOS_TexMemTop(void) {
                      mem / (1024.0 * 1024.0), (int)image->track);
     }
 }
+
+//349 tex349 logging only: residency discriminator for Cuba jetsam.
+//348: Cuba burst 361MB/2s footprint2072 avail25, freeload freed 0KB.
+//Count resident (cardMemory>0) by category and name bucket + top5.
+//NO freeing here; menu/frontend/preview counted only, never freed.
+static void Tex349Scan(long long *out8, char *buf, int n) {
+    for (int i=0;i<8;i++) out8[i]=0;
+    if (buf && n>0) buf[0]=0;
+    if (!rg.registered) { if(buf&&n>64) snprintf(buf,n,"tex349: rendererNotReady=1 loggingOnly=1 build=349"); return; }
+    ImageList list; R_GetImageList(&list);
+    long long catMB[8]={0}; long long bucket[5]={0}; // menu frontend preview load other
+    long long resident=0; int residentCount=0;
+    GfxImage *top[5]={0};
+    for (unsigned int i=0;i<list.count;i++) {
+        GfxImage *im=list.image[i]; if(!im) continue;
+        long long mem=im->cardMemory.platform[0]; if(mem<=0) continue;
+        resident+=mem; residentCount++;
+        int cat=im->category; if(cat<0)cat=0; if(cat>7)cat=7; catMB[cat]+=mem;
+        const char *nm=im->name?im->name:"";
+        int b=4;
+        if (strstr(nm,"menu")) b=0;
+        else if (strstr(nm,"frontend")) b=1;
+        else if (strstr(nm,"preview")) b=2;
+        else if (strstr(nm,"loadscreen")||strstr(nm,"_load")) b=3;
+        bucket[b]+=mem;
+        for(int k=0;k<5;k++) if(!top[k]||mem>top[k]->cardMemory.platform[0]) {
+            for(int j=4;j>k;j--) top[j]=top[j-1]; top[k]=im; break; }
+    }
+    const long long MB=1024*1024;
+    out8[0]=resident/MB; out8[1]=residentCount; out8[2]=catMB[3]/MB;
+    out8[3]=bucket[0]/MB; out8[4]=bucket[1]/MB; out8[5]=bucket[2]/MB;
+    out8[6]=bucket[3]/MB; out8[7]=bucket[4]/MB;
+    if (buf && n>64) {
+        int off=snprintf(buf,n,"tex349: residentMB=%lld resident=%d catMB=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld menuMB=%lld frontendMB=%lld previewMB=%lld loadMB=%lld otherMB=%lld top=",
+            out8[0],residentCount,catMB[0]/MB,catMB[1]/MB,catMB[2]/MB,catMB[3]/MB,catMB[4]/MB,catMB[5]/MB,catMB[6]/MB,catMB[7]/MB,
+            out8[3],out8[4],out8[5],out8[6],out8[7]);
+        for(int k=0;k<5&&top[k]&&off<n;k++)
+            off+=snprintf(buf+off,n-off,"%s%s:%.1fMB:cat%d:%dx%d",k?",":"",top[k]->name?top[k]->name:"?",
+                top[k]->cardMemory.platform[0]/(1024.0*1024.0),(int)top[k]->category,(int)top[k]->width,(int)top[k]->height);
+        snprintf(buf+off,n-off," loggingOnly=1 noFree=1 build=349");
+    }
+}
+extern "C" void IOS_Tex349Counts(long long *out8) { Tex349Scan(out8,0,0); }
+extern "C" void IOS_Tex349Snapshot(char *buf, int n) { long long o[8]={0}; Tex349Scan(o,buf,n); }
