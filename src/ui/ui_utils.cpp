@@ -132,10 +132,17 @@ struct Hud351Gate{unsigned calls,pass,failDyn,failDvarC,failBits,failExp;
  unsigned long long showBits,hideBits,visBits; int expPresent; int expResult;
  char name[48]; char parent[48];};
 static Hud351Gate g_hud351[4];
+//352 hud352 event latch: 351 summary sampled before first paint in short
+//cosmodrome session. Latch first call/pass/each fail + restore baseline
+//delta so short session cannot miss discriminator. Logging only.
+static unsigned g_hud352Seq=0,g_hud352FirstCall[4]={0},g_hud352FirstPass[4]={0},g_hud352FirstFail[4][4]={};
+static unsigned g_hud352RestoreCount=0,g_hud352Base[4][6]={};
 static int Hud351Idx(int od){return od==103?0:od==104?1:od==120?2:od==122?3:-1;}
 static void Hud351Note(itemDef_s*item,int localClientNum,int result,int fail){
  int i=Hud351Idx(item->window.ownerDraw); if(i<0)return; Hud351Gate&g=g_hud351[i];
- g.calls++; if(result)g.pass++;
+ g.calls++; ++g_hud352Seq; if(!g_hud352FirstCall[i])g_hud352FirstCall[i]=g_hud352Seq;
+ if(result){g.pass++; if(!g_hud352FirstPass[i])g_hud352FirstPass[i]=g_hud352Seq;}
+ else if(fail>=1&&fail<=4&&!g_hud352FirstFail[i][fail-1])g_hud352FirstFail[i][fail-1]=g_hud352Seq;
  else if(fail==1)g.failDyn++; else if(fail==2)g.failDvarC++;
  else if(fail==3)g.failBits++; else if(fail==4)g.failExp++;
  g.lastResult=result; g.dynFlags=item->window.dynamicFlags[0];
@@ -159,6 +166,16 @@ extern "C" void Hud351GateSnapshot(char*buf,int n){
    g.dvarFlags,g.ownerDrawFlags,g.showBits,g.hideBits,g.visBits,
    g.expPresent,g.expResult);}
  snprintf(buf+off,n-off," loggingOnly=1 noExtraEval=1 build=351");}
+extern "C" void Hud352MarkRestore(void){g_hud352RestoreCount++;
+ for(int i=0;i<4;i++){Hud351Gate&g=g_hud351[i];g_hud352Base[i][0]=g.calls;g_hud352Base[i][1]=g.pass;g_hud352Base[i][2]=g.failDyn;g_hud352Base[i][3]=g.failDvarC;g_hud352Base[i][4]=g.failBits;g_hud352Base[i][5]=g.failExp;}}
+extern "C" void Hud352EventSnapshot(char*buf,int n){
+ if(!buf||n<128)return; const int ids[4]={103,104,120,122};
+ int off=snprintf(buf,n,"hud352event: restoreCount=%u seq=%u",g_hud352RestoreCount,g_hud352Seq);
+ for(int i=0;i<4&&off<n;i++){Hud351Gate&g=g_hud351[i];
+  off+=snprintf(buf+off,n-off," id%d[firstCall=%u firstPass=%u firstFailDyn=%u firstFailDvarC=%u firstFailBits=%u firstFailExp=%u sinceRestoreCalls=%u sinceRestorePass=%u sinceRestoreFailDyn=%u sinceRestoreFailDvarC=%u sinceRestoreFailBits=%u sinceRestoreFailExp=%u last=%d]",
+   ids[i],g_hud352FirstCall[i],g_hud352FirstPass[i],g_hud352FirstFail[i][0],g_hud352FirstFail[i][1],g_hud352FirstFail[i][2],g_hud352FirstFail[i][3],
+   g.calls-g_hud352Base[i][0],g.pass-g_hud352Base[i][1],g.failDyn-g_hud352Base[i][2],g.failDvarC-g_hud352Base[i][3],g.failBits-g_hud352Base[i][4],g.failExp-g_hud352Base[i][5],g.lastResult);}
+ snprintf(buf+off,n-off," loggingOnly=1 noExtraEval=1 build=352");}
 int __cdecl Item_IsVisible(int localClientNum, int contextIndex, itemDef_s *item)
 {
 #ifdef KISAK_NX
