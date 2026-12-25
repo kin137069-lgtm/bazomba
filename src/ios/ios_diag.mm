@@ -86,6 +86,8 @@ extern "C" void Hud350WeaponInfo(unsigned*,float*); //350 fields only
 extern "C" void Hud354EventSnapshot(char*,int);extern "C" void Hud355PaintSnapshot(char*,int);extern "C" void Hud356Snapshot(char*,int);extern "C" void Hud358Snapshot(char*,int);extern "C" void Use354Counts(unsigned*);extern "C" void Camp358Counts(unsigned*,unsigned long long*,char*,int);extern "C" void Pack363Counts(unsigned*,unsigned long long*); //363
 extern "C" void Cont362Counts(unsigned*,int*);extern "C" void Esc362Counts(unsigned*);extern "C" unsigned Esc362TouchPress(void);extern "C" void Menu362Counts(unsigned*,int*); //362
 extern "C" void Hud358Counts(unsigned*);
+extern "C" void Hud364PaintCounts(unsigned*);extern "C" void Snd364Counts(unsigned*);extern "C" void IOS_File272Counts(uint64_t out[23]);extern "C" float IOS_TouchSensitivity(void); //364 log364 aggregate only
+static int s_prevAbnormal364=-1; //364: -1 unknown 0 clean 1 abnormal, set once in init
 extern unsigned g_guard359Skips;extern unsigned g_memwarn360Count;
 extern unsigned g_freeload360Runs;extern unsigned long long g_freeload360FreedKB;
 extern "C" void Metal_Lag345Counts(unsigned*); //345
@@ -770,6 +772,7 @@ void IOS_DiagInit(const char *docsDir, const char *gameDir) {
     // crash-report entry + memory climbing = jetsam; killed-in-foreground
     // + memory flat = force-quit or another silent kill.
     FILE *m = fopen(s_marker, "r");
+    s_prevAbnormal364 = m ? 1 : 0; //364 stored for problem100
     if (m) {
         fclose(m);
         diagWrite("PREVIOUS SESSION ENDED ABNORMALLY: killed while in the foreground (marker left behind; no clean background/terminate)");
@@ -1262,7 +1265,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(377, "cont362", "ARMED", "loggingOnly=1 causeUnprovenNoBehaviourChange commitSourceManualVsScript commitsDuringContinuePending writeReadBytesLevelTimeHealth restorePreflightFallbackStayFresh savedImageTimeVsAppliedTimeHealthWeapon guardSave350Zombie261Hud358=1 build=362");
         IOS_Verdict(378, "death362", "ARMED", "loggingOnly=1 causeUnprovenNoBehaviourChange deathTransitions endGameActiveAtDeath timescaleMilli menuLastPausedNoneCounts clPausedSvPausedConnstate save350BypassOnlySaveQuitDisconnect build=362");
         IOS_Verdict(379, "esc362", "ARMED", "loggingOnly=1 causeUnprovenNoBehaviourChange escTouchPress escKeyBranchesUiCinematicIngameMain keyCatchers menuLast presentFpsFrameMs gatedLagEff guardCc345=1 build=362");
-        IOS_Verdict(383, "log363", "ARMED", "problem100abc10s pack363CensusBcVsAstcUploadMB cont362Death362Esc362Carried systems10=aPackScan bPackIwdKbz cUploadBcAstcOther dTexBurst eMemwarnFreeload fWhiteFlashGlitch gHudSaveUseVerdict hFpsThermalMem iCensusGuard jContDeathEsc storedCountersOnlyNoExprEval build=363");
+        IOS_Verdict(384, "log364", "ARMED", "loggingOnly=1 fix=0 behaviourChange=0 problem100abcde10s coverage35of38 notCounted=roundCounter,qte,monkeyButton systems>=10newDistinct=aLifecycleCcGatedRebase bPaint103_104_120_122AmmoLifeTotalDelta cFovSavedCurrent dGeometryFullscreenCompat eShaderArchiveTotals fAudioPauseResumeStarved gEntitiesFileFailByClass hCutsceneVideoMenuScript iSettingsHideLockSensGraphics jPrevAbnormalUptimeMapLoad kComputedVerdictsAllSystems lCoverageLine storedCountersOnlyNoExprEvalHud345CrashGuard pack363Kept guardHud358Save350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261Guard359 mem347Absent camp358EvictAbsent quality0 build=364");
                         IOS_Verdict(366, "log357", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campEligible d=campExclProtected e=campSleeps f=campPaceMs g=campSmall h=campFlush i=maxFp j=minAvail hud357Line summaryCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=357");
         IOS_Verdict(362, "camp356old", "ARMED", "undoCamp355CategoryPrefixExclusionExact=1 paceBothPendingFileAndLoadTextureByPressureAloneFp1500Avail500=1 eligibilityOnlyProtectedMenuHudLoadscreenPreviewSubstringNeverPacedFreed=1 pacedExclProtectedNoNameSleepsPaceMsSmallPacedMBMaxFpMinAvailLastNames=1 neverSkipQualityCut0=1 mem347Absent=1 build=356");
         IOS_Verdict(363, "log356", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campExclProtected d=campExclNoName e=campSleeps f=campPaceMs g=campSmall h=campPacedMB i=maxFp j=minAvail lastPacedExclNamesHud356Line summary10sCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=356");
@@ -1836,31 +1839,152 @@ void IOS_DiagTick(void) {
               long long texBurst361=s_prevTexMB361<0?0:texMB-s_prevTexMB361;s_prevTexMB361=texMB;
               unsigned long long upMB361=pm363[3]+pm363[4]+pm363[5];
               unsigned long long upBurst361=upMB361>=s_prevUpMB361?upMB361-s_prevUpMB361:0;s_prevUpMB361=upMB361;
-              IOS_DiagNote("log363 problem100a: build=363 sess=%lld map=%s mode=%s context=%s footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu texResidentMB=%lld texMetalMB=%llu texBurstMB10s=%lld uploadBurstMB10s=%llu rtMB=%llu bufMB=%llu constMB=%llu fps=%.1f presentFps=%.1f frameMs=%.1f worstFrameMs=%.1f lagEff=%u lagRaw=%u thermal=%d lowPower=%d draws=%u summary=%u",
-                s_verdictSessEpoch,mb361,mode361?mode361:"?",cx361,
+              //364 log364 problem100a-e: aggregate stored counters only,
+              //NO expression eval (hud345 crash), no behaviour change.
+              //Every system named PASS/FAIL/ARMED(computed)/NOT_COUNTED.
+              { static unsigned pvPaint364[7]={0}; static unsigned pvPipe364[3]={0};
+                static unsigned pvTex364[2]={0}; static unsigned long long pvBcMB364=0;
+                static uint64_t pvPlayed364=0; static unsigned pvStarved364=0,pvDrop364=0,pvCine364=0;
+                static char pvMap364[64]=""; static char pvCtx364[32]="";
+                static double mapSince364=0,ctxSince364=0,lastLoad364=-1,loadStart364=-1;
+                double up364=s_t0?diagNow()-s_t0:0;
+                if(strcmp(pvMap364,mb361)){snprintf(pvMap364,sizeof(pvMap364),"%s",mb361);mapSince364=up364;loadStart364=up364;}
+                if(strcmp(pvCtx364,cx361)){snprintf(pvCtx364,sizeof(pvCtx364),"%s",cx361);ctxSince364=up364;}
+                int ent364=0,act364=0; IOS_DiagEntityCounts(&ent364,&act364);
+                int movie364=Dvar_FindVar("com_movieIsPlaying")&&Dvar_GetBool("com_movieIsPlaying")?1:0;
+                const char*loadState364=movie364?"movie":(!strcmp(cx361,"menu")||!strcmp(mb361,"frontend")||!mb361[0]||!strcmp(mb361,"?"))?"menu":(ent364<=0?"loading":"playing");
+                if(loadStart364>=0&&!strcmp(loadState364,"playing")){lastLoad364=up364-loadStart364;loadStart364=-1;}
+                unsigned hp364[3]={0}; Hud364PaintCounts(hp364);
+                unsigned dPaint364[7]={pc345[0]-pvPaint364[0],pc345[1]-pvPaint364[1],pc345[2]-pvPaint364[2],pc345[3]-pvPaint364[3],hp364[0]-pvPaint364[4],hp364[1]-pvPaint364[5],hp364[2]-pvPaint364[6]};
+                pvPaint364[0]=pc345[0];pvPaint364[1]=pc345[1];pvPaint364[2]=pc345[2];pvPaint364[3]=pc345[3];pvPaint364[4]=hp364[0];pvPaint364[5]=hp364[1];pvPaint364[6]=hp364[2];
+                MetalShaderCompileStats sh364; Metal_GetShaderCompileStats(&sh364);
+                unsigned tc364[8]={0}; Metal_Tex268Counts(tc364);
+                unsigned ns364[16]={0}; Metal_NullSlot313Counts(ns364);
+                unsigned dDangle364=tc364[0]-pvTex364[0],dNull364=tc364[1]-pvTex364[1]; pvTex364[0]=tc364[0];pvTex364[1]=tc364[1];
+                unsigned dPipeHit364=ph361-pvPipe364[0],dPipeMiss364=pm361-pvPipe364[1],dPipeEvict364=pe361-pvPipe364[2];
+                pvPipe364[0]=ph361;pvPipe364[1]=pm361;pvPipe364[2]=pe361;
+                unsigned long long dBcMB364=pm363[3]>=pvBcMB364?pm363[3]-pvBcMB364:0; pvBcMB364=pm363[3];
+                unsigned drop364=0,dropCoal364=0; Metal_Drop203Counts(&drop364,&dropCoal364);
+                unsigned dDrop364=drop364-pvDrop364; pvDrop364=drop364;
+                unsigned jumpP364=0,jumpE364=0; int jumpB364=0; IOS_Jump201Counts(&jumpP364,&jumpE364,&jumpB364);
+                unsigned snd364[6]={0}; Snd364Counts(snd364);
+                uint64_t audCb364=0,audReq364=0,audGot364=0,audSil364=0,audUnder364=0,audShort364=0,audWait364=0;
+                IOS_SndDiag270(&audCb364,&audReq364,&audGot364,&audSil364,&audUnder364,&audShort364,&audWait364);
+                uint64_t dPlayed364=played>=pvPlayed364?played-pvPlayed364:0; pvPlayed364=played;
+                unsigned dStarved364=starved-pvStarved364; pvStarved364=starved;
+                uint64_t f364[23]={0}; IOS_File272Counts(f364);
+                unsigned cineN364=0; double cineAge364=0; Metal_CineDraw245(&cineN364,&cineAge364);
+                unsigned dCine364=cineN364-pvCine364; pvCine364=cineN364;
+                int cineAudAtt364=0; unsigned cineAudQ364=0,cineAttN364=0,cineDetN364=0; double cineMixAge364=0;
+                IOS_CineAudio245(&cineAudAtt364,&cineAudQ364,&cineMixAge364,&cineAttN364,&cineDetN364);
+                char stack364[161]=""; int open364=0,black364=0,blackTop364=0,brief364=0,showLoad364=0,full364=0;
+                unsigned snapSeq364=0,snapAge364=0;
+                IOS_BlackTransMenuSnapshot(stack364,(int)sizeof(stack364),&open364,&black364,&blackTop364,&brief364,&showLoad364,&full364,&snapSeq364,&snapAge364);
+                NSUserDefaults*ud364=[NSUserDefaults standardUserDefaults];
+                int hideTouch364=[ud364 boolForKey:@"BO1HideTouchControls"]?1:0;
+                int lockBtn364=[ud364 boolForKey:@"BO1ButtonLock337"]?1:0;
+                double fovSaved364=[ud364 floatForKey:@"BO1FOV"];
+                double fovDef364=Dvar_FindVar("cg_fov_default")?Dvar_GetFloat("cg_fov_default"):0;
+                double fovCur364=Dvar_FindVar("cg_fov")?Dvar_GetFloat("cg_fov"):0;
+                if(fovSaved364<=0)fovSaved364=fovDef364;
+                CGRect sb364=[UIScreen mainScreen].bounds, nb364=[UIScreen mainScreen].nativeBounds;
+                int panel364=(int)[UIScreen mainScreen].maximumFramesPerSecond;
+                unsigned scenes364=(unsigned)[UIApplication sharedApplication].connectedScenes.count;
+                UIWindowScene*ws364=(UIWindowScene*)[UIApplication sharedApplication].connectedScenes.anyObject;
+                CGRect sc364=ws364?ws364.coordinateSpace.bounds:CGRectZero;
+                double scW364=sc364.size.width>0?sc364.size.width:sb364.size.width;
+                double scH364=sc364.size.height>0?sc364.size.height:sb364.size.height;
+                int compat364=((int)MAX(scW364,scH364)==667&&(int)MIN(scW364,scH364)==375)?1:0;
+                int game364=!strcmp(cx361,"game")?1:0;
+                (void)audReq364;(void)audGot364;(void)audShort364;(void)audWait364;(void)blackTop364;
+                const char*res364=Dvar_FindVar("r_mode")?Dvar_GetString("r_mode"):"?"; if(!res364)res364="?";
+                const char*vPack364=(p363[2]||p363[5]||pm363[7])?"FAIL":(p363[21]&&(p363[1]+p363[4]+p363[18]+p363[19]+p363[20]>0)?"PASS":"ARMED");
+                const char*vUpload364=dBcMB364>0?"ARMED":(p363[14]>0?"PASS":"ARMED");
+                const char*vTex364=availMB<100?"FAIL":(texMB>0?"PASS":"ARMED");
+                const char*vTexFb364=dDangle364>0?"FAIL":(draws361>0?"PASS":"ARMED");
+                const char*vPipe364=(pcap361>0&&psz361>=pcap361&&dPipeMiss364>0)?"FAIL":(dPipeHit364>0&&dPipeMiss364==0?"PASS":"ARMED");
+                const char*vShader364=sh364.failed>0?"FAIL":(sh364.compiled>0?"PASS":"ARMED");
+                const char*vArchive364=sh364.archiveAddFails>0?"ARMED":(sh364.archiveHits>0?"PASS":"ARMED");
+                const char*vMem364=availMB<100?"FAIL":(availMB<300?"ARMED":"PASS");
+                const char*vMemwarn364=g_freeload360Runs>0?"PASS":"ARMED";
+                const char*vCensus364=c358[0]>0?"PASS":"ARMED";
+                const char*vGuard364=g_guard359Skips>0?"PASS":"ARMED";
+                const char*vHudPaint364=dPaint364[4]>0?"PASS":(game364&&draws361>0?"FAIL":"ARMED");
+                const char*vHud358364=(h358[2]>0&&(dPaint364[2]+dPaint364[3])>0)?"PASS":"ARMED";
+                const char*vSave364=(sv350[3]>0&&sv350[6]>0)?"PASS":"ARMED";
+                const char*vCont364=c362o[11]>0?"PASS":(c362o[8]>0?"FAIL":"ARMED");
+                const char*vDeath364=c362o[13]>0?"FAIL":(c362o[12]>0?"PASS":"ARMED");
+                const char*vEsc364=(Esc362TouchPress()+e362o[0])>0?"PASS":"ARMED";
+                const char*vMenu364=m362o[0]>0?"PASS":"ARMED";
+                const char*vUse364=u354[3]>0?"FAIL":(u354[0]>0&&u354[1]>0?"PASS":"ARMED");
+                const char*vInput364=(jumpP364+Esc362TouchPress()+u354[0])>0?"PASS":"ARMED";
+                const char*vSettings364=IOS_TouchSensitivity()>0?"PASS":"FAIL";
+                const char*vFov364=(fovSaved364>0&&fovCur364>0&&fabs(fovSaved364-fovCur364)<=1.0)?"PASS":"ARMED";
+                const char*vGeom364=compat364?"FAIL":(scW364>0&&scH364>0?"PASS":"ARMED");
+                const char*vLife364=(cc345[2]+cc345[3])>0?"PASS":((cc345[0]+cc345[1])>0?"FAIL":"ARMED");
+                const char*vLag364=lg345[2]>20?"FAIL":(presentFps>0?"PASS":"ARMED");
+                const char*vAudio364=(up364>30&&!unitUp)?"FAIL":(unitUp&&dPlayed364>0?"PASS":"ARMED");
+                const char*vEnt364=act364>24?"FAIL":(ent364>0?"PASS":(game364?"FAIL":"ARMED"));
+                const char*vFile364=(f364[0]>0&&f364[2]==0)?"PASS":"ARMED";
+                const char*vCine364=(movie364&&dCine364>0)?"PASS":"ARMED";
+                const char*vWhite364=!strcmp(s_whiteFlash361,"PASS")?"PASS":(!strcmp(s_whiteFlash361,"FAIL")?"FAIL":"ARMED");
+                const char*vGlitch364=!strcmp(s_glitch361,"PASS")?"PASS":(!strcmp(s_glitch361,"FAIL")?"FAIL":"ARMED");
+                const char*vFps364=(therm361>=3||(game364&&presentFps>0&&presentFps<10.0))?"FAIL":(presentFps>=30.0?"PASS":"ARMED");
+                const char*vDrop364=dDrop364>0?"ARMED":(presentFps>0?"PASS":"ARMED");
+                const char*vPrev364=s_prevAbnormal364==1?"FAIL":(s_prevAbnormal364==0?"PASS":"ARMED");
+                const char*vUptime364=(!strcmp(loadState364,"loading")&&(up364-mapSince364)>30.0)?"FAIL":"PASS";
+              IOS_DiagNote("log364 problem100a: build=364 sess=%lld uptimeSec=%.0f prevAbnormal=%d map=%s mode=%s context=%s loadState=%s mapAgeSec=%.0f contextAgeSec=%.0f lastMapLoadSec=%.0f footprintMB=%llu availMB=%llu internalMB=%llu compressedMB=%llu externalMB=%llu metalMB=%llu texResidentMB=%lld texMetalMB=%llu texBurstMB10s=%lld uploadBurstMB10s=%llu rtMB=%llu bufMB=%llu constMB=%llu fps=%.1f presentFps=%.1f frameMs=%.1f worstFrameMs=%.1f lagEff=%u lagRaw=%u lagBase=%u gated=%u rebases=%u thermal=%d lowPower=%d draws=%u summary=%u",
+                s_verdictSessEpoch,up364,s_prevAbnormal364,mb361,mode361?mode361:"?",cx361,loadState364,up364-mapSince364,up364-ctxSince364,lastLoad364,
                 (unsigned long long)footprintMB,(unsigned long long)availMB,(unsigned long long)internalMB,
                 (unsigned long long)internalCompressedMB,(unsigned long long)externalMB,(unsigned long long)metalMB,texMB,
                 (unsigned long long)(ms361.texBytes>>20),texBurst361,upBurst361,
                 (unsigned long long)(ms361.rtBytes>>20),
                 (unsigned long long)(ms361.bufBytes>>20),(unsigned long long)(ms361.constBytes>>20),
-                fps,presentFps,frameMs,s_worst361,lg345[2],lg345[0],therm361,lp361,draws361,sum346);
+                fps,presentFps,frameMs,s_worst361,lg345[2],lg345[0],lg345[1],lg345[4],lg345[3],therm361,lp361,draws361,sum346);
               s_worst361=0;
-              IOS_DiagNote("log363 problem100b: packRan=%u iwdFiles=%u iwdRewritten=%u iwdFail=%u iwdSkipMarker=%u kbzFiles=%u kbzRewritten=%u kbzFail=%u kbzSkipMarker=%u looseRewritten=%u iwiBc=%u iwiAstcAlready=%u iwiBad=%u iwiTranscoded=%u embBc=%u embAstc=%u embTranscoded=%u packBcMB=%llu packAstcMB=%llu packElapsedSec=%llu encMpx=%llu encFail=%llu uploadBcN=%u uploadBcMB=%llu uploadBcSmall=%u uploadBcBig=%u uploadAstcN=%u uploadAstcMB=%llu uploadOtherN=%u uploadOtherMB=%llu build=363",
-                p363[21],p363[0],p363[1],p363[2],p363[18],p363[3],p363[4],p363[5],p363[19],p363[20],p363[6],p363[7],p363[8],p363[9],p363[10],p363[11],p363[12],pm363[0],pm363[1],pm363[2],pm363[6],pm363[7],p363[13],pm363[3],p363[16],p363[17],p363[14],pm363[4],p363[15],pm363[5]);
-              IOS_DiagNote("log363 problem100c: memwarn=%u freeloadRuns=%u freeloadFreedKB=%llu whiteFlash=%s glitch=%s pipeHit=%u pipeMiss=%u pipeEvict=%u pipeSize=%u pipeCap=%u midgameBuilds=%u guard359Skips=%u censusEligibleMB=%llu censusProtectedMB=%llu censusCurrentMB=%llu censusUnstampedMB=%llu censusStamped=%u censusTouches=%u mapGen=%u hud358Restore=%u hud358Armed=%u hud358Bypass=%u saveClick=%u saveDiskWrite=%u saveBypassArm=%u saveBypassUsed=%u hostEndGame=%u overwriteBlocked=%u usePress=%u useRelease=%u usePending=%u useOverflow=%u verdicts=pack:%s,hud:%s,save:%s,use:%s,mem:%s,fps:%s,guard:ARMED,tex:ARMED,pipe:ARMED,census:ARMED systems10=aPackScan,bPackIwdKbz,cUploadBcAstcOther,dTexBurst,eMemwarnFreeload,fWhiteFlashGlitch,gHudSaveUseVerdict,hFpsThermalMem,iCensusGuard,jContDeathEsc cont362=commit%u,manual%u,script%u,duringContinue%u,writeBytes%u,writeTime%d,writeHealth%d,readBytes%u,preOk%u,preFail%u,fallback%u,stayFresh%u,applied%u,savedImgTime%d,appliedTime%d,appliedHealth%d,appliedWeapon%d death362=trans%u,endGameAtDeath%u,timescaleMilli%d esc362=touch%u,key%u,ui%u,cine%u,ingame%u,main%u,catchers%u menu362=total%u,paused%u,none%u,last%d clPaused=%d svPaused=%d connstate=%d build=363",
+              IOS_DiagNote("log364 problem100b: pack363Ran=%u iwdFiles=%u iwdRewritten=%u iwdFail=%u iwdSkipMarker=%u kbzFiles=%u kbzRewritten=%u kbzFail=%u kbzSkipMarker=%u looseRewritten=%u iwiBc=%u iwiAstcAlready=%u iwiBad=%u iwiTranscoded=%u embBc=%u embAstc=%u embTranscoded=%u packBcMB=%llu packAstcMB=%llu packElapsedSec=%llu encMpx=%llu encFail=%llu uploadBcN=%u uploadBcMB=%llu uploadBcDeltaMB10s=%llu uploadBcSmall=%u uploadBcBig=%u uploadAstcN=%u uploadAstcMB=%llu uploadOtherN=%u uploadOtherMB=%llu build=364",
+                p363[21],p363[0],p363[1],p363[2],p363[18],p363[3],p363[4],p363[5],p363[19],p363[20],p363[6],p363[7],p363[8],p363[9],p363[10],p363[11],p363[12],pm363[0],pm363[1],pm363[2],pm363[6],pm363[7],p363[13],pm363[3],dBcMB364,p363[16],p363[17],p363[14],pm363[4],p363[15],pm363[5]);
+              IOS_DiagNote("log364 problem100c: memwarn=%u freeloadRuns=%u freeloadFreedKB=%llu whiteFlash=%s glitch=%s pipeHit=%u pipeMiss=%u pipeEvict=%u pipeDHit10s=%u pipeDMiss10s=%u pipeDEvict10s=%u pipeSize=%u pipeCap=%u midgameBuilds=%u shaderCompiled=%u shaderDistinct=%u shaderSrcHit=%u shaderSrcMiss=%u shaderFailed=%u shaderTotalMs=%.0f archiveHit=%u archiveMiss=%u archiveAdd=%u archiveAddFail=%u archiveDirty=%u fnCacheHit=%u fnCacheEvict=%u fnCacheSize=%u fnCacheVerifyFail=%u texDanglingDelta10s=%u texNullSlotDelta10s=%u nullSlots=%u,%u,%u,%u,%u,%u,%u,%u guard359Skips=%u censusRuns=%u censusEligibleMB=%llu censusProtectedMB=%llu censusCurrentMB=%llu censusUnstampedMB=%llu censusStamped=%u censusTouches=%u mapGen=%u dropTotal=%u dropDelta10s=%u dropCoalesced=%u build=364",
                 g_memwarn360Count,g_freeload360Runs,g_freeload360FreedKB,s_whiteFlash361,s_glitch361,
-                ph361,pm361,pe361,psz361,pcap361,s_midgameBuilds361,g_guard359Skips,
-                m358[1],m358[2],m358[3],m358[4],c358[2],c358[3],c358[4],
-                h358[0],h358[1],h358[2],sv350[0],sv350[3],sv350[5],sv350[6],sv350[7],sv350[4],
-                u354[0],u354[1],u354[2],u354[3],
-                (p363[2]||p363[5])?"FAIL":(pm363[3]>50?"ARMED":"PASS"),h358[2]?"PASS":"ARMED",sv350[6]?"PASS":"ARMED",u354[0]?"PASS":"ARMED",
-                availMB<100?"FAIL":"ARMED",(!strcmp(cx361,"game")&&presentFps<10.0)?"FAIL":"ARMED",
+                ph361,pm361,pe361,dPipeHit364,dPipeMiss364,dPipeEvict364,psz361,pcap361,s_midgameBuilds361,
+                sh364.compiled,sh364.distinct,sh364.srcCacheHits,sh364.srcCacheMisses,sh364.failed,sh364.totalMs,
+                sh364.archiveHits,sh364.archiveMisses,sh364.archiveAdds,sh364.archiveAddFails,sh364.archiveDirty,
+                sh364.fnCacheHits,sh364.fnCacheEvicts,sh364.fnCacheSize,sh364.fnCacheVerifyFails,
+                dDangle364,dNull364,ns364[0],ns364[1],ns364[2],ns364[3],ns364[4],ns364[5],ns364[6],ns364[7],
+                g_guard359Skips,c358[0],m358[1],m358[2],m358[3],m358[4],c358[2],c358[3],c358[4],
+                drop364,dDrop364,dropCoal364);
+              IOS_DiagNote("log364 problem100d: cc345=resignScene%u,resignApp%u,activeScene%u,activeApp%u,bgScene%u,bgApp%u,fgScene%u,fgApp%u gated=%u rebases=%u paint103=%u paint104=%u paint120=%u paint122=%u paintD103=%u paintD104=%u paintD120=%u paintD122=%u paintTotal=%u paintDTotal=%u paintAmmo=%u paintDAmmo=%u paintLife=%u paintDLife=%u hud358Restore=%u hud358Armed=%u hud358Bypass=%u hud358ArmCleared=%u hud358MapMismatch=%u saveClick=%u saveDiskWrite=%u saveBypassArm=%u saveBypassUsed=%u hostEndGame=%u overwriteBlocked=%u cont362=commit%u,manual%u,script%u,duringContinue%u,writeBytes%u,writeTime%d,writeHealth%d,readBytes%u,preOk%u,preFail%u,fallback%u,stayFresh%u,applied%u,savedImgTime%d,appliedTime%d,appliedHealth%d,appliedWeapon%d death362=trans%u,endGameAtDeath%u,timescaleMilli%d esc362=touch%u,key%u,ui%u,cine%u,ingame%u,main%u,catchers%u menu362=total%u,paused%u,none%u,last%d menuStack=[%s] menuOpen=%d blackout=%d briefing=%d showLoad=%d fullscreenMenu=%d snapSeq=%u snapAgeMs=%u clPaused=%d svPaused=%d connstate=%d usePress=%u useRelease=%u usePending=%u useOverflow=%u useHeld=%u useReplay=%u jumpPress=%u jumpExec=%u jumpBlocked=%d fovSaved=%.0f fovDef=%.0f fovCur=%.0f geom=scene%.0fx%.0f,screen%.0fx%.0f,native%.0fx%.0f,scenes%u,panelMaxFps%d,compat667x375=%d settings=hideTouch%d,lockButtons%d,touchSens%.2f,profileSens%.2f,picmip%d,shadows%d,res%s audio=unit%d,played%llu,dPlayed10s%llu,submitted%llu,ring%zu,starved%u,dStarved10s%u,pause%u,resume%u,pauseOk%u,resumeOk%u,pauseNoUnit%u,resumeNoUnit%u,callbacks%llu,underruns%llu,silence%llu entities=total%d,actors%d file272=opens%llu,ok%llu,fail%llu,read%llu,write%llu,slow10%llu,slow50%llu,failKbz%llu,failFf%llu,failIwd%llu,failBik%llu,failAudio%llu,failOther%llu,lastErrno%lld,lastFailClass%llu cutscene=movie%d,cineDraws%u,cineDDraws10s%u,cineAgeSec%.1f,audioAttached%d,audioQueued%u,audioMixAgeSec%.1f,attachN%u,detachN%u build=364",
+                cc345[0],cc345[1],cc345[2],cc345[3],cc345[4],cc345[5],cc345[6],cc345[7],lg345[4],lg345[3],
+                pc345[0],pc345[1],pc345[2],pc345[3],dPaint364[0],dPaint364[1],dPaint364[2],dPaint364[3],
+                hp364[0],dPaint364[4],hp364[1],dPaint364[5],hp364[2],dPaint364[6],
+                h358[0],h358[1],h358[2],h358[3],h358[4],
+                sv350[0],sv350[3],sv350[5],sv350[6],sv350[7],sv350[4],
                 c362o[0],c362o[1],c362o[2],c362o[3],c362o[4],c362v[0],c362v[1],c362o[5],c362o[7],c362o[8],c362o[9],c362o[10],c362o[11],c362v[2],c362v[3],c362v[4],c362v[5],
                 c362o[12],c362o[13],c362v[6],Esc362TouchPress(),e362o[0],e362o[1],e362o[2],e362o[3],e362o[4],e362o[7],
-                m362o[0],m362o[1],m362o[2],m362last,
+                m362o[0],m362o[1],m362o[2],m362last,stack364,open364,black364,brief364,showLoad364,full364,snapSeq364,snapAge364,
                 Dvar_FindVar("cl_paused")?Dvar_GetInt("cl_paused"):-1,
                 Dvar_FindVar("sv_paused")?Dvar_GetInt("sv_paused"):-1,
-                IOS_GetLocalClientConnectionState(0)); }
+                IOS_GetLocalClientConnectionState(0),
+                u354[0],u354[1],u354[2],u354[3],u354[4],u354[5],jumpP364,jumpE364,jumpB364,
+                fovSaved364,fovDef364,fovCur364,
+                scW364,scH364,sb364.size.width,sb364.size.height,nb364.size.width,nb364.size.height,scenes364,panel364,compat364,
+                hideTouch364,lockBtn364,IOS_TouchSensitivity(),
+                Dvar_FindVar("input_viewSensitivity")?Dvar_GetFloat("input_viewSensitivity"):-1.0,
+                Dvar_FindVar("r_picmip")?Dvar_GetInt("r_picmip"):-1,
+                Dvar_FindVar("sm_enable")&&Dvar_GetBool("sm_enable")?1:0,
+                res364,
+                unitUp,(unsigned long long)played,(unsigned long long)dPlayed364,(unsigned long long)submitted,ringUsed,starved,dStarved364,
+                snd364[0],snd364[1],snd364[2],snd364[3],snd364[4],snd364[5],
+                (unsigned long long)audCb364,(unsigned long long)audUnder364,(unsigned long long)audSil364,
+                ent364,act364,
+                (unsigned long long)f364[0],(unsigned long long)f364[1],(unsigned long long)f364[2],(unsigned long long)f364[3],(unsigned long long)f364[4],(unsigned long long)f364[5],(unsigned long long)f364[6],
+                (unsigned long long)f364[15],(unsigned long long)f364[16],(unsigned long long)f364[17],(unsigned long long)f364[18],(unsigned long long)f364[19],(unsigned long long)f364[20],
+                (long long)(int64_t)f364[21],(unsigned long long)f364[22],
+                movie364,cineN364,dCine364,cineAge364,cineAudAtt364,cineAudQ364,cineMixAge364,cineAttN364,cineDetN364);
+              IOS_DiagNote("log364 problem100e: verdicts=pack:%s,upload:%s,tex:%s,texFallback:%s,pipe:%s,shader:%s,archive:%s,mem:%s,memwarnFreeload:%s,census:%s,guard359:%s,hudPaint:%s,hud358:%s,roundCounter:NOT_COUNTED,save:%s,cont:%s,death:%s,esc:%s,menuScript:%s,use:%s,qte:NOT_COUNTED,inputButtons:%s,settings:%s,fov:%s,geometry:%s,lifecycle:%s,lagPace:%s,audio:%s,entities:%s,file:%s,cutscene:%s,whiteFlash:%s,glitch:%s,fpsThermal:%s,dropFreeze:%s,prevSession:%s,uptimeMapLoad:%s,monkeyButton:NOT_COUNTED coverage=35/38 counted not_counted=roundCounter(reason=noStoredRoundPaintCounterOrKnownOwnerDrawId),qte(reason=noStoredQteSuccessCounterUsePressIsNotQteProof),monkeyButton(reason=noStoredMonkeyLabelCounter) armedMeans=computedEventPendingNotFakePass fileArmedMeans=probeFailsCountedNotMissingProof uploadArmedMeans=bcStillUploadingDeltaNamed storedCountersOnly=1 noExprEval=1 behaviourChange=0 fixClaimed=0 build=364",
+                vPack364,vUpload364,vTex364,vTexFb364,vPipe364,vShader364,vArchive364,vMem364,vMemwarn364,vCensus364,vGuard364,vHudPaint364,vHud358364,vSave364,vCont364,vDeath364,vEsc364,vMenu364,vUse364,vInput364,vSettings364,vFov364,vGeom364,vLife364,vLag364,vAudio364,vEnt364,vFile364,vCine364,vWhite364,vGlitch364,vFps364,vDrop364,vPrev364,vUptime364);
+              }
+              }
               IOS_DiagNote("log358: evictRuns=%u evicted=%u evictedMB=%llu eligibleMB=%llu protectedMB=%llu currentMB=%llu unstampedMB=%llu stamped=%u touches=%u mapGen=%u lastEvicted=%s hudPaintInHud355paint=1 build=358",c358[0],c358[1],m358[0],m358[1],m358[2],m358[3],m358[4],c358[2],c358[3],c358[4],lp358); } } }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +

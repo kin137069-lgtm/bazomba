@@ -613,9 +613,15 @@ void CG_DrawZombiePlayerScores_SP(int localClientNum, const rectDef_s *rect)
 //120 clip 122 stock. Zero after Continue = menu not in paint stack.
 unsigned g_hud345Paint[4]={0,0,0,0};
 extern "C" void Hud345PaintCounts(unsigned*out){for(int i=0;i<4;i++)out[i]=g_hud345Paint[i];}
+//364 log364: total/ammo(128,129)/life(126,127) paint in same hook, stored only.
+unsigned g_hud364Paint[3]={0,0,0};
+extern "C" void Hud364PaintCounts(unsigned*out){for(int i=0;i<3;i++)out[i]=g_hud364Paint[i];}
 static inline void Hud345PaintNote(int od){
+ g_hud364Paint[0]++;
  if(od==103)g_hud345Paint[0]++; else if(od==104)g_hud345Paint[1]++;
- else if(od==120)g_hud345Paint[2]++; else if(od==122)g_hud345Paint[3]++; }
+ else if(od==120)g_hud345Paint[2]++; else if(od==122)g_hud345Paint[3]++;
+ else if(od==128||od==129)g_hud364Paint[1]++;
+ else if(od==126||od==127)g_hud364Paint[2]++; }
 void __cdecl CG_OwnerDraw(
                 int localClientNum,
                 rectDef_s parentRect,

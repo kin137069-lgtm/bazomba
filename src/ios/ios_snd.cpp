@@ -220,10 +220,14 @@ extern "C" void IOS_SndDiag270(uint64_t *callbacks, uint64_t *requested,
 // applicationDidBecomeActive: (ios_main.mm) and from the AVAudioSession
 // interruption-ended observer (also ios_main.mm — this file is pure C++
 // and cannot use AVAudioSession directly).
+//364 log364 audio pause/resume counters only, no behaviour change.
+static std::atomic<unsigned> s_snd364Pause{0},s_snd364Resume{0},s_snd364PauseOk{0},s_snd364ResumeOk{0},s_snd364PauseNoUnit{0},s_snd364ResumeNoUnit{0};
+extern "C" void Snd364Counts(unsigned*o){o[0]=s_snd364Pause.load(std::memory_order_relaxed);o[1]=s_snd364Resume.load(std::memory_order_relaxed);o[2]=s_snd364PauseOk.load(std::memory_order_relaxed);o[3]=s_snd364ResumeOk.load(std::memory_order_relaxed);o[4]=s_snd364PauseNoUnit.load(std::memory_order_relaxed);o[5]=s_snd364ResumeNoUnit.load(std::memory_order_relaxed);}
 extern "C" void IOS_SndResume(void) {
-    if (!s_audioUnit)
-        return;
+    s_snd364Resume.fetch_add(1,std::memory_order_relaxed);
+    if (!s_audioUnit){s_snd364ResumeNoUnit.fetch_add(1,std::memory_order_relaxed);return;}
     OSStatus err = AudioOutputUnitStart(s_audioUnit);
+    if(err==noErr)s_snd364ResumeOk.fetch_add(1,std::memory_order_relaxed);
     // Drop stale ring audio so the resumed unit does not play old frames.
     s_ringRead.store(0, std::memory_order_relaxed);
     s_ringWrite.store(0, std::memory_order_relaxed);
@@ -248,9 +252,10 @@ extern "C" void IOS_SndResume(void) {
 // way to silence it. Paired with IOS_SndResume on becomeActive /
 // foreground. Safe to call when already stopped (no-op).
 extern "C" void IOS_SndPause(void) {
-    if (!s_audioUnit)
-        return;
+    s_snd364Pause.fetch_add(1,std::memory_order_relaxed);
+    if (!s_audioUnit){s_snd364PauseNoUnit.fetch_add(1,std::memory_order_relaxed);return;}
     OSStatus err = AudioOutputUnitStop(s_audioUnit);
+    if(err==noErr)s_snd364PauseOk.fetch_add(1,std::memory_order_relaxed);
     IOS_DiagNote("lifecycle: audio pause unit=1 stopped=%d", (err == noErr) ? 1 : 0);
     printf("[ios-snd] audio pause stopped=%d\n", (err == noErr) ? 1 : 0);
     fflush(stdout);
