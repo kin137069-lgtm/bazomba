@@ -264,6 +264,20 @@ file(GLOB OPENBLOPS_ZSTD_SOURCES
 if(NOT OPENBLOPS_ZSTD_SOURCES)
     message(FATAL_ERROR "zstd sources not found in OPENBLOPS_ZSTD_DIR='${OPENBLOPS_ZSTD_DIR}'")
 endif()
+#359 astc359: vendored astcenc (CI clones pinned 5.0.0) NEON encoder.
+set(OPENBLOPS_ASTCENC_DIR "${CMAKE_SOURCE_DIR}/deps/astc-encoder"
+    CACHE PATH "astc-encoder source tree (ARM-software, 5.0.0)")
+file(GLOB OPENBLOPS_ASTCENC_SOURCES "${OPENBLOPS_ASTCENC_DIR}/Source/astcenc_*.cpp")
+if(NOT OPENBLOPS_ASTCENC_SOURCES)
+    message(FATAL_ERROR "astcenc sources not found in OPENBLOPS_ASTCENC_DIR='${OPENBLOPS_ASTCENC_DIR}'")
+endif()
+add_library(openblops_astcenc STATIC ${OPENBLOPS_ASTCENC_SOURCES})
+target_include_directories(openblops_astcenc PUBLIC "${OPENBLOPS_ASTCENC_DIR}/Source")
+target_compile_definitions(openblops_astcenc PRIVATE ASTCENC_NEON=1 ASTCENC_SVE=0 ASTCENC_SSE=0 ASTCENC_AVX=0 ASTCENC_POPCNT=0 ASTCENC_F16C=0)
+target_compile_options(openblops_astcenc PRIVATE -O3 -w)
+target_link_libraries(${BIN_NAME} PRIVATE openblops_astcenc)
+target_include_directories(${BIN_NAME} PRIVATE "${OPENBLOPS_ASTCENC_DIR}/Source")
+
 add_library(openblops_zstd STATIC ${OPENBLOPS_ZSTD_SOURCES})
 target_include_directories(openblops_zstd PUBLIC "${OPENBLOPS_ZSTD_DIR}/lib")
 target_compile_definitions(openblops_zstd PRIVATE ZSTD_DISABLE_ASM)

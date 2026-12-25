@@ -83,7 +83,7 @@ extern "C" void Hud345PaintCounts(unsigned*); //345
 extern "C" void Cc345Counts(unsigned*); //345
 extern "C" void Save350Counts(unsigned*); //350
 extern "C" void Hud350WeaponInfo(unsigned*,float*); //350 fields only
-extern "C" void Hud354EventSnapshot(char*,int);extern "C" void Hud355PaintSnapshot(char*,int);extern "C" void Hud356Snapshot(char*,int);extern "C" void Hud358Snapshot(char*,int);extern "C" void Use354Counts(unsigned*);extern "C" void Camp358Counts(unsigned*,unsigned long long*,char*,int);
+extern "C" void Hud354EventSnapshot(char*,int);extern "C" void Hud355PaintSnapshot(char*,int);extern "C" void Hud356Snapshot(char*,int);extern "C" void Hud358Snapshot(char*,int);extern "C" void Use354Counts(unsigned*);extern "C" void Camp358Counts(unsigned*,unsigned long long*,char*,int);extern "C" void ios_astc359_counts(unsigned*,unsigned long long*);
 extern "C" void Metal_Lag345Counts(unsigned*); //345
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
@@ -1249,6 +1249,9 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(367, "hud358", "ARMED", "weaponinfoZombieOnlyRestoreArmedSameMapEarlierGatesPassFalseVisibleExpBypass=1 bypassExpFileLineNumRpnFunctionNamesFirst3=1 armClearDisconnectMapLoading=1 storedOnlyNoExprEvalDiag=1 build=358");
         IOS_Verdict(368, "camp358", "ARMED", "memwarnEvictCategory3ResidentStampedOlderMapGenOnly=1 uploadSamplerBindStampCommonRestampedCurrent=1 neverMenuHudLoadscreenPreviewFrontendProgUnstamped=1 namesMbFpAvailBeforeAfter=1 mem347AbsentQualityCut0=1 build=358");
         IOS_Verdict(369, "log358", "ARMED", "systems=10 a=evictRuns b=evicted c=evictedMB d=eligibleMB e=protectedMB f=currentMB g=unstampedMB h=stamped i=touches j=mapGen hud358Line summaryCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=358");
+        IOS_Verdict(370, "astc359", "ARMED", "bcToAstc4x4UploadCat3Embedded1BpxVsRgba4Bpx preFast threadLocalCtx encodeFailZeroCountedNeverCrash guardSave350Cc345Duo342FovMonkeyPinpointConvertUse354LightAimPaceZombie261=1 mem347Absent=1 quality0 build=359");
+        IOS_Verdict(371, "camp359", "ARMED", "camp358EvictionUndoneExact sameMapGenEvictBlackRoundReuploadSigtrap censusOnlyNeverImageFree guard359BasemapNullSkipCounted build=359");
+        IOS_Verdict(372, "log359", "ARMED", "problem100 astc guard hud round save use mem tex fps lag map evictCensus summary10s storedCountersOnly build=359");
         IOS_Verdict(366, "log357", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campEligible d=campExclProtected e=campSleeps f=campPaceMs g=campSmall h=campFlush i=maxFp j=minAvail hud357Line summaryCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=357");
         IOS_Verdict(362, "camp356old", "ARMED", "undoCamp355CategoryPrefixExclusionExact=1 paceBothPendingFileAndLoadTextureByPressureAloneFp1500Avail500=1 eligibilityOnlyProtectedMenuHudLoadscreenPreviewSubstringNeverPacedFreed=1 pacedExclProtectedNoNameSleepsPaceMsSmallPacedMBMaxFpMinAvailLastNames=1 neverSkipQualityCut0=1 mem347Absent=1 build=356");
         IOS_Verdict(363, "log356", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campExclProtected d=campExclNoName e=campSleeps f=campPaceMs g=campSmall h=campPacedMB i=maxFp j=minAvail lastPacedExclNamesHud356Line summary10sCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=356");
@@ -1800,6 +1803,8 @@ void IOS_DiagTick(void) {
               char hb356[1024];Hud356Snapshot(hb356,(int)sizeof(hb356));IOS_DiagNote("%s",hb356);char hb358[512];Hud358Snapshot(hb358,(int)sizeof(hb358));IOS_DiagNote("%s",hb358);
               unsigned u354[6]={0};Use354Counts(u354);unsigned c358[5]={0};unsigned long long m358[5]={0};char lp358[256]="";Camp358Counts(c358,m358,lp358,(int)sizeof(lp358));
               IOS_DiagNote("log354: usePress=%u useRelease=%u usePending=%u useOverflow=%u usePhysical=%u useReplay=%u build=358",u354[0],u354[1],u354[2],u354[3],u354[4],u354[5]);
+              { unsigned a359[4]={0};unsigned long long am359[3]={0};ios_astc359_counts(a359,am359);
+              IOS_DiagNote("log359 problem100: astcEnc=%u astcFail=%u astcCacheHit=%u astcCacheMiss=%u astcMs=%llu astcMpx=%llu astcSavedMB=%llu camp358EvictUndone=1 guard359UploadSkipInKisak=1 hud358BypassInHud358Line=1 roundChalkNoEvict=1 footprintMB=%llu availMB=%llu presentFps=%.1f lagEff=%u map=%s saveClick=%u bypassUsed=%u hostEndGame=%u usePress=%u useOverflow=%u systems=astc,guard,hud,round,save,use,mem,tex,fps,lag,map,evictCensus build=359",a359[0],a359[1],a359[2],a359[3],am359[0],am359[1]/1000000,am359[2],(unsigned long long)footprintMB,(unsigned long long)availMB,presentFps,lg345[2],map350?map350:"?",sv350[0],sv350[6],sv350[7],u354[0],u354[3]); }
               IOS_DiagNote("log358: evictRuns=%u evicted=%u evictedMB=%llu eligibleMB=%llu protectedMB=%llu currentMB=%llu unstampedMB=%llu stamped=%u touches=%u mapGen=%u lastEvicted=%s hudPaintInHud355paint=1 build=358",c358[0],c358[1],m358[0],m358[1],m358[2],m358[3],m358[4],c358[2],c358[3],c358[4],lp358); } } }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +

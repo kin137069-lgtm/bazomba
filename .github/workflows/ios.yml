@@ -78,6 +78,7 @@ jobs:
       - name: Fetch zstd (pinned)
         run: |
           git clone --depth 1 --branch v1.5.7 https://github.com/facebook/zstd.git $GITHUB_WORKSPACE/deps/zstd
+          git clone --depth 1 --branch 5.0.0 https://github.com/ARM-software/astc-encoder.git $GITHUB_WORKSPACE/deps/astc-encoder
 
       - name: Build FFmpeg (pinned, Bink only)
         run: |
@@ -143,7 +144,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             $RENDERER_ARGS \
             -DOPENBLOPS_FFMPEG_DIR=$GITHUB_WORKSPACE/deps/ffmpeg \
-            -DOPENBLOPS_ZSTD_DIR=$GITHUB_WORKSPACE/deps/zstd
+            -DOPENBLOPS_ZSTD_DIR=$GITHUB_WORKSPACE/deps/zstd \
+            -DOPENBLOPS_ASTCENC_DIR=$GITHUB_WORKSPACE/deps/astc-encoder
 
       - name: Build (unsigned — no dev team)
         run: |

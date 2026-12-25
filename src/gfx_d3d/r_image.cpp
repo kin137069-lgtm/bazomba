@@ -28,6 +28,9 @@
 // included, same as the other iOS helpers used from engine code.
 extern "C" void ios_decode_bc(const unsigned char *src, unsigned int width, unsigned int height,
                               int format, unsigned char *dst);
+//359 astc359
+extern "C" size_t ios_bc_to_astc359(const unsigned char*, unsigned int, unsigned int, int, unsigned char*);
+extern "C" int ios_astc359_ready(void);
 enum
 {
     IOS_BC1 = 0, // DXT1
@@ -909,6 +912,8 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
             {
                 int bcFormat = (imageFormat == D3DFMT_DXT1) ? IOS_BC1
                              : (imageFormat == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
+                //359 astc359 embedded: ASTC buffer (1B/px) not RGBA (4B/px)
+                const bool astc359 = (unsigned long long)image->width*image->height>=1048576ULL && ios_astc359_ready() != 0;
                 unsigned int rgbaSize = 0;
                 for ( faceIndex = 0; faceIndex < faceCount; ++faceIndex )
                 {
@@ -918,7 +923,7 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
                         unsigned int mh = image->height >> mipLevel;
                         if ( mw < 1 ) mw = 1;
                         if ( mh < 1 ) mh = 1;
-                        rgbaSize += mw * mh * 4;
+                        rgbaSize += astc359 ? ((mw+3)/4)*((mh+3)/4)*16 : mw * mh * 4;
                     }
                 }
                 unsigned __int8 *rgbaBuffer = (unsigned __int8 *)Z_VirtualAlloc(rgbaSize, "Image_AllocTempMemory", 20);
@@ -934,12 +939,21 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
                         unsigned int mh = image->height >> mipLevel;
                         if ( mw < 1 ) mw = 1;
                         if ( mh < 1 ) mh = 1;
-                        ios_decode_bc(src, mw, mh, bcFormat, dst);
+                        if ( astc359 )
+                        {
+                            if ( !ios_bc_to_astc359(src, mw, mh, bcFormat, dst) )
+                                memset(dst, 0, ((mw+3)/4)*((mh+3)/4)*16);
+                            dst += ((mw+3)/4)*((mh+3)/4)*16;
+                        }
+                        else
+                        {
+                            ios_decode_bc(src, mw, mh, bcFormat, dst);
+                            dst += mw * mh * 4;
+                        }
                         src += Image_GetCardMemoryAmountForMipLevel(imageFormat, mw, mh, 1);
-                        dst += mw * mh * 4;
                     }
                 }
-                RB_Resource_CreateTexture(image, rgbaBuffer, mipCount, 0, D3DFMT_A8R8G8B8);
+                RB_Resource_CreateTexture(image, rgbaBuffer, mipCount, 0, astc359 ? D3DFMT_ASTC4X4 : D3DFMT_A8R8G8B8);
             }
             else
 #endif
@@ -1449,14 +1463,18 @@ extern "C" void Camp358Evict(void){
   }
   std::sort(list,list+n,[](GfxImage*a,GfxImage*b){return a->cardMemory.platform[0]>b->cardMemory.platform[0];});
   char names[256]="";size_t used=0;long long freed=0;int freedN=0;
+  //359 camp359: camp358 eviction UNDONE exactly. 358 video/logs proved
+  //it evicted same-map zombie/chalk textures (gen keyed to mapname
+  //changes, fresh theater gen3 < Continue gen5), round counter black
+  //square, then stream re-upload SIGTRAP assert basemap null. Census
+  //only now, never Image_Free here; ASTC359 is the memory fix.
   for(int i=0;i<n;i++){GfxImage*im=list[i];long long mem=im->cardMemory.platform[0];
-    if(i<8)used+=snprintf(names+used,sizeof(names)-used,"%s%s:%.1fMB",i?",":"",im->name,mem/1048576.0);
-    Image_Free(im);freed+=mem;freedN++;}
+    if(i<8)used+=snprintf(names+used,sizeof(names)-used,"%s%s:%.1fMB",i?",":"",im->name,mem/1048576.0);}
   unsigned long long fp1=0,av1=0;IOS_CampMemMB(&fp1,&av1);
   g_camp358Evicted+=freedN;g_camp358EvictedMB+=freed>>20;g_camp358EligibleMB=eligible>>20;
   g_camp358ProtectedMB=prot>>20;g_camp358CurrentMB=current>>20;g_camp358UnstampedMB=unstamped>>20;
   snprintf(g_camp358Last,sizeof(g_camp358Last),"%s",names);
-  IOS_DiagNote("camp358evict: run=%u map=%s gen=%u residentMB=%lld eligibleMB=%lld protectedMB=%lld currentMB=%lld unstampedMB=%lld evicted=%d evictedMB=%lld fpBefore=%llu availBefore=%llu fpAfter=%llu availAfter=%llu top=%s build=358",
+  IOS_DiagNote("camp359census noEvict359=1 camp358EvictUndone=1  run=%u map=%s gen=%u residentMB=%lld eligibleMB=%lld protectedMB=%lld currentMB=%lld unstampedMB=%lld evicted=%d evictedMB=%lld fpBefore=%llu availBefore=%llu fpAfter=%llu availAfter=%llu top=%s build=358",
     g_camp358Runs,g_camp358Map,g_camp358Gen,resident>>20,eligible>>20,prot>>20,current>>20,unstamped>>20,
     freedN,freed>>20,fp0,av0,fp1,av1,names);
 }

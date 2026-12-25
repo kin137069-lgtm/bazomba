@@ -362,6 +362,16 @@ void __cdecl Image_Upload2D_CopyData_PC(
     height = v9;
     if ( image->mapType == 3 )
     {
+        //359 guard359: evicted/freed image re-upload must never SIGTRAP
+        //assert (358 crash Image_Upload2D basemap null). Count+skip.
+        if ( !image->texture.basemap )
+        {
+            static unsigned guard359=0; guard359++;
+            if ( guard359<=8 || (guard359%256)==0 )
+                Com_Printf(0, "guard359: uploadSkip basemapNull name=%s count=%u build=359\n",
+                           image->name?image->name:"?", guard359);
+            return;
+        }
         if ( !image->texture.basemap
             && !Assert_MyHandler(
                         "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_image_load_common.cpp",

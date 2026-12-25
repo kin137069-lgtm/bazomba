@@ -16,6 +16,9 @@
 // included, same as the other iOS helpers used from engine code.
 extern "C" void ios_decode_bc(const unsigned char *src, unsigned int width, unsigned int height,
                               int format, unsigned char *dst);
+//359 astc359
+extern "C" size_t ios_bc_to_astc359(const unsigned char*, unsigned int, unsigned int, int, unsigned char*);
+extern "C" int ios_astc359_ready(void);
 enum
 {
     IOS_BC1 = 0, // DXT1
@@ -545,8 +548,12 @@ void __cdecl Image_LoadDxtc(
                  : (format == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
     unsigned __int8 *rgbaTemp = 0;
     int rgbaTempSize = 0;
+    //359 astc359: transcode BC->ASTC4x4 (1B/px) instead of RGBA8 (4B/px);
+    //RGBA only if encoder unavailable. Encode fail per mip = zero ASTC
+    //blocks counted, never assert/crash.
+    const bool astc359 = decodeBC && (unsigned long long)fileHeader->dimensions[0]*fileHeader->dimensions[1]>=1048576ULL && ios_astc359_ready();
     if ( decodeBC )
-        uploadFormat = D3DFMT_A8R8G8B8;
+        uploadFormat = astc359 ? D3DFMT_ASTC4X4 : D3DFMT_A8R8G8B8;
 #endif
     Image_SetupFromFile(image, fileHeader, uploadFormat);
     if ( image->mapType == 5 )
@@ -563,7 +570,7 @@ void __cdecl Image_LoadDxtc(
         unsigned int maxH = (unsigned int)fileHeader->dimensions[1] >> picmip;
         if ( maxW < 1 ) maxW = 1;
         if ( maxH < 1 ) maxH = 1;
-        rgbaTempSize = (int)(maxW * maxH * 4);
+        rgbaTempSize = astc359 ? (int)(((maxW+3)/4)*((maxH+3)/4)*16) : (int)(maxW * maxH * 4);
         rgbaTemp = Image_AllocTempMemory(rgbaTempSize);
     }
 #endif
@@ -583,7 +590,13 @@ void __cdecl Image_LoadDxtc(
 #ifdef KISAK_IOS
             if ( decodeBC )
             {
-                ios_decode_bc(data, v6, v5, bcFormat, rgbaTemp);
+                if ( astc359 )
+                {
+                    if ( !ios_bc_to_astc359(data, v6, v5, bcFormat, rgbaTemp) )
+                        memset(rgbaTemp, 0, ((v6+3)/4)*((v5+3)/4)*16);
+                }
+                else
+                    ios_decode_bc(data, v6, v5, bcFormat, rgbaTemp);
                 Image_UploadData(image, uploadFormat, face, mipLevel - picmip, rgbaTemp);
             }
             else
