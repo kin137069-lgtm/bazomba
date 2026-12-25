@@ -40,6 +40,7 @@ extern "C" void *objc_autoreleasePoolPush(void); extern "C" void objc_autoreleas
 #include "metal/metal_internal.h" // build Q: Metal_SetDrawableSize / Metal_GetCurrentDeviceState / Metal_InvalidateDrawable
 #include <client_mp/cl_input_mp.h> // 6h round: kbutton_t (playersKb) for the runbind log
 #include <qcommon/msg_mp.h> // 6h round: usercmd_s for the runbind log
+unsigned g_memwarn360Count=0; //360 log360
 
 // WinMain is defined in src/win32/win_main.cpp with C++ linkage
 // (int __stdcall WinMain(HINSTANCE__ *, HINSTANCE__ *, char *, int);
@@ -5949,6 +5950,7 @@ extern "C" void IOS_Life271Event(int); // build 271 logging only
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     printf("bazomba diag: MEMORY WARNING from iOS (jetsam risk)\n");
     fflush(stdout);
+    { extern unsigned g_memwarn360Count; g_memwarn360Count++; }
     IOS_DiagNote("MEMORY WARNING from iOS (jetsam risk)");
     IOS_DiagNote("lifecycle: memwarn"); // build Q (L5)
     // Phase 2 (lifesum): the jetsam-risk verdict — an iOS memory

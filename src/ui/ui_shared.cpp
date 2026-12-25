@@ -1178,6 +1178,7 @@ static bool Hud358Bypass(menuDef_t*menu){
   }
   return true;
 }
+extern "C" void Hud358Counts(unsigned*o){o[0]=g_hud358[0];o[1]=(unsigned)g_hud358Armed;o[2]=g_hud358[1];o[3]=g_hud358[3];o[4]=g_hud358[4];}
 extern "C" void Hud358Snapshot(char*buf,int n){if(!buf||n<128)return;snprintf(buf,n,"hud358: restore=%u armed=%d map=%s bypass=%u expFalseUnarmed=%u armCleared=%u mapMismatch=%u storedOnlyNoExtraEval=1 build=358",g_hud358[0],g_hud358Armed,g_hud358Map,g_hud358[1],g_hud358[2],g_hud358[3],g_hud358[4]);}
 extern "C" void Hud356Snapshot(char*buf,int n){if(!buf||n<128)return;snprintf(buf,n,"hud356: restoreCount=%u pending=%d pass=%u window=%u ownerDraw=%u scope=%u flash=%u keycatcher=%u bits=%u exp=%u sinceRestore=%u,%u,%u,%u,%u,%u,%u,%u readdedFlag4=%u pendingAlreadyVisible=%u showByName=%u showByNameCleared=%u lastDyn=%d lastStatic=0x%x lastOwnerDrawFlags=%d lastShowBits=0x%llx lastHideBits=0x%llx lastVisBits=0x%llx storedOnlyNoExtraEval=1 build=358",g_hud356Restore,g_hud356Pending,g_hud356[0],g_hud356[1],g_hud356[2],g_hud356[3],g_hud356[4],g_hud356[5],g_hud356[6],g_hud356[7],g_hud356[0]-g_hud356Base[0],g_hud356[1]-g_hud356Base[1],g_hud356[2]-g_hud356Base[2],g_hud356[3]-g_hud356Base[3],g_hud356[4]-g_hud356Base[4],g_hud356[5]-g_hud356Base[5],g_hud356[6]-g_hud356Base[6],g_hud356[7]-g_hud356Base[7],g_hud356[8],g_hud356[9],g_hud356[11],g_hud356[10],g_hud356LastDyn,(unsigned)g_hud356LastStatic,g_hud356LastOwnerDrawFlags,g_hud356LastShow,g_hud356LastHide,g_hud356LastVis);}
 

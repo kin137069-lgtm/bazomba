@@ -4,6 +4,7 @@
 #include "r_dvars.h"
 #include "rb_logfile.h"
 #include <qcommon/common.h>
+unsigned g_guard359Skips=0; //360 log360 guard359 skip count
 
 void __cdecl Image_TrackFullscreenTexture(
                 GfxImage *image,
@@ -366,7 +367,7 @@ void __cdecl Image_Upload2D_CopyData_PC(
         //assert (358 crash Image_Upload2D basemap null). Count+skip.
         if ( !image->texture.basemap )
         {
-            static unsigned guard359=0; guard359++;
+            extern unsigned g_guard359Skips; unsigned guard359=++g_guard359Skips;
             if ( guard359<=8 || (guard359%256)==0 )
                 Com_Printf(0, "guard359: uploadSkip basemapNull name=%s count=%u build=359\n",
                            image->name?image->name:"?", guard359);

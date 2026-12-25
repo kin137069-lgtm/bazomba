@@ -31,6 +31,11 @@ extern "C" void ios_decode_bc(const unsigned char *src, unsigned int width, unsi
 //359 astc359
 extern "C" size_t ios_bc_to_astc359(const unsigned char*, unsigned int, unsigned int, int, unsigned char*);
 extern "C" int ios_astc359_ready(void);
+//360 astc360
+extern "C" int ios_astc360_loading(void);
+extern "C" int ios_astc360_cached(const unsigned char*, unsigned int, unsigned int, int);
+extern "C" size_t ios_astc360_get(const unsigned char*, unsigned int, unsigned int, int, unsigned char*, int);
+extern "C" void ios_astc360_queue(const unsigned char*, unsigned int, unsigned int, int);
 enum
 {
     IOS_BC1 = 0, // DXT1
@@ -912,8 +917,28 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
             {
                 int bcFormat = (imageFormat == D3DFMT_DXT1) ? IOS_BC1
                              : (imageFormat == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
-                //359 astc359 embedded: ASTC buffer (1B/px) not RGBA (4B/px)
-                const bool astc359 = (unsigned long long)image->width*image->height>=1048576ULL && ios_astc359_ready() != 0;
+                //360 astc360 embedded: >=262144px, inline only cache-hit
+                //or menu/map-loading; gameplay miss = RGBA + bg queue.
+                const bool astcEligible360 = (unsigned long long)image->width*image->height>=262144ULL && ios_astc359_ready() != 0;
+                const int astcInline360 = astcEligible360 ? ios_astc360_loading() : 0;
+                bool astc360 = false;
+                if ( astcEligible360 )
+                {
+                    if ( astcInline360 ) astc360 = true;
+                    else
+                    {
+                        const unsigned __int8 *p360 = loadDef->data;
+                        astc360 = true;
+                        for ( faceIndex = 0; faceIndex < faceCount && astc360; ++faceIndex )
+                            for ( mipLevel = 0; mipLevel < mipCount; ++mipLevel )
+                            {
+                                unsigned int mw360 = image->width >> mipLevel; if ( mw360 < 1 ) mw360 = 1;
+                                unsigned int mh360 = image->height >> mipLevel; if ( mh360 < 1 ) mh360 = 1;
+                                if ( !ios_astc360_cached(p360, mw360, mh360, bcFormat) ) { astc360 = false; break; }
+                                p360 += Image_GetCardMemoryAmountForMipLevel(imageFormat, mw360, mh360, 1);
+                            }
+                    }
+                }
                 unsigned int rgbaSize = 0;
                 for ( faceIndex = 0; faceIndex < faceCount; ++faceIndex )
                 {
@@ -923,7 +948,7 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
                         unsigned int mh = image->height >> mipLevel;
                         if ( mw < 1 ) mw = 1;
                         if ( mh < 1 ) mh = 1;
-                        rgbaSize += astc359 ? ((mw+3)/4)*((mh+3)/4)*16 : mw * mh * 4;
+                        rgbaSize += astc360 ? ((mw+3)/4)*((mh+3)/4)*16 : mw * mh * 4;
                     }
                 }
                 unsigned __int8 *rgbaBuffer = (unsigned __int8 *)Z_VirtualAlloc(rgbaSize, "Image_AllocTempMemory", 20);
@@ -939,21 +964,22 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
                         unsigned int mh = image->height >> mipLevel;
                         if ( mw < 1 ) mw = 1;
                         if ( mh < 1 ) mh = 1;
-                        if ( astc359 )
+                        if ( astc360 )
                         {
-                            if ( !ios_bc_to_astc359(src, mw, mh, bcFormat, dst) )
+                            if ( !ios_astc360_get(src, mw, mh, bcFormat, dst, astcInline360) )
                                 memset(dst, 0, ((mw+3)/4)*((mh+3)/4)*16);
                             dst += ((mw+3)/4)*((mh+3)/4)*16;
                         }
                         else
                         {
                             ios_decode_bc(src, mw, mh, bcFormat, dst);
+                            if ( astcEligible360 ) ios_astc360_queue(src, mw, mh, bcFormat);
                             dst += mw * mh * 4;
                         }
                         src += Image_GetCardMemoryAmountForMipLevel(imageFormat, mw, mh, 1);
                     }
                 }
-                RB_Resource_CreateTexture(image, rgbaBuffer, mipCount, 0, astc359 ? D3DFMT_ASTC4X4 : D3DFMT_A8R8G8B8);
+                RB_Resource_CreateTexture(image, rgbaBuffer, mipCount, 0, astc360 ? D3DFMT_ASTC4X4 : D3DFMT_A8R8G8B8);
             }
             else
 #endif
@@ -1360,6 +1386,7 @@ static void R_FreeLoadImageCB(GfxImage *image, void *data)
         ctx->list[ctx->count++] = image;
 }
 
+unsigned g_freeload360Runs=0; unsigned long long g_freeload360FreedKB=0; //360 log360
 void __cdecl R_FreeLoadImagesExcept(const char *exclude)
 {
     R_FreeLoadImagesCtx ctx;
@@ -1388,6 +1415,8 @@ void __cdecl R_FreeLoadImagesExcept(const char *exclude)
     // total is ~0 the enumeration is broken; if matched is 0 the
     // trash is not resident yet (or already gone); if matched > freed
     // the free itself is failing.
+    { extern unsigned g_freeload360Runs; extern unsigned long long g_freeload360FreedKB;
+      g_freeload360Runs++; g_freeload360FreedKB += (unsigned long long)(freedBytes / 1024); }
     Com_Printf(0, "ios_freeload: saw %d images, matched %d trash, freed %d (%ld KB) keptMini238=%d verdict item=148 name=thumb238 result=ARMED build=238\n",
                ctx.total, ctx.matched, freed, freedBytes / 1024, ctx.keptMini238);
     IOS_DiagNote("freeload: saw %d matched %d freed %d (%ld KB)%s",
