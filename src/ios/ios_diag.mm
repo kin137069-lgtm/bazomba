@@ -1817,7 +1817,7 @@ void IOS_DiagTick(void) {
               char hb356[1024];Hud356Snapshot(hb356,(int)sizeof(hb356));IOS_DiagNote("%s",hb356);char hb358[512];Hud358Snapshot(hb358,(int)sizeof(hb358));IOS_DiagNote("%s",hb358);
               unsigned u354[6]={0};Use354Counts(u354);unsigned c358[5]={0};unsigned long long m358[5]={0};char lp358[256]="";Camp358Counts(c358,m358,lp358,(int)sizeof(lp358));
               IOS_DiagNote("log354: usePress=%u useRelease=%u usePending=%u useOverflow=%u usePhysical=%u useReplay=%u build=358",u354[0],u354[1],u354[2],u354[3],u354[4],u354[5]);
-              { unsigned p363[28]={0};unsigned long long pm363[12]={0};Pack363Counts(p363,pm363);
+              { unsigned p363[40]={0};unsigned long long pm363[16]={0};Pack363Counts(p363,pm363);
               unsigned c362o[16]={0};int c362v[8]={0};Cont362Counts(c362o,c362v);
               unsigned e362o[8]={0};Esc362Counts(e362o);
               unsigned m362o[4]={0};int m362last=-1;Menu362Counts(m362o,&m362last); //362
@@ -1898,7 +1898,7 @@ void IOS_DiagTick(void) {
                 int game364=!strcmp(cx361,"game")?1:0;
                 (void)audReq364;(void)audGot364;(void)audShort364;(void)audWait364;(void)blackTop364;
                 const char*res364=Dvar_FindVar("r_mode")?Dvar_GetString("r_mode"):"?"; if(!res364)res364="?";
-                const char*vPack364=(p363[2]||p363[5]||pm363[7])?"FAIL":(p363[21]&&(p363[1]+p363[4]+p363[18]+p363[19]+p363[20]>0)?"PASS":"ARMED");
+                const char*vPack364=(p363[2]||p363[5]||pm363[7]||p363[31])?"FAIL":(p363[21]&&(p363[1]+p363[4]+p363[18]+p363[19]+p363[20]>0)?"PASS":"ARMED");
                 const char*vUpload364=dBcMB364>0?"ARMED":(p363[14]>0?"PASS":"ARMED");
                 const char*vTex364=availMB<100?"FAIL":(texMB>0?"PASS":"ARMED");
                 const char*vTexFb364=dDangle364>0?"FAIL":(draws361>0?"PASS":"ARMED");
@@ -1942,8 +1942,8 @@ void IOS_DiagTick(void) {
                 (unsigned long long)(ms361.bufBytes>>20),(unsigned long long)(ms361.constBytes>>20),
                 fps,presentFps,frameMs,s_worst361,lg345[2],lg345[0],lg345[1],lg345[4],lg345[3],therm361,lp361,draws361,sum346);
               s_worst361=0;
-              IOS_DiagNote("log364 problem100b: pack363Ran=%u iwdFiles=%u iwdRewritten=%u iwdFail=%u iwdSkipMarker=%u kbzFiles=%u kbzRewritten=%u kbzFail=%u kbzSkipMarker=%u looseRewritten=%u iwiBc=%u iwiAstcAlready=%u iwiBad=%u iwiTranscoded=%u embBc=%u embAstc=%u embTranscoded=%u packBcMB=%llu packAstcMB=%llu packElapsedSec=%llu encMpx=%llu encFail=%llu uploadBcN=%u uploadBcMB=%llu uploadBcDeltaMB10s=%llu uploadBcSmall=%u uploadBcBig=%u uploadAstcN=%u uploadAstcMB=%llu uploadOtherN=%u uploadOtherMB=%llu junkDeleted=%u junkMB=%llu skipValidAstc=%u untouched=%u skipMarker=%u build=364",
-                p363[21],p363[0],p363[1],p363[2],p363[18],p363[3],p363[4],p363[5],p363[19],p363[20],p363[6],p363[7],p363[8],p363[9],p363[10],p363[11],p363[12],pm363[0],pm363[1],pm363[2],pm363[6],pm363[7],p363[13],pm363[3],dBcMB364,p363[16],p363[17],p363[14],pm363[4],p363[15],pm363[5],p363[22],pm363[8],p363[23],p363[24],p363[18]+p363[19]);
+              IOS_DiagNote("log364 problem100b: pack363Ran=%u iwdFiles=%u iwdRewritten=%u iwdFail=%u iwdSkipMarker=%u kbzFiles=%u kbzRewritten=%u kbzFail=%u kbzSkipMarker=%u looseRewritten=%u iwiBc=%u iwiAstcAlready=%u iwiBad=%u iwiTranscoded=%u embBc=%u embAstc=%u embTranscoded=%u packBcMB=%llu packAstcMB=%llu packElapsedSec=%llu encMpx=%llu encFail=%llu uploadBcN=%u uploadBcMB=%llu uploadBcDeltaMB10s=%llu uploadBcSmall=%u uploadBcBig=%u uploadAstcN=%u uploadAstcMB=%llu uploadOtherN=%u uploadOtherMB=%llu junkDeleted=%u junkMB=%llu skipValidAstc=%u untouched=%u skipMarker=%u filesTotal=%u filesScanned=%u bytesTotalMB=%llu bytesScannedMB=%llu bytesVerifiedMB=%llu markerTrustedMB=%llu entriesTotal=%u entriesChecked=%u embTotal=%u embChecked=%u unscanned=%u build=364",
+                p363[21],p363[0],p363[1],p363[2],p363[18],p363[3],p363[4],p363[5],p363[19],p363[20],p363[6],p363[7],p363[8],p363[9],p363[10],p363[11],p363[12],pm363[0],pm363[1],pm363[2],pm363[6],pm363[7],p363[13],pm363[3],dBcMB364,p363[16],p363[17],p363[14],pm363[4],p363[15],pm363[5],p363[22],pm363[8],p363[23],p363[24],p363[18]+p363[19],p363[25],p363[26],pm363[9],pm363[10],pm363[11],pm363[12],p363[27],p363[28],p363[29],p363[30],p363[31]);
               IOS_DiagNote("log364 problem100c: memwarn=%u freeloadRuns=%u freeloadFreedKB=%llu whiteFlash=%s glitch=%s pipeHit=%u pipeMiss=%u pipeEvict=%u pipeDHit10s=%u pipeDMiss10s=%u pipeDEvict10s=%u pipeSize=%u pipeCap=%u midgameBuilds=%u shaderCompiled=%u shaderDistinct=%u shaderSrcHit=%u shaderSrcMiss=%u shaderFailed=%u shaderTotalMs=%.0f archiveHit=%u archiveMiss=%u archiveAdd=%u archiveAddFail=%u archiveDirty=%u fnCacheHit=%u fnCacheEvict=%u fnCacheSize=%u fnCacheVerifyFail=%u texDanglingDelta10s=%u texNullSlotDelta10s=%u nullSlots=%u,%u,%u,%u,%u,%u,%u,%u guard359Skips=%u censusRuns=%u censusEligibleMB=%llu censusProtectedMB=%llu censusCurrentMB=%llu censusUnstampedMB=%llu censusStamped=%u censusTouches=%u mapGen=%u dropTotal=%u dropDelta10s=%u dropCoalesced=%u build=364",
                 g_memwarn360Count,g_freeload360Runs,g_freeload360FreedKB,s_whiteFlash361,s_glitch361,
                 ph361,pm361,pe361,dPipeHit364,dPipeMiss364,dPipeEvict364,psz361,pcap361,s_midgameBuilds361,
