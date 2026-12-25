@@ -1149,7 +1149,18 @@ static unsigned long long g_hud356LastShow=0,g_hud356LastHide=0,g_hud356LastVis=
 static bool Hud356Menu(menuDef_t*m){return m&&m->window.name&&!I_stricmp(m->window.name,"weaponinfo_zombie");}
 static void Hud356Store(int localClientNum,UiContext*dc,menuDef_t*m){g_hud356LastDyn=Window_GetDynamicFlags(dc->contextIndex,&m->window);g_hud356LastStatic=m->window.staticFlags;g_hud356LastOwnerDrawFlags=m->window.ownerDrawFlags;g_hud356LastShow=(unsigned long long)m->showBits;g_hud356LastHide=(unsigned long long)m->hideBits;g_hud356LastVis=(localClientNum==0)?(unsigned long long)sharedUiInfo.visibilityBits[0]:0;}
 extern "C" void Hud356MarkRestore(void){g_hud356Restore++;g_hud356Pending=1;for(int i=0;i<16;i++)g_hud356Base[i]=g_hud356[i];}
-extern "C" void Hud356Snapshot(char*buf,int n){if(!buf||n<128)return;snprintf(buf,n,"hud356: restoreCount=%u pending=%d pass=%u window=%u ownerDraw=%u scope=%u flash=%u keycatcher=%u bits=%u exp=%u sinceRestore=%u,%u,%u,%u,%u,%u,%u,%u readdedFlag4=%u pendingAlreadyVisible=%u showByName=%u showByNameCleared=%u lastDyn=%d lastStatic=0x%x lastOwnerDrawFlags=%d lastShowBits=0x%llx lastHideBits=0x%llx lastVisBits=0x%llx storedOnlyNoExtraEval=1 build=356",g_hud356Restore,g_hud356Pending,g_hud356[0],g_hud356[1],g_hud356[2],g_hud356[3],g_hud356[4],g_hud356[5],g_hud356[6],g_hud356[7],g_hud356[0]-g_hud356Base[0],g_hud356[1]-g_hud356Base[1],g_hud356[2]-g_hud356Base[2],g_hud356[3]-g_hud356Base[3],g_hud356[4]-g_hud356Base[4],g_hud356[5]-g_hud356Base[5],g_hud356[6]-g_hud356Base[6],g_hud356[7]-g_hud356Base[7],g_hud356[8],g_hud356[9],g_hud356[11],g_hud356[10],g_hud356LastDyn,(unsigned)g_hud356LastStatic,g_hud356LastOwnerDrawFlags,g_hud356LastShow,g_hud356LastHide,g_hud356LastVis);}
+//357 hud357: hud356 pending never fired before kill (pending=1 readded=0
+//ammo missing temple Continue). Apply flag4 IMMEDIATELY on restore via
+//stored dc/menu (updated show/visible/paint) and on show-notify; flush
+//1/3/10s from Menu_Paint + first post-restore exit reason, stored only.
+static unsigned g_hud357[12]={0};static const UiContext*g_hud357Dc=0;static menuDef_t*g_hud357Menu=0;
+static int g_hud357RestoreReal=0,g_hud357FlushStage=0,g_hud357FirstExit=-1,g_hud357Before=-1,g_hud357After=-1;
+static void Hud357Remember(const UiContext*dc,menuDef_t*m){if(Hud356Menu(m)){g_hud357Dc=dc;g_hud357Menu=m;}}
+static void Hud357Apply(const char*where){g_hud357[0]++;if(!g_hud357Dc||!g_hud357Menu){g_hud357[3]++;IOS_DiagNote("hud357: apply where=%s found=0 build=357",where);return;}int before=Window_GetDynamicFlags(g_hud357Dc->contextIndex,&g_hud357Menu->window);g_hud357Before=before;if(!(before&4)){Window_AddDynamicFlags(g_hud357Dc->contextIndex,&g_hud357Menu->window,4);g_hud357[1]++;}else g_hud357[2]++;g_hud357After=Window_GetDynamicFlags(g_hud357Dc->contextIndex,&g_hud357Menu->window);if(g_hud357[0]<=3||!(before&4))IOS_DiagNote("hud357: apply where=%s found=1 beforeDyn=%d afterDyn=%d readded=%u already=%u build=357",where,before,g_hud357After,g_hud357[1],g_hud357[2]);}
+extern "C" void Hud357MarkRestore(void){g_hud357[4]++;g_hud357FlushStage=0;g_hud357FirstExit=-1;g_hud357RestoreReal=g_hud357Dc?g_hud357Dc->realTime:0;Hud357Apply("restoreApplied");}
+static void Hud357Exit(bool isHud,int reason){if(isHud&&g_hud357[4]&&g_hud357FirstExit<0){g_hud357FirstExit=reason;g_hud357[5]++;IOS_DiagNote("hud357: firstExitAfterRestore reason=%d pass0Window1Owner2Scope3Flash4Key5Bits6Exp7 lastDyn=%d build=357",reason,g_hud356LastDyn);}}
+extern "C" void Hud357Snapshot(char*buf,int n){if(!buf||n<128)return;snprintf(buf,n,"hud357: restore=%u apply=%u readded=%u already=%u noMenu=%u firstExit=%d flushStage=%d showApply=%u beforeDyn=%d afterDyn=%d storedOnlyNoExtraEval=1 build=357",g_hud357[4],g_hud357[0],g_hud357[1],g_hud357[2],g_hud357[3],g_hud357FirstExit,g_hud357FlushStage,g_hud357[6],g_hud357Before,g_hud357After);}
+extern "C" void Hud356Snapshot(char*buf,int n){if(!buf||n<128)return;snprintf(buf,n,"hud356: restoreCount=%u pending=%d pass=%u window=%u ownerDraw=%u scope=%u flash=%u keycatcher=%u bits=%u exp=%u sinceRestore=%u,%u,%u,%u,%u,%u,%u,%u readdedFlag4=%u pendingAlreadyVisible=%u showByName=%u showByNameCleared=%u lastDyn=%d lastStatic=0x%x lastOwnerDrawFlags=%d lastShowBits=0x%llx lastHideBits=0x%llx lastVisBits=0x%llx storedOnlyNoExtraEval=1 build=357",g_hud356Restore,g_hud356Pending,g_hud356[0],g_hud356[1],g_hud356[2],g_hud356[3],g_hud356[4],g_hud356[5],g_hud356[6],g_hud356[7],g_hud356[0]-g_hud356Base[0],g_hud356[1]-g_hud356Base[1],g_hud356[2]-g_hud356Base[2],g_hud356[3]-g_hud356Base[3],g_hud356[4]-g_hud356Base[4],g_hud356[5]-g_hud356Base[5],g_hud356[6]-g_hud356Base[6],g_hud356[7]-g_hud356Base[7],g_hud356[8],g_hud356[9],g_hud356[11],g_hud356[10],g_hud356LastDyn,(unsigned)g_hud356LastStatic,g_hud356LastOwnerDrawFlags,g_hud356LastShow,g_hud356LastHide,g_hud356LastVis);}
 
 void __cdecl Menus_HideByName(const UiContext *dc, const char *menuName)
 {
@@ -1178,7 +1189,7 @@ void __cdecl Menus_ShowByName(const UiContext *dc, const char *windowName)
     menu = Menus_FindByName(dc, windowName);
     if ( menu )
     {
-        if (Hud356Menu(menu)) { g_hud356[11]++; if (!(Window_GetDynamicFlags(dc->contextIndex, &menu->window) & 4)) g_hud356[10]++; }
+        if (Hud356Menu(menu)) { g_hud356[11]++; Hud357Remember(dc,menu); if (!(Window_GetDynamicFlags(dc->contextIndex, &menu->window) & 4)) g_hud356[10]++; g_hud357[6]++; Hud357Apply("showByName"); }
         Window_AddDynamicFlags(dc->contextIndex, &menu->window, 4);
     }
 }
@@ -9570,11 +9581,11 @@ static void NX_MenuNotPainted(UiContext *dc, menuDef_t *menu, const char *why)
 char    Menu_IsVisible(int localClientNum, UiContext *dc, menuDef_t *menu)
 {
     const bool hud356 = Hud356Menu(menu);
-    if (hud356) Hud356Store(localClientNum, dc, menu);
+    if (hud356) { Hud356Store(localClientNum, dc, menu); Hud357Remember(dc,menu); }
         if ( !Window_IsVisible(dc->contextIndex, &menu->window) )
-        { if (hud356) g_hud356[1]++; return NX_MENU_HIDDEN("window not visible (dynamic flags)"); }
+        { if (hud356) g_hud356[1]++; Hud357Exit(hud356,1); return NX_MENU_HIDDEN("window not visible (dynamic flags)"); }
     if ( menu->window.ownerDrawFlags && !UI_OwnerDrawVisible(menu->window.ownerDrawFlags) )
-        { if (hud356) g_hud356[2]++; return NX_MENU_HIDDEN("ownerDrawFlags"); }
+        { if (hud356) g_hud356[2]++; Hud357Exit(hud356,2); return NX_MENU_HIDDEN("ownerDrawFlags"); }
     if ( localClientNum == -1
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\ui\\ui_shared.cpp",
@@ -9588,14 +9599,14 @@ char    Menu_IsVisible(int localClientNum, UiContext *dc, menuDef_t *menu)
     if ( !CL_LocalClient_IsCUIFlagSet(localClientNum, 32) )
         goto LABEL_18;
     if ( (menu->window.staticFlags & 0x20000000) != 0 && CG_ScopeIsOverlayed(localClientNum) )
-        { if (hud356) g_hud356[3]++; return 0; }
+        { if (hud356) g_hud356[3]++; Hud357Exit(hud356,3); return 0; }
     if ( (menu->window.staticFlags & 0x10000000) != 0 && (CG_Flashbanged(localClientNum) || CG_Flared(localClientNum)) )
-        { if (hud356) g_hud356[4]++; return 0; }
+        { if (hud356) g_hud356[4]++; Hud357Exit(hud356,4); return 0; }
 LABEL_18:
     if ( (menu->window.staticFlags & 0x40000000) != 0
         && (CL_GetLocalClientUIGlobals(localClientNum)->keyCatchers & 0x10) != 0 )
     {
-        if (hud356) g_hud356[5]++;
+        if (hud356) g_hud356[5]++; Hud357Exit(hud356,5);
         return NX_MENU_HIDDEN("staticFlags 0x40000000 with the UI key catcher");
     }
 
@@ -9609,7 +9620,7 @@ LABEL_18:
             HIDWORD(sharedUiInfo.visibilityBits[localClientNum]) | HIDWORD(menu->hideBits),
             LODWORD(sharedUiInfo.visibilityBits[localClientNum]) | LODWORD(menu->hideBits)) != menu->hideBits)
     {
-        if (hud356) g_hud356[6]++;
+        if (hud356) g_hud356[6]++; Hud357Exit(hud356,6);
 #ifdef KISAK_NX
         static char s_why[160];
         snprintf(s_why, sizeof(s_why), "show/hide bits: visibility 0x%llx show 0x%llx hide 0x%llx",
@@ -9622,8 +9633,8 @@ LABEL_18:
     }
 
     if ( !menu->visibleExp.filename || IsExpressionTrue(localClientNum, &dummyDef, &menu->visibleExp) )
-        { if (hud356) g_hud356[0]++; return 1; }
-    if (hud356) g_hud356[7]++;
+        { if (hud356) g_hud356[0]++; Hud357Exit(hud356,0); return 1; }
+    if (hud356) g_hud356[7]++; Hud357Exit(hud356,7);
 #ifdef KISAK_NX
     s_nxMenuHiddenWhy = "its 'visible when' expression is false";
 #endif
@@ -9817,7 +9828,7 @@ static unsigned g_hud355[16]={0};static unsigned g_hud355Base[16]={0};static uns
 static bool Hud355Menu(menuDef_t*m){return m&&m->window.name&&!I_stricmp(m->window.name,"weaponinfo_zombie");}
 static int Hud355Idx(int od){return od==103?0:od==104?1:od==120?2:od==122?3:-1;}
 extern "C" void Hud355MarkRestore(void){g_hud355Restore++;for(int i=0;i<16;i++)g_hud355Base[i]=g_hud355[i];}
-extern "C" void Hud355PaintSnapshot(char*buf,int n){if(!buf||n<128)return;snprintf(buf,n,"hud355paint: restoreCount=%u menuPaint=%u sinceRestoreMenuPaint=%u earlyShowOnly=%u earlyMenuInvisible=%u earlyAnyItem=%u reachedItems=%u fadeBreak=%u itemIter103=%u itemIter104=%u itemIter120=%u itemIter122=%u sinceRestoreIter=%u,%u,%u,%u itemPaint=%u,%u,%u,%u loggingOnly=1 storedOnlyNoExtraEval=1 build=356",g_hud355Restore,g_hud355[0],g_hud355[0]-g_hud355Base[0],g_hud355[1],g_hud355[2],g_hud355[3],g_hud355[4],g_hud355[5],g_hud355[6],g_hud355[7],g_hud355[8],g_hud355[9],g_hud355[6]-g_hud355Base[6],g_hud355[7]-g_hud355Base[7],g_hud355[8]-g_hud355Base[8],g_hud355[9]-g_hud355Base[9],g_hud355[10],g_hud355[11],g_hud355[12],g_hud355[13]);}
+extern "C" void Hud355PaintSnapshot(char*buf,int n){if(!buf||n<128)return;snprintf(buf,n,"hud355paint: restoreCount=%u menuPaint=%u sinceRestoreMenuPaint=%u earlyShowOnly=%u earlyMenuInvisible=%u earlyAnyItem=%u reachedItems=%u fadeBreak=%u itemIter103=%u itemIter104=%u itemIter120=%u itemIter122=%u sinceRestoreIter=%u,%u,%u,%u itemPaint=%u,%u,%u,%u loggingOnly=1 storedOnlyNoExtraEval=1 build=357",g_hud355Restore,g_hud355[0],g_hud355[0]-g_hud355Base[0],g_hud355[1],g_hud355[2],g_hud355[3],g_hud355[4],g_hud355[5],g_hud355[6],g_hud355[7],g_hud355[8],g_hud355[9],g_hud355[6]-g_hud355Base[6],g_hud355[7]-g_hud355Base[7],g_hud355[8]-g_hud355Base[8],g_hud355[9]-g_hud355Base[9],g_hud355[10],g_hud355[11],g_hud355[12],g_hud355[13]);}
 char    Menu_Paint(
                 int localClientNum,
                 UiContext *dc,
@@ -9846,7 +9857,8 @@ char    Menu_Paint(
     //v23[1] = scrPlaceViewStacka;
     dummyDef.parent = menu;
     const bool hud355 = Hud355Menu(menu); if (hud355) g_hud355[0]++;
-    if (hud355 && g_hud356Pending) { g_hud356Pending = 0; if (!(Window_GetDynamicFlags(dc->contextIndex, &menu->window) & 4)) { Window_AddDynamicFlags(dc->contextIndex, &menu->window, 4); g_hud356[8]++; } else g_hud356[9]++; }
+    if (hud355) { Hud357Remember(dc,menu); if (g_hud356Pending) { g_hud356Pending = 0; if (!(Window_GetDynamicFlags(dc->contextIndex, &menu->window) & 4)) { Window_AddDynamicFlags(dc->contextIndex, &menu->window, 4); g_hud356[8]++; } else g_hud356[9]++; }
+      if (g_hud357[4] && g_hud357FlushStage<3) { int el=dc->realTime-g_hud357RestoreReal; int due=(g_hud357FlushStage==0&&el>=1000)||(g_hud357FlushStage==1&&el>=3000)||(g_hud357FlushStage==2&&el>=10000); if(due){g_hud357FlushStage++; char hb[1024]; Hud356Snapshot(hb,(int)sizeof(hb)); IOS_DiagNote("hud357flush: stage=%d elapsedMs=%d firstExit=%d %s build=357",g_hud357FlushStage,el,g_hud357FirstExit,hb);} } }
     iassert(menu);
 
     if (menu->ui3dWindowId < 0)
