@@ -35,15 +35,18 @@ size_t ios_bc_to_astc359(const uint8_t *src, unsigned int width, unsigned int he
                          int format, uint8_t *dst);
 int ios_astc359_ready(void);
 void ios_astc359_counts(unsigned *o, unsigned long long *m);
-//360 astc360: threshold 262144px; inline encode only cache-hit or map
-//loading/menu; gameplay cache-miss = RGBA now + bounded bg encode queue
-//(utility QoS) writing disk cache for next load, never blocking stream.
-int ios_astc360_loading(void); //1 menu/loading (inline ok), 0 gameplay
-int ios_astc360_cached(const uint8_t *src, unsigned int w, unsigned int h, int format);
-size_t ios_astc360_get(const uint8_t *src, unsigned int w, unsigned int h,
+//361 astc361: threshold 65536px; inline encode only cache-hit or true
+//menu/movie/connstate<10 loading; gameplay cache-miss = RGBA now + bg
+//encode queue 2048jobs/96MB 3 utility workers, dedup/done/retry hashes
+//persisted, drops by reason, never blocking stream/frame thread.
+int ios_astc361_loading(void); //1 menu/movie/connstate<10, 0 gameplay
+int ios_astc361_cached(const uint8_t *src, unsigned int w, unsigned int h, int format);
+size_t ios_astc361_get(const uint8_t *src, unsigned int w, unsigned int h,
                        int format, uint8_t *dst, int allowInline);
-void ios_astc360_queue(const uint8_t *src, unsigned int w, unsigned int h, int format);
-void ios_astc360_counts(unsigned *o, unsigned long long *m);
+void ios_astc361_queue(const uint8_t *src, unsigned int w, unsigned int h, int format);
+void ios_astc361_note(unsigned int w, unsigned int h, unsigned int levels,
+                      unsigned int faces, int isAstc);
+void ios_astc361_counts(unsigned *o, unsigned long long *m);
 
 #ifdef __cplusplus
 }

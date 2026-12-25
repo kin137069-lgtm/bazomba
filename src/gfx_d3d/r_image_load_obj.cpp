@@ -19,11 +19,12 @@ extern "C" void ios_decode_bc(const unsigned char *src, unsigned int width, unsi
 //359 astc359
 extern "C" size_t ios_bc_to_astc359(const unsigned char*, unsigned int, unsigned int, int, unsigned char*);
 extern "C" int ios_astc359_ready(void);
-//360 astc360
-extern "C" int ios_astc360_loading(void);
-extern "C" int ios_astc360_cached(const unsigned char*, unsigned int, unsigned int, int);
-extern "C" size_t ios_astc360_get(const unsigned char*, unsigned int, unsigned int, int, unsigned char*, int);
-extern "C" void ios_astc360_queue(const unsigned char*, unsigned int, unsigned int, int);
+//361 astc361
+extern "C" int ios_astc361_loading(void);
+extern "C" int ios_astc361_cached(const unsigned char*, unsigned int, unsigned int, int);
+extern "C" size_t ios_astc361_get(const unsigned char*, unsigned int, unsigned int, int, unsigned char*, int);
+extern "C" void ios_astc361_queue(const unsigned char*, unsigned int, unsigned int, int);
+extern "C" void ios_astc361_note(unsigned int, unsigned int, unsigned int, unsigned int, int);
 enum
 {
     IOS_BC1 = 0, // DXT1
@@ -553,39 +554,39 @@ void __cdecl Image_LoadDxtc(
                  : (format == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
     unsigned __int8 *rgbaTemp = 0;
     int rgbaTempSize = 0;
-    //360 astc360: BC->ASTC4x4 (1B/px) at >=262144px (359: 1Mpx left
-    //smaller textures RGBA resident). Inline encode ONLY cache-hit or
-    //menu/map-loading; gameplay cache-miss = RGBA now (old path) +
-    //bounded bg encode queue for next load, stream thread never
-    //encodes in gameplay (359 Cuba freeze stack). Probe every mip/face
-    //cache before choosing the whole-texture format.
-    const bool astcEligible360 = decodeBC && (unsigned long long)fileHeader->dimensions[0]*fileHeader->dimensions[1]>=262144ULL && ios_astc359_ready();
-    const int astcInline360 = astcEligible360 ? ios_astc360_loading() : 0;
-    bool astc360 = false;
-    if ( astcEligible360 )
+    //361 astc361: BC->ASTC4x4 (1B/px) at >=65536px (360: 262144 left
+    //256-class RGBA resident, queue cap dropped 4807 Cuba). Inline
+    //encode ONLY cache-hit or true menu/movie/connstate<10 loading;
+    //gameplay cache-miss = RGBA now (old path) + bg encode queue
+    //2048jobs/96MB 3 workers retry-persisted, stream thread never
+    //encodes in gameplay. Probe every mip/face before format choice.
+    const bool astcEligible361 = decodeBC && (unsigned long long)fileHeader->dimensions[0]*fileHeader->dimensions[1]>=65536ULL && ios_astc359_ready();
+    const int astcInline361 = astcEligible361 ? ios_astc361_loading() : 0;
+    bool astc361 = false;
+    if ( astcEligible361 )
     {
-        if ( astcInline360 ) astc360 = true;
+        if ( astcInline361 ) astc361 = true;
         else
         {
-            unsigned int mc360 = Image_CountMipmapsForFile(fileHeader);
-            int pm360 = image->picmip.platform[!useFastFile->current.enabled];
-            unsigned int fc360 = (image->mapType == 5) ? 6 : 1;
-            const unsigned char *p360 = data;
-            astc360 = true;
-            for ( int ml360 = (int)mc360 - 1; ml360 >= pm360 && astc360; --ml360 )
+            unsigned int mc361 = Image_CountMipmapsForFile(fileHeader);
+            int pm361 = image->picmip.platform[!useFastFile->current.enabled];
+            unsigned int fc361 = (image->mapType == 5) ? 6 : 1;
+            const unsigned char *p361 = data;
+            astc361 = true;
+            for ( int ml361 = (int)mc361 - 1; ml361 >= pm361 && astc361; --ml361 )
             {
-                unsigned int mw360 = (fileHeader->dimensions[0] >> ml360) > 1 ? (fileHeader->dimensions[0] >> ml360) : 1;
-                unsigned int mh360 = (fileHeader->dimensions[1] >> ml360) > 1 ? (fileHeader->dimensions[1] >> ml360) : 1;
-                for ( unsigned int f360 = 0; f360 < fc360; ++f360 )
+                unsigned int mw361 = (fileHeader->dimensions[0] >> ml361) > 1 ? (fileHeader->dimensions[0] >> ml361) : 1;
+                unsigned int mh361 = (fileHeader->dimensions[1] >> ml361) > 1 ? (fileHeader->dimensions[1] >> ml361) : 1;
+                for ( unsigned int f361 = 0; f361 < fc361; ++f361 )
                 {
-                    if ( !ios_astc360_cached(p360, mw360, mh360, bcFormat) ) { astc360 = false; break; }
-                    p360 += bytesPerBlock * ((int)(mh360 + 3) >> 2) * ((int)(mw360 + 3) >> 2);
+                    if ( !ios_astc361_cached(p361, mw361, mh361, bcFormat) ) { astc361 = false; break; }
+                    p361 += bytesPerBlock * ((int)(mh361 + 3) >> 2) * ((int)(mw361 + 3) >> 2);
                 }
             }
         }
     }
     if ( decodeBC )
-        uploadFormat = astc360 ? D3DFMT_ASTC4X4 : D3DFMT_A8R8G8B8;
+        uploadFormat = astc361 ? D3DFMT_ASTC4X4 : D3DFMT_A8R8G8B8;
 #endif
     Image_SetupFromFile(image, fileHeader, uploadFormat);
     if ( image->mapType == 5 )
@@ -602,8 +603,9 @@ void __cdecl Image_LoadDxtc(
         unsigned int maxH = (unsigned int)fileHeader->dimensions[1] >> picmip;
         if ( maxW < 1 ) maxW = 1;
         if ( maxH < 1 ) maxH = 1;
-        rgbaTempSize = astc360 ? (int)(((maxW+3)/4)*((maxH+3)/4)*16) : (int)(maxW * maxH * 4);
+        rgbaTempSize = astc361 ? (int)(((maxW+3)/4)*((maxH+3)/4)*16) : (int)(maxW * maxH * 4);
         rgbaTemp = Image_AllocTempMemory(rgbaTempSize);
+        ios_astc361_note(maxW, maxH, (unsigned int)(mipCount - picmip), (unsigned int)faceCount, astc361 ? 1 : 0); //361 log361
     }
 #endif
     for ( mipLevel = mipCount - 1; mipLevel >= picmip; --mipLevel )
@@ -622,15 +624,15 @@ void __cdecl Image_LoadDxtc(
 #ifdef KISAK_IOS
             if ( decodeBC )
             {
-                if ( astc360 )
+                if ( astc361 )
                 {
-                    if ( !ios_astc360_get(data, v6, v5, bcFormat, rgbaTemp, astcInline360) )
+                    if ( !ios_astc361_get(data, v6, v5, bcFormat, rgbaTemp, astcInline361) )
                         memset(rgbaTemp, 0, ((v6+3)/4)*((v5+3)/4)*16);
                 }
                 else
                 {
                     ios_decode_bc(data, v6, v5, bcFormat, rgbaTemp);
-                    if ( astcEligible360 ) ios_astc360_queue(data, v6, v5, bcFormat);
+                    if ( astcEligible361 ) ios_astc361_queue(data, v6, v5, bcFormat);
                 }
                 Image_UploadData(image, uploadFormat, face, mipLevel - picmip, rgbaTemp);
             }

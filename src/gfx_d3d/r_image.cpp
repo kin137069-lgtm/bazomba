@@ -31,11 +31,12 @@ extern "C" void ios_decode_bc(const unsigned char *src, unsigned int width, unsi
 //359 astc359
 extern "C" size_t ios_bc_to_astc359(const unsigned char*, unsigned int, unsigned int, int, unsigned char*);
 extern "C" int ios_astc359_ready(void);
-//360 astc360
-extern "C" int ios_astc360_loading(void);
-extern "C" int ios_astc360_cached(const unsigned char*, unsigned int, unsigned int, int);
-extern "C" size_t ios_astc360_get(const unsigned char*, unsigned int, unsigned int, int, unsigned char*, int);
-extern "C" void ios_astc360_queue(const unsigned char*, unsigned int, unsigned int, int);
+//361 astc361
+extern "C" int ios_astc361_loading(void);
+extern "C" int ios_astc361_cached(const unsigned char*, unsigned int, unsigned int, int);
+extern "C" size_t ios_astc361_get(const unsigned char*, unsigned int, unsigned int, int, unsigned char*, int);
+extern "C" void ios_astc361_queue(const unsigned char*, unsigned int, unsigned int, int);
+extern "C" void ios_astc361_note(unsigned int, unsigned int, unsigned int, unsigned int, int);
 enum
 {
     IOS_BC1 = 0, // DXT1
@@ -917,28 +918,29 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
             {
                 int bcFormat = (imageFormat == D3DFMT_DXT1) ? IOS_BC1
                              : (imageFormat == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
-                //360 astc360 embedded: >=262144px, inline only cache-hit
-                //or menu/map-loading; gameplay miss = RGBA + bg queue.
-                const bool astcEligible360 = (unsigned long long)image->width*image->height>=262144ULL && ios_astc359_ready() != 0;
-                const int astcInline360 = astcEligible360 ? ios_astc360_loading() : 0;
-                bool astc360 = false;
-                if ( astcEligible360 )
+                //361 astc361 embedded: >=65536px, inline only cache-hit
+                //or menu/movie/connstate<10; gameplay miss = RGBA + bg queue.
+                const bool astcEligible361 = (unsigned long long)image->width*image->height>=65536ULL && ios_astc359_ready() != 0;
+                const int astcInline361 = astcEligible361 ? ios_astc361_loading() : 0;
+                bool astc361 = false;
+                if ( astcEligible361 )
                 {
-                    if ( astcInline360 ) astc360 = true;
+                    if ( astcInline361 ) astc361 = true;
                     else
                     {
-                        const unsigned __int8 *p360 = loadDef->data;
-                        astc360 = true;
-                        for ( faceIndex = 0; faceIndex < faceCount && astc360; ++faceIndex )
+                        const unsigned __int8 *p361 = loadDef->data;
+                        astc361 = true;
+                        for ( faceIndex = 0; faceIndex < faceCount && astc361; ++faceIndex )
                             for ( mipLevel = 0; mipLevel < mipCount; ++mipLevel )
                             {
-                                unsigned int mw360 = image->width >> mipLevel; if ( mw360 < 1 ) mw360 = 1;
-                                unsigned int mh360 = image->height >> mipLevel; if ( mh360 < 1 ) mh360 = 1;
-                                if ( !ios_astc360_cached(p360, mw360, mh360, bcFormat) ) { astc360 = false; break; }
-                                p360 += Image_GetCardMemoryAmountForMipLevel(imageFormat, mw360, mh360, 1);
+                                unsigned int mw361 = image->width >> mipLevel; if ( mw361 < 1 ) mw361 = 1;
+                                unsigned int mh361 = image->height >> mipLevel; if ( mh361 < 1 ) mh361 = 1;
+                                if ( !ios_astc361_cached(p361, mw361, mh361, bcFormat) ) { astc361 = false; break; }
+                                p361 += Image_GetCardMemoryAmountForMipLevel(imageFormat, mw361, mh361, 1);
                             }
                     }
                 }
+                ios_astc361_note((unsigned int)image->width, (unsigned int)image->height, (unsigned int)mipCount, (unsigned int)faceCount, astc361 ? 1 : 0); //361 log361
                 unsigned int rgbaSize = 0;
                 for ( faceIndex = 0; faceIndex < faceCount; ++faceIndex )
                 {
@@ -948,7 +950,7 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
                         unsigned int mh = image->height >> mipLevel;
                         if ( mw < 1 ) mw = 1;
                         if ( mh < 1 ) mh = 1;
-                        rgbaSize += astc360 ? ((mw+3)/4)*((mh+3)/4)*16 : mw * mh * 4;
+                        rgbaSize += astc361 ? ((mw+3)/4)*((mh+3)/4)*16 : mw * mh * 4;
                     }
                 }
                 unsigned __int8 *rgbaBuffer = (unsigned __int8 *)Z_VirtualAlloc(rgbaSize, "Image_AllocTempMemory", 20);
@@ -964,22 +966,22 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
                         unsigned int mh = image->height >> mipLevel;
                         if ( mw < 1 ) mw = 1;
                         if ( mh < 1 ) mh = 1;
-                        if ( astc360 )
+                        if ( astc361 )
                         {
-                            if ( !ios_astc360_get(src, mw, mh, bcFormat, dst, astcInline360) )
+                            if ( !ios_astc361_get(src, mw, mh, bcFormat, dst, astcInline361) )
                                 memset(dst, 0, ((mw+3)/4)*((mh+3)/4)*16);
                             dst += ((mw+3)/4)*((mh+3)/4)*16;
                         }
                         else
                         {
                             ios_decode_bc(src, mw, mh, bcFormat, dst);
-                            if ( astcEligible360 ) ios_astc360_queue(src, mw, mh, bcFormat);
+                            if ( astcEligible361 ) ios_astc361_queue(src, mw, mh, bcFormat);
                             dst += mw * mh * 4;
                         }
                         src += Image_GetCardMemoryAmountForMipLevel(imageFormat, mw, mh, 1);
                     }
                 }
-                RB_Resource_CreateTexture(image, rgbaBuffer, mipCount, 0, astc360 ? D3DFMT_ASTC4X4 : D3DFMT_A8R8G8B8);
+                RB_Resource_CreateTexture(image, rgbaBuffer, mipCount, 0, astc361 ? D3DFMT_ASTC4X4 : D3DFMT_A8R8G8B8);
             }
             else
 #endif
