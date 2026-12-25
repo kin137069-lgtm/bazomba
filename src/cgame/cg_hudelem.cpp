@@ -886,23 +886,8 @@ void __cdecl CopyInUseDebugHudElems(
     }
 }
 
-//365 black365 census logging only: hamza363 Cuba bar cutscene photo
-//59FPS controls visible no black letterbox/fade, log stack[] blackout0
-//movie0 hudEnable1 shown1. No log proves a scripted black overlay elem
-//exists, so NO overlay invented. Count stored only (diag reads, no
-//expr eval hud345 guard): seen,material,fullscreenMat,blackMat,fg,
-//alpha0,sortMaxMilli,lastBlackW,lastBlackH,matDrawn. Undo if no info.
-static unsigned g_hud365[10]={0}; static char g_hud365Mat[64]="none";
-extern "C" void Hud365Counts(unsigned*o,char*m,int n){for(int i=0;i<10;i++)o[i]=g_hud365[i];if(m&&n>0)snprintf(m,n,"%s",g_hud365Mat);}
-static inline void Hud365Note(const hudelem_s*e){
- g_hud365[0]++;
- if(e->type==8){g_hud365[1]++;
-  if(e->width>=600||e->height>=400)g_hud365[2]++;
-  if(e->color.r<16&&e->color.g<16&&e->color.b<16&&e->color.a>0){g_hud365[3]++;g_hud365[7]=(unsigned)(e->width<0?0:e->width);g_hud365[8]=(unsigned)(e->height<0?0:e->height);}}
- if(e->flags&1)g_hud365[4]++;
- if(!e->color.a)g_hud365[5]++;
- int sm=(int)(e->sort*1000.0f); if(sm>0&&(unsigned)sm>g_hud365[6])g_hud365[6]=(unsigned)sm;
-}
+//366 black365 census undone exact: proved blackMat0, black still missing.
+extern "C" void Hud365Counts(unsigned*o,char*m,int n){for(int i=0;i<10;i++)o[i]=0;if(m&&n>0)snprintf(m,n,"removed366");}
 void __cdecl CG_Draw2dHudElemList(
                 hudelem_s **elems,
                 int elemCount,
@@ -917,7 +902,6 @@ void __cdecl CG_Draw2dHudElemList(
     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
     for ( i = 0; i < elemCount; ++i )
     {
-        Hud365Note(elems[i]); //365 stored only
         if ( (playerAlive || (elems[i]->flags & 2) == 0)
             && (!foreground || (elems[i]->flags & 1) != 0)
             && (foreground || (elems[i]->flags & 1) == 0)
@@ -1946,7 +1930,6 @@ void __cdecl DrawHudElemMaterial(int localClientNum, const hudelem_s *elem, cg_h
     if ( CG_ServerMaterialName(localClientNum, elem->materialIndex, materialName, 0x40u) )
     {
         material = Material_RegisterHandle(materialName, 7);
-        g_hud365[9]++; if(elem->width>=600||elem->height>=400||(elem->color.r<16&&elem->color.g<16&&elem->color.b<16))snprintf(g_hud365Mat,sizeof(g_hud365Mat),"%s",materialName); //365
         width = HudElemMaterialWidth(&scrPlaceView[localClientNum], elem, cghe);
         height = HudElemMaterialHeight(&scrPlaceView[localClientNum], elem, cghe);
 #ifdef KISAK_SP

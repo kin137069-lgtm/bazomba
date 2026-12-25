@@ -2247,6 +2247,7 @@ void __cdecl FS_AddIwdFilesForGameDirectory(char *path, char *pszGameFolder)
     FS_FreeFileList((const char **)list);
 }
 
+static unsigned g_zip366[4]={0}; extern "C" void Zip366Counts(unsigned*o){for(int i=0;i<4;i++)o[i]=g_zip366[i];}
 iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
 {
     char v3; // [esp+17h] [ebp-1DDh]
@@ -2271,11 +2272,19 @@ iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
     if ( unzGetGlobalInfo(uf, &gi) )
         return 0;
     fs_iwdFileCount += gi.number_entry;
-    len = 0;
+    //366 zip366: Hamza365 freeze stack FS_LoadZipFile, 355796 iwd entries,
+    //old code scanned central directory twice per FS_Restart. Single pass:
+    //store name/crc/pos/size first scan, build hash from stored entries.
+    struct Zip366Ent{char name[256];int crc;unsigned long pos;unsigned int usize;};
+    Zip366Ent *ents366=(Zip366Ent*)Z_Malloc(sizeof(Zip366Ent)*(gi.number_entry?gi.number_entry:1),"FS_LoadZipFile366",3);
+    unsigned int n366=0; len=0;
     unzGoToFirstFile(uf);
     for ( i = 0; i < gi.number_entry && !unzGetCurrentFileInfo(uf, &file_info, filename_inzip, 0x100u, 0, 0, 0, 0); ++i )
     {
-        len += &filename_inzip[strlen(filename_inzip) + 1] - &filename_inzip[1] + 1;
+        len += strlen(filename_inzip)+1;
+        I_strncpyz(ents366[n366].name,filename_inzip,256);
+        ents366[n366].crc=file_info.crc; ents366[n366].usize=file_info.uncompressed_size;
+        unzGetCurrentFileInfoPosition(uf,&ents366[n366].pos); n366++;
         unzGoToNextFile(uf);
     }
     buildBuffer = (fileInIwd_s *)Z_Malloc(len + sizeof(fileInIwd_s) * gi.number_entry, "FS_LoadZipFile1", 3);
@@ -2301,11 +2310,11 @@ iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
     iwd->handle = uf;
     iwd->numFiles = gi.number_entry;
     iwd->hasOpenFile = 0;
-    unzGoToFirstFile(uf);
-    for ( i = 0; i < gi.number_entry && !unzGetCurrentFileInfo(uf, &file_info, filename_inzip, 0x100u, 0, 0, 0, 0); ++i )
+    for ( i = 0; i < n366; ++i )
     {
-        if ( file_info.uncompressed_size )
-            fs_headerLongs[fs_numHeaderLongs++] = file_info.crc;
+        I_strncpyz(filename_inzip,ents366[i].name,256);
+        if ( ents366[i].usize )
+            fs_headerLongs[fs_numHeaderLongs++] = ents366[i].crc;
         I_strlwr(filename_inzip);
         hash = FS_HashFileName(filename_inzip, iwd->hashSize);
         buildBuffer[i].name = namePtr;
@@ -2318,11 +2327,11 @@ iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
         }
         while ( v3 );
         namePtr += &filename_inzip[strlen(filename_inzip) + 1] - &filename_inzip[1] + 1;
-        unzGetCurrentFileInfoPosition(uf, (unsigned long*)&buildBuffer[i].pos);
+        buildBuffer[i].pos = ents366[i].pos;
         buildBuffer[i].next = iwd->hashTable[hash];
         iwd->hashTable[hash] = &buildBuffer[i];
-        unzGoToNextFile(uf);
     }
+    Z_Free((char*)ents366,3); g_zip366[0]++; g_zip366[1]+=n366; g_zip366[2]+=gi.number_entry; if(n366!=gi.number_entry)g_zip366[3]++;
     iwd->checksum = Com_BlockChecksumKey32((const unsigned __int8 *)fs_headerLongs, 4 * fs_numHeaderLongs, 0);
     if ( fs_checksumFeed )
         iwd->pure_checksum = Com_BlockChecksumKey32((const unsigned __int8 *)fs_headerLongs, 4 * fs_numHeaderLongs, fs_checksumFeed);

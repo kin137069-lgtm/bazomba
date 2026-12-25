@@ -86,7 +86,7 @@ extern "C" void Hud350WeaponInfo(unsigned*,float*); //350 fields only
 extern "C" void Hud354EventSnapshot(char*,int);extern "C" void Hud355PaintSnapshot(char*,int);extern "C" void Hud356Snapshot(char*,int);extern "C" void Hud358Snapshot(char*,int);extern "C" void Use354Counts(unsigned*);extern "C" void Camp358Counts(unsigned*,unsigned long long*,char*,int);extern "C" void Pack363Counts(unsigned*,unsigned long long*); //363
 extern "C" void Cont362Counts(unsigned*,int*);extern "C" void Esc362Counts(unsigned*);extern "C" unsigned Esc362TouchPress(void);extern "C" void Menu362Counts(unsigned*,int*); //362
 extern "C" void Hud358Counts(unsigned*);
-extern "C" void Hud364PaintCounts(unsigned*);extern "C" void Metal_Lag365Counts(unsigned*);extern "C" void Hud365Counts(unsigned*,char*,int); /*365*/ extern "C" void Snd364Counts(unsigned*);extern "C" void IOS_File272Counts(uint64_t out[23]);extern "C" float IOS_TouchSensitivity(void); //364 log364 aggregate only
+extern "C" void Hud364PaintCounts(unsigned*);extern "C" void Metal_Lag365Counts(unsigned*);extern "C" void Hud365Counts(unsigned*,char*,int); extern "C" void Metal_Lag366Counts(unsigned*); extern "C" void Zip366Counts(unsigned*); /*366*/ extern "C" void Snd364Counts(unsigned*);extern "C" void IOS_File272Counts(uint64_t out[23]);extern "C" float IOS_TouchSensitivity(void); //364 log364 aggregate only
 static int s_prevAbnormal364=-1; //364: -1 unknown 0 clean 1 abnormal, set once in init
 extern unsigned g_guard359Skips;extern unsigned g_memwarn360Count;
 extern unsigned g_freeload360Runs;extern unsigned long long g_freeload360FreedKB;
@@ -281,7 +281,19 @@ extern "C" void IOS_Input271Touch(int) {}
 extern "C" void IOS_Input271Presented(void) {}
 extern "C" void IOS_Life271Event(int) {}
 extern "C" void Zone275NoteLoad(unsigned, int, uint64_t, const char *) {}
-extern "C" void Gpu275Note(double, double, int) {}
+//366 gpu366: fill existing completion-handler stub, counters only.
+//GPU start/end already supplied per command buffer; no per-draw cost.
+//Discriminates Cuba GPU saturation from CPU encode/present wait.
+static std::atomic<unsigned long long> s_gpu366Us{0};
+static std::atomic<unsigned> s_gpu366N{0},s_gpu366MaxUs{0},s_gpu366Err{0};
+extern "C" void Gpu275Note(double start,double end,int err){
+ if(err)s_gpu366Err.fetch_add(1,std::memory_order_relaxed);
+ if(end>start){unsigned us=(unsigned)((end-start)*1000000.0);
+  s_gpu366Us.fetch_add(us,std::memory_order_relaxed);
+  s_gpu366N.fetch_add(1,std::memory_order_relaxed);
+  unsigned cur=s_gpu366MaxUs.load(std::memory_order_relaxed);
+  while(us>cur&&!s_gpu366MaxUs.compare_exchange_weak(cur,us,std::memory_order_relaxed)){}}}
+static void Gpu366Counts(unsigned long long*o){o[0]=s_gpu366Us.load(std::memory_order_relaxed);o[1]=s_gpu366N.load(std::memory_order_relaxed);o[2]=s_gpu366MaxUs.load(std::memory_order_relaxed);o[3]=s_gpu366Err.load(std::memory_order_relaxed);}
 static void diagWrite(const char *line) {
     std::lock_guard<std::mutex> writeLock(s_diagWriteMutex);
     s_stable310Lines.fetch_add(1, std::memory_order_relaxed);
@@ -1268,6 +1280,9 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(384, "log364", "ARMED", "loggingOnly=1 fix=0 behaviourChange=0 problem100abcde10s coverage35of38 notCounted=roundCounter,qte,monkeyButton systems>=10newDistinct=aLifecycleCcGatedRebase bPaint103_104_120_122AmmoLifeTotalDelta cFovSavedCurrent dGeometryFullscreenCompat eShaderArchiveTotals fAudioPauseResumeStarved gEntitiesFileFailByClass hCutsceneVideoMenuScript iSettingsHideLockSensGraphics jPrevAbnormalUptimeMapLoad kComputedVerdictsAllSystems lCoverageLine storedCountersOnlyNoExprEvalHud345CrashGuard pack363Kept guardHud358Save350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261Guard359 mem347Absent camp358EvictAbsent quality0 build=364");
         IOS_Verdict(385, "lag365", "ARMED", "hamza363CubaMedian37Min2p5Max60Draws3p5_9p3kEntities903FpMax1470Thermal1LaterLowPower0PackPassNoJetsam causeProvenCodePerDrawMapContextEntityLoop903Plus4DvarFindsEvenCompiledPipeHits fixOnlyComputeGameContextWhenShaderUncompiledPerFrameCache exactGameValueUncompiled compiledNeverReadIt guardHud358Save350Cc345Duo342Sdk27FovMonkeyPinpointConvertLockCineUse354LightAimPaceZombie261Guard359Pack363_364 mem347Absent camp358EvictAbsent quality0 undoIfLagWorseOrGlitch build=365");
         IOS_Verdict(386, "black365", "ARMED", "hamzaPhotoCubaBar59FpsControlsVisibleNoBlackLetterboxFade log363Not364Diag stackEmptyBlackout0Shown1Menu0Movie0HudEnable1 whiteFlashFailCubaFullWhite18794Authored19128 overlayElemExistenceUnprovenNoOverlayInvented censusHudElemSeenMaterialFullscreenBlackFgAlpha0SortMatDrawnLastMat storedOnlyNoExprEval build=365");
+        IOS_Verdict(388, "lag366", "ARMED", "hamza365Video69Logs menuLag223PaceBound100pctWait17msEveryFrame handlerDeltaEqPresentDelta handlerAvg27_44ms ndWaitNear0 staleCumulativeDroppedPresentsNotQueue lagGt8ImpossibleQueueSem3Pool3ReuseLag345Rebase pace327TriggerTargetBoundExact cubaMedian31Thermal2AllLowPowerPart draws4339med8614max guardHud358Save350Cc345Duo342Use354Pack363 quality0 undoIfGlitchOrLagWorse build=366");
+        IOS_Verdict(389, "zip366", "ARMED", "hamza365Freeze195CubaZeroRendered3s stackFS_LoadZipFileUnzGoToNextFile 355796IwdEntries oldTwoCentralDirectoryScansPerRestart singlePassStoredNameCrcPosSize hashChecksumExact entriesMismatchCounted guardPack363Convert336Pinpoint339 quality0 build=366");
+        IOS_Verdict(390, "log366", "ARMED", "systems=10 aPaceRebaseBoundFramesHandlerLag bZipFilesEntriesExpectedMismatch cGpuMsAvgMaxErrPerfMapDrawsFpsThermalLow dMemFootAvailTex eHudSavePaint fContDeathEsc gUseQteNotCounted hBlackRemovedWhiteGlitchCine iPipeDrop jVerdictsRoundMonkeyNotCounted black365CensusUndoneExact lag365PerDrawAtomicsUndoneGateKept gpu366CompletionStubFilled summary10sCheap storedOnlyNoExprEval guardHud358Save350Cc345Duo342Sdk27FovMonkeyPinpointConvertLockCineUse354LightAimPaceZombie261Guard359Pack363_364 mem347Absent camp358EvictAbsent quality0 fixClaimed0 build=366");
         IOS_Verdict(387, "log365", "ARMED", "systems=10 aLag365GateAvoidedMapCtxUncompiled bHudElemCensus cBlackFullscreenMatLast dDraw2dCineFullscreenMovie eMenuStackBlackoutBriefing fCineDrawsDeltaWhiteFlash gDrawsFpsFrameWorst hEntitiesActorsThermalLowPower iPipeMissMidgameShaderMs jFootprintAvailPackVerdict summary10sCheap storedCountersOnlyNoExprEval guardHud358Save350Cc345Duo342Sdk27FovMonkeyPinpointConvertLockCineUse354LightAimPaceZombie261Guard359Pack363_364 mem347Absent camp358EvictAbsent quality0 fixClaimed0 build=365");
                         IOS_Verdict(366, "log357", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campEligible d=campExclProtected e=campSleeps f=campPaceMs g=campSmall h=campFlush i=maxFp j=minAvail hud357Line summaryCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=357");
         IOS_Verdict(362, "camp356old", "ARMED", "undoCamp355CategoryPrefixExclusionExact=1 paceBothPendingFileAndLoadTextureByPressureAloneFp1500Avail500=1 eligibilityOnlyProtectedMenuHudLoadscreenPreviewSubstringNeverPacedFreed=1 pacedExclProtectedNoNameSleepsPaceMsSmallPacedMBMaxFpMinAvailLastNames=1 neverSkipQualityCut0=1 mem347Absent=1 build=356");
@@ -2000,7 +2015,22 @@ void IOS_DiagTick(void) {
                   dPipeMiss364,s_midgameBuilds361,sh364.totalMs,dDrop364,
                   (unsigned long long)footprintMB,(unsigned long long)availMB,vPack364,vLag364,vFps364);
                 for(int i365=0;i365<4;i365++)pvL365[i365]=l365[i365];
-                for(int i365=0;i365<10;i365++)pvH365[i365]=h365[i365]; }
+                for(int i365=0;i365<10;i365++)pvH365[i365]=h365[i365];
+                unsigned l366[6]={0}; Metal_Lag366Counts(l366); unsigned z366[4]={0}; Zip366Counts(z366);
+                unsigned long long g366[4]={0}; Gpu366Counts(g366);
+                static unsigned pvL366[6]={0}; static unsigned pvZ366[4]={0}; static unsigned long long pvG366[4]={0};
+                unsigned long long dGpuN366=g366[1]-pvG366[1];
+                double gpuAvgMs366=dGpuN366?((double)(g366[0]-pvG366[0])/(double)dGpuN366/1000.0):0;
+                IOS_DiagNote("log366: aPaceRebaseD10s=%u paceBoundD10s=%u paceFramesD10s=%u handlerMs=%u lagBefore=%u lagAfter=%u lagEff=%u bZipFilesD10s=%u zipEntriesD10s=%u zipExpectedD10s=%u zipMismatchD10s=%u cGpuPerf gpuAvgMs=%.2f gpuMaxMs=%.2f gpuBuffersD10s=%llu gpuErrD10s=%llu map=%s context=%s draws=%u presentFps=%.1f frameMs=%.1f thermal=%d lowPower=%d dMem footprintMB=%llu availMB=%llu texMB=%lld eHudSave hud358Bypass=%u paintD103=%u paintD120=%u saveBypass=%u hostEnd=%u fContDeathEsc contApplied=%u deathTrans=%u escTouch=%u gUseQte press=%u release=%u pending=%u overflow=%u qte=NOT_COUNTED hBlackWhite blackMatRemoved366=1 whiteFlash=%s glitch=%s cineDDraws=%u movie=%d iPipeMissD10s=%u dropD10s=%u jVerdict lag=%s fps=%s pack=%s round=NOT_COUNTED monkey=NOT_COUNTED storedOnly=1 noExprEval=1 fixClaimed=0 build=366",
+                  l366[0]-pvL366[0],l366[1]-pvL366[1],l366[2]-pvL366[2],l366[3],l366[4],l366[5],lg345[2],
+                  z366[0]-pvZ366[0],z366[1]-pvZ366[1],z366[2]-pvZ366[2],z366[3]-pvZ366[3],
+                  gpuAvgMs366,(double)g366[2]/1000.0,dGpuN366,g366[3]-pvG366[3],mb361,cx361,draws361,presentFps,frameMs,therm361,lp361,
+                  (unsigned long long)footprintMB,(unsigned long long)availMB,texMB,
+                  h358[2],dPaint364[0],dPaint364[2],sv350[6],sv350[7],
+                  c362o[11],c362o[12],Esc362TouchPress(),u354[0],u354[1],u354[2],u354[3],
+                  s_whiteFlash361,s_glitch361,dCine364,movie364,dPipeMiss364,dDrop364,vLag364,vFps364,vPack364);
+                for(int i366=0;i366<6;i366++)pvL366[i366]=l366[i366];
+                for(int i366=0;i366<4;i366++)pvZ366[i366]=z366[i366]; for(int i366=0;i366<4;i366++)pvG366[i366]=g366[i366]; }
               }
               }
               IOS_DiagNote("log358: evictRuns=%u evicted=%u evictedMB=%llu eligibleMB=%llu protectedMB=%llu currentMB=%llu unstampedMB=%llu stamped=%u touches=%u mapGen=%u lastEvicted=%s hudPaintInHud355paint=1 build=358",c358[0],c358[1],m358[0],m358[1],m358[2],m358[3],m358[4],c358[2],c358[3],c358[4],lp358); } } }

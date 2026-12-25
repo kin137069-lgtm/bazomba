@@ -1401,9 +1401,9 @@ std::atomic<bool> s_archiveFillActive{false};
 // compile to first pipeline use; building/fill stays eager.
 std::atomic<unsigned> s_lazyDeferred{0}, s_compiledOnUse{0}, s_eagerCompiled{0};
 std::atomic<unsigned> s_midgameBuilds{0};
-//365 lag365 counters: gateChecks, compiledAvoided, mapCtxCalls, uncompiledDraws.
-static std::atomic<unsigned> s_lag365[4]{{0},{0},{0},{0}};
-extern "C" void Metal_Lag365Counts(unsigned*o){for(int i=0;i<4;i++)o[i]=s_lag365[i].load(std::memory_order_relaxed);}
+//366 lag365 per-draw counters undone exact: proof obtained in 365,
+//gate kept, atomics removed. Stub keeps diag linking, reports zero.
+extern "C" void Metal_Lag365Counts(unsigned*o){for(int i=0;i<4;i++)o[i]=0;}
 // DROP245: last midgamebuild material (rare; small mutex, log only).
 static std::mutex s_lastMidMat245Mutex;
 static char s_lastMidMat245[96] = "none";
@@ -2214,15 +2214,12 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
             static unsigned s_lag365Frame=0xffffffffu; static bool s_lag365Game=false;
             static char s_lag365Map[64]="?";
             const bool need365=(lvs&&!lvs->compiled&&!lvs->compileFailed&&lvs->bytecode)||(lps&&!lps->compiled&&!lps->compileFailed&&lps->bytecode);
-            s_lag365[0].fetch_add(1,std::memory_order_relaxed);
-            if(!need365) s_lag365[1].fetch_add(1,std::memory_order_relaxed);
             if(need365&&s_lag365Frame!=s_frameIndex){
-                s_lag365Frame=s_frameIndex; s_lag365[2].fetch_add(1,std::memory_order_relaxed);
+                s_lag365Frame=s_frameIndex;
                 const char *ctx234 = "menu";
                 Metal_CurrentMapAndContext(s_lag365Map, sizeof(s_lag365Map), &ctx234);
                 s_lag365Game = strcmp(ctx234, "game") == 0 && !Metal_ArchiveFillActive();
             }
-            if(need365) s_lag365[3].fetch_add(1,std::memory_order_relaxed);
             const char *map234 = s_lag365Map;
             const bool game234 = s_lag365Game;
             MetalShader *sh234[2] = { lvs, lps };
@@ -3507,6 +3504,8 @@ extern "C" double Metal_PresentStale195(void){
 //Rebase baseline on becomeActive; pace327 trigger/target/bound untouched.
 static std::atomic<unsigned> s_lagBase345{0};
 static std::atomic<unsigned> s_lagRebases345{0};
+static std::atomic<unsigned> s_lag366[6]{{0},{0},{0},{0},{0},{0}}; // rebases,paceBound,paceFrames,handlerMs,lagBefore,lagAfter
+extern "C" void Metal_Lag366Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_lag366[i].load(std::memory_order_relaxed);}
 static unsigned Metal_PresentLagRaw345(void){
     unsigned c = s_presentCommits191.load(std::memory_order_acquire);
     unsigned p = s_presentedFrames.load(std::memory_order_acquire);
@@ -3565,6 +3564,7 @@ extern "C" void Metal_Glitch330NoteHandler(double commitTime){
     double ms=(CFAbsoluteTimeGetCurrent()-commitTime)*1000.0;
     if(ms<0) ms=0;
     unsigned us=(unsigned)(ms*1000.0);
+    s_lag366[3].store((unsigned)ms,std::memory_order_relaxed); //366 handler age
     s_g330Handler.fetch_add(1,std::memory_order_relaxed);
     if(ms>33) s_l332[0].fetch_add(1,std::memory_order_relaxed);
     if(ms>100) s_l332[1].fetch_add(1,std::memory_order_relaxed);
@@ -3845,7 +3845,19 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
         char paceMap[64]; const char *paceCtx = "";
         Metal_CurrentMapAndContext(paceMap, sizeof(paceMap), &paceCtx);
         if (paceCtx && std::strcmp(paceCtx, "menu") == 0) {
+            //366 lag366: Hamza365 menu lag223 paceBound100% wait17ms every
+            //frame, handlerDelta=presentDelta handlerAvg27-44ms ndWait~0.
+            //Frame semaphore3+drawable pool3 means lag>8 cannot be a real
+            //queue; it is cumulative dropped presents. Reuse lag345 rebase
+            //only then; pace327 trigger/target/bound exact for lag4-8.
             unsigned paceLag0 = Metal_PresentLag191();
+            if(paceLag0>8){
+                s_lag366[4].store(paceLag0,std::memory_order_relaxed);
+                Metal_RebasePresentLag345();
+                s_lag366[0].fetch_add(1,std::memory_order_relaxed);
+                paceLag0=Metal_PresentLag191();
+                s_lag366[5].store(paceLag0,std::memory_order_relaxed);
+            }
             if (paceLag0 >= 4) {
                 double paceT0 = CFAbsoluteTimeGetCurrent();
                 while (Metal_PresentLag191() > 3 &&
@@ -3859,8 +3871,8 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                     (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0;
                 unsigned paceN =
                     s_pace327.fetch_add(1, std::memory_order_acq_rel) + 1;
-                s_l332[7].fetch_add(1,std::memory_order_relaxed);
-                if(paceWaitMs>=16.5) s_l332[6].fetch_add(1,std::memory_order_relaxed);
+                s_l332[7].fetch_add(1,std::memory_order_relaxed); s_lag366[2].fetch_add(1,std::memory_order_relaxed);
+                if(paceWaitMs>=16.5){s_l332[6].fetch_add(1,std::memory_order_relaxed);s_lag366[1].fetch_add(1,std::memory_order_relaxed);}
                 unsigned long long paceWaitTotUs = s_pace327WaitUs.fetch_add(
                     (unsigned long long)(paceWaitMs * 1000.0),
                     std::memory_order_acq_rel) +
