@@ -83,7 +83,7 @@ extern "C" void Hud345PaintCounts(unsigned*); //345
 extern "C" void Cc345Counts(unsigned*); //345
 extern "C" void Save350Counts(unsigned*); //350
 extern "C" void Hud350WeaponInfo(unsigned*,float*); //350 fields only
-extern "C" void Hud354EventSnapshot(char*,int);extern "C" void Hud355PaintSnapshot(char*,int);extern "C" void Hud356Snapshot(char*,int);extern "C" void Hud357Snapshot(char*,int);extern "C" void Use354Counts(unsigned*);extern "C" void Camp357Counts(unsigned*,unsigned long long*,char*,int,char*,int);
+extern "C" void Hud354EventSnapshot(char*,int);extern "C" void Hud355PaintSnapshot(char*,int);extern "C" void Hud356Snapshot(char*,int);extern "C" void Hud358Snapshot(char*,int);extern "C" void Use354Counts(unsigned*);extern "C" void Camp358Counts(unsigned*,unsigned long long*,char*,int);
 extern "C" void Metal_Lag345Counts(unsigned*); //345
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
@@ -1242,10 +1242,13 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(356, "camp354", "FAIL", "undone355=1 hamza354CubaJetsam2040Avail57Tex1044=1 campPaced0Excluded6361SemanticWhitelistPendingFilesOnlyMissedLoadTextureBurst=1 build=355");
         IOS_Verdict(358, "camp355", "FAIL", "undone356=1 hamza355CubaPacedFile0PacedLoad0ExclName14898ExclCat57Tex363To820Fp1814Avail283Jetsam=1 categoryPrefixExclusionUndoneExact=1 build=356");
         IOS_Verdict(361, "hud356", "FAIL", "undone357=1 hamza356TempleContinuePending1Readded0AmmoMissingPointsPaint=1 pendingNeverFiredBeforeKill=1 build=357");
-        IOS_Verdict(364, "hud357", "ARMED", "immediateFlag4RestoreAppliedShowByNameStoredDcMenuBeforeAfterDyn=1 flush1_3_10sMenuPaintFirstExitReason=1 storedOnlyNoExprEvalDiag=1 build=357");
+        IOS_Verdict(364, "hud357", "FAIL", "undone358=1 hamza357TempleContinueDyn4Readded0Already1433MenuPaintPlus570ReachedFrozenExp570FirstExitReason7VisibleExpFalseJetsamFp2078Avail19=1 flagApplyRemovedExact=1 build=358");
         IOS_Verdict(361, "hud356old", "ARMED", "hamza355ContinueMenuInvisibleEarly2647ReachedFrozen2199Iter0=1 menuIsVisible7ExitReasonsPassWindowOwnerDrawScopeFlashKeycatcherBitsExpRestoreDelta=1 storedLastDynStaticOwnerDrawShowHideVisOnlyNoExprEvalDiag=1 readdOnlyFlag4IfClearedFirstPaintAfterRestoreShowByNameClearedCount=1 build=356");
         IOS_Verdict(362, "camp356", "FAIL", "undone357=1 hamza356TemplePaced0Fp2095Avail2JetsamPressureOnlyNeverEngaged=1 build=357");
-        IOS_Verdict(365, "camp357", "ARMED", "undoPressureOnlyExact=1 unconditionalLoadRestorePacing4MB10msBothPaths=1 flush2sPacePath=1 protectedMenuHudLoadscreenPreviewNeverPacedFreed=1 neverSkipQualityCut0Mem347Absent=1 build=357");
+        IOS_Verdict(365, "camp357", "FAIL", "undone358=1 hamza357Paced210File4Load214Sleeps856MBLoadMaxFp1132ThenTex491To1157Fp2078Avail19Jetsam=1 pacingRemovedExactBehindMenuBatchRestored=1 build=358");
+        IOS_Verdict(367, "hud358", "ARMED", "weaponinfoZombieOnlyRestoreArmedSameMapEarlierGatesPassFalseVisibleExpBypass=1 bypassExpFileLineNumRpnFunctionNamesFirst3=1 armClearDisconnectMapLoading=1 storedOnlyNoExprEvalDiag=1 build=358");
+        IOS_Verdict(368, "camp358", "ARMED", "memwarnEvictCategory3ResidentStampedOlderMapGenOnly=1 uploadSamplerBindStampCommonRestampedCurrent=1 neverMenuHudLoadscreenPreviewFrontendProgUnstamped=1 namesMbFpAvailBeforeAfter=1 mem347AbsentQualityCut0=1 build=358");
+        IOS_Verdict(369, "log358", "ARMED", "systems=10 a=evictRuns b=evicted c=evictedMB d=eligibleMB e=protectedMB f=currentMB g=unstampedMB h=stamped i=touches j=mapGen hud358Line summaryCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=358");
         IOS_Verdict(366, "log357", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campEligible d=campExclProtected e=campSleeps f=campPaceMs g=campSmall h=campFlush i=maxFp j=minAvail hud357Line summaryCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=357");
         IOS_Verdict(362, "camp356old", "ARMED", "undoCamp355CategoryPrefixExclusionExact=1 paceBothPendingFileAndLoadTextureByPressureAloneFp1500Avail500=1 eligibilityOnlyProtectedMenuHudLoadscreenPreviewSubstringNeverPacedFreed=1 pacedExclProtectedNoNameSleepsPaceMsSmallPacedMBMaxFpMinAvailLastNames=1 neverSkipQualityCut0=1 mem347Absent=1 build=356");
         IOS_Verdict(363, "log356", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campExclProtected d=campExclNoName e=campSleeps f=campPaceMs g=campSmall h=campPacedMB i=maxFp j=minAvail lastPacedExclNamesHud356Line summary10sCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=356");
@@ -1788,16 +1791,16 @@ void IOS_DiagTick(void) {
           { unsigned sv350[12]={0}; Save350Counts(sv350);
             unsigned wi350[3]={0}; float wa350[2]={0,0}; Hud350WeaponInfo(wi350,wa350);
             const char *map350=Dvar_FindVar("mapname")?Dvar_GetString("mapname"):"?";
-            IOS_DiagNote("log350: saveClick=%u requestOk=%u requestFail=%u diskWrite=%u overwriteBlocked=%u writeBlocked=%u bypassArm=%u bypassUsed=%u hostEndGame=%u endGameSent=%u continueClick=%u disconnectAfterSave=%u weaponinfoZombie present=%u items=%u dyn=%u foreAlpha=%.3f itemAlphaMax=%.3f map=%s footprintMB=%llu availMB=%llu lagEff=%u presentFps=%.1f summary=%u build=357",
+            IOS_DiagNote("log350: saveClick=%u requestOk=%u requestFail=%u diskWrite=%u overwriteBlocked=%u writeBlocked=%u bypassArm=%u bypassUsed=%u hostEndGame=%u endGameSent=%u continueClick=%u disconnectAfterSave=%u weaponinfoZombie present=%u items=%u dyn=%u foreAlpha=%.3f itemAlphaMax=%.3f map=%s footprintMB=%llu availMB=%llu lagEff=%u presentFps=%.1f summary=%u build=358",
               sv350[0],sv350[1],sv350[2],sv350[3],sv350[4],sv350[9],sv350[5],sv350[6],sv350[7],sv350[11],sv350[8],sv350[10],
               wi350[0],wi350[1],wi350[2],wa350[0],wa350[1],map350?map350:"?",
               (unsigned long long)footprintMB,(unsigned long long)availMB,lg345[2],presentFps,sum346);
             { char eb354[2048];Hud354EventSnapshot(eb354,(int)sizeof(eb354));IOS_DiagNote("%s",eb354);
               char hb355[1024];Hud355PaintSnapshot(hb355,(int)sizeof(hb355));IOS_DiagNote("%s",hb355);
-              char hb356[1024];Hud356Snapshot(hb356,(int)sizeof(hb356));IOS_DiagNote("%s",hb356);char hb357[512];Hud357Snapshot(hb357,(int)sizeof(hb357));IOS_DiagNote("%s",hb357);
-              unsigned u354[6]={0};Use354Counts(u354);unsigned c356[9]={0};unsigned long long m356[3]={0};char lp356[64]="";char le356[64]="";Camp357Counts(c356,m356,lp356,(int)sizeof(lp356),le356,(int)sizeof(le356));
-              IOS_DiagNote("log354: usePress=%u useRelease=%u usePending=%u useOverflow=%u usePhysical=%u useReplay=%u build=357",u354[0],u354[1],u354[2],u354[3],u354[4],u354[5]);
-              IOS_DiagNote("log357: campPacedFile=%u campPacedLoad=%u campExclProtected=%u campExclNoName=%u campSleeps=%u campPaceMs=%u campSmall=%u campEligible=%u campFlush=%u campPacedMB=%llu maxFp=%llu minAvail=%llu lastPaced=%s lastExcl=%s hudPaintInHud355paint=1 build=357",c356[0],c356[1],c356[2],c356[3],c356[4],c356[5],c356[6],c356[7],c356[8],m356[2],m356[0],m356[1],lp356,le356); } } }
+              char hb356[1024];Hud356Snapshot(hb356,(int)sizeof(hb356));IOS_DiagNote("%s",hb356);char hb358[512];Hud358Snapshot(hb358,(int)sizeof(hb358));IOS_DiagNote("%s",hb358);
+              unsigned u354[6]={0};Use354Counts(u354);unsigned c358[5]={0};unsigned long long m358[5]={0};char lp358[256]="";Camp358Counts(c358,m358,lp358,(int)sizeof(lp358));
+              IOS_DiagNote("log354: usePress=%u useRelease=%u usePending=%u useOverflow=%u usePhysical=%u useReplay=%u build=358",u354[0],u354[1],u354[2],u354[3],u354[4],u354[5]);
+              IOS_DiagNote("log358: evictRuns=%u evicted=%u evictedMB=%llu eligibleMB=%llu protectedMB=%llu currentMB=%llu unstampedMB=%llu stamped=%u touches=%u mapGen=%u lastEvicted=%s hudPaintInHud355paint=1 build=358",c358[0],c358[1],m358[0],m358[1],m358[2],m358[3],m358[4],c358[2],c358[3],c358[4],lp358); } } }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.

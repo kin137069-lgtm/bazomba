@@ -5983,6 +5983,7 @@ extern "C" void IOS_Life271Event(int); // build 271 logging only
     s_lastMemWarnFree = now;
     extern void Cbuf_AddText(int localClientNum, const char *text);
     Cbuf_AddText(0, "ios_freeload\n");
+    Cbuf_AddText(0, "ios_evict358\n"); //358 non-current resident eviction, engine thread
     printf("bazomba diag: memory warning — enqueued ios_freeload\n");
     fflush(stdout);
     IOS_DiagNote("memwarn: enqueued ios_freeload");

@@ -2,6 +2,7 @@
 #include "ios/ios_census.h" // Phase 0 census (Metal renderer measurement gate)
 #include <universal/com_memory.h>
 #include <cstring> // fix-23: strstr for R_FreeLoadImages
+#include <cctype> //358 camp358 protected names
 #include <ios/ios_diag.h> // fix-26: IOS_DiagNote for the freeload proof line
 #ifdef KISAK_64BIT
 #include <database/db_kbz.h>
@@ -1383,6 +1384,86 @@ void __cdecl R_FreeLoadImagesExcept(const char *exclude)
 void __cdecl R_FreeLoadImages(void)
 {
     R_FreeLoadImagesExcept(NULL);
+}
+
+//358 camp358: memwarn eviction of provably non-current resident
+//textures. Stamp = map generation at upload (db_kbz queue paths) or
+//sampler bind-change (R_SetSampler), so common textures reused in
+//the current map are restamped current and never evicted. Evict
+//only category3 load-from-file, resident, stamped older generation,
+//never menu/hud/loadscreen/preview/frontend, never prog, unstamped
+//counted not freed. mem347 menu freeing stays absent; no quality cut.
+const char *Dvar_GetString(const char *dvarName); //358 C++ linkage, dvar.h
+extern "C" void IOS_CampMemMB(unsigned long long*,unsigned long long*);
+static unsigned g_camp358Gen=0,g_camp358Touches=0,g_camp358Stamped=0;
+static unsigned g_camp358Runs=0,g_camp358Evicted=0;
+static unsigned long long g_camp358EvictedMB=0,g_camp358EligibleMB=0,g_camp358ProtectedMB=0,g_camp358CurrentMB=0,g_camp358UnstampedMB=0;
+static char g_camp358Map[64]="";static char g_camp358Last[256]="";
+struct Camp358Slot{const void*img;unsigned gen;};
+static Camp358Slot g_camp358Table[16384];
+static volatile int g_camp358Lock=0;
+struct Camp358Guard{Camp358Guard(){while(__sync_lock_test_and_set(&g_camp358Lock,1)){}}~Camp358Guard(){__sync_lock_release(&g_camp358Lock);}};
+static Camp358Slot* Camp358SlotFor(const void*img,bool create){
+  unsigned h=(unsigned)(((uintptr_t)img>>4)*2654435761u)>>18;
+  for(unsigned i=0;i<16384;i++){Camp358Slot*sl=&g_camp358Table[(h+i)&16383];
+    if(sl->img==img)return sl;
+    if(!sl->img){if(create){sl->img=img;sl->gen=0;g_camp358Stamped++;return sl;}return 0;}}
+  return 0;
+}
+static void Camp358RefreshMap(){
+  const char*m=Dvar_GetString("mapname"); if(!m)m="";
+  if(strcmp(m,g_camp358Map)){snprintf(g_camp358Map,sizeof(g_camp358Map),"%s",m);g_camp358Gen++;
+    IOS_DiagNote("camp358: mapGen=%u map=%s build=358",g_camp358Gen,g_camp358Map);}
+  if(!g_camp358Gen)g_camp358Gen=1;
+}
+extern "C" void Camp358Touch(const void*image,int fromLoad){
+  if(!image)return;Camp358Guard guard358;
+  if(fromLoad)Camp358RefreshMap();
+  if(!g_camp358Gen)g_camp358Gen=1;
+  Camp358Slot*sl=Camp358SlotFor(image,true);
+  if(sl){sl->gen=g_camp358Gen;g_camp358Touches++;}
+}
+static bool Camp358Protected(const char*nm){
+  static const char*prot[]={"menu","hud","loadscreen","preview","frontend"};
+  for(auto q:prot){size_t ql=strlen(q);
+    for(const char*a=nm;*a;a++){size_t i=0;
+      while(i<ql&&a[i]&&tolower((unsigned char)a[i])==q[i])i++;
+      if(i==ql)return true;}}
+  return false;
+}
+extern "C" void Camp358Evict(void){
+  Camp358Guard guard358;Camp358RefreshMap();g_camp358Runs++;
+  unsigned long long fp0=0,av0=0;IOS_CampMemMB(&fp0,&av0);
+  static GfxImage*list[8192];int n=0;
+  long long eligible=0,prot=0,current=0,unstamped=0,resident=0;
+  ImageList il;R_GetImageList(&il);
+  for(unsigned i=0;i<il.count;i++){GfxImage*im=il.image[i];if(!im||!im->name)continue;
+    long long mem=im->cardMemory.platform[0];if(mem<=0||!im->texture.basemap)continue;
+    resident+=mem;
+    if(im->category!=3||Image_IsProg(im)){current+=mem;continue;}
+    if(Camp358Protected(im->name)){prot+=mem;continue;}
+    Camp358Slot*sl=Camp358SlotFor(im,false);
+    if(!sl||!sl->gen){unstamped+=mem;continue;}
+    if(sl->gen>=g_camp358Gen){current+=mem;continue;}
+    eligible+=mem;if(n<8192)list[n++]=im;
+  }
+  std::sort(list,list+n,[](GfxImage*a,GfxImage*b){return a->cardMemory.platform[0]>b->cardMemory.platform[0];});
+  char names[256]="";size_t used=0;long long freed=0;int freedN=0;
+  for(int i=0;i<n;i++){GfxImage*im=list[i];long long mem=im->cardMemory.platform[0];
+    if(i<8)used+=snprintf(names+used,sizeof(names)-used,"%s%s:%.1fMB",i?",":"",im->name,mem/1048576.0);
+    Image_Free(im);freed+=mem;freedN++;}
+  unsigned long long fp1=0,av1=0;IOS_CampMemMB(&fp1,&av1);
+  g_camp358Evicted+=freedN;g_camp358EvictedMB+=freed>>20;g_camp358EligibleMB=eligible>>20;
+  g_camp358ProtectedMB=prot>>20;g_camp358CurrentMB=current>>20;g_camp358UnstampedMB=unstamped>>20;
+  snprintf(g_camp358Last,sizeof(g_camp358Last),"%s",names);
+  IOS_DiagNote("camp358evict: run=%u map=%s gen=%u residentMB=%lld eligibleMB=%lld protectedMB=%lld currentMB=%lld unstampedMB=%lld evicted=%d evictedMB=%lld fpBefore=%llu availBefore=%llu fpAfter=%llu availAfter=%llu top=%s build=358",
+    g_camp358Runs,g_camp358Map,g_camp358Gen,resident>>20,eligible>>20,prot>>20,current>>20,unstamped>>20,
+    freedN,freed>>20,fp0,av0,fp1,av1,names);
+}
+extern "C" void Camp358Counts(unsigned*o,unsigned long long*m,char*last,int nl){
+  o[0]=g_camp358Runs;o[1]=g_camp358Evicted;o[2]=g_camp358Stamped;o[3]=g_camp358Touches;o[4]=g_camp358Gen;
+  m[0]=g_camp358EvictedMB;m[1]=g_camp358EligibleMB;m[2]=g_camp358ProtectedMB;m[3]=g_camp358CurrentMB;m[4]=g_camp358UnstampedMB;
+  if(last&&nl>0)snprintf(last,nl,"%s",g_camp358Last);
 }
 
 IDirect3DSurface9 *__cdecl Image_GetSurface(GfxImage *image)

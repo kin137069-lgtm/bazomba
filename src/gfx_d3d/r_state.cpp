@@ -2206,6 +2206,7 @@ unsigned int __cdecl R_HW_SetSamplerState(
     return finalSamplerState;
 }
 
+extern "C" void Camp358Touch(const void*image,int fromLoad); //358
 void __cdecl R_SetSampler(
                 GfxCmdBufContext context,
                 unsigned int samplerIndex,
@@ -2220,6 +2221,7 @@ void __cdecl R_SetSampler(
     if ( (const GfxImage *)context.state->samplerTexture[samplerIndex] != image )
     {
         context.state->samplerTexture[samplerIndex] = &image->texture;
+        Camp358Touch(image,0); //358 current-map use stamp, bind-change only
         if ( r_logFile->current.integer )
         {
             v4 = va("---------- texture %i: %s\n", samplerIndex, image->name);

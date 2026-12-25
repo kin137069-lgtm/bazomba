@@ -444,21 +444,13 @@ void DB_KbzAbortImageBatch()
 }
 
 
-//357 camp357: camp356 FAIL undone357 (pressure-only paced=0 at last
-//sample, temple Continue fp2095 avail2 jetsam; root convert336 BC 3x).
-//Undo pressure-only trigger exactly: pace eligible uploads
-//UNCONDITIONALLY in load/restore windows (uploads only occur there),
-//4MB acc -> 10ms sleep, protected menu/hud/loadscreen/preview never
-//paced/freed, never skip, no quality cut. Flush counters every 2s
-//from pace path so a kill cannot eat engagement verdict.
-extern "C" void IOS_DiagNote(const char*,...);
-static unsigned g_camp357PacedFile=0,g_camp357PacedLoad=0,g_camp357ExclProtected=0,g_camp357ExclNoName=0,g_camp357Sleeps=0,g_camp357PaceMs=0,g_camp357Small=0,g_camp357Eligible=0,g_camp357Flush=0;
-static unsigned long long g_camp357MaxFp=0,g_camp357MinAvail=~0ULL,g_camp357PacedMB=0;
-static char g_camp357LastPaced[64]="";static char g_camp357LastExcl[64]="";
-static bool camp357Eligible(const GfxImage*im,bool count){if(!im||!im->name||!im->name[0]){if(count){g_camp357ExclNoName++;snprintf(g_camp357LastExcl,sizeof(g_camp357LastExcl),"%s","(noname)");}return false;}static const char*prot[]={"menu","hud","loadscreen","preview"};for(auto p:prot)if(I_stristr(im->name,p)){if(count){g_camp357ExclProtected++;snprintf(g_camp357LastExcl,sizeof(g_camp357LastExcl),"%s",im->name);}return false;}return true;}
-static void camp357Mem(){unsigned long long fp=0,av=9999;IOS_CampMemMB(&fp,&av);if(fp>g_camp357MaxFp)g_camp357MaxFp=fp;if(av<g_camp357MinAvail)g_camp357MinAvail=av;}
-static void camp357Pace(const GfxImage*im,long long bytes,int path){if(!camp357Eligible(im,true))return;g_camp357Eligible++;static thread_local size_t acc=0;static thread_local int64_t lastFlush=0;long long b=bytes;if(b<=0&&im)b=(long long)im->width*im->height;acc+=b>0?size_t(b):0;int64_t now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();if(now-lastFlush>=2000){lastFlush=now;camp357Mem();g_camp357Flush++;IOS_DiagNote("camp357flush: pacedFile=%u pacedLoad=%u eligible=%u exclProtected=%u sleeps=%u paceMs=%u pacedMB=%llu maxFp=%llu minAvail=%llu lastPaced=%s build=357",g_camp357PacedFile,g_camp357PacedLoad,g_camp357Eligible,g_camp357ExclProtected,g_camp357Sleeps,g_camp357PaceMs,g_camp357PacedMB,g_camp357MaxFp,g_camp357MinAvail==~0ULL?0:g_camp357MinAvail,g_camp357LastPaced);}if(acc<(4u<<20))return;acc=0;if(path)g_camp357PacedLoad++;else g_camp357PacedFile++;g_camp357PacedMB+=4;snprintf(g_camp357LastPaced,sizeof(g_camp357LastPaced),"%s",im->name);malloc_zone_pressure_relief(nullptr,64u<<20);usleep(10*1000);g_camp357Sleeps++;g_camp357PaceMs+=10;}
-extern "C" void Camp357Counts(unsigned*o,unsigned long long*m,char*lastPaced,int np,char*lastExcl,int ne){o[0]=g_camp357PacedFile;o[1]=g_camp357PacedLoad;o[2]=g_camp357ExclProtected;o[3]=g_camp357ExclNoName;o[4]=g_camp357Sleeps;o[5]=g_camp357PaceMs;o[6]=g_camp357Small;o[7]=g_camp357Eligible;o[8]=g_camp357Flush;m[0]=g_camp357MaxFp;m[1]=g_camp357MinAvail==~0ULL?0:g_camp357MinAvail;m[2]=g_camp357PacedMB;if(lastPaced&&np>0)snprintf(lastPaced,np,"%s",g_camp357LastPaced);if(lastExcl&&ne>0)snprintf(lastExcl,ne,"%s",g_camp357LastExcl);}
+//358 camp358: camp357 pacing FAIL undone358 (paced210file+4load
+//214sleeps856MB load maxFp1132, then Continue temple tex491->1157
+//fp1392->2078 avail19 jetsam; pacing spreads, does not fix, root
+//convert336 BC residency 3x old ASTC). Pacing/batch-small removed
+//exactly, behindMenu batching restored. Uploads only stamp the
+//image generation for memwarn eviction in r_image.cpp.
+extern "C" void Camp358Touch(const void*image,int fromLoad);
 static void flushImages(KbzBuildCtx &ctx)
 {
 #if defined(__APPLE__)
@@ -494,7 +486,7 @@ static void flushImages(KbzBuildCtx &ctx)
             DB_LoadedExternalData(pending.externalDataSize);
         }
         for (size_t i = 0; i < ctx.pendingFiles.size(); ++i) {
-            camp357Pace(ctx.pendingFiles[i].file.image,ctx.pendingFiles[i].externalDataSize,0);
+            Camp358Touch(ctx.pendingFiles[i].file.image,1);
             Image_Kbz_LockImageLoad(true); Sys_KbzHoldDeviceLock(true);
             void *iosPool = IOS_PoolPush();
             Image_Kbz_CreateFromFileData(&ctx.pendingFiles[i].file);
@@ -547,10 +539,8 @@ static bool queueFileImage(GfxImage *image, KbzBuildCtx &ctx)
     ctx.pendingFileBytes += externalDataSize > 0 ? size_t(externalDataSize)
                                                  : (kFileBatchBytes + 1);
     const bool behindMenu = loadingBehindMenu();
-    const bool small357 = behindMenu || camp357Eligible(image,false);
-    if(small357&&!behindMenu)g_camp357Small++;
-    if (ctx.pendingFileBytes >= (small357 ? kBackgroundBatchBytes : kFileBatchBytes)
-        || ctx.pendingFiles.size() >= (small357 ? kBackgroundBatchImages : kFileBatchImages))
+    if (ctx.pendingFileBytes >= (behindMenu ? kBackgroundBatchBytes : kFileBatchBytes)
+        || ctx.pendingFiles.size() >= (behindMenu ? kBackgroundBatchImages : kFileBatchImages))
         flushImages(ctx);
     return true;
 }
@@ -575,7 +565,7 @@ static void queueImage(XAssetHeader h, KbzBuildCtx &ctx)
     ctx.builtLoadDefs.push_back(std::make_pair(loadDef, image));
     if (queueFileImage(image, ctx))
         return;
-    camp357Pace(image, image->baseSize ? (long long)image->baseSize : (long long)image->cardMemory.platform[0], 1);
+    Camp358Touch(image,1);
     const bool holdDevice = image->texture.loadDef->resourceSize != 0 || image->category == 5;
     if (holdDevice)
         Sys_KbzHoldDeviceLock(true);

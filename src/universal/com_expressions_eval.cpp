@@ -14178,7 +14178,7 @@ int __cdecl Expression_GetFunctionForOp(int op)
     return s_indexToFunctionMap[op - NUM_EXPRESSION_OPERATORS] + NUM_EXPRESSION_OPERATORS;
 }
 
-#ifdef KISAK_NX
+#if defined(KISAK_NX) || defined(KISAK_IOS)
 // The name of the function an RPN entry calls, or null for a constant or an
 // operator. Evaluated entries hold the function pointer (type 2), not the op,
 // so those are found by pointer.
