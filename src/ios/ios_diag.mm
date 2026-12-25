@@ -85,7 +85,8 @@ extern "C" void Save350Counts(unsigned*); //350
 extern "C" void Hud350WeaponInfo(unsigned*,float*); //350 fields only
 extern "C" void Hud354EventSnapshot(char*,int);extern "C" void Hud355PaintSnapshot(char*,int);extern "C" void Hud356Snapshot(char*,int);extern "C" void Hud358Snapshot(char*,int);extern "C" void Use354Counts(unsigned*);extern "C" void Camp358Counts(unsigned*,unsigned long long*,char*,int);extern "C" void ios_astc359_counts(unsigned*,unsigned long long*);
 extern "C" void ios_astc361_counts(unsigned*,unsigned long long*);
-extern "C" void Cont362Counts(unsigned*,int*);extern "C" void Esc362Counts(unsigned*);extern "C" unsigned Esc362TouchPress(void);extern "C" void Menu362Counts(unsigned*,int*); //362extern "C" void Hud358Counts(unsigned*);
+extern "C" void Cont362Counts(unsigned*,int*);extern "C" void Esc362Counts(unsigned*);extern "C" unsigned Esc362TouchPress(void);extern "C" void Menu362Counts(unsigned*,int*); //362
+extern "C" void Hud358Counts(unsigned*);
 extern unsigned g_guard359Skips;extern unsigned g_memwarn360Count;
 extern unsigned g_freeload360Runs;extern unsigned long long g_freeload360FreedKB;
 extern "C" void Metal_Lag345Counts(unsigned*); //345
