@@ -805,6 +805,13 @@ HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3D
 // a fresh buffer committed immediately — either way it is ordered after
 // the depth-producing pass and before any later pass that samples the
 // copy. No-op (with a one-time log) when no depth surface is bound.
+//367 depth367: generation of depth/stencil writes; skip byte-identical
+//second full-res depth copy (rb_draw3d resolves twice/frame). Any
+//z/stencil write or clear dirties. Counts: skip,copy,genDeltaSum,bytesSavedMBx100
+static unsigned s_depthGen367=0,s_depthCopyGen367=0; static const void*s_depthCopySrc367=nullptr;
+static unsigned s_depth367[4]={0};
+extern "C" void Metal_DepthWrite367(void){++s_depthGen367;}
+extern "C" void Metal_Depth367Counts(unsigned*o){for(int i=0;i<4;i++)o[i]=s_depth367[i];}
 void Metal_ResolveDepthCopy(MetalDeviceState *state)
 {
     if (!state)
@@ -862,12 +869,16 @@ void Metal_ResolveDepthCopy(MetalDeviceState *state)
         s_depthCopy.height = h;
         s_depthCopy.format = fmt;
     }
+    if(s_depthCopySrc367==(__bridge const void*)srcTex && s_depthCopyGen367==s_depthGen367){
+        ++s_depth367[0]; s_depth367[3]+=(unsigned)((uint64_t)w*h*8/10485); return; }
+    s_depth367[2]+=s_depthGen367-s_depthCopyGen367;
     bool own = false;
     id<MTLCommandBuffer> cmdBuf = nil;
     id<MTLBlitCommandEncoder> blit = Metal_BlitEncoder192(state, &own, &cmdBuf);
     if (!blit)
         return;
-    ++s_encode192BlitOps;
+    ++s_encode192BlitOps; ++s_depth367[1];
+    s_depthCopySrc367=(__bridge const void*)srcTex; s_depthCopyGen367=s_depthGen367;
     [blit copyFromTexture:srcTex
               sourceSlice:0
               sourceLevel:0

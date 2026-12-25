@@ -103,6 +103,7 @@ unsigned Metal_ShaderTokenCount(const DWORD *tok); // fps239 hash without compil
 void RB_GetBloomDiagConsts(float *bpClamped, float *c123, float *c128, float *c129);
 void Metal_InitSurfaceTexture(MetalSurface *surf, id<MTLDevice> device);
 void Metal_ResolveDepthCopy(MetalDeviceState *state);
+extern "C" void Metal_DepthWrite367(void);
 id<MTLTexture> Metal_DepthCopyTexture(MetalDeviceState *state);
 bool Metal_TextureEnsureGPU(MetalTexture *tex);
 void Metal_EndRenderPass(MetalDeviceState *state);
@@ -6309,6 +6310,7 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
         ++s_frameSkipped;
         return false;
     }
+    if (state->renderState[D3DRS_ZWRITEENABLE] || state->renderState[D3DRS_STENCILENABLE]) Metal_DepthWrite367(); //367
     if (!Metal_EnsurePipeline(state)) {
         static bool loggedPipeline = false;
         if (!loggedPipeline) {
@@ -7190,6 +7192,7 @@ HRESULT IDirect3DDevice9::Clear(DWORD count, const D3DRECT *rects, DWORD flags, 
     s_pendingClearParams.clearColorValue[1] = ((color >> 8) & 0xFF) / 255.0f;  // G
     s_pendingClearParams.clearColorValue[2] = (color & 0xFF) / 255.0f;         // B
     s_pendingClearParams.clearColorValue[3] = ((color >> 24) & 0xFF) / 255.0f; // A
+    if (flags & (D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL)) Metal_DepthWrite367(); //367
     s_pendingClearParams.clearDepth = (flags & D3DCLEAR_ZBUFFER) != 0;
     s_pendingClearParams.clearDepthValue = z;
     s_pendingClearParams.clearStencil = (flags & D3DCLEAR_STENCIL) != 0;
