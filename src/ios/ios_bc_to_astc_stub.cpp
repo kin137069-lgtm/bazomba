@@ -65,7 +65,8 @@ struct Pack363{
   unsigned looseFiles=0,looseRewritten=0,looseFail=0;
   unsigned iwiBc=0,iwiAstc=0,iwiOther=0,iwiBad=0,iwiTranscoded=0;
   unsigned embBc=0,embAstc=0,embTranscoded=0,embBad=0;
-  unsigned long long bcMB=0,astcMB=0,elapsedSec=0;
+  unsigned junkDeleted=0,untouched=0; //364 pack junk/untouched counts
+  unsigned long long bcMB=0,astcMB=0,elapsedSec=0,junkKB=0;
   int ran=0;
 } g_pack;
 long long nowMs(){return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -292,6 +293,7 @@ int rewriteIwd(const std::string&path,unsigned fileIdx,unsigned fileTotal,
       (nowMs()-t0)/1000);
     IOS_ShaderProgress(text,fileTotal?(float)fileIdx/(float)fileTotal:-1.0f);
   }
+  g_pack.untouched+=(unsigned)(entries.size()-replaced.size()); //364 raw-copy entries
   if(replaced.empty())return 0;
   std::string tmp=path+".tmp363";
   FILE*out=fopen(tmp.c_str(),"wb");
@@ -450,6 +452,7 @@ int rewriteKbz(const std::string&path){
     if(expectBc!=(size_t)resSize||to+12+expectBc>sizes[tb]){g_pack.embBad++;continue;}
     jobs.push_back(Emb{tb,to,w,h,levels,faces,bcFmt,expectBc,astcTotal});
   }
+  g_pack.untouched+=assetCount-(unsigned)jobs.size(); //364 non-transcoded assets/blocks
   if(jobs.empty())return 0;
   // Encode all (parallel), then apply descending by (block,offset)
   // so insertions never move a not-yet-applied job.
@@ -564,6 +567,7 @@ int rewriteLooseIwi(const std::string&path){
   if(rc==0){
     if(d.size()>=48&&memcmp(d.data(),"IWi",3)==0&&d[4]==0x1E)g_pack.iwiAstc++;
     else g_pack.iwiOther++;
+    g_pack.untouched++; //364 loose ASTC/other kept byte-identical, no write
     return 0;
   }
   if(rc<0){g_pack.iwiBad++;return -1;}
@@ -578,6 +582,46 @@ int rewriteLooseIwi(const std::string&path){
   sync();
   g_pack.iwiBc++; g_pack.iwiTranscoded++;
   return 1;
+}
+//364 pack junk sweep: ONLY own stale *.tmp363 (kill/jetsam during
+// building) in main/kbz/images, start+end. Never saves/players/other.
+void sweepTmp363(const std::string&dir){
+  if(dir.empty())return;
+  for(auto&f:listSuffix(dir,".tmp363")){
+    long long sz=0; statFile(f,&sz,nullptr);
+    if(unlink(f.c_str())==0){g_pack.junkDeleted++;g_pack.junkKB+=(unsigned long long)(sz>0?sz:0)/1024;}
+  }
+}
+//364 runtime-era astc359 cache dir delete, ONLY after pack rc pass.
+// Exact name astc359 under gameDir, plus Documents/BO1/astc359 when
+// gameDir is nested BO1/BO1. No symlink follow, depth-capped.
+bool deleteAstc359Dir(const std::string&path,int depth){
+  struct stat st; if(lstat(path.c_str(),&st)!=0)return false;
+  if(!S_ISDIR(st.st_mode)||depth>8)return false;
+  DIR*d=opendir(path.c_str()); if(!d)return false;
+  bool ok=true;
+  while(dirent*e=readdir(d)){
+    std::string n=e->d_name; if(n=="."||n=="..")continue;
+    std::string c=path+"/"+n; struct stat cs;
+    if(lstat(c.c_str(),&cs)!=0){ok=false;continue;}
+    if(S_ISDIR(cs.st_mode)){ if(!deleteAstc359Dir(c,depth+1))ok=false; }
+    else if(unlink(c.c_str())==0){g_pack.junkDeleted++;g_pack.junkKB+=(unsigned long long)(cs.st_size>0?cs.st_size:0)/1024;}
+    else ok=false;
+  }
+  closedir(d);
+  if(rmdir(path.c_str())==0)g_pack.junkDeleted++; else ok=false;
+  return ok;
+}
+void deleteRuntimeAstc359(const std::string&gameDir){
+  deleteAstc359Dir(gameDir+"/astc359",0);
+  std::string parent=gameDir;
+  size_t s=parent.find_last_of('/');
+  if(s!=std::string::npos){
+    std::string base=parent.substr(s+1); parent=parent.substr(0,s);
+    size_t s2=parent.find_last_of('/');
+    std::string pbase=s2==std::string::npos?parent:parent.substr(s2+1);
+    if(base=="BO1"&&pbase=="BO1")deleteAstc359Dir(parent+"/astc359",0);
+  }
 }
 // Marker: one line per finished file "relpath size mtime". A file
 // listed with current size+mtime is skipped without reading it, so
@@ -626,6 +670,8 @@ extern "C" int IOS_Astc363IfNeeded(void){
   g_pack.iwdFiles=(unsigned)iwds.size();
   g_pack.kbzFiles=(unsigned)kbzs.size();
   g_pack.looseFiles=(unsigned)loose.size();
+  sweepTmp363(mainDir); sweepTmp363(kbzDir); //364 stale own tmp, start
+  if(!mainDir.empty()){std::string id=findChild(mainDir,"images"); sweepTmp363(id);}
   std::unordered_set<std::string> marker=loadMarker(gameDir);
   unsigned total=(unsigned)(iwds.size()+kbzs.size()+loose.size());
   unsigned doneFiles=0;
@@ -675,6 +721,10 @@ extern "C" int IOS_Astc363IfNeeded(void){
     if(rc>=0)appendMarker(gameDir,markerKey(gameDir,path));
     doneFiles++;
   }
+  sweepTmp363(mainDir); sweepTmp363(kbzDir); //364 stale own tmp, end
+  if(!mainDir.empty()){std::string id=findChild(mainDir,"images"); sweepTmp363(id);}
+  if(!g_pack.iwdFail&&!g_pack.kbzFail&&!g_pack.looseFail)
+    deleteRuntimeAstc359(gameDir); //364 only after verified pack pass
   IOS_ShaderProgress(nullptr,-1.0f);
   g_pack.elapsedSec=(unsigned long long)((nowMs()-t0)/1000);
   IOS_DiagNote("log363 pack: iwdFiles=%u iwdDone=%u iwdSkipMarker=%u iwdRewritten=%u iwdFail=%u kbzFiles=%u kbzDone=%u kbzSkipMarker=%u kbzRewritten=%u kbzFail=%u loose=%u looseRewritten=%u looseFail=%u iwiBc=%u iwiAstc=%u iwiOther=%u iwiBad=%u iwiTranscoded=%u embBc=%u embAstc=%u embBad=%u embTranscoded=%u bcMB=%llu astcMB=%llu encMpx=%llu encFail=%llu elapsedSec=%llu build=363",
@@ -685,10 +735,14 @@ extern "C" int IOS_Astc363IfNeeded(void){
     g_pack.embBc,g_pack.embAstc,g_pack.embBad,g_pack.embTranscoded,
     g_pack.bcMB,g_pack.astcMB,(unsigned long long)(g_encPx.load()/1000000),
     (unsigned long long)g_encFail.load(),g_pack.elapsedSec);
+  IOS_DiagNote("log364 packJunk: junkDeleted=%u junkKB=%llu skipMarker=%u skipValidAstc=%u untouched=%u markerTrust=sizeMtimeOnlySameSizeMtimeSwapWouldSkip=1 savesPlayersUntouched=1 build=364",
+    g_pack.junkDeleted,g_pack.junkKB,g_pack.iwdSkipMarker+g_pack.kbzSkipMarker,
+    g_pack.iwiAstc+g_pack.embAstc,g_pack.untouched);
   IOS_Verdict(381,"pack363",(g_pack.iwdFail||g_pack.kbzFail)?"ARMED":"PASS",
-    "oldWayAstcInData=1 iwdRewritten=%u kbzRewritten=%u iwiTranscoded=%u embTranscoded=%u iwiAstcAlready=%u iwiBad=%u iwdFail=%u kbzFail=%u markerResumable=1 atomicTmpRename=1 originalKeptOnFail=1 savesPlayersUntouched=1 runtimeUploadTranscodeUndone=1 elapsedSec=%llu build=363",
+    "oldWayAstcInData=1 iwdRewritten=%u kbzRewritten=%u iwiTranscoded=%u embTranscoded=%u iwiAstcAlready=%u iwiBad=%u iwdFail=%u kbzFail=%u markerResumable=1 atomicTmpRename=1 originalKeptOnFail=1 savesPlayersUntouched=1 junkDeleted=%u junkKB=%llu skipValidAstc=%u untouched=%u runtimeUploadTranscodeUndone=1 elapsedSec=%llu build=364",
     g_pack.iwdRewritten,g_pack.kbzRewritten,g_pack.iwiTranscoded,g_pack.embTranscoded,
-    g_pack.iwiAstc,g_pack.iwiBad,g_pack.iwdFail,g_pack.kbzFail,g_pack.elapsedSec);
+    g_pack.iwiAstc,g_pack.iwiBad,g_pack.iwdFail,g_pack.kbzFail,
+    g_pack.junkDeleted,g_pack.junkKB,g_pack.iwiAstc+g_pack.embAstc,g_pack.untouched,g_pack.elapsedSec);
   return (g_pack.iwdFail||g_pack.kbzFail)?0:1;
 }
 //363 upload census note: kind 0 BC->RGBA, 1 ASTC direct, 2 other.
@@ -716,9 +770,10 @@ extern "C" void Pack363Counts(unsigned*o,unsigned long long*m){
   o[16]=g_upBcSmall.load();o[17]=g_upBcBig.load();
   o[18]=g_pack.iwdSkipMarker;o[19]=g_pack.kbzSkipMarker;
   o[20]=g_pack.looseRewritten;o[21]=(unsigned)g_pack.ran;
+  o[22]=g_pack.junkDeleted;o[23]=g_pack.iwiAstc+g_pack.embAstc;o[24]=g_pack.untouched; //364
   m[0]=g_pack.bcMB;m[1]=g_pack.astcMB;m[2]=g_pack.elapsedSec;
   m[3]=g_upB[0].load()>>20;m[4]=g_upB[1].load()>>20;m[5]=g_upB[2].load()>>20;
-  m[6]=g_encPx.load()/1000000;m[7]=g_encFail.load();
+  m[6]=g_encPx.load()/1000000;m[7]=g_encFail.load();m[8]=g_pack.junkKB/1024; //364 junkMB
 }
 // Convert-time encoder for tools/ffconv/convert.cpp (ff->kbz embeds
 // ASTC loadDefs, old way). NOT used at upload.
