@@ -1401,6 +1401,9 @@ std::atomic<bool> s_archiveFillActive{false};
 // compile to first pipeline use; building/fill stays eager.
 std::atomic<unsigned> s_lazyDeferred{0}, s_compiledOnUse{0}, s_eagerCompiled{0};
 std::atomic<unsigned> s_midgameBuilds{0};
+//365 lag365 counters: gateChecks, compiledAvoided, mapCtxCalls, uncompiledDraws.
+static std::atomic<unsigned> s_lag365[4]{{0},{0},{0},{0}};
+extern "C" void Metal_Lag365Counts(unsigned*o){for(int i=0;i<4;i++)o[i]=s_lag365[i].load(std::memory_order_relaxed);}
 // DROP245: last midgamebuild material (rare; small mutex, log only).
 static std::mutex s_lastMidMat245Mutex;
 static char s_lastMidMat245[96] = "none";
@@ -2201,9 +2204,27 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
         // same trade as dips202 async pipelines) and retry next frame.
         // Menu/loading keep synchronous compile exactly.
         {
-            char map234[64]; const char *ctx234 = "menu";
-            Metal_CurrentMapAndContext(map234, sizeof(map234), &ctx234);
-            const bool game234 = strcmp(ctx234, "game") == 0 && !Metal_ArchiveFillActive();
+            //365 lag365: hamza363 Cuba median37fps draws3.5-9.3k entities903.
+            //Metal_CurrentMapAndContext loops ALL entities + 4 dvar finds and
+            //ran on EVERY draw here, even compiled-shader pipe hits:
+            //~5.4M entity checks/frame. game234 is only used for an
+            //uncompiled shader, so compute it only then, cached per frame.
+            //Exact behaviour: same game234 value for every uncompiled draw
+            //in the frame; compiled draws never read it. Undo if lag worse.
+            static unsigned s_lag365Frame=0xffffffffu; static bool s_lag365Game=false;
+            static char s_lag365Map[64]="?";
+            const bool need365=(lvs&&!lvs->compiled&&!lvs->compileFailed&&lvs->bytecode)||(lps&&!lps->compiled&&!lps->compileFailed&&lps->bytecode);
+            s_lag365[0].fetch_add(1,std::memory_order_relaxed);
+            if(!need365) s_lag365[1].fetch_add(1,std::memory_order_relaxed);
+            if(need365&&s_lag365Frame!=s_frameIndex){
+                s_lag365Frame=s_frameIndex; s_lag365[2].fetch_add(1,std::memory_order_relaxed);
+                const char *ctx234 = "menu";
+                Metal_CurrentMapAndContext(s_lag365Map, sizeof(s_lag365Map), &ctx234);
+                s_lag365Game = strcmp(ctx234, "game") == 0 && !Metal_ArchiveFillActive();
+            }
+            if(need365) s_lag365[3].fetch_add(1,std::memory_order_relaxed);
+            const char *map234 = s_lag365Map;
+            const bool game234 = s_lag365Game;
             MetalShader *sh234[2] = { lvs, lps };
             for (int i234 = 0; i234 < 2; ++i234) {
                 MetalShader *sh = sh234[i234];
