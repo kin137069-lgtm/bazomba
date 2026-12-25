@@ -108,6 +108,13 @@ bool ZombieSaveAllowed214(){return !zombiemode->current.enabled||(zombieSaveProb
 // Build 214 final spec: ONE zombie save slot on disk (overwrite),
 // Save and Quit in pause, Continue under Solo in Zombies menu.
 bool zombieContinuePending=false; char zombieContinueMap[64]={};
+//362 cont362/death362 LOGGING ONLY (Continue reset / dead-menu reports,
+//cause unproven, no behaviour change): commit source manual vs script,
+//commits during Continue-pending, write/read bytes+levelTime+health,
+//restore preflight/fallback/stayFresh, saved image time vs applied
+//time/health/weapon, death transitions + endGameActive at death.
+unsigned g_cont362[16]={0}; int g_cont362v[8]={0};
+extern "C" void Cont362Counts(unsigned*o,int*v){for(int i=0;i<16;i++)o[i]=g_cont362[i];for(int i=0;i<8;i++)v[i]=g_cont362v[i];}
 bool zombieRestore259=false; // zombie259: restore attempt from Continue
 // Build257 zombie258 (256 undone): continue image must survive G_CheckpointInit_SP
 // (214 set committedImage then `map` cleared it); save-quit must not
@@ -136,6 +143,7 @@ void ZombieSaveWriteMain215(){
     char hdr[80]; int n=snprintf(hdr,sizeof(hdr),"BZOMBIE1 %s\n",zombiePendingMap);
     FS_Write(hdr,n,h); FS_Write((char*)zombiePendingImage.data(),(unsigned)zombiePendingImage.size(),h); FS_FCloseFile(h);
     Dvar_SetBoolByName("zombie_save_exists",true);
+    g_cont362[4]=(unsigned)zombiePendingImage.size();g_cont362v[0]=level.time;g_cont362v[1]=g_entities[0].health; //362
     Com_Printf(15,"verdict: item=180 name=zombie258 result=ARMED evidence=stage=diskWrite bytes=%u map=%s saveQuit=%d build=258\n",(unsigned)zombiePendingImage.size(),zombiePendingMap,zombieSaveQuitPending?1:0);
     { uint64_t us=Save270UsSince(save270T0); // save270 counters only
       s_save270ZombieWrites.fetch_add(1,std::memory_order_relaxed);
@@ -340,6 +348,7 @@ bool G_CheckpointCommit_SP(int id){
     if(id<=0||id!=preparedId)return false;
     std::string error;if(!store.Commit(error,checkpoint::verifyRoundTrip))return false;
     if(!committedImage.empty()&&committedId!=id){fallbackImage=std::move(committedImage);fallbackResources=std::move(committedResources);fallbackId=committedId;std::memcpy(fallbackOrigin,committedOrigin,sizeof(fallbackOrigin));}
+    g_cont362[0]++; if(requestedName=="manual")g_cont362[1]++; else g_cont362[2]++; if(zombieContinuePending)g_cont362[3]++; //362 commit source
     committedImage=preparedImage;committedResources=preparedResources;committedId=id;std::memcpy(committedOrigin,preparedOrigin,sizeof(committedOrigin));
     Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"committed\",\"id\":%i,\"time\":%i}\n",id,level.time); if(zombiemode->current.enabled)ZombieSaveWriteDisk214(committedImage); else CampaignCheckpointWriteDisk263(committedImage,id);
     if(requestedName=="manual")SV_GameSendServerCommand(-1,SV_CMD_RELIABLE,va("g \"%cCheckpoint saved\"",21));return true;
@@ -376,6 +385,9 @@ bool FinishEncodeJob_SP(){
 }
 }
 void G_CheckpointFrame_SP(){
+    { static int s_prevHealth362=100; int h362=g_entities[0].client?g_entities[0].health:100; //362 death362 logging only
+      if(s_prevHealth362>0&&h362<=0){g_cont362[12]++;if(G_ZombiesEndGameActive_SP())g_cont362[13]++;g_cont362v[6]=(int)(Com_GetTimeScale()*1000.0f);}
+      if(h362>0)s_prevHealth362=h362; else if(s_prevHealth362>0)s_prevHealth362=h362; }
     if(zombieSaveQuitPending&&zombieSaveQuitDeadline&&static_cast<unsigned>(Sys_Milliseconds())>zombieSaveQuitDeadline){zombieSaveQuitPending=false;Com_Printf(15,"verdict: item=180 name=zombie258 result=FAIL evidence=stage=saveQuitTimeout noDisconnect=1 build=258\n");}
     if(!FinishEncodeJob_SP())return;
     if(zombieContinuePending&&com_sv_running->current.enabled&&!Com_IsMenuLevel(Dvar_GetString("mapname"))){
@@ -422,7 +434,7 @@ void ZombieContinue214(){
     std::vector<std::uint8_t> img; char m[64];
     Com_Printf(15,"verdict: item=180 name=zombie258 result=ARMED evidence=stage=continueClick build=258\n");
     if(!ZombieSaveReadDisk214(img,m,sizeof(m))){Com_Printf(15,"verdict: item=180 name=zombie258 result=FAIL evidence=stage=continueClick noSaveSlot=1 build=258\n");return;}
-    zombieContinueImage=img; zombieContinuePending=true;
+    zombieContinueImage=img; zombieContinuePending=true; g_cont362[5]=(unsigned)img.size(); g_cont362[6]++; //362 continueRead
     strncpy(zombieContinueMap,m,sizeof(zombieContinueMap)-1);
     Dvar_SetBoolByName("zombiemode",true); Dvar_SetBoolByName("ui_zombiemode",true);
     Cbuf_AddText(0,va("set ui_gametype zom; set ui_mapname %s; set onlinegame 0; set systemlink 0; map %s\n",m,m));
@@ -494,6 +506,7 @@ void RestoreCheckpointMain_SP(){
     bool valid=preflight();
     if(!valid&&!test&&!fallbackImage.empty()){
         // The newest checkpoint was not staged when saved; go back to the one before it.
+        g_cont362[9]++; //362 fallbackUsed
         Com_Printf(15,"CHECKPOINT_RESTORE_ERROR preflight: %s; using previous checkpoint %i\n",error.c_str(),fallbackId);
         committedImage=std::move(fallbackImage);committedResources=std::move(fallbackResources);committedId=fallbackId;std::memcpy(committedOrigin,fallbackOrigin,sizeof(committedOrigin));
         fallbackImage.clear();fallbackResources={};fallbackId=0;
@@ -502,8 +515,10 @@ void RestoreCheckpointMain_SP(){
     if(!valid){Com_Printf(15,"CHECKPOINT_RESTORE_ERROR preflight: %s\n",error.c_str());
         // zombie259: Continue already loaded the map once; fast_restart was
         // the double loading Hamza saw. Stay in the loaded map, log FAIL.
-        if(zombieRestore259){zombieRestore259=false;Com_Printf(15,"verdict: item=183 name=zombie259 result=FAIL evidence=stage=restorePreflight error=%s stayFreshNoReload=1 build=259\n",error.c_str());return;}
+        g_cont362[8]++; //362 preflightFail
+        if(zombieRestore259){zombieRestore259=false;g_cont362[10]++;Com_Printf(15,"verdict: item=183 name=zombie259 result=FAIL evidence=stage=restorePreflight error=%s stayFreshNoReload=1 build=259\n",error.c_str());return;}
         Cbuf_AddText(0,test?"quit\n":"fast_restart\n");return;}
+    g_cont362[7]++; g_cont362v[2]=(int)image.time; //362 preflightOk savedImageTime
     if(zombieRestore259)Com_Printf(15,"verdict: item=183 name=zombie259 result=ARMED evidence=stage=restorePreflightOk map=%s build=259\n",Dvar_GetString("mapname"));
     restoreGeneration=mapGeneration;Com_Printf(15,"CHECKPOINT_RESTORE_PHASE client_retire\n");
     // Discard packets and reliable commands from the abandoned timeline while
@@ -526,6 +541,7 @@ void RestoreCheckpointMain_SP(){
     if(!applied){Com_Printf(15,"CHECKPOINT_RESTORE_ERROR apply: %s\n",error.c_str());
         if(zombieRestore259){zombieRestore259=false;Com_Printf(15,"verdict: item=183 name=zombie259 result=FAIL evidence=stage=restoreApply error=%s noQuit=1 build=259\n",error.c_str());return;}
         Cbuf_AddText(0,"quit\n");return;}
+    g_cont362[11]++;g_cont362v[3]=level.time;g_cont362v[4]=g_entities[0].health;g_cont362v[5]=level.maxclients>0?level.clients[0].ps.weapon:0; //362 applied
     if(zombieRestore259){zombieRestore259=false;Com_Printf(15,"verdict: item=183 name=zombie259 result=ARMED evidence=stage=restoreApplied map=%s health=%i time=%i build=259\n",Dvar_GetString("mapname"),g_entities[0].health,level.time);
         // zombie261: restore can land while the client is still CA_PRIMED
         // (server spawn precedes first snapshot; ApplyClient clears

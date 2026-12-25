@@ -3075,8 +3075,11 @@ static bool UI_ShouldAutoContinue_SP()
     return false;
 }
 
+unsigned g_menu362[4]={0}; int g_menu362Last=-1; //362 death362/esc362 logging only
+extern "C" void Menu362Counts(unsigned*o,int*last){for(int i=0;i<4;i++)o[i]=g_menu362[i];*last=g_menu362Last;}
 int __cdecl UI_SetActiveMenuSp(int localClientNum, uiMenuCommandSp_t menu)
 {
+    g_menu362[0]++; g_menu362Last=(int)menu; if(menu==UISP_PAUSEDMENU)g_menu362[1]++; if(menu==UISP_NONE)g_menu362[2]++; //362
     uiInfo_s *uiInfo;
     const char *errMsg;
 

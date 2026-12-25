@@ -1,5 +1,7 @@
 #include <universal/local_client_limits.h>
 #include "cl_keys.h"
+unsigned g_esc362[8]={0}; //362 esc362 logging only
+extern "C" void Esc362Counts(unsigned*o){for(int i=0;i<8;i++)o[i]=g_esc362[i];}
 #ifdef KISAK_NX
 #include <ui/keycodes.h>
 #endif
@@ -2040,6 +2042,7 @@ LABEL_37:
             }
             if ( key == 27 && down )
             {
+                { extern unsigned g_esc362[8]; g_esc362[0]++; g_esc362[7]=(unsigned)LocalClientUIGlobals->keyCatchers; } //362 esc362 logging only
                 if ( (LocalClientUIGlobals->keyCatchers & 0x20) != 0 )
                 {
                     Message_Key(localClientNum, 27);
@@ -2052,7 +2055,7 @@ LABEL_37:
                     {
                         if ( (LocalClientUIGlobals->keyCatchers & 0x50) != 0 )
                         {
-                            UI_KeyEvent(localClientNum, 27, down);
+                            g_esc362[1]++; UI_KeyEvent(localClientNum, 27, down); //362
                         }
                         else
                         {
@@ -2060,7 +2063,7 @@ LABEL_37:
                             {
                                 case CA_CINEMATIC:
                                 case CA_LOGO:
-                                    CL_StopLogoOrCinematic(localClientNum);
+                                    g_esc362[2]++; CL_StopLogoOrCinematic(localClientNum); //362
                                     break;
                                 case CA_CONNECTING:
                                 case CA_CHALLENGING:
@@ -2080,14 +2083,14 @@ LABEL_37:
                                     {
                                         if ( cl_waitingOnServerToLoadMap[localClientNum] )
                                             goto LABEL_110;
-                                        UI_SetActiveMenu(localClientNum, UIMENU_INGAME);
+                                        g_esc362[3]++; UI_SetActiveMenu(localClientNum, UIMENU_INGAME); //362
                                     }
                                     break;
                                 default:
                                     if ( cls.uiStarted )
                                         Com_Error(ERR_DISCONNECT, "Bad server address");
 LABEL_110:
-                                    UI_SetActiveMenu(localClientNum, UIMENU_MAIN);
+                                    g_esc362[4]++; UI_SetActiveMenu(localClientNum, UIMENU_MAIN); //362
                                     break;
                             }
                         }

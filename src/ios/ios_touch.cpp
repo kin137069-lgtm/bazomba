@@ -84,7 +84,10 @@ static int IOS_MenuViewDrag(void) {
 #define IOS_TAP_RADIUS_PX 12.0f // a touch that moves less than this is a tap
 
 // One key press+release into the engine event queue.
+static unsigned s_esc362Press=0; //362 esc362 logging only
+extern "C" unsigned Esc362TouchPress(void){return s_esc362Press;}
 extern "C" void IOS_QueueKey(int key) {
+    if(key==0x1B)s_esc362Press++;
     Sys_QueEvent(0, SE_KEY, key, 1, 0, 0); // key down
     Sys_QueEvent(0, SE_KEY, key, 0, 0, 0); // key up
 }
