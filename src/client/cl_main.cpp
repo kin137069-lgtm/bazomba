@@ -172,6 +172,7 @@ cmd_function_s CL_UpdateGamerProfile_VAR;
 cmd_function_s CL_FreeLoadImages_VAR; // fix-23: ios_freeload command
 cmd_function_s CL_Evict358_VAR; //358 ios_evict358 memwarn only
 void __cdecl CL_Evict358();
+extern "C" void Camp358Evict(void); //358
 // The front end's main menu runs "select_save_device" as it opens, and the
 // save device popups "force_select_save_device": the console's storage device
 // picker. There is no device to pick here, so they do nothing (they used to
@@ -283,7 +284,6 @@ void __cdecl CL_FreeLoadImages()
 }
 void __cdecl CL_Evict358()
 {
-    extern "C" void Camp358Evict(void);
     Camp358Evict();
 }
 
