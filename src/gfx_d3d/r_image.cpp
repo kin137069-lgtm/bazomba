@@ -28,15 +28,8 @@
 // included, same as the other iOS helpers used from engine code.
 extern "C" void ios_decode_bc(const unsigned char *src, unsigned int width, unsigned int height,
                               int format, unsigned char *dst);
-//359 astc359
-extern "C" size_t ios_bc_to_astc359(const unsigned char*, unsigned int, unsigned int, int, unsigned char*);
-extern "C" int ios_astc359_ready(void);
-//361 astc361
-extern "C" int ios_astc361_loading(void);
-extern "C" int ios_astc361_cached(const unsigned char*, unsigned int, unsigned int, int);
-extern "C" size_t ios_astc361_get(const unsigned char*, unsigned int, unsigned int, int, unsigned char*, int);
-extern "C" void ios_astc361_queue(const unsigned char*, unsigned int, unsigned int, int);
-extern "C" void ios_astc361_note(unsigned int, unsigned int, unsigned int, unsigned int, int);
+//363 pack363 census: kind 0 BC->RGBA, 1 ASTC direct, 2 other.
+extern "C" void ios_pack363_note(int, unsigned int, unsigned int, unsigned int, unsigned int);
 enum
 {
     IOS_BC1 = 0, // DXT1
@@ -918,29 +911,9 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
             {
                 int bcFormat = (imageFormat == D3DFMT_DXT1) ? IOS_BC1
                              : (imageFormat == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
-                //361 astc361 embedded: >=65536px, inline only cache-hit
-                //or menu/movie/connstate<10; gameplay miss = RGBA + bg queue.
-                const bool astcEligible361 = (unsigned long long)image->width*image->height>=65536ULL && ios_astc359_ready() != 0;
-                const int astcInline361 = astcEligible361 ? ios_astc361_loading() : 0;
-                bool astc361 = false;
-                if ( astcEligible361 )
-                {
-                    if ( astcInline361 ) astc361 = true;
-                    else
-                    {
-                        const unsigned __int8 *p361 = loadDef->data;
-                        astc361 = true;
-                        for ( faceIndex = 0; faceIndex < faceCount && astc361; ++faceIndex )
-                            for ( mipLevel = 0; mipLevel < mipCount; ++mipLevel )
-                            {
-                                unsigned int mw361 = image->width >> mipLevel; if ( mw361 < 1 ) mw361 = 1;
-                                unsigned int mh361 = image->height >> mipLevel; if ( mh361 < 1 ) mh361 = 1;
-                                if ( !ios_astc361_cached(p361, mw361, mh361, bcFormat) ) { astc361 = false; break; }
-                                p361 += Image_GetCardMemoryAmountForMipLevel(imageFormat, mw361, mh361, 1);
-                            }
-                    }
-                }
-                ios_astc361_note((unsigned int)image->width, (unsigned int)image->height, (unsigned int)mipCount, (unsigned int)faceCount, astc361 ? 1 : 0); //361 log361
+                ios_pack363_note(0, image->width, image->height, mipCount, faceCount); //363 log363
+                //363 pack363: runtime upload transcode (359-362) UNDONE.
+                //Old way ASTC in data (pack363); remaining BC -> RGBA.
                 unsigned int rgbaSize = 0;
                 for ( faceIndex = 0; faceIndex < faceCount; ++faceIndex )
                 {
@@ -950,7 +923,7 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
                         unsigned int mh = image->height >> mipLevel;
                         if ( mw < 1 ) mw = 1;
                         if ( mh < 1 ) mh = 1;
-                        rgbaSize += astc361 ? ((mw+3)/4)*((mh+3)/4)*16 : mw * mh * 4;
+                        rgbaSize += mw * mh * 4;
                     }
                 }
                 unsigned __int8 *rgbaBuffer = (unsigned __int8 *)Z_VirtualAlloc(rgbaSize, "Image_AllocTempMemory", 20);
@@ -966,26 +939,19 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
                         unsigned int mh = image->height >> mipLevel;
                         if ( mw < 1 ) mw = 1;
                         if ( mh < 1 ) mh = 1;
-                        if ( astc361 )
-                        {
-                            if ( !ios_astc361_get(src, mw, mh, bcFormat, dst, astcInline361) )
-                                memset(dst, 0, ((mw+3)/4)*((mh+3)/4)*16);
-                            dst += ((mw+3)/4)*((mh+3)/4)*16;
-                        }
-                        else
-                        {
-                            ios_decode_bc(src, mw, mh, bcFormat, dst);
-                            if ( astcEligible361 ) ios_astc361_queue(src, mw, mh, bcFormat);
-                            dst += mw * mh * 4;
-                        }
+                        ios_decode_bc(src, mw, mh, bcFormat, dst);
+                        dst += mw * mh * 4;
                         src += Image_GetCardMemoryAmountForMipLevel(imageFormat, mw, mh, 1);
                     }
                 }
-                RB_Resource_CreateTexture(image, rgbaBuffer, mipCount, 0, astc361 ? D3DFMT_ASTC4X4 : D3DFMT_A8R8G8B8);
+                RB_Resource_CreateTexture(image, rgbaBuffer, mipCount, 0, D3DFMT_A8R8G8B8);
             }
             else
 #endif
             {
+#ifdef KISAK_IOS
+                ios_pack363_note(imageFormat == D3DFMT_ASTC4X4 ? 1 : 2, image->width, image->height, mipCount, faceCount); //363 log363
+#endif
                 imageBuffer = (unsigned __int8 *)Z_VirtualAlloc(data - loadDef->data, "Image_AllocTempMemory", 20);
                 memcpy(imageBuffer, loadDef->data, data - loadDef->data);
                 RB_Resource_CreateTexture(image, imageBuffer, mipCount, 0, imageFormat);
@@ -1498,7 +1464,7 @@ extern "C" void Camp358Evict(void){
   //it evicted same-map zombie/chalk textures (gen keyed to mapname
   //changes, fresh theater gen3 < Continue gen5), round counter black
   //square, then stream re-upload SIGTRAP assert basemap null. Census
-  //only now, never Image_Free here; ASTC359 is the memory fix.
+  //only now, never Image_Free here; pack363 ASTC-in-data is the memory fix.
   for(int i=0;i<n;i++){GfxImage*im=list[i];long long mem=im->cardMemory.platform[0];
     if(i<8)used+=snprintf(names+used,sizeof(names)-used,"%s%s:%.1fMB",i?",":"",im->name,mem/1048576.0);}
   unsigned long long fp1=0,av1=0;IOS_CampMemMB(&fp1,&av1);

@@ -2022,6 +2022,7 @@ static void BO1DeleteMultiplayer235(const char *gameDir) {
 }
 
 extern "C" int IOS_Convert336IfNeeded(void);
+extern "C" int IOS_Astc363IfNeeded(void); //363 pack363 old-way ASTC in data
 extern "C" void IOS_DataInventoryGate(const char *gameDir) {
     int waitedSec = 0;
     for (;;) {
@@ -2031,6 +2032,7 @@ extern "C" void IOS_DataInventoryGate(const char *gameDir) {
         gameDir = s_gameDir;
         BO1EnsureFileSysCheck338(gameDir); // 338: cfg only if valid root + missing/empty
         IOS_Convert336IfNeeded(); // 336: OG ff -> kbz before kbz gate, resumable
+        IOS_Astc363IfNeeded(); //363: BC iwi/kbz -> ASTC in data, all at once, resumable, before gate
         char missing[1024];
         int miss = BO1DataInventoryCheck(gameDir, missing, sizeof(missing));
         if (miss == 0) {

@@ -29,25 +29,11 @@ enum IosBcFormat
 // blocks in row-major order; dst receives width*height*4 bytes.
 void ios_decode_bc(const uint8_t *src, unsigned int width, unsigned int height,
                    int format, uint8_t *dst);
-//359 astc359: BC -> ASTC4x4 transcode at upload (1B/px vs RGBA 4B/px).
-//Returns ASTC bytes written, 0 on failure (caller falls back/guards).
-size_t ios_bc_to_astc359(const uint8_t *src, unsigned int width, unsigned int height,
-                         int format, uint8_t *dst);
-int ios_astc359_ready(void);
-void ios_astc359_counts(unsigned *o, unsigned long long *m);
-//361 astc361: threshold 65536px; inline encode only cache-hit or true
-//menu/movie/connstate<10 loading; gameplay cache-miss = RGBA now + bg
-//encode queue 2048jobs/96MB 3 utility workers, dedup/done/retry hashes
-//persisted, drops by reason, never blocking stream/frame thread.
-int ios_astc361_loading(void); //1 menu/movie/connstate<10, 0 gameplay
-int ios_astc361_cached(const uint8_t *src, unsigned int w, unsigned int h, int format);
-size_t ios_astc361_get(const uint8_t *src, unsigned int w, unsigned int h,
-                       int format, uint8_t *dst, int allowInline);
-void ios_astc361_queue(const uint8_t *src, unsigned int w, unsigned int h, int format);
-void ios_astc361_note(unsigned int w, unsigned int h, unsigned int levels,
-                      unsigned int faces, int isAstc);
-void ios_astc361_counts(unsigned *o, unsigned long long *m);
-
+//363 pack363: BC->ASTC happens at pack/startup-building time only
+//(ios_bc_to_astc_stub.cpp), never at upload. Census note for log363:
+//kind 0 BC decoded RGBA, 1 ASTC direct, 2 other.
+void ios_pack363_note(int kind, unsigned int w, unsigned int h,
+                      unsigned int levels, unsigned int faces);
 #ifdef __cplusplus
 }
 #endif
