@@ -1286,6 +1286,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(391, "depth368undo", "ARMED", "hamza367DepthSkip0Copy0WholeSessionIneffective depth367UndoneExactCopyPathRestored guardHud358Save350Cc345Duo342Use354Pack363_364 quality0 build=368");
         IOS_Verdict(392, "log368", "ARMED", "systems=10 aPres368EpisodesDurCallsHandlers bDrawableWaitSlotWaitGatePacked cGpuAvgMaxErr dPerfMapDrawsFpsWorstThermalLow eMemFootAvailTex fHudSavePaint gContDeathEsc hUseEdges iBlackWhiteCineBlackoutBriefing jBlue368SpriteMatOriginQuadCamAxisMetalStatePipeVerdicts summary10sCheap storedOnlyNoExprEval guardHud358Save350Cc345Duo342Sdk27FovMonkeyPinpointConvertLockCineUse354LightAimPaceZombie261Guard359Pack363_364 mem347Absent camp358EvictAbsent quality0 fixClaimed0 build=368");
         IOS_Verdict(393, "pres368", "ARMED", "hamza367Rendered60Presented0_8_10sLag219_465Zombie49_589CampaignEscTouch0 gateOnCannotExplainNc262Pace100msLagFlat semaphoreBounded5sReplenishSignalPerCompletion cachedDrawableClearedEveryPresent lagGrowthProvesPresentDrawableIssuedHandlerNotFiringNextDrawableSucceeding compositorSideStall presentSkipProvenHarmfulRevert196 noWatchdogNoGuessedRecovery discriminatorNamesExactStuckState guardCc345Lag345Duo342 quality0 build=368");
+        IOS_Verdict(395, "all368", "ARMED", "listedOpenItems campaignLagGpu presentZeroEscDeadFreeze blackLetterbox whiteFlashGlitch blueBeam contDeathResetSaveNotRound1 deadMenuStays escFreeze useQteMash roundCounter hudAmmo saveQuit runNeverCancelNoRestack328 gscLooseSoloZombies provenFixable368=depth367UndoOnly restDiscriminatorLog368bNoGuessedBehaviour gscLoaded0NotProven368 roundScriptSideNoStoredCounter qteUseEdgesOnly guardHud358Save350Cc345Duo342Use354Pack363_364 quality0 fixClaimed0 build=368");
         IOS_Verdict(394, "blue368", "ARMED", "hamza367BlueBoxBeamCutInvisibleScreenAtAngleCauseUnproven blueDominantSpriteSampleMatFxOriginQuadCamAxisDistSeq metalLastDrawZTestZWriteZFuncScissorViewport aggregatedStoredOnly noRendererFixGuessed build=368");
         IOS_Verdict(387, "log365", "ARMED", "systems=10 aLag365GateAvoidedMapCtxUncompiled bHudElemCensus cBlackFullscreenMatLast dDraw2dCineFullscreenMovie eMenuStackBlackoutBriefing fCineDrawsDeltaWhiteFlash gDrawsFpsFrameWorst hEntitiesActorsThermalLowPower iPipeMissMidgameShaderMs jFootprintAvailPackVerdict summary10sCheap storedCountersOnlyNoExprEval guardHud358Save350Cc345Duo342Sdk27FovMonkeyPinpointConvertLockCineUse354LightAimPaceZombie261Guard359Pack363_364 mem347Absent camp358EvictAbsent quality0 fixClaimed0 build=365");
                         IOS_Verdict(366, "log357", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campEligible d=campExclProtected e=campSleeps f=campPaceMs g=campSmall h=campFlush i=maxFp j=minAvail hud357Line summaryCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=357");
@@ -2050,7 +2051,34 @@ void IOS_DiagTick(void) {
                   bl368[6],bl368[7],bl368[8],bl368[9],bl368[10],bl368[11],bl368[12],bl368[13],bl368[14],bl368[15],
                   bm368[0],bm368[1],bm368[2],bm368[3],bm368[4],bm368[5],bm368[6],bm368[7],bm368[8],bm368[9],
                   dPipeMiss364,dDrop364,vLag364,vFps364,vPack364);
-                for(int i368=0;i368<19;i368++)pvP368[i368]=p368[i368]; pvBlue368=blueN368; }
+                for(int i368=0;i368<19;i368++)pvP368[i368]=p368[i368]; pvBlue368=blueN368;
+                { //368 log368b every listed open item, stored counters only.
+                  //Proven-fixable in 368: depth367 undo only. Rest cause
+                  //unproven from 367 evidence, discriminator named per item,
+                  //no guessed behaviour, no false fix claim.
+                  static int gsc368=-1; static char gscNames368[128]="none";
+                  if(gsc368<0){ gsc368=0;
+                    NSString*dir368=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/BO1/scripts/sp/zom"];
+                    NSArray*files368=[[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir368 error:nil];
+                    for(NSString*fn368 in files368){ if([[fn368 lowercaseString] hasSuffix:@".gsc"]){
+                      if(gsc368<4){ if(gsc368==0)snprintf(gscNames368,sizeof(gscNames368),"%s",[fn368 UTF8String]);
+                        else { size_t l368=strlen(gscNames368); snprintf(gscNames368+l368,sizeof(gscNames368)-l368,",%s",[fn368 UTF8String]); } }
+                      gsc368++; } } }
+                  IOS_DiagNote("log368b: map=%s context=%s cont362 commit=%u manual=%u script=%u duringContinue=%u writeBytes=%u readBytes=%u preOk=%u preFail=%u fallback=%u stayFresh=%u applied=%u savedTime=%d appliedTime=%d appliedHealth=%d deathTrans=%u endGameAtDeath=%u timescaleMilli=%d esc touch=%u key=%u ui=%u cine=%u ingame=%u main=%u catchers=%u menu total=%u paused=%u none=%u last=%d stack=[%s] open=%d use press=%u release=%u pending=%u overflow=%u held=%u replay=%u qte=USE_EDGES_ONLY_NOT_QTE_PROOF hud358 restore=%u armed=%u bypass=%u armCleared=%u mapMismatch=%u save click=%u diskWrite=%u bypassArm=%u bypassUsed=%u hostEnd=%u overwriteBlocked=%u blackWhiteCine blackout=%d briefing=%d fullscreen=%d movie=%d draw2D=%d cineFullscreen=%d whiteFlash=%s glitch=%s roundDvar round_number=%d zombie_round=%d ui_round=%d round=SCRIPT_SIDE_NO_STORED_COUNTER run=RUNBIND_VERDICT19_64_SPRINTBIT_NOT_IN_DIAG gscLoose dir=BO1/scripts/sp/zom count=%d names=%s gscLoaded=0_NOT_PROVEN_IN_368 fixClaimed=0 build=368",
+                    mb361,cx361,c362o[0],c362o[1],c362o[2],c362o[3],c362o[4],c362o[5],c362o[7],c362o[8],c362o[9],c362o[10],c362o[11],c362v[2],c362v[3],c362v[4],c362o[12],c362o[13],c362v[6],
+                    Esc362TouchPress(),e362o[0],e362o[1],e362o[2],e362o[3],e362o[4],e362o[7],
+                    m362o[0],m362o[1],m362o[2],m362last,stack364,open364,
+                    u354[0],u354[1],u354[2],u354[3],u354[4],u354[5],
+                    h358[0],h358[1],h358[2],h358[3],h358[4],
+                    sv350[0],sv350[3],sv350[5],sv350[6],sv350[7],sv350[4],
+                    black364,brief364,full364,movie364,
+                    Dvar_FindVar("cg_draw2D")?Dvar_GetInt("cg_draw2D"):-1,
+                    Dvar_FindVar("cg_cinematicFullscreen")?Dvar_GetInt("cg_cinematicFullscreen"):-1,
+                    s_whiteFlash361,s_glitch361,
+                    Dvar_FindVar("round_number")?Dvar_GetInt("round_number"):-999,
+                    Dvar_FindVar("zombie_round")?Dvar_GetInt("zombie_round"):-999,
+                    Dvar_FindVar("ui_round")?Dvar_GetInt("ui_round"):-999,
+                    gsc368,gscNames368); } }
               }
               }
               IOS_DiagNote("log358: evictRuns=%u evicted=%u evictedMB=%llu eligibleMB=%llu protectedMB=%llu currentMB=%llu unstampedMB=%llu stamped=%u touches=%u mapGen=%u lastEvicted=%s hudPaintInHud355paint=1 build=358",c358[0],c358[1],m358[0],m358[1],m358[2],m358[3],m358[4],c358[2],c358[3],c358[4],lp358); } } }
