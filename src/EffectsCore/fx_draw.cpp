@@ -12,6 +12,35 @@
 #include "fx_beam.h"
 #include "fx_postlight.h"
 #include <glass/glass_client.h>
+#include <string.h>
+//368 blue368 logging only: blue-dominant sprite/elem discriminator.
+//Hamza367 blue box beam cut by invisible screen at angle, cause unproven.
+//Aggregated stored sample only, no renderer behaviour change. Color order
+//BGRA (light path: r=color[2] g=color[1] b=color[0]).
+static unsigned s_blue368Count=0,s_blue368Seq=0;
+static int s_blue368[16]={0}; // type,flags,r,g,b,a,orgX,orgY,orgZ,size0x10,size1x10,camAxis0x1000[3],distx10,seq
+static char s_blue368Mat[64]="none"; static char s_blue368Fx[64]="none";
+extern "C" void Blue368Counts(unsigned*count,int*o,char*mat,int matCap,char*fx,int fxCap){
+ *count=s_blue368Count; for(int i=0;i<16;i++)o[i]=s_blue368[i];
+ if(mat&&matCap>0){strncpy(mat,s_blue368Mat,matCap-1);mat[matCap-1]=0;}
+ if(fx&&fxCap>0){strncpy(fx,s_blue368Fx,fxCap-1);fx[fxCap-1]=0;}}
+static void Blue368Note(FxDrawState*draw){
+ int b=draw->visState.color[0],g=draw->visState.color[1],r=draw->visState.color[2];
+ if(!(b>100&&b>g+40&&b>r+40))return;
+ ++s_blue368Count; ++s_blue368Seq;
+ s_blue368[0]=(int)draw->elemDef->elemType; s_blue368[1]=(int)draw->elemDef->flags;
+ s_blue368[2]=r;s_blue368[3]=g;s_blue368[4]=b;s_blue368[5]=draw->visState.color[3];
+ s_blue368[6]=(int)draw->posWorld[0];s_blue368[7]=(int)draw->posWorld[1];s_blue368[8]=(int)draw->posWorld[2];
+ s_blue368[9]=(int)(draw->visState.size[0]*10.0f);s_blue368[10]=(int)(draw->visState.size[1]*10.0f);
+ if(draw->camera){for(int i=0;i<3;i++)s_blue368[11+i]=(int)(draw->camera->axis[0][i]*1000.0f);
+  float dx=draw->posWorld[0]-draw->camera->origin[0],dy=draw->posWorld[1]-draw->camera->origin[1],dz=draw->posWorld[2]-draw->camera->origin[2];
+  s_blue368[14]=(int)(sqrtf(dx*dx+dy*dy+dz*dz)*10.0f);}
+ s_blue368[15]=(int)s_blue368Seq;
+ FxElemVisuals vis=FX_GetElemVisuals(draw->elemDef,draw->randomSeed);
+ const char*mn=(vis.material&&vis.material->info.name)?vis.material->info.name:"?";
+ strncpy(s_blue368Mat,mn,sizeof(s_blue368Mat)-1);s_blue368Mat[sizeof(s_blue368Mat)-1]=0;
+ const char*fn=(draw->effect&&draw->effect->def&&draw->effect->def->name)?draw->effect->def->name:"?";
+ strncpy(s_blue368Fx,fn,sizeof(s_blue368Fx)-1);s_blue368Fx[sizeof(s_blue368Fx)-1]=0;}
 #include <xanim/xanim.h>
 #include <gfx_d3d/r_scene.h>
 
@@ -1546,6 +1575,7 @@ void __cdecl FX_DrawElement(FxSystem *system, const FxElemDef *elemDef, FxElem *
             {
                 __debugbreak();
             }
+            Blue368Note(draw); //368 logging only
             s_drawElemHandler[elemDef->elemType](draw);
         }
     }

@@ -103,7 +103,6 @@ unsigned Metal_ShaderTokenCount(const DWORD *tok); // fps239 hash without compil
 void RB_GetBloomDiagConsts(float *bpClamped, float *c123, float *c128, float *c129);
 void Metal_InitSurfaceTexture(MetalSurface *surf, id<MTLDevice> device);
 void Metal_ResolveDepthCopy(MetalDeviceState *state);
-extern "C" void Metal_DepthWrite367(void);
 id<MTLTexture> Metal_DepthCopyTexture(MetalDeviceState *state);
 bool Metal_TextureEnsureGPU(MetalTexture *tex);
 void Metal_EndRenderPass(MetalDeviceState *state);
@@ -986,6 +985,9 @@ bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
 // exactly one signal, on Present, Reset, query-flush and readback paths.
 unsigned s_phase190Waits = 0, s_phase190Signals = 0;
 unsigned s_phase190Recoveries = 0, s_phase190Consumed = 0;
+static std::atomic<unsigned> s_pres368[12]{}; //368 pres368 storage (see counts fn below)
+static void Pres368Max(unsigned i,unsigned v){unsigned c=s_pres368[i].load(std::memory_order_relaxed);
+ while(v>c&&!s_pres368[i].compare_exchange_weak(c,v,std::memory_order_relaxed)){}}
 // FREEZE191: present backlog accounting. Hamza build190 Vorkuta logs:
 // rendered=53 presented=1 dropped=52 in one second, then rendered=0
 // forever, no phase190 slot timeout in 20s, and 54 presented handlers
@@ -3447,6 +3449,7 @@ void Metal_WaitForFrameSlot(MetalDeviceState *state)
     }
     ++s_phase190Waits;
     double waitMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
+    s_pres368[7].fetch_add((unsigned)waitMs,std::memory_order_relaxed); Pres368Max(8,(unsigned)waitMs); //368
     g_logPresentWaitUs.fetch_add((uint64_t)(waitMs * 1000.0),
                                  std::memory_order_relaxed); // LOGSYS
     g_logFrameSlotWaitUs245.fetch_add((uint64_t)(waitMs * 1000.0),
@@ -3507,6 +3510,33 @@ static std::atomic<unsigned> s_lagBase345{0};
 static std::atomic<unsigned> s_lagRebases345{0};
 static std::atomic<unsigned> s_lag366[6]{{0},{0},{0},{0},{0},{0}}; // rebases,paceBound,paceFrames,handlerMs,lagBefore,lagAfter
 extern "C" void Metal_Lag366Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_lag366[i].load(std::memory_order_relaxed);}
+extern "C" unsigned Metal_PresentLag191(void); //368 fwd
+//368 pres368 logging only, no behaviour change. Hamza367: rendered~60
+//presented0 8-10s, lag219->465 zombie / 49->589 campaign, ESC touch0.
+//Code audit: gate-on cannot do this (nc262 paces 100ms, no presentDrawable
+//so lag flat); semaphore wait bounded 5s+replenish, signal per completion;
+//cached drawable cleared every Present. Lag growth proves presentDrawable
+//issued, presented handler not firing, nextDrawable still succeeding =
+//compositor-side stall; present-skip proven harmful REVERT196, so no
+//watchdog/guessed recovery. Discriminator names exact stuck state:
+//calls/handlers/gatedBg/gatedInactive/ndNil/ndWaitTotMs/ndMaxMs/
+//slotWaitTotMs/slotWaitMaxMs/waits/signals/recoveries/episodes/
+//episodeMaxDs/lastEpisodeDs/handlerAgeMs/gatePacked(bg,inactive,
+//frameWaitDone,drawableCached)/lagEff/callsSinceHandler.
+// s_pres368 storage fwd-declared above: calls,handlers,gBg,gInact,ndNil,ndTotMs,ndMaxMs,slotTotMs,slotMaxMs,episodes,epMaxDs,lastEpDs
+static std::atomic<double> s_pres368LastHandler{0},s_pres368EpStart{0};
+static std::atomic<unsigned> s_pres368CallsSinceHandler{0};
+extern "C" void Metal_Pres368Counts(unsigned*o){
+ for(int i=0;i<12;i++)o[i]=s_pres368[i].load(std::memory_order_relaxed);
+ o[12]=s_phase190Waits;o[13]=s_phase190Signals;o[14]=s_phase190Recoveries;
+ double lh=s_pres368LastHandler.load(std::memory_order_relaxed);
+ o[15]=lh>0?(unsigned)((CFAbsoluteTimeGetCurrent()-lh)*1000.0):0;
+ MetalDeviceState*st=Metal_GetCurrentDeviceState();
+ o[16]=(IOS_AppInBackground()?1:0)|(IOS_AppInactive262()?2:0)|(s_frameWaitDone?4:0)|((st&&st->drawable)?8:0);
+ o[17]=Metal_PresentLag191();o[18]=s_pres368CallsSinceHandler.load(std::memory_order_relaxed);}
+//368 blue368 metal-side last-draw state snapshot (stored fields only).
+static std::atomic<int> s_blue368Metal[10]{}; // zEn,zWrite,zFunc,scissorTest,vpX,vpY,vpW,vpH,scR,scB
+extern "C" void Metal_Blue368MetalState(int*o){for(int i=0;i<10;i++)o[i]=s_blue368Metal[i].load(std::memory_order_relaxed);}
 static unsigned Metal_PresentLagRaw345(void){
     unsigned c = s_presentCommits191.load(std::memory_order_acquire);
     unsigned p = s_presentedFrames.load(std::memory_order_acquire);
@@ -3557,7 +3587,14 @@ static void G330Max(std::atomic<unsigned> &a, unsigned v){
     while(v>cur && !a.compare_exchange_weak(cur,v,std::memory_order_relaxed)){}
 }
 extern "C" void Metal_Glitch330NotePresent(int outcome){
-    if(outcome==0) s_g330PresentCall.fetch_add(1,std::memory_order_relaxed);
+    if(outcome==0){ s_g330PresentCall.fetch_add(1,std::memory_order_relaxed);
+      s_pres368[0].fetch_add(1,std::memory_order_relaxed);
+      unsigned csh=s_pres368CallsSinceHandler.fetch_add(1,std::memory_order_relaxed)+1;
+      double lh=s_pres368LastHandler.load(std::memory_order_relaxed); double now368=CFAbsoluteTimeGetCurrent();
+      if(!lh) s_pres368LastHandler.store(now368,std::memory_order_relaxed);
+      else if(now368-lh>2.0&&csh>30&&s_pres368EpStart.load(std::memory_order_relaxed)==0){
+        s_pres368EpStart.store(lh,std::memory_order_relaxed);
+        s_pres368[9].fetch_add(1,std::memory_order_relaxed);} }
     else if(outcome==1) s_g330BgSkip.fetch_add(1,std::memory_order_relaxed);
     else s_g330NoDrawable.fetch_add(1,std::memory_order_relaxed);
 }
@@ -3566,6 +3603,12 @@ extern "C" void Metal_Glitch330NoteHandler(double commitTime){
     if(ms<0) ms=0;
     unsigned us=(unsigned)(ms*1000.0);
     s_lag366[3].store((unsigned)ms,std::memory_order_relaxed); //366 handler age
+    { double now368=CFAbsoluteTimeGetCurrent(); double es=s_pres368EpStart.exchange(0,std::memory_order_relaxed);
+      if(es>0){ unsigned ds=(unsigned)((now368-es)*10.0);
+        s_pres368[11].store(ds,std::memory_order_relaxed); Pres368Max(10,ds); }
+      s_pres368LastHandler.store(now368,std::memory_order_relaxed);
+      s_pres368CallsSinceHandler.store(0,std::memory_order_relaxed);
+      s_pres368[1].fetch_add(1,std::memory_order_relaxed); }
     s_g330Handler.fetch_add(1,std::memory_order_relaxed);
     if(ms>33) s_l332[0].fetch_add(1,std::memory_order_relaxed);
     if(ms>100) s_l332[1].fetch_add(1,std::memory_order_relaxed);
@@ -3573,6 +3616,8 @@ extern "C" void Metal_Glitch330NoteHandler(double commitTime){
     G330Max(s_g330HandlerMaxUs,us);
 }
 static void G330NoteNd(double ms,bool nilDrawable){
+    s_pres368[5].fetch_add((unsigned)ms,std::memory_order_relaxed);
+    Pres368Max(6,(unsigned)ms); if(nilDrawable)s_pres368[4].fetch_add(1,std::memory_order_relaxed);
     unsigned us=(unsigned)(ms*1000.0);
     s_g330NdUs.fetch_add(us,std::memory_order_relaxed);
     G330Max(s_g330NdMaxUs,us);
@@ -3798,6 +3843,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
         static bool s_bgGateLogged = false;
         if (IOS_AppInBackground() || IOS_AppInactive262()) { // nc262
             Pres273Add(IOS_AppInBackground() ? 3 : 4); // build 273
+            s_pres368[IOS_AppInBackground()?2:3].fetch_add(1,std::memory_order_relaxed); //368
             if (IOS_AppInactive262() && !IOS_AppInBackground()) {
                 s_nc262Gated.fetch_add(1, std::memory_order_acq_rel);
                 // nc262: pace dropped frames instead of the uncapped
@@ -6310,7 +6356,17 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
         ++s_frameSkipped;
         return false;
     }
-    if (state->renderState[D3DRS_ZWRITEENABLE] || state->renderState[D3DRS_STENCILENABLE]) Metal_DepthWrite367(); //367
+    { //368 blue368 last-draw state, stored fields only, no behaviour
+      s_blue368Metal[0].store((int)state->renderState[D3DRS_ZENABLE],std::memory_order_relaxed);
+      s_blue368Metal[1].store((int)state->renderState[D3DRS_ZWRITEENABLE],std::memory_order_relaxed);
+      s_blue368Metal[2].store((int)state->renderState[D3DRS_ZFUNC],std::memory_order_relaxed);
+      s_blue368Metal[3].store((int)state->renderState[D3DRS_SCISSORTESTENABLE],std::memory_order_relaxed);
+      s_blue368Metal[4].store(state->viewportSet?(int)state->viewport.X:0,std::memory_order_relaxed);
+      s_blue368Metal[5].store(state->viewportSet?(int)state->viewport.Y:0,std::memory_order_relaxed);
+      s_blue368Metal[6].store(state->viewportSet?(int)state->viewport.Width:0,std::memory_order_relaxed);
+      s_blue368Metal[7].store(state->viewportSet?(int)state->viewport.Height:0,std::memory_order_relaxed);
+      s_blue368Metal[8].store((int)state->scissor.right,std::memory_order_relaxed);
+      s_blue368Metal[9].store((int)state->scissor.bottom,std::memory_order_relaxed); }
     if (!Metal_EnsurePipeline(state)) {
         static bool loggedPipeline = false;
         if (!loggedPipeline) {
@@ -7192,7 +7248,6 @@ HRESULT IDirect3DDevice9::Clear(DWORD count, const D3DRECT *rects, DWORD flags, 
     s_pendingClearParams.clearColorValue[1] = ((color >> 8) & 0xFF) / 255.0f;  // G
     s_pendingClearParams.clearColorValue[2] = (color & 0xFF) / 255.0f;         // B
     s_pendingClearParams.clearColorValue[3] = ((color >> 24) & 0xFF) / 255.0f; // A
-    if (flags & (D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL)) Metal_DepthWrite367(); //367
     s_pendingClearParams.clearDepth = (flags & D3DCLEAR_ZBUFFER) != 0;
     s_pendingClearParams.clearDepthValue = z;
     s_pendingClearParams.clearStencil = (flags & D3DCLEAR_STENCIL) != 0;
