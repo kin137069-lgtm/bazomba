@@ -2092,7 +2092,7 @@ void IOS_DiagTick(void) {
                     (unsigned long long)footprintMB,(unsigned long long)availMB,texMB,
                     h358[2],dPaint364[0],dPaint364[2],sv350[6],sv350[7],
                     u354[0],u354[1],u354[2],u354[3],blueN368,dPipeMiss364,dDrop364,vLag364,vFps364,vPack364); } }
-                { unsigned w370[6]={0}; Metal_White370Counts(w370);
+                { unsigned w370[6]={0}; Metal_White370Counts(w370); unsigned p368[19]={0}; Metal_Pres368Counts(p368); unsigned long long g366[4]={0}; Gpu366Counts(g366); double gpuAvgMs366=0;
                   IOS_DiagNote("log370: aWhite370 skySamples=%u garbage=%u clean=%u maxLog10=%u lastFrame=%u lastGarbage=%u bMenu stack=[%s] open=%d blackout=%d briefing=%d movie=%d cGpuPerf gpuAvgMs=%.2f gpuMaxMs=%.2f draws=%u presentFps=%.1f worstMs=%.1f thermal=%d lowPower=%d dMem footprintMB=%llu availMB=%llu texMB=%lld eHudSave hud358Bypass=%u paintD103=%u paintD120=%u saveBypass=%u hostEnd=%u fContDeathEsc contApplied=%u deathTrans=%u escTouch=%u gPres episodes=%u callsSinceHandler=%u handlerAgeMs=%u lagEff=%u hUse press=%u release=%u pending=%u overflow=%u iBlackWhite whiteFlash=%s glitch=%s cineDDraws=%u jPipeVerdict pipeMissD10s=%u dropD10s=%u lag=%s fps=%s pack=%s round=NOT_COUNTED storedOnly=1 noExprEval=1 fixClaimed=0 build=370",
                     w370[0],w370[1],w370[2],w370[3],w370[4],w370[5],stack364,open364,black364,brief364,movie364,
                     gpuAvgMs366,(double)g366[2]/1000.0,draws361,presentFps,s_worst361,therm361,lp361,
