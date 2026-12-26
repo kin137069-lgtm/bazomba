@@ -3537,13 +3537,12 @@ extern "C" void Metal_Pres368Counts(unsigned*o){
 //368 blue368 metal-side last-draw state snapshot (stored fields only).
 static std::atomic<int> s_blue368Metal[10]{}; // zEn,zWrite,zFunc,scissorTest,vpX,vpY,vpW,vpH,scR,scB
 extern "C" void Metal_Blue368MetalState(int*o){for(int i=0;i<10;i++)o[i]=s_blue368Metal[i].load(std::memory_order_relaxed);}
-//370 white370 logging only. Hamza369 Video80/photo: white menu 5FPS.
-//Clean vs white identical filmsum/bloom/exposure/draws/passes/res/thermal;
-//scene RESOLVED already 1.0 white vs clean 0.015, sky vsC22/vsC56 garbage
-//identical white, zero clean. Exact whitening constant unproven, no guessed
-//behaviour. Count sky samples/garbage/clean/maxAbsLog10/lastFrame.
-static std::atomic<unsigned> s_white370[6]{}; //samples,garbage,clean,maxLog,lastFrame,lastGarbage
-extern "C" void Metal_White370Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_white370[i].load(std::memory_order_relaxed);}
+//371 beam371 logging only, replaces undone white370. Hamza370 Video86/photo:
+//white striped beams temple 60FPS, sky garbage17 then clean, maxLog10=28.
+//Count sky samples/garbage/clean/maxLog/lastFrame/lastGarbage/skyDraws/
+//garbageFrames + last garbage material. No behaviour change, no guess.
+static std::atomic<unsigned> s_beam371[8]{}; static char s_beam371Mat[64]="";
+extern "C" void Metal_Beam371Counts(unsigned*o,char*m,int n){for(int i=0;i<8;i++)o[i]=s_beam371[i].load(std::memory_order_relaxed); if(m&&n>0)snprintf(m,(size_t)n,"%s",s_beam371Mat);}
 static unsigned Metal_PresentLagRaw345(void){
     unsigned c = s_presentCommits191.load(std::memory_order_acquire);
     unsigned p = s_presentedFrames.load(std::memory_order_acquire);
@@ -7915,19 +7914,22 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
     // first DIP after the arm, same frame only. <=1/s. Log-only.
     if (s_skyArmed) {
         s_skyArmed = false;
+        s_beam371[6].fetch_add(1,std::memory_order_relaxed);
+        { IOSMetalDrawSnapshot snap371; if(s_skyArmFrame==s_frameIndex && IOS_MetalDrawSnapshot(&snap371)){
+            double m371=0; for(int r371=0;r371<4;r371++){double a371=fabs((double)snap371.vsConst[22][r371]); if(a371>m371)m371=a371; a371=fabs((double)snap371.vsConst[56][r371]); if(a371>m371)m371=a371;}
+            unsigned g371=(m371>1e6||(m371>0&&m371<1e-30)||!isfinite(m371))?1:0;
+            s_beam371[0].fetch_add(1,std::memory_order_relaxed);
+            s_beam371[g371?1:2].fetch_add(1,std::memory_order_relaxed);
+            unsigned l371=m371>1?(unsigned)log10(m371):0; unsigned p371=s_beam371[3].load(std::memory_order_relaxed);
+            if(l371>p371)s_beam371[3].store(l371,std::memory_order_relaxed);
+            s_beam371[4].store(s_frameIndex,std::memory_order_relaxed); s_beam371[5].store(g371,std::memory_order_relaxed);
+            if(g371){s_beam371[7].fetch_add(1,std::memory_order_relaxed); snprintf(s_beam371Mat,sizeof(s_beam371Mat),"%s",s_skyArmMat);} } }
         static double s_skyLastEmit = 0;
         double skyNow = CFAbsoluteTimeGetCurrent();
         if (s_skyArmFrame == s_frameIndex && skyNow - s_skyLastEmit >= 1.0) {
             s_skyLastEmit = skyNow;
             IOSMetalDrawSnapshot snap;
             if (IOS_MetalDrawSnapshot(&snap)) {
-                { double m370=0; for(int r370=0;r370<4;r370++){double a370=fabs((double)snap.vsConst[22][r370]); if(a370>m370)m370=a370; a370=fabs((double)snap.vsConst[56][r370]); if(a370>m370)m370=a370;}
-                  unsigned g370=(m370>1e6||(m370>0&&m370<1e-30))?1:0;
-                  s_white370[0].fetch_add(1,std::memory_order_relaxed);
-                  s_white370[g370?1:2].fetch_add(1,std::memory_order_relaxed);
-                  unsigned l370=m370>1?(unsigned)log10(m370):0; unsigned p370=s_white370[3].load(std::memory_order_relaxed);
-                  if(l370>p370)s_white370[3].store(l370,std::memory_order_relaxed);
-                  s_white370[4].store(s_frameIndex,std::memory_order_relaxed); s_white370[5].store(g370,std::memory_order_relaxed); }
                 IOS_DiagSummary("skydraw",
                     "skydraw1: frame=%u mat=%s tech=%d pass=%d decl=%d stride=%u off=%u baseVertex=%d startIndex=%u idx=%u effBase=%u vsC0=(%.4g,%.4g,%.4g,%.4g) vsC1=(%.4g,%.4g,%.4g,%.4g) vsC2=(%.4g,%.4g,%.4g,%.4g) vsC3=(%.4g,%.4g,%.4g,%.4g) vsC22=(%.4g,%.4g,%.4g,%.4g) vsC23=(%.4g,%.4g,%.4g,%.4g) vsC36=(%.4g,%.4g,%.4g,%.4g) vsC37=(%.4g,%.4g,%.4g,%.4g) vsC56=(%.4g,%.4g,%.4g,%.4g) vsC64=(%.4g,%.4g,%.4g,%.4g) vsC65=(%.4g,%.4g,%.4g,%.4g) vsC66=(%.4g,%.4g,%.4g,%.4g) vsC67=(%.4g,%.4g,%.4g,%.4g)",
                     s_frameIndex, s_skyArmMat, s_skyArmTech, s_skyArmPass, s_skyArmDecl,
