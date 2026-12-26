@@ -3537,6 +3537,13 @@ extern "C" void Metal_Pres368Counts(unsigned*o){
 //368 blue368 metal-side last-draw state snapshot (stored fields only).
 static std::atomic<int> s_blue368Metal[10]{}; // zEn,zWrite,zFunc,scissorTest,vpX,vpY,vpW,vpH,scR,scB
 extern "C" void Metal_Blue368MetalState(int*o){for(int i=0;i<10;i++)o[i]=s_blue368Metal[i].load(std::memory_order_relaxed);}
+//370 white370 logging only. Hamza369 Video80/photo: white menu 5FPS.
+//Clean vs white identical filmsum/bloom/exposure/draws/passes/res/thermal;
+//scene RESOLVED already 1.0 white vs clean 0.015, sky vsC22/vsC56 garbage
+//identical white, zero clean. Exact whitening constant unproven, no guessed
+//behaviour. Count sky samples/garbage/clean/maxAbsLog10/lastFrame.
+static std::atomic<unsigned> s_white370[6]{}; //samples,garbage,clean,maxLog,lastFrame,lastGarbage
+extern "C" void Metal_White370Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_white370[i].load(std::memory_order_relaxed);}
 static unsigned Metal_PresentLagRaw345(void){
     unsigned c = s_presentCommits191.load(std::memory_order_acquire);
     unsigned p = s_presentedFrames.load(std::memory_order_acquire);
@@ -7899,6 +7906,13 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
             s_skyLastEmit = skyNow;
             IOSMetalDrawSnapshot snap;
             if (IOS_MetalDrawSnapshot(&snap)) {
+                { double m370=0; for(int r370=0;r370<4;r370++){double a370=fabs((double)snap.vsConst[22][r370]); if(a370>m370)m370=a370; a370=fabs((double)snap.vsConst[56][r370]); if(a370>m370)m370=a370;}
+                  unsigned g370=(m370>1e6||(m370>0&&m370<1e-30))?1:0;
+                  s_white370[0].fetch_add(1,std::memory_order_relaxed);
+                  s_white370[g370?1:2].fetch_add(1,std::memory_order_relaxed);
+                  unsigned l370=m370>1?(unsigned)log10(m370):0; unsigned p370=s_white370[3].load(std::memory_order_relaxed);
+                  if(l370>p370)s_white370[3].store(l370,std::memory_order_relaxed);
+                  s_white370[4].store(s_frameIndex,std::memory_order_relaxed); s_white370[5].store(g370,std::memory_order_relaxed); }
                 IOS_DiagSummary("skydraw",
                     "skydraw1: frame=%u mat=%s tech=%d pass=%d decl=%d stride=%u off=%u baseVertex=%d startIndex=%u idx=%u effBase=%u vsC0=(%.4g,%.4g,%.4g,%.4g) vsC1=(%.4g,%.4g,%.4g,%.4g) vsC2=(%.4g,%.4g,%.4g,%.4g) vsC3=(%.4g,%.4g,%.4g,%.4g) vsC22=(%.4g,%.4g,%.4g,%.4g) vsC23=(%.4g,%.4g,%.4g,%.4g) vsC36=(%.4g,%.4g,%.4g,%.4g) vsC37=(%.4g,%.4g,%.4g,%.4g) vsC56=(%.4g,%.4g,%.4g,%.4g) vsC64=(%.4g,%.4g,%.4g,%.4g) vsC65=(%.4g,%.4g,%.4g,%.4g) vsC66=(%.4g,%.4g,%.4g,%.4g) vsC67=(%.4g,%.4g,%.4g,%.4g)",
                     s_frameIndex, s_skyArmMat, s_skyArmTech, s_skyArmPass, s_skyArmDecl,
