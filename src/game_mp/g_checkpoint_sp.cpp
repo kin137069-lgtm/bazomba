@@ -114,6 +114,12 @@ bool zombieContinuePending=false; char zombieContinueMap[64]={};
 //restore preflight/fallback/stayFresh, saved image time vs applied
 //time/health/weapon, death transitions + endGameActive at death.
 unsigned g_cont362[16]={0}; int g_cont362v[8]={0};
+//369 death369: zombies death-continue must restart round1, never reload
+//the retained Continue checkpoint (368 logs: second LOAD_SELECTED same
+//time/health/generation, no new commit). Campaign unchanged.
+unsigned g_death369[4]={0}; // zombieDeathRestart, campaignCheckpoint, campaignFallback, lastZombie
+extern "C" void Death369Note(unsigned i){if(i<3)g_death369[i]++; g_death369[3]=(i==0);}
+extern "C" void Death369Counts(unsigned*o){for(int i=0;i<4;i++)o[i]=g_death369[i];}
 extern "C" void Cont362Counts(unsigned*o,int*v){for(int i=0;i<16;i++)o[i]=g_cont362[i];for(int i=0;i<8;i++)v[i]=g_cont362v[i];}
 bool zombieRestore259=false; // zombie259: restore attempt from Continue
 // Build257 zombie258 (256 undone): continue image must survive G_CheckpointInit_SP
