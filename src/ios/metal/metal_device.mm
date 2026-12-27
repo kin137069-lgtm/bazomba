@@ -7917,7 +7917,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
         s_beam371[6].fetch_add(1,std::memory_order_relaxed);
         { IOSMetalDrawSnapshot snap371; if(s_skyArmFrame==s_frameIndex && IOS_MetalDrawSnapshot(&snap371)){
             double m371=0; for(int r371=0;r371<4;r371++){double a371=fabs((double)snap371.vsConst[22][r371]); if(a371>m371)m371=a371; a371=fabs((double)snap371.vsConst[56][r371]); if(a371>m371)m371=a371;}
-            unsigned g371=(m371>1e6||(m371>0&&m371<1e-30)||!isfinite(m371))?1:0;
+            unsigned g371=(m371>1e6||!isfinite(m371))?1:0; //372 zero constants are legit, tiny-max false garbage in 370/371 removed
             s_beam371[0].fetch_add(1,std::memory_order_relaxed);
             s_beam371[g371?1:2].fetch_add(1,std::memory_order_relaxed);
             unsigned l371=m371>1?(unsigned)log10(m371):0; unsigned p371=s_beam371[3].load(std::memory_order_relaxed);

@@ -3048,6 +3048,10 @@ extern "C" int IOS_CarMode(void);
 extern kbutton_t playersKb[1][47];
 unsigned int Sys_Milliseconds(); // win_shared.h, C++ linkage
 
+extern "C" int IOS_Dead372State(int,int*,int*,int*); //372
+static int s_dead372=0, s_alive372=0;
+static unsigned s_dead372Counts[6]={0}; //latch,clear,hideTicks,lastPm,lastHealth,aliveSeen
+extern "C" void Dead372Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_dead372Counts[i]; o[3]=(unsigned)(s_dead372?1:0);}
 static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
     // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
@@ -3369,6 +3373,32 @@ static void IOS_UpdateButtonVisibility(int force) {
     int cubaActive252 = UI_Cuba251InterstitialActive() ? 1 : 0;
     int cuba251 = (shown == 0 && strcmp(map, "frontend") == 0
                    && cubaActive252) ? 1 : 0;
+    //372 dead372 Hamza direction: track second it stops working,
+    //remove controls, leave screen alone without controls till
+    //start/loading of reset. Latch only after alive seen in a real
+    //map (connstate10, not frontend) then pm_type>=9 or health0
+    //(GAME OVER/overview photo sheet85/86 controls stayed). Clear
+    //only when alive again or back on frontend menu; reset loading
+    //keeps controls hidden. Gear stays (settings escape hatch).
+    { int pm372=-1,hp372=-1,mx372=-1;
+      int probe372=IOS_Dead372State(0,&pm372,&hp372,&mx372);
+      int front372=strcmp(map,"frontend")==0;
+      if(probe372 && connstate==10 && !front372 && hp372>0 && pm372>=0 && pm372<9){
+          if(!s_alive372){s_alive372=1;s_dead372Counts[5]++;}
+      }
+      if(!s_dead372 && s_alive372 && probe372 && connstate==10 && !front372
+         && (pm372>=9 || hp372==0)){
+          s_dead372=1; s_dead372Counts[0]++;
+          IOS_DiagNote("dead372: latch second=%.1f map=%s pmType=%d health=%d maxHealth=%d connstate=%d menu=%d paused=%d loading=%d shown=%d controlsRemoved=1 tillResetStart=1 build=372",
+              CFAbsoluteTimeGetCurrent(),map,pm372,hp372,mx372,connstate,menu,paused,loading,shown);
+      } else if(s_dead372 && (front372 || (probe372 && connstate==10 && hp372>0 && pm372>=0 && pm372<9))){
+          s_dead372=0; s_dead372Counts[1]++;
+          IOS_DiagNote("dead372: clear second=%.1f map=%s pmType=%d health=%d connstate=%d controlsRestored=1 build=372",
+              CFAbsoluteTimeGetCurrent(),map,pm372,hp372,connstate);
+      }
+      if(s_dead372) s_dead372Counts[2]++;
+      s_dead372Counts[4]=(unsigned)(hp372>0?hp372:0);
+    }
     { // Build 250 item167 diag250: LOGGING ONLY, no behaviour change.
       // 249 undone (controls/sensitivity/textures/red streaks after
       // Campaign exit, ESC freeze on stats loading screen). Record
@@ -3414,8 +3444,10 @@ static void IOS_UpdateButtonVisibility(int force) {
     }
     static int s_lastCuba251 = -1;
     static int s_lastLabel264 = -1;
+    static int s_lastDead372=-1;
     if (!force && shown == s_lastShown && cuba251 == s_lastCuba251
-        && labelState264 == s_lastLabel264) return;
+        && labelState264 == s_lastLabel264 && s_dead372==s_lastDead372) return;
+    s_lastDead372=s_dead372;
     s_lastCuba251 = cuba251;
     // Build 264 item188 label264: Hamza motor escape — analog moves and
     // accelerates, shot button shoots, so on the motor its name is
@@ -3524,6 +3556,26 @@ static void IOS_UpdateButtonVisibility(int force) {
                 s_skipButton ? (s_skipButton.hidden ? 1 : 0) : -1,
                 s_menuEnterButton ? (s_menuEnterButton.hidden ? 1 : 0) : -1);
         }
+    }
+    //372 dead372: remove every touch control (gameplay+menu+ESC+
+    //SKIP+stick) while dead/overview latch holds; screen alone.
+    if(s_dead372){
+        if(s_fireButton)s_fireButton.hidden=YES;
+        if(s_skipButton)s_skipButton.hidden=YES;
+        if(s_escButton)s_escButton.hidden=YES;
+        if(s_knifeButton)s_knifeButton.hidden=YES;
+        if(s_useButton)s_useButton.hidden=YES;
+        if(s_runButton)s_runButton.hidden=YES;
+        if(s_aimButton)s_aimButton.hidden=YES;
+        if(s_changeGunButton)s_changeGunButton.hidden=YES;
+        if(s_grenadeButton)s_grenadeButton.hidden=YES;
+        for(int i=0;i<2;++i)if(s_extraButtons[i])s_extraButtons[i].hidden=YES;
+        if(s_moveStickView)s_moveStickView.hidden=YES;
+        if(s_menuUpButton)s_menuUpButton.hidden=YES;
+        if(s_menuDownButton)s_menuDownButton.hidden=YES;
+        if(s_menuLeftButton)s_menuLeftButton.hidden=YES;
+        if(s_menuRightButton)s_menuRightButton.hidden=YES;
+        if(s_menuEnterButton)s_menuEnterButton.hidden=YES;
     }
     // fix-36 (RUN works only when small): RUN sits directly above the
     // move stick and next to NADE, and it is created BEFORE both, so

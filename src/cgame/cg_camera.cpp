@@ -601,6 +601,18 @@ extern "C" int IOS_RunProbeState(int localClientNum, float *speed,
     return 1;
 }
 
+//372 dead372: read-only dead/overview probe for touch visibility.
+//pm_type>=9 is dead (cg_view), stats[0]=health stats[2]=maxHealth
+//(cg_newDraw/cg_scr_main). No behaviour here.
+extern "C" int IOS_Dead372State(int localClientNum,int *pmType,int *health,int *maxHealth)
+{
+    cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    if (!cgameGlob || !cgameGlob->snap) return 0;
+    playerState_s *ps = &cgameGlob->predictedPlayerState;
+    *pmType = ps->pm_type; *health = ps->stats[0]; *maxHealth = ps->stats[2];
+    return 1;
+}
+
 // BUILD179: discriminating RUN state for Campaign. The old probe could
 // not tell a stale reload state, future checkpoint sprint timestamps,
 // script sprint/stand locks, or a zero sprint-duration weapon apart.
