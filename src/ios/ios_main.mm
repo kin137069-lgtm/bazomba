@@ -3050,8 +3050,15 @@ unsigned int Sys_Milliseconds(); // win_shared.h, C++ linkage
 
 extern "C" int IOS_Dead372State(int,int*,int*,int*); //372
 static int s_dead372=0, s_alive372=0;
-static unsigned s_dead372Counts[14]={0}; //374 latch,clear,hide,latched,health,alive,pm,conn,menu,paused,loading,movie,shown,probeFail
-extern "C" void Dead372Counts(unsigned*o){for(int i=0;i<14;i++)o[i]=s_dead372Counts[i]; o[3]=(unsigned)(s_dead372?1:0);}
+static unsigned s_dead372Counts[6]={0}; //375 undo374 exact: latch,clear,hideTicks,latched,health,aliveSeen
+extern "C" void Dead372Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_dead372Counts[i]; o[3]=(unsigned)(s_dead372?1:0);}
+//375 dead375: 374 logs proved latch health0 pm4 then clear 0.3s later
+//health100 pm1, hideTicks=3, present collapse after. Clear on first
+//alive-looking tick is too early; hold till frontend, loading-then-
+//alive, or sustained shown gameplay alive. Counters only otherwise.
+static unsigned s_dead375Counts[8]={0}; //latch,clear,holdTicks,clearFront,clearLoadAlive,clearSustain,maxHideMs,sawLoading
+static double s_dead375LatchAt=0,s_dead375AliveSince=0; static int s_dead375SawLoading=0;
+extern "C" void Dead375Counts(unsigned*o){for(int i=0;i<8;i++)o[i]=s_dead375Counts[i];}
 static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
     // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
@@ -3383,22 +3390,38 @@ static void IOS_UpdateButtonVisibility(int force) {
     { int pm372=-1,hp372=-1,mx372=-1;
       int probe372=IOS_Dead372State(0,&pm372,&hp372,&mx372);
       int front372=strcmp(map,"frontend")==0;
-      //374 undo373 guard exact: aliveResetFrontend+movieLoadingGate blocked latch, latch0 hide0 overview controls stayed
+      if(front372) s_alive372=0; //375 undo374 exact, restore373: next map must prove alive, Cuba briefing/JUMP guard
       if(probe372 && connstate==10 && !front372 && hp372>0 && pm372>=0 && pm372<9){
           if(!s_alive372){s_alive372=1;s_dead372Counts[5]++;}
       }
-      if(!s_dead372 && s_alive372 && probe372 && connstate==10 && !front372
+      double now375=CFAbsoluteTimeGetCurrent();
+      int alive375=(probe372 && connstate==10 && hp372>0 && pm372>=0 && pm372<9)?1:0;
+      if(!s_dead372 && s_alive372 && probe372 && connstate==10 && !front372 && !movie && !loading
          && (pm372>=9 || hp372==0)){
-          s_dead372=1; s_dead372Counts[0]++;
-          IOS_DiagNote("dead372: latch second=%.1f map=%s pmType=%d health=%d maxHealth=%d connstate=%d menu=%d paused=%d loading=%d shown=%d controlsRemoved=1 tillResetStart=1 build=374",
-              CFAbsoluteTimeGetCurrent(),map,pm372,hp372,mx372,connstate,menu,paused,loading,shown);
-      } else if(s_dead372 && (front372 || (probe372 && connstate==10 && hp372>0 && pm372>=0 && pm372<9))){
-          s_dead372=0; s_dead372Counts[1]++;
-          IOS_DiagNote("dead372: clear second=%.1f map=%s pmType=%d health=%d connstate=%d controlsRestored=1 build=374",
-              CFAbsoluteTimeGetCurrent(),map,pm372,hp372,connstate);
+          s_dead372=1; s_dead372Counts[0]++; s_dead375Counts[0]++;
+          s_dead375LatchAt=now375; s_dead375AliveSince=0; s_dead375SawLoading=0;
+          IOS_DiagNote("dead375: latch second=%.1f map=%s pmType=%d health=%d maxHealth=%d connstate=%d menu=%d paused=%d loading=%d shown=%d controlsRemoved=1 holdTillFrontLoadAliveOrSustain2s=1 build=375",
+              now375,map,pm372,hp372,mx372,connstate,menu,paused,loading,shown);
+      } else if(s_dead372){
+          if(loading && !s_dead375SawLoading){s_dead375SawLoading=1;s_dead375Counts[7]++;}
+          int sustain375=(alive375 && !front372 && !menu && !paused && !loading && shown==1)?1:0;
+          if(sustain375){ if(!s_dead375AliveSince) s_dead375AliveSince=now375; }
+          else s_dead375AliveSince=0;
+          int clear375=0, reason375=0;
+          if(front372){clear375=1;reason375=1;}
+          else if(s_dead375SawLoading && alive375 && !loading){clear375=1;reason375=2;}
+          else if(sustain375 && s_dead375AliveSince && now375-s_dead375AliveSince>=2.0){clear375=1;reason375=3;}
+          if(clear375){
+              unsigned hideMs375=s_dead375LatchAt?(unsigned)((now375-s_dead375LatchAt)*1000.0):0;
+              if(hideMs375>s_dead375Counts[6]) s_dead375Counts[6]=hideMs375;
+              s_dead372=0; s_dead372Counts[1]++; s_dead375Counts[1]++; s_dead375Counts[2+reason375]++;
+              s_dead375LatchAt=0; s_dead375AliveSince=0; s_dead375SawLoading=0;
+              IOS_DiagNote("dead375: clear second=%.1f map=%s pmType=%d health=%d connstate=%d reason=%d hideMs=%u controlsRestored=1 build=375",
+                  now375,map,pm372,hp372,connstate,reason375,hideMs375);
+          } else s_dead375Counts[2]++;
       }
       if(s_dead372) s_dead372Counts[2]++;
-      s_dead372Counts[4]=(unsigned)(hp372>0?hp372:0); s_dead372Counts[6]=(unsigned)(pm372+1); s_dead372Counts[7]=(unsigned)connstate; s_dead372Counts[8]=(unsigned)menu; s_dead372Counts[9]=(unsigned)paused; s_dead372Counts[10]=(unsigned)loading; s_dead372Counts[11]=(unsigned)movie; s_dead372Counts[12]=(unsigned)shown; if(!probe372)s_dead372Counts[13]++;
+      s_dead372Counts[4]=(unsigned)(hp372>0?hp372:0);
     }
     { // Build 250 item167 diag250: LOGGING ONLY, no behaviour change.
       // 249 undone (controls/sensitivity/textures/red streaks after
