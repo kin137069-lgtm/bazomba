@@ -3050,8 +3050,8 @@ unsigned int Sys_Milliseconds(); // win_shared.h, C++ linkage
 
 extern "C" int IOS_Dead372State(int,int*,int*,int*); //372
 static int s_dead372=0, s_alive372=0;
-static unsigned s_dead372Counts[6]={0}; //latch,clear,hideTicks,lastPm,lastHealth,aliveSeen
-extern "C" void Dead372Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_dead372Counts[i]; o[3]=(unsigned)(s_dead372?1:0);}
+static unsigned s_dead372Counts[14]={0}; //374 latch,clear,hide,latched,health,alive,pm,conn,menu,paused,loading,movie,shown,probeFail
+extern "C" void Dead372Counts(unsigned*o){for(int i=0;i<14;i++)o[i]=s_dead372Counts[i]; o[3]=(unsigned)(s_dead372?1:0);}
 static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
     // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
@@ -3383,22 +3383,22 @@ static void IOS_UpdateButtonVisibility(int force) {
     { int pm372=-1,hp372=-1,mx372=-1;
       int probe372=IOS_Dead372State(0,&pm372,&hp372,&mx372);
       int front372=strcmp(map,"frontend")==0;
-      if(front372) s_alive372=0; //373 next map must prove alive before latch, Cuba briefing/JUMP guard
+      //374 undo373 guard exact: aliveResetFrontend+movieLoadingGate blocked latch, latch0 hide0 overview controls stayed
       if(probe372 && connstate==10 && !front372 && hp372>0 && pm372>=0 && pm372<9){
           if(!s_alive372){s_alive372=1;s_dead372Counts[5]++;}
       }
-      if(!s_dead372 && s_alive372 && probe372 && connstate==10 && !front372 && !movie && !loading
+      if(!s_dead372 && s_alive372 && probe372 && connstate==10 && !front372
          && (pm372>=9 || hp372==0)){
           s_dead372=1; s_dead372Counts[0]++;
-          IOS_DiagNote("dead372: latch second=%.1f map=%s pmType=%d health=%d maxHealth=%d connstate=%d menu=%d paused=%d loading=%d shown=%d controlsRemoved=1 tillResetStart=1 build=373",
+          IOS_DiagNote("dead372: latch second=%.1f map=%s pmType=%d health=%d maxHealth=%d connstate=%d menu=%d paused=%d loading=%d shown=%d controlsRemoved=1 tillResetStart=1 build=374",
               CFAbsoluteTimeGetCurrent(),map,pm372,hp372,mx372,connstate,menu,paused,loading,shown);
       } else if(s_dead372 && (front372 || (probe372 && connstate==10 && hp372>0 && pm372>=0 && pm372<9))){
           s_dead372=0; s_dead372Counts[1]++;
-          IOS_DiagNote("dead372: clear second=%.1f map=%s pmType=%d health=%d connstate=%d controlsRestored=1 build=373",
+          IOS_DiagNote("dead372: clear second=%.1f map=%s pmType=%d health=%d connstate=%d controlsRestored=1 build=374",
               CFAbsoluteTimeGetCurrent(),map,pm372,hp372,connstate);
       }
       if(s_dead372) s_dead372Counts[2]++;
-      s_dead372Counts[4]=(unsigned)(hp372>0?hp372:0);
+      s_dead372Counts[4]=(unsigned)(hp372>0?hp372:0); s_dead372Counts[6]=(unsigned)(pm372+1); s_dead372Counts[7]=(unsigned)connstate; s_dead372Counts[8]=(unsigned)menu; s_dead372Counts[9]=(unsigned)paused; s_dead372Counts[10]=(unsigned)loading; s_dead372Counts[11]=(unsigned)movie; s_dead372Counts[12]=(unsigned)shown; if(!probe372)s_dead372Counts[13]++;
     }
     { // Build 250 item167 diag250: LOGGING ONLY, no behaviour change.
       // 249 undone (controls/sensitivity/textures/red streaks after
