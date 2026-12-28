@@ -20993,18 +20993,10 @@ static void GScr_MissionFailed_SP()
     }
 }
 
-extern "C" void Death369Note(unsigned);
 static void GScr_ContinueAfterDeath_SP()
 {
-    //377 death369 proven: retained Continue image must not reload on zombie death.
-    if (zombiemode && zombiemode->current.enabled) {
-        Death369Note(0);
-        Com_Printf(15, "verdict: item=396 name=death369 result=ARMED evidence=zombieDeathContinue fastRestartRound1=1 checkpointReload=0 saveDiskKept=1 build=377\n");
+    if (!G_CheckpointTryLoad_SP())
         Cbuf_AddText(0, "fast_restart\n");
-        return;
-    }
-    if (G_CheckpointTryLoad_SP()) Death369Note(1);
-    else { Death369Note(2); Cbuf_AddText(0, "fast_restart\n"); }
 }
 
 static int GScr_ChangeLevelMsec_SP(float seconds)

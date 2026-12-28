@@ -16,8 +16,14 @@
 // included, same as the other iOS helpers used from engine code.
 extern "C" void ios_decode_bc(const unsigned char *src, unsigned int width, unsigned int height,
                               int format, unsigned char *dst);
-//363 pack363 census: kind 0 BC->RGBA, 1 ASTC direct, 2 other.
-extern "C" void ios_pack363_note(int, unsigned int, unsigned int, unsigned int, unsigned int);
+//359 astc359
+extern "C" size_t ios_bc_to_astc359(const unsigned char*, unsigned int, unsigned int, int, unsigned char*);
+extern "C" int ios_astc359_ready(void);
+//360 astc360
+extern "C" int ios_astc360_loading(void);
+extern "C" int ios_astc360_cached(const unsigned char*, unsigned int, unsigned int, int);
+extern "C" size_t ios_astc360_get(const unsigned char*, unsigned int, unsigned int, int, unsigned char*, int);
+extern "C" void ios_astc360_queue(const unsigned char*, unsigned int, unsigned int, int);
 enum
 {
     IOS_BC1 = 0, // DXT1
@@ -547,11 +553,39 @@ void __cdecl Image_LoadDxtc(
                  : (format == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
     unsigned __int8 *rgbaTemp = 0;
     int rgbaTempSize = 0;
-    //363 pack363: runtime upload transcode (359-362) UNDONE exactly.
-    //Old way is ASTC in the data (format 0x1E .iwi, pack363 startup
-    //building); remaining BC decodes RGBA here as pre-359, counted.
+    //360 astc360: BC->ASTC4x4 (1B/px) at >=262144px (359: 1Mpx left
+    //smaller textures RGBA resident). Inline encode ONLY cache-hit or
+    //menu/map-loading; gameplay cache-miss = RGBA now (old path) +
+    //bounded bg encode queue for next load, stream thread never
+    //encodes in gameplay (359 Cuba freeze stack). Probe every mip/face
+    //cache before choosing the whole-texture format.
+    const bool astcEligible360 = decodeBC && (unsigned long long)fileHeader->dimensions[0]*fileHeader->dimensions[1]>=262144ULL && ios_astc359_ready();
+    const int astcInline360 = astcEligible360 ? ios_astc360_loading() : 0;
+    bool astc360 = false;
+    if ( astcEligible360 )
+    {
+        if ( astcInline360 ) astc360 = true;
+        else
+        {
+            unsigned int mc360 = Image_CountMipmapsForFile(fileHeader);
+            int pm360 = image->picmip.platform[!useFastFile->current.enabled];
+            unsigned int fc360 = (image->mapType == 5) ? 6 : 1;
+            const unsigned char *p360 = data;
+            astc360 = true;
+            for ( int ml360 = (int)mc360 - 1; ml360 >= pm360 && astc360; --ml360 )
+            {
+                unsigned int mw360 = (fileHeader->dimensions[0] >> ml360) > 1 ? (fileHeader->dimensions[0] >> ml360) : 1;
+                unsigned int mh360 = (fileHeader->dimensions[1] >> ml360) > 1 ? (fileHeader->dimensions[1] >> ml360) : 1;
+                for ( unsigned int f360 = 0; f360 < fc360; ++f360 )
+                {
+                    if ( !ios_astc360_cached(p360, mw360, mh360, bcFormat) ) { astc360 = false; break; }
+                    p360 += bytesPerBlock * ((int)(mh360 + 3) >> 2) * ((int)(mw360 + 3) >> 2);
+                }
+            }
+        }
+    }
     if ( decodeBC )
-        uploadFormat = D3DFMT_A8R8G8B8;
+        uploadFormat = astc360 ? D3DFMT_ASTC4X4 : D3DFMT_A8R8G8B8;
 #endif
     Image_SetupFromFile(image, fileHeader, uploadFormat);
     if ( image->mapType == 5 )
@@ -561,10 +595,6 @@ void __cdecl Image_LoadDxtc(
     mipCount = Image_CountMipmapsForFile(fileHeader);
     picmip = image->picmip.platform[!useFastFile->current.enabled];
 #ifdef KISAK_IOS
-    ios_pack363_note(decodeBC ? 0 : (format == D3DFMT_ASTC4X4 ? 1 : 2),
-                     (fileHeader->dimensions[0] >> picmip) ? (fileHeader->dimensions[0] >> picmip) : 1,
-                     (fileHeader->dimensions[1] >> picmip) ? (fileHeader->dimensions[1] >> picmip) : 1,
-                     mipCount - picmip, faceCount); //363 log363 census
     if ( decodeBC )
     {
         // Largest level in the loop below is mipLevel == picmip.
@@ -572,7 +602,7 @@ void __cdecl Image_LoadDxtc(
         unsigned int maxH = (unsigned int)fileHeader->dimensions[1] >> picmip;
         if ( maxW < 1 ) maxW = 1;
         if ( maxH < 1 ) maxH = 1;
-        rgbaTempSize = (int)(maxW * maxH * 4);
+        rgbaTempSize = astc360 ? (int)(((maxW+3)/4)*((maxH+3)/4)*16) : (int)(maxW * maxH * 4);
         rgbaTemp = Image_AllocTempMemory(rgbaTempSize);
     }
 #endif
@@ -592,7 +622,16 @@ void __cdecl Image_LoadDxtc(
 #ifdef KISAK_IOS
             if ( decodeBC )
             {
-                ios_decode_bc(data, v6, v5, bcFormat, rgbaTemp);
+                if ( astc360 )
+                {
+                    if ( !ios_astc360_get(data, v6, v5, bcFormat, rgbaTemp, astcInline360) )
+                        memset(rgbaTemp, 0, ((v6+3)/4)*((v5+3)/4)*16);
+                }
+                else
+                {
+                    ios_decode_bc(data, v6, v5, bcFormat, rgbaTemp);
+                    if ( astcEligible360 ) ios_astc360_queue(data, v6, v5, bcFormat);
+                }
                 Image_UploadData(image, uploadFormat, face, mipLevel - picmip, rgbaTemp);
             }
             else
