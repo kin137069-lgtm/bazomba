@@ -1206,7 +1206,7 @@ extern "C" void IOS_FpsLogTick(void) {
             int ok379[3], band379[3], hot379[3]; unsigned fr379[3];
             for (int k379 = 0; k379 < 3; ++k379)
                 IOS_Red379Band(k379, &ok379[k379], &band379[k379], &hot379[k379], &fr379[k379]);
-            IOS_DiagNote("red381: event=%s entry=%u prevMap=%s map=%s stack=[%s] open=%d briefing=%d briefingSeen=%d showLoad=%d connstate=%d cineAudioAttached=%d cineAudioQueued=%u movieFlag=%d frame=%u draws=%u mainDraws=%u missileDraws=%u postfxDraws=%u missileTexProxyDraws=%u bb=%u off=%u hadBBPass=%u pendClear=%u snapFrame=%u snapDraws=%u redBandResolved=ok%d/band%d/hot%d/frame%u redBandPong=ok%d/band%d/hot%d/frame%u redBandPresented=ok%d/band%d/hot%d/frame%u red381Total=%u sceneRT=%u missileRT=%u otherRT=%u techDepth=%u techUnlit=%u techEmissive=%u techLit=%u techLitAlpha=%u techOther=%u blendOff=%u blendOn=%u alphaTest=%u colorWrite0=%u zWrite=%u passGt0=%u loggingOnly=1 fix=0 build=381",
+            IOS_DiagNote("red382: event=%s entry=%u prevMap=%s map=%s stack=[%s] open=%d briefing=%d briefingSeen=%d showLoad=%d connstate=%d cineAudioAttached=%d cineAudioQueued=%u movieFlag=%d frame=%u draws=%u mainDraws=%u missileDraws=%u postfxDraws=%u missileTexProxyDraws=%u bb=%u off=%u hadBBPass=%u pendClear=%u snapFrame=%u snapDraws=%u redBandResolved=ok%d/band%d/hot%d/frame%u redBandPong=ok%d/band%d/hot%d/frame%u redBandPresented=ok%d/band%d/hot%d/frame%u catTotal=%u rtNullColor=%u rtFloatZ=%u rtFloatZMissile=%u rtShadowSun=%u rtShadowSpot=%u rtUI3D=%u rtResolved=%u rtFrame=%u rtSaved=%u rtComposite=%u rtUnknown=%u tech0=%u tech1=%u tech2=%u tech3=%u alphaTest=%u blendOn=%u zWrite=%u passGt0=%u dsScene=%u dsMissile=%u dsOther=%u dsNone=%u vpFull=%u vpSmall=%u vpUnset=%u rtWH=%u loggingOnly=1 fix=0 build=382",
                 ev379, s_entries379, s_prevMap379, mb, stack245, open245,
                 briefing245, s_briefingSeen379, showLoad245, conn201,
                 audAtt245, audQ245, movie245, curF, draws,
@@ -1217,10 +1217,13 @@ extern "C" void IOS_FpsLogTick(void) {
                 ok379[0], band379[0], hot379[0], fr379[0],
                 ok379[1], band379[1], hot379[1], fr379[1],
                 ok379[2], band379[2], hot379[2], fr379[2],
-                ms379.red381[0], ms379.red381[1], ms379.red381[2], ms379.red381[3],
-                ms379.red381[4], ms379.red381[5], ms379.red381[6], ms379.red381[7],
-                ms379.red381[8], ms379.red381[9], ms379.red381[10], ms379.red381[11],
-                ms379.red381[12], ms379.red381[13], ms379.red381[14], ms379.red381[15]);
+                ms379.red382[0], ms379.red382[1], ms379.red382[2], ms379.red382[3],
+                ms379.red382[4], ms379.red382[5], ms379.red382[6], ms379.red382[7],
+                ms379.red382[8], ms379.red382[9], ms379.red382[10], ms379.red382[11],
+                ms379.red382[12], ms379.red382[13], ms379.red382[14], ms379.red382[15],
+                ms379.red382[16], ms379.red382[17], ms379.red382[18], ms379.red382[19],
+                ms379.red382[20], ms379.red382[21], ms379.red382[22], ms379.red382[23],
+                ms379.red382[24], ms379.red382[25], ms379.red382[26], ms379.red382[27]);
         }
         s_wasFrontend379 = fe379;
     }
@@ -1338,7 +1341,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(372, "log359", "FAIL", "undone360=1 hamza359CubaBlackFps0_2p5Crash77sJetsam2086Avail11AstcSyncEncodeStreamStallSavedMBGarbageOverflowSystems12Only build=360");
         IOS_Verdict(373, "astc360", "ARMED", "threshold262144Cat3Embedded inlineOnlyCacheHitOrMenuLoading gameplayMissRgbaNowBgQueueUtilityCap96Jobs24MBDropsDedupCounted savedBytesFixNoUnderflow guardHud358Save350Cc345Duo342FovMonkeyPinpointConvertUse354LightAimPaceZombie261=1 mem347Absent=1 camp358EvictAbsent=1 quality0 build=360");
         IOS_Verdict(374, "log360", "ARMED", "problem100abc10s buildSessionMapModeContext memTexBuckets fpsLagWorstThermal astcQueue hudSaveUse memwarnFreeload whiteFlashGlitch pipeMidgame draws guard359 census perSystemVerdicts systems10=aAstcQueue bInlineVsBgMs cRgbaFallback dProbeHitMiss eWorstFrame fMidgamePipeMiss gTexBuckets hMemwarnFreeload iHudSaveVerdict jCensusGuard storedCountersOnlyNoExprEval build=360");
-        IOS_Verdict(381, "red381", "ARMED", "loggingOnly=1 fix=0 base360PlusRed380=1 hamza380StillThere34Fps=1 missile944To1271Off1506To1842Main949To965PostfxProxySameRedHotPongClean=1 missileOffscreenCatsRtTechBlendAlphaColorZPass=1 storedCountersOnly=1 noPerDrawCensus=1 noMaterialNames=1 noExprEval=1 guardBlackSensitivityHud358Save350Cc345Duo342Use354=1 build=381");
+        IOS_Verdict(382, "red382", "ARMED", "loggingOnly=1 fix=0 base360PlusRed381=1 hamza381StillSame41Fps=1 firstMissile937Other379Depth378ColorWrite0_0AfterCubaMissile1246Other684Depth683ColorWrite0_301RedHotPongClean=1 provenCatMissileOtherRtDepthTechColorWriteOffOnly exactRtTechSubtypeDsViewportCounters storedCountersOnly=1 noPerDrawCensus=1 noMaterialNames=1 noExprEval=1 guardBlackSensitivityHud358Save350Cc345Duo342Use354=1 build=382");
         IOS_Verdict(366, "log357", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campEligible d=campExclProtected e=campSleeps f=campPaceMs g=campSmall h=campFlush i=maxFp j=minAvail hud357Line summaryCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=357");
         IOS_Verdict(362, "camp356old", "ARMED", "undoCamp355CategoryPrefixExclusionExact=1 paceBothPendingFileAndLoadTextureByPressureAloneFp1500Avail500=1 eligibilityOnlyProtectedMenuHudLoadscreenPreviewSubstringNeverPacedFreed=1 pacedExclProtectedNoNameSleepsPaceMsSmallPacedMBMaxFpMinAvailLastNames=1 neverSkipQualityCut0=1 mem347Absent=1 build=356");
         IOS_Verdict(363, "log356", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campExclProtected d=campExclNoName e=campSleeps f=campPaceMs g=campSmall h=campPacedMB i=maxFp j=minAvail lastPacedExclNamesHud356Line summary10sCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=356");

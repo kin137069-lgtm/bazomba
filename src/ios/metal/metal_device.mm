@@ -670,7 +670,7 @@ unsigned s_snapFrame = 0, s_snapDraws = 0, s_snapBB = 0, s_snapOff = 0;
 unsigned s_snapHadBBPass = 0, s_snapPendClear = 0;
 unsigned s_snapMainViewDraws = 0, s_snapMissileViewDraws = 0;
 unsigned s_snapPostfxDraws = 0, s_snapMissileTexProxyDraws = 0;
-unsigned s_snapRed381[16] = {}; unsigned s_frameRed381[16] = {};
+unsigned s_snapRed382[28] = {}; unsigned s_frameRed382[28] = {};
 // PROBES1 P3: current-frame counters (reset in bookkeeping with the rest).
 unsigned s_frameMainViewDraws = 0, s_frameMissileViewDraws = 0;
 unsigned s_framePostfxDraws = 0, s_frameMissileTexProxyDraws = 0;
@@ -883,25 +883,39 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
         return;
     }
     ++s_frameDrawsOffscreen;
-    // red381 (build 381, logging only): missile-view offscreen only,
-    // stored category counters, no material names/pointers/census.
-    if (s_probeCurrentView == 2) {
-        ++s_frameRed381[0];
-        if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color) ++s_frameRed381[1];
-        else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_MISSILE_CAM].surface.color) ++s_frameRed381[2];
-        else ++s_frameRed381[3];
-        int t381 = g_metalCurrentTechType;
-        if (t381 >= 0 && t381 <= 3) ++s_frameRed381[4];
-        else if (t381 == 4) ++s_frameRed381[5];
-        else if (t381 >= 5 && t381 <= 9) ++s_frameRed381[6];
-        else if (t381 >= 10 && t381 <= 37) ++s_frameRed381[7];
-        else if (t381 >= 38 && t381 <= 44) ++s_frameRed381[8];
-        else ++s_frameRed381[9];
-        if (state->renderState[D3DRS_ALPHABLENDENABLE]) ++s_frameRed381[11]; else ++s_frameRed381[10];
-        if (state->renderState[D3DRS_ALPHATESTENABLE]) ++s_frameRed381[12];
-        if (!state->renderState[D3DRS_COLORWRITEENABLE]) ++s_frameRed381[13];
-        if (state->renderState[D3DRS_ZWRITEENABLE]) ++s_frameRed381[14];
-        if (g_metalCurrentPassIndex > 0) ++s_frameRed381[15];
+    // red382 (build 382, logging only): proven 381 category only --
+    // missile view, other RT, depth tech 0..3, colour-write off.
+    // Stored counters, no material names/pointers/census/behaviour.
+    if (s_probeCurrentView == 2 &&
+        state->renderTarget != gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color &&
+        state->renderTarget != gfxRenderTargets[R_RENDERTARGET_MISSILE_CAM].surface.color &&
+        g_metalCurrentTechType >= 0 && g_metalCurrentTechType <= 3 &&
+        !state->renderState[D3DRS_COLORWRITEENABLE]) {
+        ++s_frameRed382[0];
+        if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_SCENE_NULLCOLOR].surface.color) ++s_frameRed382[1];
+        else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_FLOAT_Z].surface.color) ++s_frameRed382[2];
+        else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_FLOAT_Z_MISSILE_CAM].surface.color) ++s_frameRed382[3];
+        else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_SHADOWMAP_SUN].surface.color) ++s_frameRed382[4];
+        else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_SHADOWMAP_SPOT].surface.color) ++s_frameRed382[5];
+        else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_UI3D].surface.color) ++s_frameRed382[6];
+        else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].surface.color) ++s_frameRed382[7];
+        else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].surface.color) ++s_frameRed382[8];
+        else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_SAVED_SCREEN].surface.color) ++s_frameRed382[9];
+        else if (state->renderTarget == gfxRenderTargets[R_RENDERTARGET_COMPOSITE].surface.color) ++s_frameRed382[10];
+        else ++s_frameRed382[11];
+        ++s_frameRed382[12 + g_metalCurrentTechType];
+        if (state->renderState[D3DRS_ALPHATESTENABLE]) ++s_frameRed382[16];
+        if (state->renderState[D3DRS_ALPHABLENDENABLE]) ++s_frameRed382[17];
+        if (state->renderState[D3DRS_ZWRITEENABLE]) ++s_frameRed382[18];
+        if (g_metalCurrentPassIndex > 0) ++s_frameRed382[19];
+        if (!state->depthStencil) ++s_frameRed382[23];
+        else if (state->depthStencil == gfxRenderTargets[R_RENDERTARGET_SCENE].surface.depthStencil) ++s_frameRed382[20];
+        else if (state->depthStencil == gfxRenderTargets[R_RENDERTARGET_MISSILE_CAM].surface.depthStencil) ++s_frameRed382[21];
+        else ++s_frameRed382[22];
+        if (!state->viewportSet) ++s_frameRed382[26];
+        else if ((unsigned)state->viewport.Width >= rt->width && (unsigned)state->viewport.Height >= rt->height) ++s_frameRed382[24];
+        else ++s_frameRed382[25];
+        s_frameRed382[27] = rt->width * 10000u + rt->height;
     }
     s_lastOffscreenFmt = rt->format;
     s_lastOffscreenW = rt->width;
@@ -5699,7 +5713,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     s_snapMissileViewDraws = s_frameMissileViewDraws;
     s_snapPostfxDraws = s_framePostfxDraws;
     s_snapMissileTexProxyDraws = s_frameMissileTexProxyDraws;
-    for (int i381 = 0; i381 < 16; ++i381) s_snapRed381[i381] = s_frameRed381[i381];
+    for (int i382 = 0; i382 < 28; ++i382) s_snapRed382[i382] = s_frameRed382[i382];
     Draw273NoteFrame(s_frameDraws,s_frameDipCalls,s_frameDrawPrimCalls,
         s_frameDrawPrimUpCalls,s_frameSkipped,s_frameDrawsBackbuffer,
         s_frameDrawsOffscreen,s_frameDrawsScene,s_frameDrawsMissileCam,
@@ -5721,7 +5735,7 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
     s_frameMissileViewDraws = 0;
     s_framePostfxDraws = 0;
     s_frameMissileTexProxyDraws = 0;
-    for (int i381 = 0; i381 < 16; ++i381) s_frameRed381[i381] = 0;
+    for (int i382 = 0; i382 < 28; ++i382) s_frameRed382[i382] = 0;
     s_skyArmed = false; // PROBES1 P7: arm never survives the frame
     s_frameHadPass = false;
     s_frameHadBackbufferPass = false; // build Q (linefix3): re-arm for next frame
@@ -6038,7 +6052,7 @@ extern "C" void IOS_MetalFrameSnapshot(IOSMetalFrameSnapshot *out)
     out->missileViewDraws = s_snapMissileViewDraws;
     out->postfxDraws = s_snapPostfxDraws;
     out->missileTexProxyDraws = s_snapMissileTexProxyDraws;
-    for (int i381 = 0; i381 < 16; ++i381) out->red381[i381] = s_snapRed381[i381];
+    for (int i382 = 0; i382 < 28; ++i382) out->red382[i382] = s_snapRed382[i382];
     out->savedOk = s_savedOk ? 1 : 0;
     out->savedFrame = s_savedFrame;
     out->savedMean[0] = s_savedMean[0];
