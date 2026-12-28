@@ -3052,13 +3052,18 @@ extern "C" int IOS_Dead372State(int,int*,int*,int*); //372
 static int s_dead372=0, s_alive372=0;
 static unsigned s_dead372Counts[6]={0}; //375 undo374 exact: latch,clear,hideTicks,latched,health,aliveSeen
 extern "C" void Dead372Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_dead372Counts[i]; o[3]=(unsigned)(s_dead372?1:0);}
-//375 dead375: 374 logs proved latch health0 pm4 then clear 0.3s later
-//health100 pm1, hideTicks=3, present collapse after. Clear on first
-//alive-looking tick is too early; hold till frontend, loading-then-
-//alive, or sustained shown gameplay alive. Counters only otherwise.
-static unsigned s_dead375Counts[8]={0}; //latch,clear,holdTicks,clearFront,clearLoadAlive,clearSustain,maxHideMs,sawLoading
-static double s_dead375LatchAt=0,s_dead375AliveSince=0; static int s_dead375SawLoading=0;
-extern "C" void Dead375Counts(unsigned*o){for(int i=0;i<8;i++)o[i]=s_dead375Counts[i];}
+//376 esc376 Hamza exact: ESC vanishes right when lose-round/GAME
+//OVER screen appears, stays through overview/reset, returns only
+//when game resets/Round1 alive. dead375 undone exact (375 latch0
+//hide0, GAME OVER controls stayed). Detection: zombie map, alive
+//seen, then server death transition increment or pm>=9/health0.
+//Black fixed guarded: no black/cine/blackout code touched.
+static int s_esc376=0; static unsigned s_esc376BaseDeath=0; static int s_esc376BaseSet=0;
+static unsigned s_esc376Counts[10]={0}; //latch,clear,holdTicks,clearFront,clearLoadAlive,clearSustain,maxHideMs,sawLoading,deathLatch,hiddenNow
+static double s_esc376LatchAt=0,s_esc376AliveSince=0; static int s_esc376SawLoading=0;
+extern "C" void Esc376Counts(unsigned*o){for(int i=0;i<10;i++)o[i]=s_esc376Counts[i]; o[9]=(unsigned)(s_esc376?1:0);}
+extern "C" int Esc376Hidden(void){return s_esc376;}
+extern "C" void Cont362Counts(unsigned*,int*);
 static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
     // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
@@ -3394,33 +3399,36 @@ static void IOS_UpdateButtonVisibility(int force) {
       if(probe372 && connstate==10 && !front372 && hp372>0 && pm372>=0 && pm372<9){
           if(!s_alive372){s_alive372=1;s_dead372Counts[5]++;}
       }
-      double now375=CFAbsoluteTimeGetCurrent();
-      int alive375=(probe372 && connstate==10 && hp372>0 && pm372>=0 && pm372<9)?1:0;
-      if(!s_dead372 && s_alive372 && probe372 && connstate==10 && !front372 && !movie && !loading
-         && (pm372>=9 || hp372==0)){
-          s_dead372=1; s_dead372Counts[0]++; s_dead375Counts[0]++;
-          s_dead375LatchAt=now375; s_dead375AliveSince=0; s_dead375SawLoading=0;
-          IOS_DiagNote("dead375: latch second=%.1f map=%s pmType=%d health=%d maxHealth=%d connstate=%d menu=%d paused=%d loading=%d shown=%d controlsRemoved=1 holdTillFrontLoadAliveOrSustain2s=1 build=375",
-              now375,map,pm372,hp372,mx372,connstate,menu,paused,loading,shown);
-      } else if(s_dead372){
-          if(loading && !s_dead375SawLoading){s_dead375SawLoading=1;s_dead375Counts[7]++;}
-          int sustain375=(alive375 && !front372 && !menu && !paused && !loading && shown==1)?1:0;
-          if(sustain375){ if(!s_dead375AliveSince) s_dead375AliveSince=now375; }
-          else s_dead375AliveSince=0;
-          int clear375=0, reason375=0;
-          if(front372){clear375=1;reason375=1;}
-          else if(s_dead375SawLoading && alive375 && !loading){clear375=1;reason375=2;}
-          else if(sustain375 && s_dead375AliveSince && now375-s_dead375AliveSince>=2.0){clear375=1;reason375=3;}
-          if(clear375){
-              unsigned hideMs375=s_dead375LatchAt?(unsigned)((now375-s_dead375LatchAt)*1000.0):0;
-              if(hideMs375>s_dead375Counts[6]) s_dead375Counts[6]=hideMs375;
-              s_dead372=0; s_dead372Counts[1]++; s_dead375Counts[1]++; s_dead375Counts[2+reason375]++;
-              s_dead375LatchAt=0; s_dead375AliveSince=0; s_dead375SawLoading=0;
-              IOS_DiagNote("dead375: clear second=%.1f map=%s pmType=%d health=%d connstate=%d reason=%d hideMs=%u controlsRestored=1 build=375",
-                  now375,map,pm372,hp372,connstate,reason375,hideMs375);
-          } else s_dead375Counts[2]++;
+      double now376=CFAbsoluteTimeGetCurrent();
+      int alive376=(probe372 && connstate==10 && hp372>0 && pm372>=0 && pm372<9)?1:0;
+      int zombie376=(strncmp(map,"zombie_",7)==0)?1:0;
+      unsigned c376o[16]={0}; int c376v[8]={0}; Cont362Counts(c376o,c376v);
+      if(zombie376 && alive376 && !s_esc376){s_esc376BaseDeath=c376o[12];s_esc376BaseSet=1;}
+      if(!s_esc376 && s_alive372 && zombie376 && probe372 && connstate==10 && !movie && !loading
+         && ((s_esc376BaseSet && c376o[12]>s_esc376BaseDeath) || pm372>=9 || hp372==0)){
+          s_esc376=1; s_esc376Counts[0]++; if(c376o[12]>s_esc376BaseDeath)s_esc376Counts[8]++;
+          s_esc376LatchAt=now376; s_esc376AliveSince=0; s_esc376SawLoading=0;
+          IOS_DiagNote("esc376: vanish second=%.1f map=%s pmType=%d health=%d deathTrans=%u baseDeath=%u connstate=%d menu=%d paused=%d escHidden=1 loseScreen=1 build=376",
+              now376,map,pm372,hp372,c376o[12],s_esc376BaseDeath,connstate,menu,paused);
+      } else if(s_esc376){
+          if(loading && !s_esc376SawLoading){s_esc376SawLoading=1;s_esc376Counts[7]++;}
+          int sustain376=(alive376 && zombie376 && !menu && !paused && !loading && shown==1)?1:0;
+          if(sustain376){ if(!s_esc376AliveSince) s_esc376AliveSince=now376; }
+          else s_esc376AliveSince=0;
+          int clear376=0, reason376=0;
+          if(front372){clear376=1;reason376=1;}
+          else if(s_esc376SawLoading && alive376 && !loading){clear376=1;reason376=2;}
+          else if(sustain376 && s_esc376AliveSince && now376-s_esc376AliveSince>=2.0){clear376=1;reason376=3;}
+          if(clear376){
+              unsigned hideMs376=s_esc376LatchAt?(unsigned)((now376-s_esc376LatchAt)*1000.0):0;
+              if(hideMs376>s_esc376Counts[6]) s_esc376Counts[6]=hideMs376;
+              s_esc376=0; s_esc376Counts[1]++; s_esc376Counts[2+reason376]++;
+              s_esc376LatchAt=0; s_esc376AliveSince=0; s_esc376SawLoading=0; s_esc376BaseDeath=c376o[12]; s_esc376BaseSet=1;
+              IOS_DiagNote("esc376: return second=%.1f map=%s pmType=%d health=%d reason=%d hideMs=%u escShown=1 resetAlive=1 build=376",
+                  now376,map,pm372,hp372,reason376,hideMs376);
+          } else s_esc376Counts[2]++;
       }
-      if(s_dead372) s_dead372Counts[2]++;
+      if(s_esc376) s_dead372Counts[2]++;
       s_dead372Counts[4]=(unsigned)(hp372>0?hp372:0);
     }
     { // Build 250 item167 diag250: LOGGING ONLY, no behaviour change.
@@ -3468,10 +3476,10 @@ static void IOS_UpdateButtonVisibility(int force) {
     }
     static int s_lastCuba251 = -1;
     static int s_lastLabel264 = -1;
-    static int s_lastDead372=-1;
+    static int s_lastDead372=-1; //376 esc376 state key
     if (!force && shown == s_lastShown && cuba251 == s_lastCuba251
-        && labelState264 == s_lastLabel264 && s_dead372==s_lastDead372) return;
-    s_lastDead372=s_dead372;
+        && labelState264 == s_lastLabel264 && s_esc376==s_lastDead372) return;
+    s_lastDead372=s_esc376;
     s_lastCuba251 = cuba251;
     // Build 264 item188 label264: Hamza motor escape — analog moves and
     // accelerates, shot button shoots, so on the motor its name is
@@ -3529,7 +3537,7 @@ static void IOS_UpdateButtonVisibility(int force) {
     // fix-17: ESC can still be hidden by the player in edit mode
     // (BO1EscHidden) — hiding ESC is allowed, it just is not hidden
     // by the menu/gameplay state.
-    if (s_escButton) s_escButton.hidden = hideAll || BO1ButtonHidden(@"BO1Esc");
+    if (s_escButton) s_escButton.hidden = hideAll || s_esc376 || BO1ButtonHidden(@"BO1Esc"); //376 esc376 vanish lose/reset
     if (s_knifeButton) s_knifeButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1Knife");
     if (s_useButton) s_useButton.hidden = hideAll || !inGame || BO1ButtonHidden(@"BO1Use");
     if (s_runButton) s_runButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1Run");
@@ -3581,26 +3589,8 @@ static void IOS_UpdateButtonVisibility(int force) {
                 s_menuEnterButton ? (s_menuEnterButton.hidden ? 1 : 0) : -1);
         }
     }
-    //372 dead372: remove every touch control (gameplay+menu+ESC+
-    //SKIP+stick) while dead/overview latch holds; screen alone.
-    if(s_dead372){
-        if(s_fireButton)s_fireButton.hidden=YES;
-        if(s_skipButton)s_skipButton.hidden=YES;
-        if(s_escButton)s_escButton.hidden=YES;
-        if(s_knifeButton)s_knifeButton.hidden=YES;
-        if(s_useButton)s_useButton.hidden=YES;
-        if(s_runButton)s_runButton.hidden=YES;
-        if(s_aimButton)s_aimButton.hidden=YES;
-        if(s_changeGunButton)s_changeGunButton.hidden=YES;
-        if(s_grenadeButton)s_grenadeButton.hidden=YES;
-        for(int i=0;i<2;++i)if(s_extraButtons[i])s_extraButtons[i].hidden=YES;
-        if(s_moveStickView)s_moveStickView.hidden=YES;
-        if(s_menuUpButton)s_menuUpButton.hidden=YES;
-        if(s_menuDownButton)s_menuDownButton.hidden=YES;
-        if(s_menuLeftButton)s_menuLeftButton.hidden=YES;
-        if(s_menuRightButton)s_menuRightButton.hidden=YES;
-        if(s_menuEnterButton)s_menuEnterButton.hidden=YES;
-    }
+    //376 esc376: ESC only vanishes (Hamza exact); other controls untouched.
+    if(s_esc376 && s_escButton) s_escButton.hidden=YES;
     // fix-36 (RUN works only when small): RUN sits directly above the
     // move stick and next to NADE, and it is created BEFORE both, so
     // both are in front of it. When RUN is resized/moved, its frame
@@ -4487,8 +4477,8 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         cell.detailTextLabel.text = [NSString stringWithFormat:@"%.2f", cur];
         cell.accessoryType = UITableViewCellAccessoryNone;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 150, 30)];
-        sl.minimumValue = 0.25f; sl.maximumValue = 6.0f; sl.value = cur; // BUILD180
+        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 260, 44)]; //376 sens376 wide thumb travel, old184 range/default/wiring exact
+        sl.minimumValue = 0.25f; sl.maximumValue = 6.0f; sl.value = cur; sl.continuous = YES; // BUILD180
         [sl addTarget:self action:@selector(sensitivitySettingChanged:)
      forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sl;
