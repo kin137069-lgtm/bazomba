@@ -3048,22 +3048,6 @@ extern "C" int IOS_CarMode(void);
 extern kbutton_t playersKb[1][47];
 unsigned int Sys_Milliseconds(); // win_shared.h, C++ linkage
 
-extern "C" int IOS_Dead372State(int,int*,int*,int*); //372
-static int s_dead372=0, s_alive372=0;
-static unsigned s_dead372Counts[6]={0}; //375 undo374 exact: latch,clear,hideTicks,latched,health,aliveSeen
-extern "C" void Dead372Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_dead372Counts[i]; o[3]=(unsigned)(s_dead372?1:0);}
-//376 esc376 Hamza exact: ESC vanishes right when lose-round/GAME
-//OVER screen appears, stays through overview/reset, returns only
-//when game resets/Round1 alive. dead375 undone exact (375 latch0
-//hide0, GAME OVER controls stayed). Detection: zombie map, alive
-//seen, then server death transition increment or pm>=9/health0.
-//Black fixed guarded: no black/cine/blackout code touched.
-static int s_esc376=0; static unsigned s_esc376BaseDeath=0; static int s_esc376BaseSet=0;
-static unsigned s_esc376Counts[10]={0}; //latch,clear,holdTicks,clearFront,clearLoadAlive,clearSustain,maxHideMs,sawLoading,deathLatch,hiddenNow
-static double s_esc376LatchAt=0,s_esc376AliveSince=0; static int s_esc376SawLoading=0;
-extern "C" void Esc376Counts(unsigned*o){for(int i=0;i<10;i++)o[i]=s_esc376Counts[i]; o[9]=(unsigned)(s_esc376?1:0);}
-extern "C" int Esc376Hidden(void){return s_esc376;}
-extern "C" void Cont362Counts(unsigned*,int*);
 static void IOS_UpdateButtonVisibility(int force) {
     // Engine state, declared here (same signatures as
     // src/client/cl_keys.h:116, src/ui/ui_main.h:202,
@@ -3385,52 +3369,6 @@ static void IOS_UpdateButtonVisibility(int force) {
     int cubaActive252 = UI_Cuba251InterstitialActive() ? 1 : 0;
     int cuba251 = (shown == 0 && strcmp(map, "frontend") == 0
                    && cubaActive252) ? 1 : 0;
-    //372 dead372 Hamza direction: track second it stops working,
-    //remove controls, leave screen alone without controls till
-    //start/loading of reset. Latch only after alive seen in a real
-    //map (connstate10, not frontend) then pm_type>=9 or health0
-    //(GAME OVER/overview photo sheet85/86 controls stayed). Clear
-    //only when alive again or back on frontend menu; reset loading
-    //keeps controls hidden. Gear stays (settings escape hatch).
-    { int pm372=-1,hp372=-1,mx372=-1;
-      int probe372=IOS_Dead372State(0,&pm372,&hp372,&mx372);
-      int front372=strcmp(map,"frontend")==0;
-      if(front372) s_alive372=0; //375 undo374 exact, restore373: next map must prove alive, Cuba briefing/JUMP guard
-      if(probe372 && connstate==10 && !front372 && hp372>0 && pm372>=0 && pm372<9){
-          if(!s_alive372){s_alive372=1;s_dead372Counts[5]++;}
-      }
-      double now376=CFAbsoluteTimeGetCurrent();
-      int alive376=(probe372 && connstate==10 && hp372>0 && pm372>=0 && pm372<9)?1:0;
-      int zombie376=(strncmp(map,"zombie_",7)==0)?1:0;
-      unsigned c376o[16]={0}; int c376v[8]={0}; Cont362Counts(c376o,c376v);
-      if(zombie376 && alive376 && !s_esc376){s_esc376BaseDeath=c376o[12];s_esc376BaseSet=1;}
-      if(!s_esc376 && s_alive372 && zombie376 && probe372 && connstate==10 && !movie && !loading
-         && ((s_esc376BaseSet && c376o[12]>s_esc376BaseDeath) || pm372>=9 || hp372==0)){
-          s_esc376=1; s_esc376Counts[0]++; if(c376o[12]>s_esc376BaseDeath)s_esc376Counts[8]++;
-          s_esc376LatchAt=now376; s_esc376AliveSince=0; s_esc376SawLoading=0;
-          IOS_DiagNote("esc376: vanish second=%.1f map=%s pmType=%d health=%d deathTrans=%u baseDeath=%u connstate=%d menu=%d paused=%d escHidden=1 loseScreen=1 build=376",
-              now376,map,pm372,hp372,c376o[12],s_esc376BaseDeath,connstate,menu,paused);
-      } else if(s_esc376){
-          if(loading && !s_esc376SawLoading){s_esc376SawLoading=1;s_esc376Counts[7]++;}
-          int sustain376=(alive376 && zombie376 && !menu && !paused && !loading && shown==1)?1:0;
-          if(sustain376){ if(!s_esc376AliveSince) s_esc376AliveSince=now376; }
-          else s_esc376AliveSince=0;
-          int clear376=0, reason376=0;
-          if(front372){clear376=1;reason376=1;}
-          else if(s_esc376SawLoading && alive376 && !loading){clear376=1;reason376=2;}
-          else if(sustain376 && s_esc376AliveSince && now376-s_esc376AliveSince>=2.0){clear376=1;reason376=3;}
-          if(clear376){
-              unsigned hideMs376=s_esc376LatchAt?(unsigned)((now376-s_esc376LatchAt)*1000.0):0;
-              if(hideMs376>s_esc376Counts[6]) s_esc376Counts[6]=hideMs376;
-              s_esc376=0; s_esc376Counts[1]++; s_esc376Counts[2+reason376]++;
-              s_esc376LatchAt=0; s_esc376AliveSince=0; s_esc376SawLoading=0; s_esc376BaseDeath=c376o[12]; s_esc376BaseSet=1;
-              IOS_DiagNote("esc376: return second=%.1f map=%s pmType=%d health=%d reason=%d hideMs=%u escShown=1 resetAlive=1 build=376",
-                  now376,map,pm372,hp372,reason376,hideMs376);
-          } else s_esc376Counts[2]++;
-      }
-      if(s_esc376) s_dead372Counts[2]++;
-      s_dead372Counts[4]=(unsigned)(hp372>0?hp372:0);
-    }
     { // Build 250 item167 diag250: LOGGING ONLY, no behaviour change.
       // 249 undone (controls/sensitivity/textures/red streaks after
       // Campaign exit, ESC freeze on stats loading screen). Record
@@ -3476,10 +3414,8 @@ static void IOS_UpdateButtonVisibility(int force) {
     }
     static int s_lastCuba251 = -1;
     static int s_lastLabel264 = -1;
-    static int s_lastDead372=-1; //376 esc376 state key
     if (!force && shown == s_lastShown && cuba251 == s_lastCuba251
-        && labelState264 == s_lastLabel264 && s_esc376==s_lastDead372) return;
-    s_lastDead372=s_esc376;
+        && labelState264 == s_lastLabel264) return;
     s_lastCuba251 = cuba251;
     // Build 264 item188 label264: Hamza motor escape — analog moves and
     // accelerates, shot button shoots, so on the motor its name is
@@ -3537,7 +3473,7 @@ static void IOS_UpdateButtonVisibility(int force) {
     // fix-17: ESC can still be hidden by the player in edit mode
     // (BO1EscHidden) — hiding ESC is allowed, it just is not hidden
     // by the menu/gameplay state.
-    if (s_escButton) s_escButton.hidden = hideAll || s_esc376 || BO1ButtonHidden(@"BO1Esc"); //376 esc376 vanish lose/reset
+    if (s_escButton) s_escButton.hidden = hideAll || BO1ButtonHidden(@"BO1Esc");
     if (s_knifeButton) s_knifeButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1Knife");
     if (s_useButton) s_useButton.hidden = hideAll || !inGame || BO1ButtonHidden(@"BO1Use");
     if (s_runButton) s_runButton.hidden = hideAll || !inGame || inCar || BO1ButtonHidden(@"BO1Run");
@@ -3589,8 +3525,6 @@ static void IOS_UpdateButtonVisibility(int force) {
                 s_menuEnterButton ? (s_menuEnterButton.hidden ? 1 : 0) : -1);
         }
     }
-    //376 esc376: ESC only vanishes (Hamza exact); other controls untouched.
-    if(s_esc376 && s_escButton) s_escButton.hidden=YES;
     // fix-36 (RUN works only when small): RUN sits directly above the
     // move stick and next to NADE, and it is created BEFORE both, so
     // both are in front of it. When RUN is resized/moved, its frame
@@ -4477,8 +4411,8 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         cell.detailTextLabel.text = [NSString stringWithFormat:@"%.2f", cur];
         cell.accessoryType = UITableViewCellAccessoryNone;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 260, 44)]; //376 sens376 wide thumb travel, old184 range/default/wiring exact
-        sl.minimumValue = 0.25f; sl.maximumValue = 6.0f; sl.value = cur; sl.continuous = YES; // BUILD180
+        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 150, 30)];
+        sl.minimumValue = 0.25f; sl.maximumValue = 6.0f; sl.value = cur; // BUILD180
         [sl addTarget:self action:@selector(sensitivitySettingChanged:)
      forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sl;

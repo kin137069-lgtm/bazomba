@@ -985,9 +985,6 @@ bool s_frameWaitDone = false; // render thread only: a frame slot was waited on
 // exactly one signal, on Present, Reset, query-flush and readback paths.
 unsigned s_phase190Waits = 0, s_phase190Signals = 0;
 unsigned s_phase190Recoveries = 0, s_phase190Consumed = 0;
-static std::atomic<unsigned> s_pres368[12]{}; //368 pres368 storage (see counts fn below)
-static void Pres368Max(unsigned i,unsigned v){unsigned c=s_pres368[i].load(std::memory_order_relaxed);
- while(v>c&&!s_pres368[i].compare_exchange_weak(c,v,std::memory_order_relaxed)){}}
 // FREEZE191: present backlog accounting. Hamza build190 Vorkuta logs:
 // rendered=53 presented=1 dropped=52 in one second, then rendered=0
 // forever, no phase190 slot timeout in 20s, and 54 presented handlers
@@ -1404,9 +1401,6 @@ std::atomic<bool> s_archiveFillActive{false};
 // compile to first pipeline use; building/fill stays eager.
 std::atomic<unsigned> s_lazyDeferred{0}, s_compiledOnUse{0}, s_eagerCompiled{0};
 std::atomic<unsigned> s_midgameBuilds{0};
-//366 lag365 per-draw counters undone exact: proof obtained in 365,
-//gate kept, atomics removed. Stub keeps diag linking, reports zero.
-extern "C" void Metal_Lag365Counts(unsigned*o){for(int i=0;i<4;i++)o[i]=0;}
 // DROP245: last midgamebuild material (rare; small mutex, log only).
 static std::mutex s_lastMidMat245Mutex;
 static char s_lastMidMat245[96] = "none";
@@ -2207,24 +2201,9 @@ bool Metal_EnsurePipeline(MetalDeviceState *state)
         // same trade as dips202 async pipelines) and retry next frame.
         // Menu/loading keep synchronous compile exactly.
         {
-            //365 lag365: hamza363 Cuba median37fps draws3.5-9.3k entities903.
-            //Metal_CurrentMapAndContext loops ALL entities + 4 dvar finds and
-            //ran on EVERY draw here, even compiled-shader pipe hits:
-            //~5.4M entity checks/frame. game234 is only used for an
-            //uncompiled shader, so compute it only then, cached per frame.
-            //Exact behaviour: same game234 value for every uncompiled draw
-            //in the frame; compiled draws never read it. Undo if lag worse.
-            static unsigned s_lag365Frame=0xffffffffu; static bool s_lag365Game=false;
-            static char s_lag365Map[64]="?";
-            const bool need365=(lvs&&!lvs->compiled&&!lvs->compileFailed&&lvs->bytecode)||(lps&&!lps->compiled&&!lps->compileFailed&&lps->bytecode);
-            if(need365&&s_lag365Frame!=s_frameIndex){
-                s_lag365Frame=s_frameIndex;
-                const char *ctx234 = "menu";
-                Metal_CurrentMapAndContext(s_lag365Map, sizeof(s_lag365Map), &ctx234);
-                s_lag365Game = strcmp(ctx234, "game") == 0 && !Metal_ArchiveFillActive();
-            }
-            const char *map234 = s_lag365Map;
-            const bool game234 = s_lag365Game;
+            char map234[64]; const char *ctx234 = "menu";
+            Metal_CurrentMapAndContext(map234, sizeof(map234), &ctx234);
+            const bool game234 = strcmp(ctx234, "game") == 0 && !Metal_ArchiveFillActive();
             MetalShader *sh234[2] = { lvs, lps };
             for (int i234 = 0; i234 < 2; ++i234) {
                 MetalShader *sh = sh234[i234];
@@ -3449,7 +3428,6 @@ void Metal_WaitForFrameSlot(MetalDeviceState *state)
     }
     ++s_phase190Waits;
     double waitMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
-    s_pres368[7].fetch_add((unsigned)waitMs,std::memory_order_relaxed); Pres368Max(8,(unsigned)waitMs); //368
     g_logPresentWaitUs.fetch_add((uint64_t)(waitMs * 1000.0),
                                  std::memory_order_relaxed); // LOGSYS
     g_logFrameSlotWaitUs245.fetch_add((uint64_t)(waitMs * 1000.0),
@@ -3508,41 +3486,6 @@ extern "C" double Metal_PresentStale195(void){
 //Rebase baseline on becomeActive; pace327 trigger/target/bound untouched.
 static std::atomic<unsigned> s_lagBase345{0};
 static std::atomic<unsigned> s_lagRebases345{0};
-static std::atomic<unsigned> s_lag366[6]{{0},{0},{0},{0},{0},{0}}; // rebases,paceBound,paceFrames,handlerMs,lagBefore,lagAfter
-extern "C" void Metal_Lag366Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_lag366[i].load(std::memory_order_relaxed);}
-extern "C" unsigned Metal_PresentLag191(void); //368 fwd
-//368 pres368 logging only, no behaviour change. Hamza367: rendered~60
-//presented0 8-10s, lag219->465 zombie / 49->589 campaign, ESC touch0.
-//Code audit: gate-on cannot do this (nc262 paces 100ms, no presentDrawable
-//so lag flat); semaphore wait bounded 5s+replenish, signal per completion;
-//cached drawable cleared every Present. Lag growth proves presentDrawable
-//issued, presented handler not firing, nextDrawable still succeeding =
-//compositor-side stall; present-skip proven harmful REVERT196, so no
-//watchdog/guessed recovery. Discriminator names exact stuck state:
-//calls/handlers/gatedBg/gatedInactive/ndNil/ndWaitTotMs/ndMaxMs/
-//slotWaitTotMs/slotWaitMaxMs/waits/signals/recoveries/episodes/
-//episodeMaxDs/lastEpisodeDs/handlerAgeMs/gatePacked(bg,inactive,
-//frameWaitDone,drawableCached)/lagEff/callsSinceHandler.
-// s_pres368 storage fwd-declared above: calls,handlers,gBg,gInact,ndNil,ndTotMs,ndMaxMs,slotTotMs,slotMaxMs,episodes,epMaxDs,lastEpDs
-static std::atomic<double> s_pres368LastHandler{0},s_pres368EpStart{0};
-static std::atomic<unsigned> s_pres368CallsSinceHandler{0};
-extern "C" void Metal_Pres368Counts(unsigned*o){
- for(int i=0;i<12;i++)o[i]=s_pres368[i].load(std::memory_order_relaxed);
- o[12]=s_phase190Waits;o[13]=s_phase190Signals;o[14]=s_phase190Recoveries;
- double lh=s_pres368LastHandler.load(std::memory_order_relaxed);
- o[15]=lh>0?(unsigned)((CFAbsoluteTimeGetCurrent()-lh)*1000.0):0;
- MetalDeviceState*st=Metal_GetCurrentDeviceState();
- o[16]=(IOS_AppInBackground()?1:0)|(IOS_AppInactive262()?2:0)|(s_frameWaitDone?4:0)|((st&&st->drawable)?8:0);
- o[17]=Metal_PresentLag191();o[18]=s_pres368CallsSinceHandler.load(std::memory_order_relaxed);}
-//368 blue368 metal-side last-draw state snapshot (stored fields only).
-static std::atomic<int> s_blue368Metal[10]{}; // zEn,zWrite,zFunc,scissorTest,vpX,vpY,vpW,vpH,scR,scB
-extern "C" void Metal_Blue368MetalState(int*o){for(int i=0;i<10;i++)o[i]=s_blue368Metal[i].load(std::memory_order_relaxed);}
-//371 beam371 logging only, replaces undone white370. Hamza370 Video86/photo:
-//white striped beams temple 60FPS, sky garbage17 then clean, maxLog10=28.
-//Count sky samples/garbage/clean/maxLog/lastFrame/lastGarbage/skyDraws/
-//garbageFrames + last garbage material. No behaviour change, no guess.
-static std::atomic<unsigned> s_beam371[8]{}; static char s_beam371Mat[64]="";
-extern "C" void Metal_Beam371Counts(unsigned*o,char*m,int n){for(int i=0;i<8;i++)o[i]=s_beam371[i].load(std::memory_order_relaxed); if(m&&n>0)snprintf(m,(size_t)n,"%s",s_beam371Mat);}
 static unsigned Metal_PresentLagRaw345(void){
     unsigned c = s_presentCommits191.load(std::memory_order_acquire);
     unsigned p = s_presentedFrames.load(std::memory_order_acquire);
@@ -3593,14 +3536,7 @@ static void G330Max(std::atomic<unsigned> &a, unsigned v){
     while(v>cur && !a.compare_exchange_weak(cur,v,std::memory_order_relaxed)){}
 }
 extern "C" void Metal_Glitch330NotePresent(int outcome){
-    if(outcome==0){ s_g330PresentCall.fetch_add(1,std::memory_order_relaxed);
-      s_pres368[0].fetch_add(1,std::memory_order_relaxed);
-      unsigned csh=s_pres368CallsSinceHandler.fetch_add(1,std::memory_order_relaxed)+1;
-      double lh=s_pres368LastHandler.load(std::memory_order_relaxed); double now368=CFAbsoluteTimeGetCurrent();
-      if(!lh) s_pres368LastHandler.store(now368,std::memory_order_relaxed);
-      else if(now368-lh>2.0&&csh>30&&s_pres368EpStart.load(std::memory_order_relaxed)==0){
-        s_pres368EpStart.store(lh,std::memory_order_relaxed);
-        s_pres368[9].fetch_add(1,std::memory_order_relaxed);} }
+    if(outcome==0) s_g330PresentCall.fetch_add(1,std::memory_order_relaxed);
     else if(outcome==1) s_g330BgSkip.fetch_add(1,std::memory_order_relaxed);
     else s_g330NoDrawable.fetch_add(1,std::memory_order_relaxed);
 }
@@ -3608,13 +3544,6 @@ extern "C" void Metal_Glitch330NoteHandler(double commitTime){
     double ms=(CFAbsoluteTimeGetCurrent()-commitTime)*1000.0;
     if(ms<0) ms=0;
     unsigned us=(unsigned)(ms*1000.0);
-    s_lag366[3].store((unsigned)ms,std::memory_order_relaxed); //366 handler age
-    { double now368=CFAbsoluteTimeGetCurrent(); double es=s_pres368EpStart.exchange(0,std::memory_order_relaxed);
-      if(es>0){ unsigned ds=(unsigned)((now368-es)*10.0);
-        s_pres368[11].store(ds,std::memory_order_relaxed); Pres368Max(10,ds); }
-      s_pres368LastHandler.store(now368,std::memory_order_relaxed);
-      s_pres368CallsSinceHandler.store(0,std::memory_order_relaxed);
-      s_pres368[1].fetch_add(1,std::memory_order_relaxed); }
     s_g330Handler.fetch_add(1,std::memory_order_relaxed);
     if(ms>33) s_l332[0].fetch_add(1,std::memory_order_relaxed);
     if(ms>100) s_l332[1].fetch_add(1,std::memory_order_relaxed);
@@ -3622,8 +3551,6 @@ extern "C" void Metal_Glitch330NoteHandler(double commitTime){
     G330Max(s_g330HandlerMaxUs,us);
 }
 static void G330NoteNd(double ms,bool nilDrawable){
-    s_pres368[5].fetch_add((unsigned)ms,std::memory_order_relaxed);
-    Pres368Max(6,(unsigned)ms); if(nilDrawable)s_pres368[4].fetch_add(1,std::memory_order_relaxed);
     unsigned us=(unsigned)(ms*1000.0);
     s_g330NdUs.fetch_add(us,std::memory_order_relaxed);
     G330Max(s_g330NdMaxUs,us);
@@ -3849,7 +3776,6 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
         static bool s_bgGateLogged = false;
         if (IOS_AppInBackground() || IOS_AppInactive262()) { // nc262
             Pres273Add(IOS_AppInBackground() ? 3 : 4); // build 273
-            s_pres368[IOS_AppInBackground()?2:3].fetch_add(1,std::memory_order_relaxed); //368
             if (IOS_AppInactive262() && !IOS_AppInBackground()) {
                 s_nc262Gated.fetch_add(1, std::memory_order_acq_rel);
                 // nc262: pace dropped frames instead of the uncapped
@@ -3898,19 +3824,7 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
         char paceMap[64]; const char *paceCtx = "";
         Metal_CurrentMapAndContext(paceMap, sizeof(paceMap), &paceCtx);
         if (paceCtx && std::strcmp(paceCtx, "menu") == 0) {
-            //366 lag366: Hamza365 menu lag223 paceBound100% wait17ms every
-            //frame, handlerDelta=presentDelta handlerAvg27-44ms ndWait~0.
-            //Frame semaphore3+drawable pool3 means lag>8 cannot be a real
-            //queue; it is cumulative dropped presents. Reuse lag345 rebase
-            //only then; pace327 trigger/target/bound exact for lag4-8.
             unsigned paceLag0 = Metal_PresentLag191();
-            if(paceLag0>8){
-                s_lag366[4].store(paceLag0,std::memory_order_relaxed);
-                Metal_RebasePresentLag345();
-                s_lag366[0].fetch_add(1,std::memory_order_relaxed);
-                paceLag0=Metal_PresentLag191();
-                s_lag366[5].store(paceLag0,std::memory_order_relaxed);
-            }
             if (paceLag0 >= 4) {
                 double paceT0 = CFAbsoluteTimeGetCurrent();
                 while (Metal_PresentLag191() > 3 &&
@@ -3924,8 +3838,8 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
                     (CFAbsoluteTimeGetCurrent() - paceT0) * 1000.0;
                 unsigned paceN =
                     s_pace327.fetch_add(1, std::memory_order_acq_rel) + 1;
-                s_l332[7].fetch_add(1,std::memory_order_relaxed); s_lag366[2].fetch_add(1,std::memory_order_relaxed);
-                if(paceWaitMs>=16.5){s_l332[6].fetch_add(1,std::memory_order_relaxed);s_lag366[1].fetch_add(1,std::memory_order_relaxed);}
+                s_l332[7].fetch_add(1,std::memory_order_relaxed);
+                if(paceWaitMs>=16.5) s_l332[6].fetch_add(1,std::memory_order_relaxed);
                 unsigned long long paceWaitTotUs = s_pace327WaitUs.fetch_add(
                     (unsigned long long)(paceWaitMs * 1000.0),
                     std::memory_order_acq_rel) +
@@ -5867,11 +5781,6 @@ extern "C" void Metal_Flight267Counts(unsigned *spikes, unsigned *dumps,
     if (suppressed)
         *suppressed = s_flightSuppressed267.load(std::memory_order_relaxed);
 }
-//371 fps371 cheap ring: every presented interval ms stored 1024 ring,
-//histogram buckets, summary only 10s. No per-ms printing, no behaviour.
-static std::atomic<unsigned> s_fps371[16]{}; //n,sumMs,maxMs,lastMs,le8,le17,le25,le33,le50,le100,le250,gt250,ringHead,ringFull,minMs,spike50
-static unsigned short s_fps371Ring[1024]={0};
-extern "C" void Metal_Fps371Counts(unsigned*o){for(int i=0;i<16;i++)o[i]=s_fps371[i].load(std::memory_order_relaxed);}
 extern "C" void IOS_Input271Presented(void); // build 271 logging only
 void Metal_NoteFramePresented(void)
 {
@@ -5892,16 +5801,6 @@ void Metal_NoteFramePresented(void)
                     s_lastSerUs245 = 0, s_lastAddUs245 = 0;
     static unsigned s_lastMid245 = 0, s_lastPass245 = 0, s_lastBlit245 = 0;
     double intervalMs = s_lastPres203 ? (now203 - s_lastPres203) * 1000.0 : 0;
-    if(intervalMs>0){ unsigned ms371=intervalMs>65535?65535:(unsigned)(intervalMs+0.5);
-      unsigned h371=s_fps371[12].fetch_add(1,std::memory_order_relaxed); s_fps371Ring[h371&1023]=(unsigned short)ms371;
-      if(h371>=1024)s_fps371[13].store(1,std::memory_order_relaxed);
-      s_fps371[0].fetch_add(1,std::memory_order_relaxed); s_fps371[1].fetch_add(ms371,std::memory_order_relaxed);
-      s_fps371[3].store(ms371,std::memory_order_relaxed);
-      unsigned mx371=s_fps371[2].load(std::memory_order_relaxed); if(ms371>mx371)s_fps371[2].store(ms371,std::memory_order_relaxed);
-      unsigned mn371=s_fps371[14].load(std::memory_order_relaxed); if(!mn371||ms371<mn371)s_fps371[14].store(ms371,std::memory_order_relaxed);
-      int b371=ms371<=8?4:ms371<=17?5:ms371<=25?6:ms371<=33?7:ms371<=50?8:ms371<=100?9:ms371<=250?10:11;
-      s_fps371[b371].fetch_add(1,std::memory_order_relaxed);
-      if(ms371>50)s_fps371[15].fetch_add(1,std::memory_order_relaxed); }
     unsigned q203 = s_pipeAsyncQ202.load(std::memory_order_relaxed);
     unsigned comp203 = s_compiledOnUse.load(std::memory_order_relaxed);
     uint64_t buildUs203 = g_logPipeBuildUs.load(std::memory_order_relaxed);
@@ -6377,17 +6276,6 @@ bool Metal_SetupDrawState(MetalDeviceState *state)
         ++s_frameSkipped;
         return false;
     }
-    { //368 blue368 last-draw state, stored fields only, no behaviour
-      s_blue368Metal[0].store((int)state->renderState[D3DRS_ZENABLE],std::memory_order_relaxed);
-      s_blue368Metal[1].store((int)state->renderState[D3DRS_ZWRITEENABLE],std::memory_order_relaxed);
-      s_blue368Metal[2].store((int)state->renderState[D3DRS_ZFUNC],std::memory_order_relaxed);
-      s_blue368Metal[3].store((int)state->renderState[D3DRS_SCISSORTESTENABLE],std::memory_order_relaxed);
-      s_blue368Metal[4].store(state->viewportSet?(int)state->viewport.X:0,std::memory_order_relaxed);
-      s_blue368Metal[5].store(state->viewportSet?(int)state->viewport.Y:0,std::memory_order_relaxed);
-      s_blue368Metal[6].store(state->viewportSet?(int)state->viewport.Width:0,std::memory_order_relaxed);
-      s_blue368Metal[7].store(state->viewportSet?(int)state->viewport.Height:0,std::memory_order_relaxed);
-      s_blue368Metal[8].store((int)state->scissor.right,std::memory_order_relaxed);
-      s_blue368Metal[9].store((int)state->scissor.bottom,std::memory_order_relaxed); }
     if (!Metal_EnsurePipeline(state)) {
         static bool loggedPipeline = false;
         if (!loggedPipeline) {
@@ -7914,16 +7802,6 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVe
     // first DIP after the arm, same frame only. <=1/s. Log-only.
     if (s_skyArmed) {
         s_skyArmed = false;
-        s_beam371[6].fetch_add(1,std::memory_order_relaxed);
-        { IOSMetalDrawSnapshot snap371; if(s_skyArmFrame==s_frameIndex && IOS_MetalDrawSnapshot(&snap371)){
-            double m371=0; for(int r371=0;r371<4;r371++){double a371=fabs((double)snap371.vsConst[22][r371]); if(a371>m371)m371=a371; a371=fabs((double)snap371.vsConst[56][r371]); if(a371>m371)m371=a371;}
-            unsigned g371=(m371>1e6||!isfinite(m371))?1:0; //372 zero constants are legit, tiny-max false garbage in 370/371 removed
-            s_beam371[0].fetch_add(1,std::memory_order_relaxed);
-            s_beam371[g371?1:2].fetch_add(1,std::memory_order_relaxed);
-            unsigned l371=m371>1?(unsigned)log10(m371):0; unsigned p371=s_beam371[3].load(std::memory_order_relaxed);
-            if(l371>p371)s_beam371[3].store(l371,std::memory_order_relaxed);
-            s_beam371[4].store(s_frameIndex,std::memory_order_relaxed); s_beam371[5].store(g371,std::memory_order_relaxed);
-            if(g371){s_beam371[7].fetch_add(1,std::memory_order_relaxed); snprintf(s_beam371Mat,sizeof(s_beam371Mat),"%s",s_skyArmMat);} } }
         static double s_skyLastEmit = 0;
         double skyNow = CFAbsoluteTimeGetCurrent();
         if (s_skyArmFrame == s_frameIndex && skyNow - s_skyLastEmit >= 1.0) {

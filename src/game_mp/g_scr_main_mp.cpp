@@ -20996,14 +20996,10 @@ static void GScr_MissionFailed_SP()
 extern "C" void Death369Note(unsigned);
 static void GScr_ContinueAfterDeath_SP()
 {
-    //369 death369 proven 368: Continue leaves committedImage retained;
-    //script death-continue loaded it again instead of round1. Zombies
-    //death always fast_restart (stock no-checkpoint path); campaign
-    //checkpoint reload unchanged. Save file on disk untouched, so a
-    //later explicit Continue still works; hud358/save350 guarded.
+    //377 death369 proven: retained Continue image must not reload on zombie death.
     if (zombiemode && zombiemode->current.enabled) {
         Death369Note(0);
-        Com_Printf(15, "verdict: item=396 name=death369 result=ARMED evidence=zombieDeathContinue fastRestartRound1=1 checkpointReload=0 saveDiskKept=1 build=369\n");
+        Com_Printf(15, "verdict: item=396 name=death369 result=ARMED evidence=zombieDeathContinue fastRestartRound1=1 checkpointReload=0 saveDiskKept=1 build=377\n");
         Cbuf_AddText(0, "fast_restart\n");
         return;
     }

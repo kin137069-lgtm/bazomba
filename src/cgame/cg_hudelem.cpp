@@ -886,8 +886,6 @@ void __cdecl CopyInUseDebugHudElems(
     }
 }
 
-//366 black365 census undone exact: proved blackMat0, black still missing.
-extern "C" void Hud365Counts(unsigned*o,char*m,int n){for(int i=0;i<10;i++)o[i]=0;if(m&&n>0)snprintf(m,n,"removed366");}
 void __cdecl CG_Draw2dHudElemList(
                 hudelem_s **elems,
                 int elemCount,
