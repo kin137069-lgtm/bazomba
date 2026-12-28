@@ -374,6 +374,22 @@ void IOS_DiagMarkForeground(void)
                  g_diagBgSec);
 }
 
+
+// red379 (build 379, logging only): stored last red254 band result.
+static int s_red379Ok[3] = {-1,-1,-1};
+static int s_red379Band[3] = {-1,-1,-1};
+static int s_red379Hot[3] = {-1,-1,-1};
+static unsigned s_red379Frame[3] = {0,0,0};
+extern "C" void IOS_Red379StoreBand(int rt, int ok, int maxBand, int maxHotPermille, unsigned int frame) {
+    if (rt < 0 || rt > 2) return;
+    s_red379Ok[rt] = ok; s_red379Band[rt] = maxBand;
+    s_red379Hot[rt] = maxHotPermille; s_red379Frame[rt] = frame;
+}
+extern "C" void IOS_Red379Band(int rt, int *ok, int *maxBand, int *maxHotPermille, unsigned int *frame) {
+    if (rt < 0 || rt > 2) { *ok=-1; *maxBand=-1; *maxHotPermille=-1; *frame=0; return; }
+    *ok = s_red379Ok[rt]; *maxBand = s_red379Band[rt];
+    *maxHotPermille = s_red379Hot[rt]; *frame = s_red379Frame[rt];
+}
 void IOS_DiagNote(const char *fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -1146,6 +1162,51 @@ extern "C" void IOS_FpsLogTick(void) {
                 mb, cx, audAtt245, audQ245, audMixAge245, conn201,
                 (!movie245 && cineDelta245 > 0 && briefing245) ? 1 : 0);
         }
+    // red379 (build 379, Hamza: red strings after quitting Campaign,
+    // logging first never guess; 378 census undone exact, base 360).
+    // Render-inert stored counters only, sampled on frontend entry
+    // and once after briefing closes. No per-draw census, no material
+    // names, no expression evaluation, no behaviour change.
+    {
+        static int s_wasFrontend379 = 0, s_briefingSeen379 = 0;
+        static int s_entrySampled379 = 0, s_closeSampled379 = 0;
+        static unsigned s_entries379 = 0;
+        static char s_prevMap379[64] = "?";
+        static char s_lastMap379[64] = "?";
+        int fe379 = (strcmp(mb, "frontend") == 0) ? 1 : 0;
+        if (!fe379 && mb[0] && strcmp(mb, "?") != 0)
+            snprintf(s_lastMap379, sizeof(s_lastMap379), "%s", mb);
+        if (fe379 && !s_wasFrontend379) {
+            ++s_entries379;
+            snprintf(s_prevMap379, sizeof(s_prevMap379), "%s", s_lastMap379);
+            s_briefingSeen379 = 0; s_entrySampled379 = 0; s_closeSampled379 = 0;
+        }
+        if (fe379 && briefing245) s_briefingSeen379 = 1;
+        const char *ev379 = nullptr;
+        if (fe379 && !s_entrySampled379) { ev379 = "frontendEntry"; s_entrySampled379 = 1; }
+        else if (fe379 && !s_closeSampled379 &&
+                 ((s_briefingSeen379 && !briefing245) ||
+                  (!s_briefingSeen379 && draws > 1000))) {
+            ev379 = "briefingClosed"; s_closeSampled379 = 1;
+        }
+        if (ev379) {
+            struct IOSMetalFrameSnapshot ms379 = {};
+            IOS_MetalFrameSnapshot(&ms379);
+            int ok379[3], band379[3], hot379[3]; unsigned fr379[3];
+            for (int k379 = 0; k379 < 3; ++k379)
+                IOS_Red379Band(k379, &ok379[k379], &band379[k379], &hot379[k379], &fr379[k379]);
+            IOS_DiagNote("red379: event=%s entry=%u prevMap=%s map=%s stack=[%s] open=%d briefing=%d briefingSeen=%d showLoad=%d connstate=%d cineAudioAttached=%d cineAudioQueued=%u movieFlag=%d frame=%u draws=%u mainDraws=%u missileDraws=%u postfxDraws=%u missileTexProxyDraws=%u redBandResolved=ok%d/band%d/hot%d/frame%u redBandPong=ok%d/band%d/hot%d/frame%u redBandPresented=ok%d/band%d/hot%d/frame%u loggingOnly=1 fix=0 build=379",
+                ev379, s_entries379, s_prevMap379, mb, stack245, open245,
+                briefing245, s_briefingSeen379, showLoad245, conn201,
+                audAtt245, audQ245, movie245, curF, draws,
+                ms379.mainViewDraws, ms379.missileViewDraws,
+                ms379.postfxDraws, ms379.missileTexProxyDraws,
+                ok379[0], band379[0], hot379[0], fr379[0],
+                ok379[1], band379[1], hot379[1], fr379[1],
+                ok379[2], band379[2], hot379[2], fr379[2]);
+        }
+        s_wasFrontend379 = fe379;
+    }
         s_prevMovie245 = movie245;
         s_prevCine245 = cineCount245;
         s_prevAttachN245 = audAttach245; s_prevDetachN245 = audDetach245;
@@ -1259,8 +1320,8 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(371, "camp359", "ARMED", "camp358EvictionUndoneExact sameMapGenEvictBlackRoundReuploadSigtrap censusOnlyNeverImageFree guard359BasemapNullSkipCounted build=359");
         IOS_Verdict(372, "log359", "FAIL", "undone360=1 hamza359CubaBlackFps0_2p5Crash77sJetsam2086Avail11AstcSyncEncodeStreamStallSavedMBGarbageOverflowSystems12Only build=360");
         IOS_Verdict(373, "astc360", "ARMED", "threshold262144Cat3Embedded inlineOnlyCacheHitOrMenuLoading gameplayMissRgbaNowBgQueueUtilityCap96Jobs24MBDropsDedupCounted savedBytesFixNoUnderflow guardHud358Save350Cc345Duo342FovMonkeyPinpointConvertUse354LightAimPaceZombie261=1 mem347Absent=1 camp358EvictAbsent=1 quality0 build=360");
-        IOS_Verdict(378, "red378", "ARMED", "loggingOnly=1 fix=0 base360Exact=1 hamzaPhotoRedStringsAfterQuitCampaign46Fps=1 resolvedPresentedHotPongCleanFilmGradeOff=1 red254Overflow35000SourceUnproven=1 frontend512MatCensusMainMissileSplitTop64CatsTransitionSprite=1 noBehaviourChange=1 guardBlackSensitivityHud358Save350Cc345Duo342Use354=1 build=378");
         IOS_Verdict(374, "log360", "ARMED", "problem100abc10s buildSessionMapModeContext memTexBuckets fpsLagWorstThermal astcQueue hudSaveUse memwarnFreeload whiteFlashGlitch pipeMidgame draws guard359 census perSystemVerdicts systems10=aAstcQueue bInlineVsBgMs cRgbaFallback dProbeHitMiss eWorstFrame fMidgamePipeMiss gTexBuckets hMemwarnFreeload iHudSaveVerdict jCensusGuard storedCountersOnlyNoExprEval build=360");
+        IOS_Verdict(379, "red379", "ARMED", "loggingOnly=1 fix=0 base360Exact=1 census378UndoneExact=1 sampleFrontendEntryAndBriefingClosed=1 storedCountersOnly=1 noPerDrawCensus=1 noMaterialNames=1 noExprEval=1 guardBlackSensitivityHud358Save350Cc345Duo342Use354=1 build=379");
         IOS_Verdict(366, "log357", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campEligible d=campExclProtected e=campSleeps f=campPaceMs g=campSmall h=campFlush i=maxFp j=minAvail hud357Line summaryCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=357");
         IOS_Verdict(362, "camp356old", "ARMED", "undoCamp355CategoryPrefixExclusionExact=1 paceBothPendingFileAndLoadTextureByPressureAloneFp1500Avail500=1 eligibilityOnlyProtectedMenuHudLoadscreenPreviewSubstringNeverPacedFreed=1 pacedExclProtectedNoNameSleepsPaceMsSmallPacedMBMaxFpMinAvailLastNames=1 neverSkipQualityCut0=1 mem347Absent=1 build=356");
         IOS_Verdict(363, "log356", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campExclProtected d=campExclNoName e=campSleeps f=campPaceMs g=campSmall h=campPacedMB i=maxFp j=minAvail lastPacedExclNamesHud356Line summary10sCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=356");

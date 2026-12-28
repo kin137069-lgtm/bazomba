@@ -2,7 +2,6 @@
 #include <math.h>
 #include <string.h> // red254 frontend sprite census strcmp
 #include <stdio.h>
-extern "C" void IOS_DiagNote(const char*,...); // red378 logging only
 #include <xanim/xanim.h>
 #include "fxprimitives.h"
 #include "r_drawsurf.h"
@@ -103,7 +102,7 @@ void __cdecl R_BuildQuadStampCodeMeshVerts(
           if(uu>f_maxU)f_maxU=uu;
           if(ratio>f_maxRatio)f_maxRatio=ratio;
           static int f_lastMs=0; int f_nowMs=(int)Sys_Milliseconds();
-          if(f_n>=1 && f_nowMs-f_lastMs>=1000){ f_lastMs=f_nowMs; IOS_DiagNote("red378: spriteCensus frontend=1 sprites=%u maxLeft=%.1f maxUp=%.1f maxRatio=%.1f extremeAspect=%u badAxis=%u redSprites=%u widestMat=%s redMat=%s origin=(%.0f,%.0f,%.0f) rgba=0x%08x loggingOnly=1 fix=0 build=378",f_n,sqrtf(f_maxL),sqrtf(f_maxU),f_maxRatio,f_extreme,f_bad,f_red,f_mat,f_redMat,f_org[0],f_org[1],f_org[2],f_rgba); f_n=0;f_extreme=0;f_bad=0;f_red=0;f_maxL=0;f_maxU=0;f_maxRatio=0; }
+          if(f_n>=10 && f_nowMs-f_lastMs>=1000){ f_lastMs=f_nowMs; Com_Printf(14, "red254: spriteCensus frontend=1 sprites=%u maxLeft=%.1f maxUp=%.1f maxRatio=%.1f extremeAspect=%u badAxis=%u redSprites=%u widestMat=%s redMat=%s origin=(%.0f,%.0f,%.0f) rgba=0x%08x loggingOnly=1 fix=0 build=254\n",f_n,sqrtf(f_maxL),sqrtf(f_maxU),f_maxRatio,f_extreme,f_bad,f_red,f_mat,f_redMat,f_org[0],f_org[1],f_org[2],f_rgba); f_n=0;f_extreme=0;f_bad=0;f_red=0;f_maxL=0;f_maxU=0;f_maxRatio=0; }
         } }
       { const char *Dvar_GetString(const char*); unsigned int Sys_Milliseconds(); static int w_last=0; static unsigned b_blue=0; static const char *b_mat="?"; static float b_org[3]={0,0,0};
         if(rgbaColor && rgbaColor[2]>96 && rgbaColor[2]>rgbaColor[0]+48 && rgbaColor[2]>=rgbaColor[1]){ ++b_blue; b_mat=(material&&material->info.name)?material->info.name:"?"; b_org[0]=origin[0]; b_org[1]=origin[1]; b_org[2]=origin[2]; }

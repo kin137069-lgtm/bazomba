@@ -5015,6 +5015,8 @@ void Metal_EndFrameBookkeeping(MetalDeviceState *state)
                     }
                     if (off254 > 220 || hoff254 > 220) break;
                 }
+                IOS_Red379StoreBand(k254, rok254 ? 1 : 0, maxBand254,
+                    (int)(maxHot254 * 1000.0f), s_frameIndex);
                 IOS_DiagNote("red254: rt=%s ok=%d why=%s %ux%u mean=(%.3f,%.3f,%.3f) max=%.3f ageMs=%u frame=%u draws=%u maxHotBand=%d maxHotPermille=%d excessPermille=[%s] hotPermille=[%s] loggingOnly=1 fix=0 build=254",
                     rts254[k254].name, rok254 ? 1 : 0, rwhy254, rw254, rh254,
                     rr254, rg254, rb254, rmax254, now254 - s_red254EntryMs,

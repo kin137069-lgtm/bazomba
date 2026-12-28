@@ -147,6 +147,12 @@ struct IOSMetalFrameSnapshot {
     float savedMax;
 };
 void IOS_MetalFrameSnapshot(struct IOSMetalFrameSnapshot *out);
+// red379 (build 379, logging only): last existing red254 band result
+// per RT (0=RESOLVED 1=PONG 2=PRESENTED), stored by the red254
+// cadence in metal_device.mm, sampled by ios_diag on frontend entry
+// and once after briefing closes. No new readback, no draw-path work.
+void IOS_Red379StoreBand(int rt, int ok, int maxBand, int maxHotPermille, unsigned int frame);
+void IOS_Red379Band(int rt, int *ok, int *maxBand, int *maxHotPermille, unsigned int *frame);
 // PROBES1 (P3): engine -> backend phase/view tags for draw counting.
 // view: 0 = none, 1 = main, 2 = missile. phase: 0 = normal, 1 = postfx.
 void IOS_ProbeSetCurrentView(int view);
