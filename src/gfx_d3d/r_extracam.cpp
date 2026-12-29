@@ -5,6 +5,8 @@
 #include "r_init.h"
 #include "r_rendertarget.h"
 #include "r_dvars.h"
+#include <string.h>
+#include <universal/dvar.h>
 
 ExtraCamConfig g_extraCamConfig;
 
@@ -99,6 +101,12 @@ bool __cdecl R_ExtraCam_GfxResourcesReady()
 
 bool __cdecl R_ExtraCam_UseShadowmap()
 {
+    // red384: Cuba leaves this on; first frontend entry has it off.
+    // Restore that exact frontend state before missile-view shadows.
+    const char *map384 = Dvar_GetString("mapname");
+    if (map384 && !strcmp(map384, "frontend") &&
+        r_extracam_shadowmap_enable->current.enabled)
+        Dvar_SetBool((dvar_s *)r_extracam_shadowmap_enable, 0);
     return r_extracam_shadowmap_enable->current.enabled;
 }
 
