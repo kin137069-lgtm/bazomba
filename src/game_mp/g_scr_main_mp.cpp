@@ -20993,10 +20993,23 @@ static void GScr_MissionFailed_SP()
     }
 }
 
+extern "C" void Death369Note(unsigned);
 static void GScr_ContinueAfterDeath_SP()
 {
-    if (!G_CheckpointTryLoad_SP())
+    // death369 proven: Continue leaves committedImage retained; script
+    // death-continue loaded it again instead of round1, leaving the
+    // game-over/leaderboard state up. Zombies death always
+    // fast_restart (stock no-checkpoint path, clears end-game menus
+    // on restart); campaign checkpoint reload unchanged. Save file
+    // on disk untouched, so explicit Continue still works.
+    if (zombiemode && zombiemode->current.enabled) {
+        Death369Note(0);
+        Com_Printf(15, "verdict: item=396 name=death369 result=ARMED evidence=zombieDeathContinue fastRestartRound1=1 checkpointReload=0 saveDiskKept=1 base=344 issue=12\n");
         Cbuf_AddText(0, "fast_restart\n");
+        return;
+    }
+    if (G_CheckpointTryLoad_SP()) Death369Note(1);
+    else { Death369Note(2); Cbuf_AddText(0, "fast_restart\n"); }
 }
 
 static int GScr_ChangeLevelMsec_SP(float seconds)
