@@ -918,94 +918,25 @@ void Metal_NoteDrawTarget(MetalDeviceState *state)
         else ++s_frameRed382[25];
         s_frameRed382[27] = rt->width * 10000u + rt->height;
     }
-    // red385 (build 385, logging only): 384 shadow reset engaged
-    // (extracamShadow=0, shadow=0) yet red stayed and the missile
-    // target itself was red-dominant, so that behaviour is undone
-    // exactly and this separates the missile colour-write path by
-    // technique/blend/alpha/pass/write-mask/bound-texture identity.
-    // Stored counters only; no names/pointers/census/behaviour.
+    // red387 (build 387, logging only): 386 got worse (frontend21
+    // red wash, Cuba20, thermal0 lowPower0), so the heavy red385/386
+    // per-draw colour-write scan (16 slots x 10 RT identities per
+    // missile colour draw) is removed exactly. Only three cheap
+    // counters remain: lit draws, lit draws binding the shadow-spot
+    // map (266 after Cuba in 386), lit draws binding shadow-sun.
     if (s_probeCurrentView == 2 &&
         state->renderTarget == gfxRenderTargets[R_RENDERTARGET_MISSILE_CAM].surface.color &&
-        state->renderState[D3DRS_COLORWRITEENABLE]) {
-        const int tech385 = g_metalCurrentTechType;
-        const unsigned cw385 = (unsigned)state->renderState[D3DRS_COLORWRITEENABLE];
-        const int blend385 = state->renderState[D3DRS_ALPHABLENDENABLE] ? 1 : 0;
-        const unsigned src385 = (unsigned)state->renderState[D3DRS_SRCBLEND];
-        const unsigned dst385 = (unsigned)state->renderState[D3DRS_DESTBLEND];
-        const int add385 = (blend385 && src385 == D3DBLEND_ONE && dst385 == D3DBLEND_ONE) ? 1 : 0;
-        const int emis385 = (tech385 >= 5 && tech385 <= 9) ? 1 : 0;
-        const int lit385 = (tech385 >= 10 && tech385 <= 54) ? 1 : 0;
+        state->renderState[D3DRS_COLORWRITEENABLE] &&
+        g_metalCurrentTechType >= 10 && g_metalCurrentTechType <= 54) {
         ++s_frameRed385[0];
-        if (tech385 >= 0 && tech385 <= 3) ++s_frameRed385[1];
-        else if (tech385 == 4) ++s_frameRed385[2];
-        else if (emis385) ++s_frameRed385[3];
-        else if (tech385 >= 10 && tech385 <= 37) ++s_frameRed385[4];
-        else if (tech385 >= 38 && tech385 <= 44) ++s_frameRed385[5];
-        else if (tech385 >= 45 && tech385 <= 51) ++s_frameRed385[6];
-        else if (tech385 >= 52 && tech385 <= 54) ++s_frameRed385[7];
-        else ++s_frameRed385[8];
-        if (blend385) {
-            ++s_frameRed385[9];
-            if (add385) ++s_frameRed385[10];
-            else if (src385 == D3DBLEND_SRCALPHA && dst385 == D3DBLEND_INVSRCALPHA) ++s_frameRed385[11];
-            else ++s_frameRed385[12];
+        GfxImage *spot387 = gfxRenderTargets[R_RENDERTARGET_SHADOWMAP_SPOT].image;
+        GfxImage *sun387 = gfxRenderTargets[R_RENDERTARGET_SHADOWMAP_SUN].image;
+        IDirect3DBaseTexture9 *spotTex387 = spot387 ? spot387->texture.basemap : nullptr;
+        IDirect3DBaseTexture9 *sunTex387 = sun387 ? sun387->texture.basemap : nullptr;
+        for (unsigned i387 = 0; i387 < 16; ++i387) {
+            if (spotTex387 && state->boundTexture[i387] == spotTex387) ++s_frameRed385[1];
+            if (sunTex387 && state->boundTexture[i387] == sunTex387) ++s_frameRed385[2];
         }
-        if (state->renderState[D3DRS_ALPHATESTENABLE]) {
-            ++s_frameRed385[13];
-            if (emis385) ++s_frameRed385[41];
-        }
-        if (g_metalCurrentPassIndex == 0) ++s_frameRed385[14];
-        else if (g_metalCurrentPassIndex == 1) ++s_frameRed385[15];
-        else if (g_metalCurrentPassIndex > 1) ++s_frameRed385[16];
-        else ++s_frameRed385[17];
-        if (g_metalCurrentPassIndex > 0) ++s_frameRed385[42];
-        if (cw385 == 0xFu) ++s_frameRed385[18]; else ++s_frameRed385[19];
-        if ((cw385 & 1u) && !(cw385 & 6u)) ++s_frameRed385[20];
-        if (!(cw385 & 1u)) ++s_frameRed385[21];
-        if (state->renderState[D3DRS_ZWRITEENABLE]) ++s_frameRed385[22];
-        if (state->renderState[D3DRS_ZENABLE]) ++s_frameRed385[23];
-        if (state->boundTexture[0]) ++s_frameRed385[24];
-        else if (blend385) ++s_frameRed385[45];
-        {
-            IDirect3DBaseTexture9 *rtTex385[8];
-            const int rtIdx385[8] = { R_RENDERTARGET_MISSILE_CAM, R_RENDERTARGET_SCENE,
-                R_RENDERTARGET_RESOLVED_SCENE, R_RENDERTARGET_SAVED_SCREEN,
-                R_RENDERTARGET_SHADOWMAP_SUN, R_RENDERTARGET_SHADOWMAP_SPOT,
-                R_RENDERTARGET_FLOAT_Z, R_RENDERTARGET_UI3D };
-            for (int k385 = 0; k385 < 8; ++k385) {
-                GfxImage *img385 = gfxRenderTargets[rtIdx385[k385]].image;
-                rtTex385[k385] = img385 ? img385->texture.basemap : nullptr;
-            }
-            GfxImage *fzM385 = gfxRenderTargets[R_RENDERTARGET_FLOAT_Z_MISSILE_CAM].image;
-            IDirect3DBaseTexture9 *fzMTex385 = fzM385 ? fzM385->texture.basemap : nullptr;
-            GfxImage *comp385 = gfxRenderTargets[R_RENDERTARGET_COMPOSITE].image;
-            IDirect3DBaseTexture9 *compTex385 = comp385 ? comp385->texture.basemap : nullptr;
-            int hit385[8] = {};
-            unsigned bound385 = 0;
-            for (unsigned i385 = 0; i385 < 16; ++i385) {
-                IDirect3DBaseTexture9 *bt385 = state->boundTexture[i385];
-                if (!bt385) continue;
-                ++bound385;
-                for (int k385 = 0; k385 < 8; ++k385)
-                    if (rtTex385[k385] && bt385 == rtTex385[k385]) hit385[k385] = 1;
-                if (fzMTex385 && bt385 == fzMTex385) hit385[6] = 1;
-                if (compTex385 && bt385 == compTex385) hit385[7] = 1;
-            }
-            if (bound385) ++s_frameRed385[25];
-            s_frameRed385[26] += bound385;
-            if (state->boundTexture[12]) ++s_frameRed385[27];
-            if (state->boundTexture[13]) ++s_frameRed385[28];
-            if (state->boundTexture[14]) ++s_frameRed385[29];
-            if (state->boundTexture[15]) ++s_frameRed385[30];
-            for (int k385 = 0; k385 < 8; ++k385)
-                if (hit385[k385]) ++s_frameRed385[31 + k385];
-            if (hit385[0] && blend385) ++s_frameRed385[46];
-        }
-        if (add385 && emis385) ++s_frameRed385[39];
-        if (add385 && lit385) ++s_frameRed385[40];
-        if (cw385 != 0xFu && blend385) ++s_frameRed385[43];
-        if ((tech385 < 0 || tech385 > 54) && blend385) ++s_frameRed385[44];
-        if (state->renderState[D3DRS_SCISSORTESTENABLE]) ++s_frameRed385[47];
     }
     s_lastOffscreenFmt = rt->format;
     s_lastOffscreenW = rt->width;
