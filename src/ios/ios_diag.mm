@@ -1174,6 +1174,7 @@ extern "C" void IOS_FpsLogTick(void) {
         static int s_wasFrontend379 = 0, s_briefingSeen379 = 0;
         static int s_entrySampled379 = 0, s_closeSampled379 = 0;
         static int s_steadySampled380 = 0, s_steadyTicks380 = 0;
+        static int s_lateSampled386 = 0, s_lateTicks386 = 0;
         static unsigned s_entries379 = 0;
         static char s_prevMap379[64] = "?";
         static char s_lastMap379[64] = "?";
@@ -1185,6 +1186,7 @@ extern "C" void IOS_FpsLogTick(void) {
             snprintf(s_prevMap379, sizeof(s_prevMap379), "%s", s_lastMap379);
             s_briefingSeen379 = 0; s_entrySampled379 = 0; s_closeSampled379 = 0;
             s_steadySampled380 = 0; s_steadyTicks380 = 0;
+            s_lateSampled386 = 0; s_lateTicks386 = 0;
         }
         if (fe379 && briefing245) s_briefingSeen379 = 1;
         const char *ev379 = nullptr;
@@ -1200,40 +1202,37 @@ extern "C" void IOS_FpsLogTick(void) {
                 ev379 = "steady380"; s_steadySampled380 = 1;
             }
         }
+        else if (fe379 && s_steadySampled380 && !s_lateSampled386 &&
+                 !briefing245 && conn201 == 10 && draws > 1000) {
+            if (++s_lateTicks386 >= 10) {
+                ev379 = "steady386late"; s_lateSampled386 = 1;
+            }
+        }
         if (ev379) {
             struct IOSMetalFrameSnapshot ms379 = {};
             IOS_MetalFrameSnapshot(&ms379);
             int ok379[3], band379[3], hot379[3]; unsigned fr379[3];
             for (int k379 = 0; k379 < 3; ++k379)
                 IOS_Red379Band(k379, &ok379[k379], &band379[k379], &hot379[k379], &fr379[k379]);
-            IOS_DiagNote("red385: event=%s entry=%u prevMap=%s map=%s stack=[%s] open=%d briefing=%d briefingSeen=%d showLoad=%d connstate=%d cineAudioAttached=%d cineAudioQueued=%u movieFlag=%d frame=%u draws=%u mainDraws=%u missileDraws=%u postfxDraws=%u missileTexProxyDraws=%u bb=%u off=%u hadBBPass=%u pendClear=%u snapFrame=%u snapDraws=%u redBandResolved=ok%d/band%d/hot%d/frame%u redBandPong=ok%d/band%d/hot%d/frame%u redBandPresented=ok%d/band%d/hot%d/frame%u catTotal=%u rtNullColor=%u rtFloatZ=%u rtFloatZMissile=%u rtShadowSun=%u rtShadowSpot=%u rtUI3D=%u rtResolved=%u rtFrame=%u rtSaved=%u rtComposite=%u rtUnknown=%u tech0=%u tech1=%u tech2=%u tech3=%u alphaTest=%u blendOn=%u zWrite=%u passGt0=%u dsScene=%u dsMissile=%u dsOther=%u dsNone=%u vpFull=%u vpSmall=%u vpUnset=%u rtWH=%u extracamShadow=%d smEnable=%d smSun=%d smSpot=%d cwTotal=%u cwTechDepth=%u cwTechUnlit=%u cwTechEmis=%u cwTechLit=%u cwTechLitAlpha=%u cwTechRemap=%u cwTechFade=%u cwTechOther=%u cwBlendOn=%u cwBlendAdd=%u cwBlendAlpha=%u cwBlendOther=%u cwAlphaTest=%u cwPass0=%u cwPass1=%u cwPassGt1=%u cwPassNeg=%u cwMaskFull=%u cwMaskPartial=%u cwMaskRedNoGB=%u cwMaskNoRed=%u cwZWrite=%u cwZEnable=%u cwTex0=%u cwTexAny=%u cwBoundSlots=%u cwBound12=%u cwBound13=%u cwBound14=%u cwBound15=%u cwBoundMissile=%u cwBoundScene=%u cwBoundResolved=%u cwBoundSaved=%u cwBoundShadowSun=%u cwBoundShadowSpot=%u cwBoundFloatZ=%u cwBoundUi3dComp=%u cwAddEmis=%u cwAddLit=%u cwAlphaTestEmis=%u cwPassGt0=%u cwPartialBlend=%u cwTechOtherBlend=%u cwTex0NullBlend=%u cwBoundMissileBlend=%u cwScissor=%u filmUseTweaks=%d filmTweakEnable=%d filmLut=%.2f filmTweakLut=%d lightMap=%d colorMap=%d loggingOnly=1 fix=0 undo384=1 build=385",
-                ev379, s_entries379, s_prevMap379, mb, stack245, open245,
-                briefing245, s_briefingSeen379, showLoad245, conn201,
-                audAtt245, audQ245, movie245, curF, draws,
-                ms379.mainViewDraws, ms379.missileViewDraws,
-                ms379.postfxDraws, ms379.missileTexProxyDraws,
-                ms379.bb, ms379.off, ms379.hadBBPass, ms379.pendClear,
-                ms379.frame, ms379.draws,
-                ok379[0], band379[0], hot379[0], fr379[0],
-                ok379[1], band379[1], hot379[1], fr379[1],
-                ok379[2], band379[2], hot379[2], fr379[2],
-                ms379.red382[0], ms379.red382[1], ms379.red382[2], ms379.red382[3],
-                ms379.red382[4], ms379.red382[5], ms379.red382[6], ms379.red382[7],
-                ms379.red382[8], ms379.red382[9], ms379.red382[10], ms379.red382[11],
-                ms379.red382[12], ms379.red382[13], ms379.red382[14], ms379.red382[15],
-                ms379.red382[16], ms379.red382[17], ms379.red382[18], ms379.red382[19],
-                ms379.red382[20], ms379.red382[21], ms379.red382[22], ms379.red382[23],
-                ms379.red382[24], ms379.red382[25], ms379.red382[26], ms379.red382[27],
-                Dvar_FindVar("r_extracam_shadowmap_enable") && Dvar_GetBool("r_extracam_shadowmap_enable") ? 1 : 0,
-                Dvar_FindVar("sm_enable") && Dvar_GetBool("sm_enable") ? 1 : 0,
-                Dvar_FindVar("sm_sunEnable") && Dvar_GetBool("sm_sunEnable") ? 1 : 0,
-                Dvar_FindVar("sm_spotEnable") && Dvar_GetBool("sm_spotEnable") ? 1 : 0,
+            // red386: 385 line truncated at cwBlendOther (1024 cap), so
+            // split into three short lines; late steady sample added.
+            IOS_DiagNote("red386a: event=%s entry=%u prevMap=%s stack=[%s] connstate=%d frame=%u draws=%u mainDraws=%u missileDraws=%u bb=%u off=%u redResolved=ok%d/band%d/hot%d redPong=ok%d/band%d/hot%d redPresented=ok%d/band%d/hot%d shadowCat=%u shadowSun=%u shadowSpot=%u extracamShadow=%d loggingOnly=1 fix=0 build=386",
+                ev379, s_entries379, s_prevMap379, stack245, conn201, curF, draws,
+                ms379.mainViewDraws, ms379.missileViewDraws, ms379.bb, ms379.off,
+                ok379[0], band379[0], hot379[0], ok379[1], band379[1], hot379[1],
+                ok379[2], band379[2], hot379[2],
+                ms379.red382[0], ms379.red382[4], ms379.red382[5],
+                Dvar_FindVar("r_extracam_shadowmap_enable") && Dvar_GetBool("r_extracam_shadowmap_enable") ? 1 : 0);
+            IOS_DiagNote("red386b: event=%s entry=%u cwTotal=%u cwTechDepth=%u cwTechUnlit=%u cwTechEmis=%u cwTechLit=%u cwTechLitAlpha=%u cwTechRemap=%u cwTechFade=%u cwTechOther=%u cwBlendOn=%u cwBlendAdd=%u cwBlendAlpha=%u cwBlendOther=%u cwAlphaTest=%u cwPass0=%u cwPass1=%u cwPassGt1=%u cwPassNeg=%u cwMaskFull=%u cwMaskPartial=%u cwMaskRedNoGB=%u cwMaskNoRed=%u cwZWrite=%u cwZEnable=%u loggingOnly=1 fix=0 build=386",
+                ev379, s_entries379,
                 ms379.red385[0], ms379.red385[1], ms379.red385[2], ms379.red385[3],
                 ms379.red385[4], ms379.red385[5], ms379.red385[6], ms379.red385[7],
                 ms379.red385[8], ms379.red385[9], ms379.red385[10], ms379.red385[11],
                 ms379.red385[12], ms379.red385[13], ms379.red385[14], ms379.red385[15],
                 ms379.red385[16], ms379.red385[17], ms379.red385[18], ms379.red385[19],
-                ms379.red385[20], ms379.red385[21], ms379.red385[22], ms379.red385[23],
+                ms379.red385[20], ms379.red385[21], ms379.red385[22], ms379.red385[23]);
+            IOS_DiagNote("red386c: event=%s entry=%u cwTex0=%u cwTexAny=%u cwBoundSlots=%u cwBound12=%u cwBound13=%u cwBound14=%u cwBound15=%u cwBoundMissile=%u cwBoundScene=%u cwBoundResolved=%u cwBoundSaved=%u cwBoundShadowSun=%u cwBoundShadowSpot=%u cwBoundFloatZ=%u cwBoundUi3dComp=%u cwAddEmis=%u cwAddLit=%u cwAlphaTestEmis=%u cwPassGt0=%u cwPartialBlend=%u cwTechOtherBlend=%u cwTex0NullBlend=%u cwBoundMissileBlend=%u cwScissor=%u filmUseTweaks=%d filmTweakEnable=%d filmLut=%.2f filmTweakLut=%d lightMap=%d colorMap=%d loggingOnly=1 fix=0 build=386",
+                ev379, s_entries379,
                 ms379.red385[24], ms379.red385[25], ms379.red385[26], ms379.red385[27],
                 ms379.red385[28], ms379.red385[29], ms379.red385[30], ms379.red385[31],
                 ms379.red385[32], ms379.red385[33], ms379.red385[34], ms379.red385[35],
@@ -1363,7 +1362,7 @@ extern "C" void IOS_FpsLogTick(void) {
         IOS_Verdict(372, "log359", "FAIL", "undone360=1 hamza359CubaBlackFps0_2p5Crash77sJetsam2086Avail11AstcSyncEncodeStreamStallSavedMBGarbageOverflowSystems12Only build=360");
         IOS_Verdict(373, "astc360", "ARMED", "threshold262144Cat3Embedded inlineOnlyCacheHitOrMenuLoading gameplayMissRgbaNowBgQueueUtilityCap96Jobs24MBDropsDedupCounted savedBytesFixNoUnderflow guardHud358Save350Cc345Duo342FovMonkeyPinpointConvertUse354LightAimPaceZombie261=1 mem347Absent=1 camp358EvictAbsent=1 quality0 build=360");
         IOS_Verdict(374, "log360", "ARMED", "problem100abc10s buildSessionMapModeContext memTexBuckets fpsLagWorstThermal astcQueue hudSaveUse memwarnFreeload whiteFlashGlitch pipeMidgame draws guard359 census perSystemVerdicts systems10=aAstcQueue bInlineVsBgMs cRgbaFallback dProbeHitMiss eWorstFrame fMidgamePipeMiss gTexBuckets hMemwarnFreeload iHudSaveVerdict jCensusGuard storedCountersOnlyNoExprEval build=360");
-        IOS_Verdict(385, "red385", "ARMED", "loggingOnly=1 fix=0 undo384Exact=1 base360PlusRed383=1 hamza384RedStill43FpsCuba60Clean=1 fix384EngagedExtracam0Shadow0Draws1921Missile947RedResolved184Presented91MissileMean293_189_186VsFirst159_151_147=1 missileColourWriteTechBlendAlphaPassMaskBoundTexFilmLight storedOnly=1 noCensusNamesExprBehaviour=1 portraitStartNextProblemOnlyOrientationUntouched=1 guardBlackSensitivityHud358Save350Cc345Duo342Use354CubaLight60=1 build=385");
+        IOS_Verdict(386, "red386", "ARMED", "loggingOnly=1 fix=0 base360PlusRed385=1 hamza385RedStill40FpsPortraitSplash11LandscapeAfterScreenshot=1 cw554To562Emis147To151Lit407To411Blend171To175RedHot106_92Shadow301=1 splitLinesNoTruncationLateSteady10Ticks storedOnly=1 portraitNextOnlyOrientationUntouched=1 guardBlackSensitivityHud358Save350Cc345Duo342Use354CubaLight60=1 build=386");
         IOS_Verdict(366, "log357", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campEligible d=campExclProtected e=campSleeps f=campPaceMs g=campSmall h=campFlush i=maxFp j=minAvail hud357Line summaryCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=357");
         IOS_Verdict(362, "camp356old", "ARMED", "undoCamp355CategoryPrefixExclusionExact=1 paceBothPendingFileAndLoadTextureByPressureAloneFp1500Avail500=1 eligibilityOnlyProtectedMenuHudLoadscreenPreviewSubstringNeverPacedFreed=1 pacedExclProtectedNoNameSleepsPaceMsSmallPacedMBMaxFpMinAvailLastNames=1 neverSkipQualityCut0=1 mem347Absent=1 build=356");
         IOS_Verdict(363, "log356", "ARMED", "systems=10 a=campPacedFile b=campPacedLoad c=campExclProtected d=campExclNoName e=campSleeps f=campPaceMs g=campSmall h=campPacedMB i=maxFp j=minAvail lastPacedExclNamesHud356Line summary10sCheap=1 guardSave350Cc345Lag345Duo342Sdk27Fov343Monkey343Pinpoint339Convert336LockCine337Use354LightAimPace327Zombie261=1 mem347Absent=1 build=356");
