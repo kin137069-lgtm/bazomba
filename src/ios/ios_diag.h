@@ -143,6 +143,7 @@ struct IOSMetalFrameSnapshot {
     unsigned int mainViewDraws, missileViewDraws, postfxDraws;
     unsigned int missileTexProxyDraws;
     unsigned int red382[28]; // missile-view offscreen categories
+    unsigned int red385[48]; // missile colour-write categories
     unsigned int savedOk, savedFrame;
     float savedMean[3];
     float savedMax;
