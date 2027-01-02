@@ -2912,6 +2912,43 @@ static UITouch *s_runFallbackTouch = nil;
 - (BOOL)prefersStatusBarHidden { return YES; }
 @end
 
+//342 minimal scene lifecycle only (SDK27): prior scene FAIL/no-effect undone
+//exact (store/wait/r_mode/layout hooks removed); manifest+delegate attach
+//existing window, log342 geometry discriminator, no behaviour else.
+static void BO1Log342Geom(const char *why, UIWindowScene *ws, UIWindow *win) {
+    CGRect sb=[UIScreen mainScreen].bounds, nb=[UIScreen mainScreen].nativeBounds;
+    CGRect sc=ws?ws.coordinateSpace.bounds:CGRectZero;
+    CGRect wf=win?win.frame:CGRectZero; UIEdgeInsets sa=win?win.safeAreaInsets:UIEdgeInsetsZero;
+    UITraitCollection *tr=win?win.traitCollection:nil;
+    int compat=((int)MAX(sc.size.width,sc.size.height)==667&&(int)MIN(sc.size.width,sc.size.height)==375)?1:0;
+    printf("log342: %s scenes=%lu scene=%.0fx%.0f win=%.0fx%.0f screen=%.0fx%.0f native=%.0fx%.0f scale=%.2f safe=%.0f,%.0f,%.0f,%.0f idiom=%ld hSize=%ld vSize=%ld orient=%ld compat667x375=%d build=342\n",
+      why,(unsigned long)[UIApplication sharedApplication].connectedScenes.count,
+      sc.size.width,sc.size.height,wf.size.width,wf.size.height,sb.size.width,sb.size.height,
+      nb.size.width,nb.size.height,ws?(double)ws.screen.scale:0,sa.top,sa.left,sa.bottom,sa.right,
+      tr?(long)tr.userInterfaceIdiom:-1L,tr?(long)tr.horizontalSizeClass:-1L,tr?(long)tr.verticalSizeClass:-1L,
+      ws?(long)ws.interfaceOrientation:-1L,compat);
+    fflush(stdout);
+    IOS_DiagNote("log342: %s scene=%.0fx%.0f win=%.0fx%.0f screen=%.0fx%.0f native=%.0fx%.0f compat667x375=%d build=342",
+      why,sc.size.width,sc.size.height,wf.size.width,wf.size.height,sb.size.width,sb.size.height,nb.size.width,nb.size.height,compat);
+}
+@interface BO1SceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property (strong, nonatomic) UIWindow *window;
+@end
+@implementation BO1SceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    (void)session; (void)options;
+    if (![scene isKindOfClass:[UIWindowScene class]]) return;
+    UIWindowScene *ws=(UIWindowScene*)scene;
+    id appDel=[UIApplication sharedApplication].delegate; UIWindow *win=nil;
+    if ([appDel respondsToSelector:@selector(window)]) win=[appDel window];
+    if (win) { if (win.windowScene!=ws) win.windowScene=ws; win.frame=ws.coordinateSpace.bounds; self.window=win; [win makeKeyAndVisible]; }
+    BO1Log342Geom("connect",ws,win);
+}
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+    if ([scene isKindOfClass:[UIWindowScene class]]) BO1Log342Geom("active",(UIWindowScene*)scene,self.window);
+}
+@end
+
 // fix-10: show the gameplay controls (FIRE + A) only when playing,
 // hide them in menus and pause. The user ordered: "make the playing
 // controls appear just when the playing start and disappear or change
@@ -4602,6 +4639,12 @@ static void BO1UpdateHideButton(void) {
                               : next == 3 ? @"RES: Sharp2 *"
                               : @"RES: Native")
                      forState:UIControlStateNormal];
+}
+- (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession options:(UISceneConnectionOptions *)options {
+    (void)application; (void)options;
+    UISceneConfiguration *cfg = [[UISceneConfiguration alloc] initWithName:@"Default Configuration" sessionRole:connectingSceneSession.role];
+    cfg.delegateClass = [BO1SceneDelegate class];
+    return cfg;
 }
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     IOS_Crumb200(30, 2); /*launchlog200 didFinishLaunching*/
