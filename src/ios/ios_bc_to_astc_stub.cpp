@@ -66,7 +66,10 @@ struct Pack363{
   unsigned iwiBc=0,iwiAstc=0,iwiOther=0,iwiBad=0,iwiTranscoded=0;
   unsigned embBc=0,embAstc=0,embTranscoded=0,embBad=0;
   unsigned junkDeleted=0,untouched=0; //364 pack junk/untouched counts
+  unsigned filesTotal=0,filesScanned=0,entriesTotal=0,entriesChecked=0;
+  unsigned embTotal=0,embChecked=0,unscanned=0,markerTrustedFiles=0; //364 every-byte
   unsigned long long bcMB=0,astcMB=0,elapsedSec=0,junkKB=0;
+  unsigned long long bytesTotal=0,bytesScanned=0,bytesVerified=0,markerTrustedBytes=0;
   int ran=0;
 } g_pack;
 long long nowMs(){return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -238,9 +241,21 @@ bool entryData(const std::vector<uint8_t>&d,const ZipEntry&e,std::vector<uint8_t
 int rewriteIwd(const std::string&path,unsigned fileIdx,unsigned fileTotal,
                long long t0,const char*phase){
   std::vector<uint8_t> d;
-  if(!readAll(path,d))return -1;
+  if(!readAll(path,d)){g_pack.unscanned++;IOS_DiagNote("pack364 unscanned file=%s reason=readFail build=364",baseName(path).c_str());return -1;}
   std::vector<ZipEntry> entries;
-  if(!parseZip(d,entries))return -1;
+  if(!parseZip(d,entries)){g_pack.unscanned++;IOS_DiagNote("pack364 unscanned file=%s reason=zipParseFail build=364",baseName(path).c_str());return -1;}
+  g_pack.filesScanned++; g_pack.bytesScanned+=d.size();
+  g_pack.entriesTotal+=(unsigned)entries.size();
+  //364 every-byte: decompress+CRC every entry, not only .iwi.
+  for(auto&e:entries){
+    std::vector<uint8_t> plain;
+    if(!entryData(d,e,plain)||crc32(crc32(0,nullptr,0),plain.data(),(uInt)plain.size())!=e.crc){
+      g_pack.unscanned++;
+      IOS_DiagNote("pack364 unscanned file=%s entry=%s reason=entryReadOrCrcFail build=364",baseName(path).c_str(),e.name.c_str());
+      return -1;
+    }
+    g_pack.entriesChecked++; g_pack.bytesVerified+=plain.size();
+  }
   struct Job{ size_t idx; std::vector<uint8_t> plain; std::vector<uint8_t> astc; int rc=0; };
   std::unordered_map<size_t,std::vector<uint8_t>> replaced; // idx -> new plain
   unsigned bcHere=0;
@@ -377,7 +392,7 @@ int rewriteIwd(const std::string&path,unsigned fileIdx,unsigned fileTotal,
 // metadata offset >= insertion point in that block.
 int rewriteKbz(const std::string&path){
   std::vector<uint8_t> raw;
-  if(!readAll(path,raw))return -1;
+  if(!readAll(path,raw)){g_pack.unscanned++;IOS_DiagNote("pack364 unscanned file=%s reason=readFail build=364",baseName(path).c_str());return -1;}
   std::vector<uint8_t> d;
   if(raw.size()>=12&&memcmp(raw.data(),"KBZZ",4)==0){
     uint64_t unc=0; for(int i=0;i<8;i++)unc|=uint64_t(raw[4+i])<<(8*i);
@@ -387,7 +402,8 @@ int rewriteKbz(const std::string&path){
     if(ZSTD_isError(got)||got!=d.size())return -1;
   }else d=raw;
   raw.clear(); raw.shrink_to_fit();
-  if(d.size()<20||memcmp(d.data(),"KBZ1",4)!=0)return -1;
+  if(d.size()<20||memcmp(d.data(),"KBZ1",4)!=0){g_pack.unscanned++;IOS_DiagNote("pack364 unscanned file=%s reason=kbzMagicFail build=364",baseName(path).c_str());return -1;}
+  g_pack.filesScanned++; {long long fsz=0;statFile(path,&fsz,nullptr);g_pack.bytesScanned+=(unsigned long long)(fsz>0?fsz:0);} g_pack.bytesVerified+=d.size();
   uint32_t ver=rd32(&d[4]),nblk=rd32(&d[8]);
   if(ver<1||ver>3||nblk<1||nblk>16)return -1;
   size_t hdrSize=20+4*(size_t)nblk;
@@ -425,11 +441,13 @@ int rewriteKbz(const std::string&path){
     uint32_t type=rd32(e); uint8_t ab=e[4]; uint32_t ao=rd32(e+5);
     if(ab>=nblk||ao>=sizes[ab])return -1;
     if(type!=8)continue;
+    g_pack.embTotal++;
     auto it=relocBySrc.find((uint64_t(ab)<<32)|ao);
     if(it==relocBySrc.end())continue;
     uint8_t tb=it->second.first; uint32_t to=it->second.second;
     if(tb==1||blockOff[tb]==SIZE_MAX)continue;
-    if(!seenDef.insert((uint64_t(tb)<<32)|to).second)continue;
+    if(!seenDef.insert((uint64_t(tb)<<32)|to).second){g_pack.embChecked++;continue;}
+    g_pack.embChecked++;
     if(to+12>sizes[tb])return -1;
     const uint8_t*img=d.data()+blockOff[ab]+ao;
     if(ao+28>sizes[ab])continue;
@@ -561,7 +579,9 @@ int rewriteKbz(const std::string&path){
 }
 int rewriteLooseIwi(const std::string&path){
   std::vector<uint8_t> d;
-  if(!readAll(path,d))return -1;
+  if(!readAll(path,d)){g_pack.unscanned++;IOS_DiagNote("pack364 unscanned file=%s reason=readFail build=364",baseName(path).c_str());return -1;}
+  g_pack.filesScanned++; g_pack.bytesScanned+=d.size(); g_pack.bytesVerified+=d.size();
+  g_pack.entriesTotal++; g_pack.entriesChecked++;
   std::vector<uint8_t> out;
   int rc=transcodeIwi(d.data(),d.size(),out);
   if(rc==0){
@@ -667,6 +687,10 @@ extern "C" int IOS_Astc363IfNeeded(void){
     std::string imgDir=findChild(mainDir,"images");
     if(!imgDir.empty())loose=listSuffix(imgDir,".iwi");
   }
+  g_pack.filesTotal=(unsigned)(iwds.size()+kbzs.size()+loose.size());
+  for(auto&f:iwds){long long s=0;statFile(f,&s,nullptr);g_pack.bytesTotal+=(unsigned long long)(s>0?s:0);}
+  for(auto&f:kbzs){long long s=0;statFile(f,&s,nullptr);g_pack.bytesTotal+=(unsigned long long)(s>0?s:0);}
+  for(auto&f:loose){long long s=0;statFile(f,&s,nullptr);g_pack.bytesTotal+=(unsigned long long)(s>0?s:0);}
   g_pack.iwdFiles=(unsigned)iwds.size();
   g_pack.kbzFiles=(unsigned)kbzs.size();
   g_pack.looseFiles=(unsigned)loose.size();
@@ -691,7 +715,7 @@ extern "C" int IOS_Astc363IfNeeded(void){
   };
   for(auto&path:iwds){
     std::string key=markerKey(gameDir,path);
-    if(marker.count(key)){g_pack.iwdSkipMarker++;doneFiles++;continue;}
+    if(marker.count(key)){g_pack.iwdSkipMarker++;g_pack.markerTrustedFiles++;{long long s=0;statFile(path,&s,nullptr);g_pack.markerTrustedBytes+=(unsigned long long)(s>0?s:0);IOS_DiagNote("pack364 markerTrusted file=%s bytes=%lld notReadThisLaunch=1 build=364",baseName(path).c_str(),s);}doneFiles++;continue;}
     progress(path);
     int rc=rewriteIwd(path,doneFiles,total,t0,"ASTC iwd");
     if(rc==1)g_pack.iwdRewritten++; else if(rc<0)g_pack.iwdFail++;
@@ -703,7 +727,7 @@ extern "C" int IOS_Astc363IfNeeded(void){
   }
   for(auto&path:kbzs){
     std::string key=markerKey(gameDir,path);
-    if(marker.count(key)){g_pack.kbzSkipMarker++;doneFiles++;continue;}
+    if(marker.count(key)){g_pack.kbzSkipMarker++;g_pack.markerTrustedFiles++;{long long s=0;statFile(path,&s,nullptr);g_pack.markerTrustedBytes+=(unsigned long long)(s>0?s:0);IOS_DiagNote("pack364 markerTrusted file=%s bytes=%lld notReadThisLaunch=1 build=364",baseName(path).c_str(),s);}doneFiles++;continue;}
     progress(path);
     int rc=rewriteKbz(path);
     if(rc==1)g_pack.kbzRewritten++; else if(rc<0)g_pack.kbzFail++;
@@ -715,7 +739,7 @@ extern "C" int IOS_Astc363IfNeeded(void){
   }
   for(auto&path:loose){
     std::string key=markerKey(gameDir,path);
-    if(marker.count(key)){doneFiles++;continue;}
+    if(marker.count(key)){g_pack.markerTrustedFiles++;{long long s=0;statFile(path,&s,nullptr);g_pack.markerTrustedBytes+=(unsigned long long)(s>0?s:0);IOS_DiagNote("pack364 markerTrusted file=%s bytes=%lld notReadThisLaunch=1 build=364",baseName(path).c_str(),s);}doneFiles++;continue;}
     int rc=rewriteLooseIwi(path);
     if(rc==1)g_pack.looseRewritten++; else if(rc<0)g_pack.looseFail++;
     if(rc>=0)appendMarker(gameDir,markerKey(gameDir,path));
@@ -735,6 +759,11 @@ extern "C" int IOS_Astc363IfNeeded(void){
     g_pack.embBc,g_pack.embAstc,g_pack.embBad,g_pack.embTranscoded,
     g_pack.bcMB,g_pack.astcMB,(unsigned long long)(g_encPx.load()/1000000),
     (unsigned long long)g_encFail.load(),g_pack.elapsedSec);
+  IOS_DiagNote("log364 packVerify: filesTotal=%u filesScanned=%u bytesTotal=%llu bytesScanned=%llu bytesVerifiedThisLaunch=%llu markerTrustedFiles=%u markerTrustedBytes=%llu entriesTotal=%u entriesChecked=%u embTotal=%u embChecked=%u unscanned=%u everyByteThisLaunch=%d build=364",
+    g_pack.filesTotal,g_pack.filesScanned,g_pack.bytesTotal,g_pack.bytesScanned,g_pack.bytesVerified,
+    g_pack.markerTrustedFiles,g_pack.markerTrustedBytes,g_pack.entriesTotal,g_pack.entriesChecked,
+    g_pack.embTotal,g_pack.embChecked,g_pack.unscanned,
+    (g_pack.filesScanned==g_pack.filesTotal&&g_pack.unscanned==0&&g_pack.markerTrustedFiles==0)?1:0);
   IOS_DiagNote("log364 packJunk: junkDeleted=%u junkKB=%llu skipMarker=%u skipValidAstc=%u untouched=%u markerTrust=sizeMtimeOnlySameSizeMtimeSwapWouldSkip=1 savesPlayersUntouched=1 build=364",
     g_pack.junkDeleted,g_pack.junkKB,g_pack.iwdSkipMarker+g_pack.kbzSkipMarker,
     g_pack.iwiAstc+g_pack.embAstc,g_pack.untouched);
@@ -771,9 +800,12 @@ extern "C" void Pack363Counts(unsigned*o,unsigned long long*m){
   o[18]=g_pack.iwdSkipMarker;o[19]=g_pack.kbzSkipMarker;
   o[20]=g_pack.looseRewritten;o[21]=(unsigned)g_pack.ran;
   o[22]=g_pack.junkDeleted;o[23]=g_pack.iwiAstc+g_pack.embAstc;o[24]=g_pack.untouched; //364
+  o[25]=g_pack.filesTotal;o[26]=g_pack.filesScanned;o[27]=g_pack.entriesTotal;o[28]=g_pack.entriesChecked;
+  o[29]=g_pack.embTotal;o[30]=g_pack.embChecked;o[31]=g_pack.unscanned;o[32]=g_pack.markerTrustedFiles;
   m[0]=g_pack.bcMB;m[1]=g_pack.astcMB;m[2]=g_pack.elapsedSec;
   m[3]=g_upB[0].load()>>20;m[4]=g_upB[1].load()>>20;m[5]=g_upB[2].load()>>20;
   m[6]=g_encPx.load()/1000000;m[7]=g_encFail.load();m[8]=g_pack.junkKB/1024; //364 junkMB
+  m[9]=g_pack.bytesTotal>>20;m[10]=g_pack.bytesScanned>>20;m[11]=g_pack.bytesVerified>>20;m[12]=g_pack.markerTrustedBytes>>20;
 }
 // Convert-time encoder for tools/ffconv/convert.cpp (ff->kbz embeds
 // ASTC loadDefs, old way). NOT used at upload.
