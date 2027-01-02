@@ -1137,6 +1137,36 @@ menuDef_t *__cdecl Menus_FindByName(const UiContext *dc, const char *p)
     return 0;
 }
 
+//358 hud358: hud357 flag-apply FAIL undone358 (357 temple Continue
+//dyn=4 readded=0 already=1433, menuPaint+570 reachedItems frozen,
+//sinceRestore exp=570, firstExit reason=7 visibleExp false). Undo
+//flag-apply exactly (incl hud356 pending apply in Menu_Paint). Only
+//weaponinfo_zombie, only armed by zombie restore on same map, only
+//after every earlier Menu_IsVisible gate passed: false visibleExp is
+//treated visible, bypass counted, first bypasses log expression
+//filename/line/numRpn/RPN function names. Arm cleared on
+//disconnect/map-loading (cl_main_mp) so authored hiding elsewhere and
+//fresh loads are untouched. Stored counters only, no diag expr eval.
+static unsigned g_hud358[8]={0};static int g_hud358Armed=0;static char g_hud358Map[64]="";
+extern "C" void Hud358MarkRestore(void){g_hud358[0]++;g_hud358Armed=1;const char*m=Dvar_GetString("mapname");snprintf(g_hud358Map,sizeof(g_hud358Map),"%s",m?m:"");IOS_DiagNote("hud358: armed=1 map=%s restore=%u build=358",g_hud358Map,g_hud358[0]);}
+extern "C" void Hud358ClearArm(void){if(g_hud358Armed){g_hud358[3]++;IOS_DiagNote("hud358: armCleared=1 map=%s bypass=%u build=358",g_hud358Map,g_hud358[1]);}g_hud358Armed=0;g_hud358Map[0]=0;}
+static bool Hud358Bypass(menuDef_t*menu){
+  if(!g_hud358Armed) return false;
+  const char*m=Dvar_GetString("mapname");
+  if(!m||I_stricmp(m,g_hud358Map)){g_hud358[4]++;return false;}
+  g_hud358[1]++;
+  if(g_hud358[1]<=3){
+    char calls[384]="";size_t used=0;
+    for(int i=0;i<menu->visibleExp.numRpn&&used+40<sizeof(calls);i++){
+      const char*fn=Expression_NxRpnFunctionName(&menu->visibleExp.rpn[i]);
+      used+=snprintf(calls+used,sizeof(calls)-used," %d:%s",menu->visibleExp.rpn[i].type,fn?fn:"-");
+    }
+    IOS_DiagNote("hud358: bypass=%u expFile=%s expLine=%d numRpn=%d rpn=%s map=%s build=358",
+      g_hud358[1],menu->visibleExp.filename?menu->visibleExp.filename:"?",menu->visibleExp.line,menu->visibleExp.numRpn,calls,m);
+  }
+  return true;
+}
+extern "C" void Hud358Snapshot(char*buf,int n){if(!buf||n<128)return;snprintf(buf,n,"hud358: restore=%u armed=%d map=%s bypass=%u expFalseUnarmed=%u armCleared=%u mapMismatch=%u storedOnlyNoExtraEval=1 build=358",g_hud358[0],g_hud358Armed,g_hud358Map,g_hud358[1],g_hud358[2],g_hud358[3],g_hud358[4]);}
 void __cdecl Menus_HideByName(const UiContext *dc, const char *menuName)
 {
     menuDef_t *menu; // [esp+0h] [ebp-4h]
@@ -9602,6 +9632,7 @@ LABEL_18:
 
     if ( !menu->visibleExp.filename || IsExpressionTrue(localClientNum, &dummyDef, &menu->visibleExp) )
         return 1;
+    if (menu->window.name && !I_stricmp(menu->window.name, "weaponinfo_zombie")) { if (Hud358Bypass(menu)) return 1; g_hud358[2]++; }
 #ifdef KISAK_NX
     s_nxMenuHiddenWhy = "its 'visible when' expression is false";
 #endif

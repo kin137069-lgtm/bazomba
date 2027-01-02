@@ -3,6 +3,7 @@
 // Build 206 items101-102: in-phone MP ff->kbz conversion + MP shader
 // prebuild, called from CL_startMultiplayer_f.
 extern "C" int IOS_MpConvertIfNeeded(void);
+extern "C" void Hud358ClearArm(void); //358
 extern "C" void Metal_PrewarmMpZones(void);
 #endif
 #include "cl_main_mp.h"
@@ -1435,6 +1436,7 @@ void __cdecl CL_MapLoading_StartCinematic(const char *mapName, float volume)
 
 void __cdecl CL_MapLoading(const char *mapname)
 {
+    Hud358ClearArm(); //358 fresh load unarmed until restoreApplied
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
     CL_SplitScreenMapLoading(mapname);
     CL_SplitGuestBeginMap();
@@ -1667,6 +1669,7 @@ void __cdecl CL_UploadStatsForController(int localControllerIndex)
 
 void __cdecl CL_Disconnect(unsigned int localClientNum, bool deactivateClient)
 {
+    Hud358ClearArm(); //358 authored HUD hiding restored off-restore
 #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
     if (localClientNum == 0)
         CL_SplitGuestRemove(true);
