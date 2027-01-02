@@ -78,6 +78,7 @@ extern "C" void Metal_Fix318Counts(unsigned*,unsigned*,unsigned*);
 extern "C" unsigned Metal_Nc262Gated(void); // fix321 log
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Hud358Snapshot(char*,int); //358
+extern "C" void Death369Counts(unsigned*); //369
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
 extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
@@ -1713,7 +1714,7 @@ void IOS_DiagTick(void) {
             (unsigned long long)footprintMB, grewMB,
             (unsigned long long)internalCompressedMB, cmprGrewMB,
             texMB, (unsigned long long)metalMB, (unsigned long long)availMB);
-        { char hb358[512]; Hud358Snapshot(hb358,(int)sizeof(hb358)); IOS_DiagNote("%s",hb358); }
+        { char hb358[512]; Hud358Snapshot(hb358,(int)sizeof(hb358)); IOS_DiagNote("%s",hb358); unsigned d369[4]={0}; Death369Counts(d369); IOS_DiagNote("death369: zombieRestart=%u campaignCheckpoint=%u campaignFallback=%u lastZombie=%u build=390",d369[0],d369[1],d369[2],d369[3]); }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
         // jetsam risk, so neither file alone has to tell the story.

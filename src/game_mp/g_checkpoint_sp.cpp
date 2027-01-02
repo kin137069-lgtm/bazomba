@@ -108,6 +108,10 @@ bool ZombieSaveAllowed214(){return !zombiemode->current.enabled||(zombieSaveProb
 // Build 214 final spec: ONE zombie save slot on disk (overwrite),
 // Save and Quit in pause, Continue under Solo in Zombies menu.
 bool zombieContinuePending=false; char zombieContinueMap[64]={};
+//369 death369 counters (390: cont362 logging excluded)
+unsigned g_death369[4]={0};
+extern "C" void Death369Note(unsigned i){if(i<3)g_death369[i]++; g_death369[3]=(i==0);}
+extern "C" void Death369Counts(unsigned*o){for(int i=0;i<4;i++)o[i]=g_death369[i];}
 bool zombieRestore259=false; // zombie259: restore attempt from Continue
 // Build257 zombie258 (256 undone): continue image must survive G_CheckpointInit_SP
 // (214 set committedImage then `map` cleared it); save-quit must not
