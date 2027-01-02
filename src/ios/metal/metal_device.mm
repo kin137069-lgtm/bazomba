@@ -3483,7 +3483,7 @@ extern "C" double Metal_PresentStale195(void){
     double t=s_lastPresented195.load(std::memory_order_acquire);
     return t>0 ? CFAbsoluteTimeGetCurrent()-t : 0;
 }
-//366 menu lag rebase (390 item16 only; cc345 lifecycle/becomeActive
+//366 menu lag rebase (390 item16 only; lifecycle/becomeActive
 //rebase excluded): cumulative dropped presents inflate commits-presented
 //forever; baseline rebase only from menu pace path when lag>8.
 static std::atomic<unsigned> s_lagBase366{0};
@@ -5765,6 +5765,11 @@ extern "C" void Metal_Flight267Counts(unsigned *spikes, unsigned *dumps,
     if (suppressed)
         *suppressed = s_flightSuppressed267.load(std::memory_order_relaxed);
 }
+//371 fps371 cheap ring: every presented interval ms stored 1024 ring,
+//histogram buckets, summary only 10s. No per-ms printing, no behaviour.
+static std::atomic<unsigned> s_fps371[16]{}; //n,sumMs,maxMs,lastMs,le8,le17,le25,le33,le50,le100,le250,gt250,ringHead,ringFull,minMs,spike50
+static unsigned short s_fps371Ring[1024]={0};
+extern "C" void Metal_Fps371Counts(unsigned*o){for(int i=0;i<16;i++)o[i]=s_fps371[i].load(std::memory_order_relaxed);}
 extern "C" void IOS_Input271Presented(void); // build 271 logging only
 void Metal_NoteFramePresented(void)
 {
@@ -5785,6 +5790,16 @@ void Metal_NoteFramePresented(void)
                     s_lastSerUs245 = 0, s_lastAddUs245 = 0;
     static unsigned s_lastMid245 = 0, s_lastPass245 = 0, s_lastBlit245 = 0;
     double intervalMs = s_lastPres203 ? (now203 - s_lastPres203) * 1000.0 : 0;
+    if(intervalMs>0){ unsigned ms371=intervalMs>65535?65535:(unsigned)(intervalMs+0.5);
+      unsigned h371=s_fps371[12].fetch_add(1,std::memory_order_relaxed); s_fps371Ring[h371&1023]=(unsigned short)ms371;
+      if(h371>=1024)s_fps371[13].store(1,std::memory_order_relaxed);
+      s_fps371[0].fetch_add(1,std::memory_order_relaxed); s_fps371[1].fetch_add(ms371,std::memory_order_relaxed);
+      s_fps371[3].store(ms371,std::memory_order_relaxed);
+      unsigned mx371=s_fps371[2].load(std::memory_order_relaxed); if(ms371>mx371)s_fps371[2].store(ms371,std::memory_order_relaxed);
+      unsigned mn371=s_fps371[14].load(std::memory_order_relaxed); if(!mn371||ms371<mn371)s_fps371[14].store(ms371,std::memory_order_relaxed);
+      int b371=ms371<=8?4:ms371<=17?5:ms371<=25?6:ms371<=33?7:ms371<=50?8:ms371<=100?9:ms371<=250?10:11;
+      s_fps371[b371].fetch_add(1,std::memory_order_relaxed);
+      if(ms371>50)s_fps371[15].fetch_add(1,std::memory_order_relaxed); }
     unsigned q203 = s_pipeAsyncQ202.load(std::memory_order_relaxed);
     unsigned comp203 = s_compiledOnUse.load(std::memory_order_relaxed);
     uint64_t buildUs203 = g_logPipeBuildUs.load(std::memory_order_relaxed);

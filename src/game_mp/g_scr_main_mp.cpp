@@ -20994,7 +20994,7 @@ static void GScr_ContinueAfterDeath_SP()
     //script death-continue loaded it again instead of round1. Zombies
     //death always fast_restart (stock no-checkpoint path); campaign
     //checkpoint reload unchanged. Save file on disk untouched, so a
-    //later explicit Continue still works; hud358/save350 guarded.
+    //later explicit Continue still works; hud358 guarded.
     if (zombiemode && zombiemode->current.enabled) {
         Death369Note(0);
         Com_Printf(15, "verdict: item=396 name=death369 result=ARMED evidence=zombieDeathContinue fastRestartRound1=1 checkpointReload=0 saveDiskKept=1 build=369\n");

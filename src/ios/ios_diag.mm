@@ -79,6 +79,7 @@ extern "C" unsigned Metal_Nc262Gated(void); // fix321 log
 extern "C" int IOS_GetLocalClientConnectionState(int);
 extern "C" void Hud358Snapshot(char*,int); //358
 extern "C" void Death369Counts(unsigned*); //369
+extern "C" void Metal_Fps371Counts(unsigned*); //371
 extern "C" void Metal_CineDraw245(unsigned*, double*);
 extern "C" void IOS_CineAudio245(int*, unsigned*, double*, unsigned*, unsigned*);
 extern "C" void IOS_BlackTransMenuSnapshot(char*,int,int*,int*,int*,int*,int*,int*,unsigned int*,unsigned int*);
@@ -1714,6 +1715,7 @@ void IOS_DiagTick(void) {
             (unsigned long long)footprintMB, grewMB,
             (unsigned long long)internalCompressedMB, cmprGrewMB,
             texMB, (unsigned long long)metalMB, (unsigned long long)availMB);
+        { unsigned f371[16]={0}; Metal_Fps371Counts(f371); IOS_DiagNote("fps371: n=%u avgMs=%.2f maxMs=%u lastMs=%u minMs=%u histLe8=%u le17=%u le25=%u le33=%u le50=%u le100=%u le250=%u gt250=%u spike50=%u build=390",f371[0],f371[0]?(double)f371[1]/f371[0]:0,f371[2],f371[3],f371[14],f371[4],f371[5],f371[6],f371[7],f371[8],f371[9],f371[10],f371[11],f371[15]); }
         { char hb358[512]; Hud358Snapshot(hb358,(int)sizeof(hb358)); IOS_DiagNote("%s",hb358); unsigned d369[4]={0}; Death369Counts(d369); IOS_DiagNote("death369: zombieRestart=%u campaignCheckpoint=%u campaignFallback=%u lastZombie=%u build=390",d369[0],d369[1],d369[2],d369[3]); }
         IOS_DiagMetalSum("metalsum"); // PROBES1 P8: breakdown beside ram:
         // Phase 2 (lifesum): one verdict line every 10 s — state +
