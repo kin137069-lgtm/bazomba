@@ -82,6 +82,7 @@ extern "C" void IOS_BgCounterInc(int);
 MetalSurface *Metal_BackbufferSurface(MetalDeviceState *state);
 extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
 extern "C" int IOS_AppInactive262(void); // nc262/nc265 (ios_main.mm)
+extern "C" int IOS_RenderGate389(void); //389
 id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state);
 void Metal_ConsumeFrameSlotForCommit(MetalDeviceState *state, id<MTLCommandBuffer> cb); // PHASE190
 bool Metal_TextureEnsureGPU(MetalTexture *tex);
@@ -573,7 +574,7 @@ HRESULT Metal_StretchRect(MetalDeviceState *state, kisak_d3d9::IDirect3DSurface9
     // SYS ERROR crash. Inactive is the same occluded state: extend
     // the exact no-op to IOS_AppInactive262. Active foreground
     // behaviour is byte-for-byte the old path.
-    if ((IOS_AppInBackground() || IOS_AppInactive262())
+    if ((IOS_AppInBackground() || IOS_AppInactive262() || IOS_RenderGate389())
         && (srcSurf == Metal_BackbufferSurface(state)
             || dstSurf == Metal_BackbufferSurface(state))) {
         static unsigned s_stretchBgSkipped = 0;
@@ -692,7 +693,7 @@ HRESULT Metal_GetRenderTargetData(MetalDeviceState *state, kisak_d3d9::IDirect3D
     // read back — succeed as a no-op instead of failing fatally.
     // Foreground behaviour unchanged. nc265: same extension to
     // resignActive-inactive as StretchRect above (nc262 gate).
-    if (srcSurf && (IOS_AppInBackground() || IOS_AppInactive262())
+    if (srcSurf && (IOS_AppInBackground() || IOS_AppInactive262() || IOS_RenderGate389())
         && srcSurf == Metal_BackbufferSurface(state)) {
         static unsigned s_grtdBgSkipped = 0;
         static double s_grtdBgLastLog = 0;

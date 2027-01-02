@@ -3787,9 +3787,9 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
     // semaphore signalled). Logged once per background episode.
     {
         static bool s_bgGateLogged = false;
-        if (IOS_AppInBackground() || IOS_AppInactive262()) { // nc262
+        if (IOS_AppInBackground() || IOS_AppInactive262() || IOS_RenderGate389()) { // nc262 + gate389
             Pres273Add(IOS_AppInBackground() ? 3 : 4); // build 273
-            if (IOS_AppInactive262() && !IOS_AppInBackground()) {
+            if ((IOS_AppInactive262() || IOS_RenderGate389()) && !IOS_AppInBackground()) {
                 s_nc262Gated.fetch_add(1, std::memory_order_acq_rel);
                 // nc262: pace dropped frames instead of the uncapped
                 // render seen foreground-inactive. fix320 (build319
@@ -3810,6 +3810,41 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
             return nil;
         }
         s_bgGateLogged = false;
+    }
+    //389 stall389 watchdog: active foreground, presents poisoned
+    // (Hamza388 stale forever, lag392, render40, Metal->1637 jetsam).
+    // If no presented handler for >=2s while present lag >=24, stop
+    // unpresented rendering: pace ensure to 250ms and return nil,
+    // one probe frame per 5s with fresh drawable to test recovery.
+    // First launch (never presented) and loading (lag small) exempt.
+    {
+        static bool s_stall389=false; static double s_stall389Probe=0;
+        static unsigned s_stall389Frames=0, s_stall389Episodes=0;
+        double stale389=Metal_PresentStale195();
+        unsigned lag389=Metal_PresentLag191();
+        if(s_stall389 && stale389<0.5){
+            s_stall389=false;
+            Metal_Log("stall389: recovered stale=%.2f lag=%u gatedFrames=%u episodes=%u build=389",stale389,lag389,s_stall389Frames,s_stall389Episodes);
+            IOS_Verdict(399,"stall389","PASS","presentRecovered=1 stale=%.2f lag=%u gatedFrames=%u episodes=%u build=389",stale389,lag389,s_stall389Frames,s_stall389Episodes);
+        }
+        if(stale389>=2.0 && lag389>=24){
+            double now389=CFAbsoluteTimeGetCurrent();
+            if(!s_stall389){
+                s_stall389=true; s_stall389Episodes++; s_stall389Probe=now389;
+                Metal_Log("stall389: episode=%u stale=%.2f lag=%u pacing250ms probe5s build=389",s_stall389Episodes,stale389,lag389);
+                IOS_Verdict(399,"stall389","ARMED","presentsPoisoned=1 stale=%.2f lag=%u pace250ms=1 probe5sFreshDrawable=1 episodes=%u fixClaimed=0 build=389",stale389,lag389,s_stall389Episodes);
+            }
+            if(now389-s_stall389Probe>=5.0){
+                s_stall389Probe=now389;
+                state->drawable=nil; //389 probe with fresh drawable
+                Metal_Log("stall389: probe frame stale=%.2f lag=%u gatedFrames=%u build=389",stale389,lag389,s_stall389Frames);
+            } else {
+                s_stall389Frames++;
+                struct timespec ts389{0,250000000};
+                nanosleep(&ts389,nullptr);
+                return nil;
+            }
+        }
     }
     // BGRETURN: foreground drawable invalidation is render-thread
     // owned now (atomic flag from WillEnterForeground), consumed

@@ -875,6 +875,8 @@ void Metal_GetPipelineCacheCounts(unsigned *hit, unsigned *miss,
 void Metal_SessionSummaryLog(const char *event);
 extern "C" int IOS_AppInBackground(void); // BGRETURN (ios_main.mm)
 extern "C" int IOS_AppInactive262(void); // nc262
+extern "C" int IOS_RenderGate389(void); //389 portrait/geometry render gate
+extern "C" void IOS_Gate389Counts(unsigned*out); //389 closes,opens,closed
 extern "C" unsigned Metal_Nc262Gated(void); // nc262
 extern "C" void IOS_MetalHWViewport(unsigned *x, unsigned *y,
                                     unsigned *w, unsigned *h);

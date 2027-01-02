@@ -87,6 +87,59 @@ extern "C" unsigned IOS_PoolPop(void *pool) {
 @interface BO1View : UIView
 @end
 static BO1View *s_gameView;
+//389 gate389: Hamza388 portrait return (scene375x812, layer1624x750)
+//presents0 render40 Metal346->1637 jetsam. 388 requested geometry
+//AFTER becomeActive opened nc262, so rendering resumed portrait.
+//Undo that timing: close render gate BEFORE lifecycle forwarding
+//whenever scene/view geometry is portrait or disagrees with the
+//landscape layer, request landscape, reopen only on confirmed
+//landscape geometry, invalidate cached drawable on every transition.
+static std::atomic<int> s_gate389{1}; //389 closed until first confirmed landscape
+static std::atomic<unsigned> s_gate389Closes{0}, s_gate389Opens{0};
+extern "C" unsigned Metal_RebasePresentLag345(void); //345 lag345
+extern "C" int IOS_RenderGate389(void){return s_gate389.load(std::memory_order_acquire);}
+extern "C" void IOS_Gate389Counts(unsigned*out){out[0]=s_gate389Closes.load(std::memory_order_acquire);out[1]=s_gate389Opens.load(std::memory_order_acquire);out[2]=(unsigned)s_gate389.load(std::memory_order_acquire);}
+static void BO1Gate389Set(int closed,const char*why,double w,double h){
+    int old=s_gate389.exchange(closed,std::memory_order_acq_rel);
+    if(old==closed) return;
+    if(closed) s_gate389Closes.fetch_add(1,std::memory_order_acq_rel);
+    else s_gate389Opens.fetch_add(1,std::memory_order_acq_rel);
+    Metal_InvalidateDrawable(); //389 fresh drawable after geometry change
+    unsigned lag=closed?0:Metal_RebasePresentLag345(); //389 stale lag cleared only on confirmed landscape resume
+    IOS_DiagNote("gate389: %s why=%s scene=%.0fx%.0f closes=%u opens=%u drawableInvalidated=1 lagRebased=%u build=389",
+        closed?"closed":"open",why,w,h,
+        s_gate389Closes.load(std::memory_order_acquire),
+        s_gate389Opens.load(std::memory_order_acquire),lag);
+}
+static void BO1Gate389RequestLandscape(UIWindowScene*ws){
+    if(!ws) return;
+    static double s_lastReq389=0; double now=CFAbsoluteTimeGetCurrent();
+    if(now-s_lastReq389<1.0) return; s_lastReq389=now;
+    if(@available(iOS 16.0,*)){
+        UIWindowSceneGeometryPreferencesIOS *prefs=[[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+        [ws requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError *error){
+            IOS_DiagNote("gate389: geometry failed %s build=389",[[error localizedDescription] UTF8String]); }];
+    }
+}
+// Returns 1 if portrait (gate closed). Call BEFORE lifecycle forwarding.
+static int BO1Gate389CheckScene(UIWindowScene*ws,const char*why){
+    if(!ws) return 0;
+    CGRect b=ws.coordinateSpace.bounds;
+    int portrait=(b.size.height>b.size.width)?1:0;
+    IOS_DiagNote("orient389: %s scene=%.0fx%.0f portrait=%d landscapeResponsible=1 portraitResponsible=0 gateBeforeForward=1 build=389",why,b.size.width,b.size.height,portrait);
+    if(portrait){ BO1Gate389Set(1,why,b.size.width,b.size.height); BO1Gate389RequestLandscape(ws); }
+    else BO1Gate389Set(0,why,b.size.width,b.size.height);
+    return portrait;
+}
+static void BO1Gate389Poll(void){ //389 0.1s main timer, cheap geometry only
+    UIView *v=(UIView*)s_gameView; if(!v||!v.window) return;
+    UIWindowScene *ws=v.window.windowScene;
+    if(!ws){ if(v.bounds.size.width>v.bounds.size.height) BO1Gate389Set(0,"pollNoScene",v.bounds.size.width,v.bounds.size.height); return; }
+    CGRect b=ws.coordinateSpace.bounds;
+    int portrait=(b.size.height>b.size.width||v.bounds.size.height>v.bounds.size.width)?1:0;
+    if(portrait){ BO1Gate389Set(1,"poll",b.size.width,b.size.height); BO1Gate389RequestLandscape(ws); }
+    else BO1Gate389Set(0,"poll",b.size.width,b.size.height);
+}
 // fix-10: the gameplay buttons, kept so their visibility can follow
 // the game state (shown in gameplay, hidden in menus/pause). Stored
 // when created in didFinishLaunchingWithOptions. Forward-declared here
@@ -2104,6 +2157,7 @@ static UITouch *s_runFallbackTouch = nil;
     MetalDeviceState *state = Metal_GetCurrentDeviceState();
     if (state)
         Metal_SetDrawableSize(state);
+    BO1Gate389Poll(); //389 layout is a geometry-confirmation point
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     // HIDECTL: touch controls hidden for controller users — the game
@@ -2947,21 +3001,8 @@ static void BO1Cc345Forward(SEL sel){
   [appDel performSelector:sel withObject:[UIApplication sharedApplication]];
   s_cc345FromScene=0;}
 }
-//388 orient388: Hamza portrait start (scene connects 375x812, landscape
-//only after screenshot). Plist+VC already landscape=1 portrait=0; the
-//launch geometry request ran before scene connect, so request landscape
-//geometry at scene connect/active whenever the scene is portrait.
-static void BO1Orient388(UIWindowScene *ws,const char *why){
-    if(!ws) return;
-    CGRect b=ws.coordinateSpace.bounds;
-    int portrait=(b.size.height>b.size.width)?1:0;
-    IOS_DiagNote("orient388: %s scene=%.0fx%.0f portrait=%d landscapeResponsible=1 portraitResponsible=0 build=388",why,b.size.width,b.size.height,portrait);
-    if(portrait && @available(iOS 16.0,*)){
-        UIWindowSceneGeometryPreferencesIOS *prefs=[[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
-        [ws requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError *error){
-            IOS_DiagNote("orient388: geometry failed %s build=388",[[error localizedDescription] UTF8String]); }];
-    }
-}
+//389: BO1Orient388 removed exact (ineffective timing, Hamza388 test);
+//BO1Gate389CheckScene above closes the render gate before forwarding.
 @interface BO1SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property (strong, nonatomic) UIWindow *window;
 @end
@@ -2973,20 +3014,26 @@ static void BO1Orient388(UIWindowScene *ws,const char *why){
     id appDel=[UIApplication sharedApplication].delegate; UIWindow *win=nil;
     if ([appDel respondsToSelector:@selector(window)]) win=[appDel window];
     if (win) { if (win.windowScene!=ws) win.windowScene=ws; win.frame=ws.coordinateSpace.bounds; self.window=win; [win makeKeyAndVisible]; }
+    BO1Gate389CheckScene(ws,"connect"); //389 gate before any resume
     BO1Log342Geom("connect",ws,win);
-    BO1Orient388(ws,"connect");
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
+    if ([scene isKindOfClass:[UIWindowScene class]]) BO1Gate389CheckScene((UIWindowScene*)scene,"active"); //389 close BEFORE nc262 opens
     BO1Cc345Forward(@selector(applicationDidBecomeActive:));
     if ([scene isKindOfClass:[UIWindowScene class]]) BO1Log342Geom("active",(UIWindowScene*)scene,self.window);
-    if ([scene isKindOfClass:[UIWindowScene class]]) BO1Orient388((UIWindowScene*)scene,"active");
 }
-- (void)sceneWillResignActive:(UIScene *)scene { (void)scene;
+- (void)sceneWillResignActive:(UIScene *)scene {
+    if ([scene isKindOfClass:[UIWindowScene class]]) BO1Gate389CheckScene((UIWindowScene*)scene,"resign");
     BO1Cc345Forward(@selector(applicationWillResignActive:)); }
 - (void)sceneDidEnterBackground:(UIScene *)scene { (void)scene;
     BO1Cc345Forward(@selector(applicationDidEnterBackground:)); }
-- (void)sceneWillEnterForeground:(UIScene *)scene { (void)scene;
+- (void)sceneWillEnterForeground:(UIScene *)scene {
+    if ([scene isKindOfClass:[UIWindowScene class]]) BO1Gate389CheckScene((UIWindowScene*)scene,"foreground"); //389 gate before frame loop resumes
     BO1Cc345Forward(@selector(applicationWillEnterForeground:)); }
+- (void)windowScene:(UIWindowScene *)windowScene didUpdateCoordinateSpace:(id<UICoordinateSpace>)previousCoordinateSpace interfaceOrientation:(UIInterfaceOrientation)previousInterfaceOrientation traitCollection:(UITraitCollection *)previousTraitCollection {
+    (void)previousCoordinateSpace; (void)previousInterfaceOrientation; (void)previousTraitCollection;
+    BO1Gate389CheckScene(windowScene,"geometry"); //389 reopen only on confirmed landscape
+}
 @end
 
 // fix-10: show the gameplay controls (FIRE + A) only when playing,
@@ -5472,6 +5519,7 @@ static void BO1UpdateHideButton(void) {
     // function no-ops when nothing changed, so this costs nothing.
     [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) {
         (void)t;
+        BO1Gate389Poll(); //389 geometry only, safe during fill
         // FILLPAINT: no engine-state reads from the main thread while
         // the fill/sweep owns the engine + DB hash lock (see above).
         if (s_shaderProgressActive.load(std::memory_order_acquire)) return;
