@@ -178,6 +178,8 @@ static int BO1HideTouchControls(void) {
 static int BO1ShowFPSCounter(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1ShowFPSCounter"] ? 1 : 0;
 }
+// build337 lock option, absent=OFF=current behaviour (390: lock337 only)
+extern "C" int BO1ButtonLock337(void){return [[NSUserDefaults standardUserDefaults] boolForKey:@"BO1ButtonLock337"]?1:0;}
 // FOV173: cg_fov_default was registered 65-80, so slider values outside
 // clamped and console-set cg_fov (cheat-flagged) never stuck; nothing
 // re-applied the persisted value at launch either. Write both dvars
@@ -4253,7 +4255,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     // Section 0 Controls: Edit Controls + Hide Touch Controls.
     // Section 1 Graphics: Resolution only (FPSFREE: Frame Rate row removed).
     if (section == 2) return 1; // Hamza_focuses GitHub link at the bottom
-    return 3; // Controls: Edit+Hide+Sensitivity, Graphics: Resolution+FPS+FOV
+    return (section==0)?4:3; //390 Controls +Lock337 only
 }
 // HIDECTL: flip the hide-all toggle, persist it, apply immediately.
 // The gear stays visible, so this screen is always reachable again.
@@ -4276,6 +4278,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
     IOS_Verdict(37, "fps-counter", "ARMED",
         "show=%d source=presentedFrames persisted=1 build=FPSCOUNT", sw.on ? 1 : 0);
 }
+- (void)buttonLock337Changed:(UISwitch *)sw{NSUserDefaults*d=[NSUserDefaults standardUserDefaults];[d setBool:sw.on forKey:@"BO1ButtonLock337"];[d synchronize];IOS_Verdict(305,"buttonlock337","ARMED","on=%d live=1 build=390",sw.on?1:0);}
 - (void)sensitivitySettingChanged:(UISlider *)sl {
     IOS_SetTouchSensitivity(sl.value);
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
@@ -4350,6 +4353,11 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
         [sl addTarget:self action:@selector(sensitivitySettingChanged:)
      forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sl;
+    } else if (indexPath.section == 0 && indexPath.row == 3) {
+        cell.textLabel.text = @"Lock Buttons Camera"; cell.detailTextLabel.text = @"Buttons never move camera";
+        cell.accessoryType = UITableViewCellAccessoryNone; cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *sw = [[UISwitch alloc] init]; sw.on = BO1ButtonLock337() ? YES : NO;
+        [sw addTarget:self action:@selector(buttonLock337Changed:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView = sw;
     } else if (indexPath.row == 1) {
         cell.textLabel.text = @"FPS Counter";
         cell.detailTextLabel.text = @"Presented frames";
@@ -4390,7 +4398,7 @@ static NSString *BO1ResolutionLabel(NSInteger v) {
             options:@{} completionHandler:nil];
         return;
     }
-    if (indexPath.row == 1 || indexPath.row == 2) {
+    if (indexPath.row >= 1) {
         // HIDECTL / FPS Counter / FOV rows: control handles it.
         return;
     }
