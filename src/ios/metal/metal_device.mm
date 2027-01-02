@@ -3483,11 +3483,25 @@ extern "C" double Metal_PresentStale195(void){
     double t=s_lastPresented195.load(std::memory_order_acquire);
     return t>0 ? CFAbsoluteTimeGetCurrent()-t : 0;
 }
-extern "C" unsigned Metal_PresentLag191(void)
-{
+//366 menu lag rebase (390 item16 only; cc345 lifecycle/becomeActive
+//rebase excluded): cumulative dropped presents inflate commits-presented
+//forever; baseline rebase only from menu pace path when lag>8.
+static std::atomic<unsigned> s_lagBase366{0};
+static std::atomic<unsigned> s_lag366[6]{{0},{0},{0},{0},{0},{0}};
+extern "C" void Metal_Lag366Counts(unsigned*o){for(int i=0;i<6;i++)o[i]=s_lag366[i].load(std::memory_order_relaxed);}
+static unsigned Metal_PresentLagRaw366(void){
     unsigned c = s_presentCommits191.load(std::memory_order_acquire);
     unsigned p = s_presentedFrames.load(std::memory_order_acquire);
     return c > p ? c - p : 0;
+}
+extern "C" unsigned Metal_PresentLag191(void)
+{
+    unsigned raw = Metal_PresentLagRaw366();
+    unsigned base = s_lagBase366.load(std::memory_order_acquire);
+    return raw > base ? raw - base : 0;
+}
+static void Metal_RebasePresentLag366(void){
+    s_lagBase366.store(Metal_PresentLagRaw366(), std::memory_order_release);
 }
 extern "C" void Metal_NotePresentCommit191(void)
 {
@@ -3788,6 +3802,13 @@ id<MTLTexture> Metal_EnsureDrawableTexture(MetalDeviceState *state)
         Metal_CurrentMapAndContext(paceMap, sizeof(paceMap), &paceCtx);
         if (paceCtx && std::strcmp(paceCtx, "menu") == 0) {
             unsigned paceLag0 = Metal_PresentLag191();
+            if (paceLag0 > 8) { //366 lag>8 cannot be real queue (sem3+pool3)
+                s_lag366[4].store(paceLag0, std::memory_order_relaxed);
+                Metal_RebasePresentLag366();
+                s_lag366[0].fetch_add(1, std::memory_order_relaxed);
+                paceLag0 = Metal_PresentLag191();
+                s_lag366[5].store(paceLag0, std::memory_order_relaxed);
+            }
             if (paceLag0 >= 4) {
                 double paceT0 = CFAbsoluteTimeGetCurrent();
                 while (Metal_PresentLag191() > 3 &&
