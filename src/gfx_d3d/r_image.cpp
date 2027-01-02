@@ -25,6 +25,7 @@
 #ifdef KISAK_IOS
 // BC decoder (src/ios/ios_bc_decode.cpp). Declared here rather than
 // included, same as the other iOS helpers used from engine code.
+extern "C" void ios_pack363_note(int, unsigned int, unsigned int, unsigned int, unsigned int); //363 census
 extern "C" void ios_decode_bc(const unsigned char *src, unsigned int width, unsigned int height,
                               int format, unsigned char *dst);
 enum
@@ -906,6 +907,7 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
             if ( (imageFormat == D3DFMT_DXT1 || imageFormat == D3DFMT_DXT3 || imageFormat == D3DFMT_DXT5)
                 && image->mapType != MAPTYPE_3D )
             {
+                ios_pack363_note(0, image->width, image->height, mipCount, faceCount); //363 BC->RGBA census
                 int bcFormat = (imageFormat == D3DFMT_DXT1) ? IOS_BC1
                              : (imageFormat == D3DFMT_DXT3) ? IOS_BC2 : IOS_BC3;
                 unsigned int rgbaSize = 0;

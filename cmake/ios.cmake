@@ -73,7 +73,7 @@ list(APPEND KB_SOURCES ${IOS_SOURCES})
 # the app so the phone converts MP zones itself. FFCONV_INAPP turns
 # main into ffconv_convert_file and exit() into a caught throw; the
 # host tool build (tools/ffconv/build.sh) is unchanged. BC textures
-# stay BC in-app (ios_bc_to_astc_stub.cpp, engine decodes at upload).
+#363: bc_to_astc in ios_bc_to_astc_stub.cpp is pack/convert-time only.
 list(APPEND KB_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/tools/ffconv/convert.cpp")
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/tools/ffconv/convert.cpp"
     PROPERTIES COMPILE_DEFINITIONS "FFCONV_INAPP" COMPILE_OPTIONS "-w")
@@ -264,6 +264,20 @@ file(GLOB OPENBLOPS_ZSTD_SOURCES
 if(NOT OPENBLOPS_ZSTD_SOURCES)
     message(FATAL_ERROR "zstd sources not found in OPENBLOPS_ZSTD_DIR='${OPENBLOPS_ZSTD_DIR}'")
 endif()
+#363 pack363: vendored astcenc (CI clones pinned 5.0.0) NEON encoder, startup building only.
+set(OPENBLOPS_ASTCENC_DIR "${CMAKE_SOURCE_DIR}/deps/astc-encoder"
+    CACHE PATH "astc-encoder source tree (ARM-software, 5.0.0)")
+file(GLOB OPENBLOPS_ASTCENC_SOURCES "${OPENBLOPS_ASTCENC_DIR}/Source/astcenc_*.cpp")
+if(NOT OPENBLOPS_ASTCENC_SOURCES)
+    message(FATAL_ERROR "astcenc sources not found in OPENBLOPS_ASTCENC_DIR='${OPENBLOPS_ASTCENC_DIR}'")
+endif()
+add_library(openblops_astcenc STATIC ${OPENBLOPS_ASTCENC_SOURCES})
+target_include_directories(openblops_astcenc PUBLIC "${OPENBLOPS_ASTCENC_DIR}/Source")
+target_compile_definitions(openblops_astcenc PRIVATE ASTCENC_NEON=1 ASTCENC_SVE=0 ASTCENC_SSE=0 ASTCENC_AVX=0 ASTCENC_POPCNT=0 ASTCENC_F16C=0)
+target_compile_options(openblops_astcenc PRIVATE -O3 -w)
+target_link_libraries(${BIN_NAME} PRIVATE openblops_astcenc)
+target_include_directories(${BIN_NAME} PRIVATE "${OPENBLOPS_ASTCENC_DIR}/Source")
+
 add_library(openblops_zstd STATIC ${OPENBLOPS_ZSTD_SOURCES})
 target_include_directories(openblops_zstd PUBLIC "${OPENBLOPS_ZSTD_DIR}/lib")
 target_compile_definitions(openblops_zstd PRIVATE ZSTD_DISABLE_ASM)

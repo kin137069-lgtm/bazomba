@@ -12,6 +12,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <cstddef>
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,7 +29,11 @@ enum IosBcFormat
 // blocks in row-major order; dst receives width*height*4 bytes.
 void ios_decode_bc(const uint8_t *src, unsigned int width, unsigned int height,
                    int format, uint8_t *dst);
-
+//363 pack363: BC->ASTC happens at pack/startup-building time only
+//(ios_bc_to_astc_stub.cpp), never at upload. Census note for log363:
+//kind 0 BC decoded RGBA, 1 ASTC direct, 2 other.
+void ios_pack363_note(int kind, unsigned int w, unsigned int h,
+                      unsigned int levels, unsigned int faces);
 #ifdef __cplusplus
 }
 #endif
